@@ -147,6 +147,32 @@ pub fn recolor(m: &mut esf::Model, c: [u8; 3]) {
     }
 }
 
+/// A shield's layer that does not glow, dyed as armour is: its colour times
+/// the dye's (`c / 255` a channel), its alpha kept. A shield is worn as armour
+/// is and a player dyes it at the dyer as armour (petition 3539: an
+/// Ascended lava rock shield dyed 0x242424 stayed its own grey, `tint8`
+/// taking a grey layer only a quarter of the way).
+pub fn shield8(o: [u8; 4], c: [u8; 3]) -> [u8; 4] {
+    let t = |k: usize| byte(o[k] as f32 * c[k] as f32 / 255.0);
+    [t(0), t(1), t(2), o[3]]
+}
+
+/// A held item's model in its hand's colour (`hand`'s slot: 0 main hand, 1
+/// off hand, 2 shield): a weapon `recolor`ed (its glow in the hue, the rest
+/// tinted lightly), a shield dyed through as armour is (`shield8`; its glow
+/// and additive layers in the hue as a weapon's).
+pub fn recolor_hand(m: &mut esf::Model, c: [u8; 3], slot: usize) {
+    if slot != 2 {
+        return recolor(m, c);
+    }
+    for l in m.batches.iter_mut().flat_map(|b| b.layers.iter_mut()) {
+        if l.emissive[..3] != [0, 0, 0] {
+            l.emissive = glow8(l.emissive, c);
+        }
+        l.color = if l.blend == 1 { glow8(l.color, c) } else { shield8(l.color, c) };
+    }
+}
+
 /// An item's particles' billboards in colour `c` (`glow`, alpha kept).
 pub fn recolor_quads(b: &mut render::billboard::Batch, c: [u8; 3]) {
     for q in &mut b.quads {
@@ -992,6 +1018,17 @@ pub fn circlet_of(auras: &[net::entity::PieceAura; net::entity::AURAS]) -> Optio
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shield_dye_goes_through() {
+        // petition 3539: a grey shield layer dyed near black is near black,
+        // and red is red, where a weapon's grey is only tinted a quarter
+        assert_eq!(super::shield8([200, 200, 200, 255], [0x24, 0x24, 0x24]), [28, 28, 28, 255]);
+        assert_eq!(super::shield8([200, 200, 200, 128], [255, 0, 0]), [200, 0, 0, 128]);
+        assert_eq!(super::tint8([200, 200, 200, 255], [0x24, 0x24, 0x24]), [157, 157, 157, 255]);
+        // white is the layer as it is
+        assert_eq!(super::shield8([90, 120, 30, 255], [255; 3]), [90, 120, 30, 255]);
+    }
     use super::*;
 
     const CRIMSON: [u8; 3] = [0xB0, 0x10, 0x2A];

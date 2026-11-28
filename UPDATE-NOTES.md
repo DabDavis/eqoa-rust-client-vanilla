@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-28 · Dyed shields
+
+- **Shield dyes show**: a shield dyed at the dyer now takes the dye's colour the way armour does. Before, a dye only tinted a shield's grey metal a quarter of the way, so a dark or deep colour left it looking undyed. Weapons are tinted as before.
+
 ## 2026-11-28 · No speed-up jumping into walls
 
 - **Jumps keep your run speed**: jumping into a wall, a rock or up a slope no longer makes you slide along it faster and faster while you are in the air. In the air you now carry the speed you jumped with, as you do in the open.

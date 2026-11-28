@@ -210,7 +210,7 @@ impl Figure {
                 if let Some(mut m) = m {
                     // its own colour on its glow (`aura`), as the world draws it
                     if let Some(color) = crate::aura::hand(&look, i) {
-                        crate::aura::recolor(&mut m, color);
+                        crate::aura::recolor_hand(&mut m, color, i);
                     }
                     attached.push((node, g.renderer.upload(g.device, g.queue, &m, &[render::IDENTITY], &textures)));
                 }

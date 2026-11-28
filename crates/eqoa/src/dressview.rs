@@ -844,7 +844,7 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
             // its hand by its node (two hands may hold the same item)
             let slot = hand_of(&cs, &words, node, id);
             if let (Some(m), Some(c)) = (m.as_mut(), crate::aura::hand(look, slot)) {
-                crate::aura::recolor(m, c);
+                crate::aura::recolor_hand(m, c, slot);
             }
             // its hand's aura: an epic's look lent it (`aura::borrow_epic`), as `play::attach` lends it
             for (a, _) in crate::aura::hand_auras(&words.pieces, slot).into_iter().filter(|(a, _)| a.kind != net::npctint::Aura::PARTICLES) {

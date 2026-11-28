@@ -1710,7 +1710,7 @@ fn attach(lib: &Library, g: &mut Gpu, cs: &CSprite<Ee>, c: &net::entity::Creatur
         weapons[i] = crate::trails::weapon_points(lib, id).map(|w| (node, w));
         if let Some(mut m) = lib.lookup(id as i32).and_then(|r| lib.build_model(r)) {
             if let Some(color) = colors[i] {
-                crate::aura::recolor(&mut m, color);
+                crate::aura::recolor_hand(&mut m, color, i);
             }
             // its hand's aura's look lent it: an epic's, or an energy skin (`aura::lend_hand`)
             // (and its second's: `aura::hand_auras`)
