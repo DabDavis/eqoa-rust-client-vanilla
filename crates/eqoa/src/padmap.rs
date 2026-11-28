@@ -131,6 +131,11 @@ pub struct Browser {
     pub linux: bool,
     /// Chromium's (Chrome, Edge, Opera): its own fetchers' layouts
     pub chromium: bool,
+    /// on Android: Chromium's Android fetcher gives a pad it has no mapping
+    /// for (mapping "") the standard layout's places anyway
+    /// (`UnknownGamepadMappings`: the buttons where "standard" has them, the
+    /// sticks at 0-3 and any other axis after them), jib's board #423
+    pub android: bool,
     /// the page's `?padxy=`: `swap` (Some(true)) or `keep` (Some(false))
     pub xy: Option<bool>,
 }
@@ -149,7 +154,7 @@ impl Browser {
             Some("keep") => Some(false),
             _ => None,
         };
-        Browser { firefox_linux, firefox_windows, linux, chromium, xy }
+        Browser { firefox_linux, firefox_windows, linux, chromium, android, xy }
     }
 }
 
@@ -273,6 +278,7 @@ pub fn layout(pad: &WebPad, b: Browser) -> Layout {
     match pad.mapping.as_str() {
         "standard" if b.firefox_linux => Layout::Evdev,
         "standard" => Layout::Standard,
+        _ if b.android && b.chromium => Layout::Standard,
         _ if (b.chromium && !b.linux) || b.firefox_windows => Layout::Usage,
         _ => Layout::Raw,
     }
@@ -1350,6 +1356,82 @@ mod tests {
         assert_eq!(PadMap::default().read(&p, ff).sticks, [0.5, 0.0, 0.0, 0.0]);
         // a short pad: what it lacks is at rest
         assert_eq!(PadMap::default().read(&pad("x", "standard", 2, &[]), ff), Report::default());
+    }
+
+    const CHROME_ANDROID: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Mobile Safari/537.36";
+
+    /// jib's board #423: Chromium on Android reads a pad it has no mapping for
+    /// (mapping "") in the standard layout's places (its
+    /// `UnknownGamepadMappings`), so it is read as one: the right stick at axes
+    /// 2 and 3 whatever axes follow (4 to 10 of them), not Rz at 5. The
+    /// controls: Android is told by its user agent, Chrome on Windows still
+    /// reads the same pad by its usages (Rz at 5), and Firefox on Android is
+    /// not Chromium's.
+    #[test]
+    fn chromium_on_android_reads_an_unmapped_pad_as_standard() {
+        let android = Browser::new(CHROME_ANDROID, None);
+        assert!(android.android && android.chromium && !android.linux);
+        assert!(!Browser::new(CHROME_WINDOWS, None).android && !Browser::new(CHROME_LINUX, None).android);
+        let ff_android = Browser::new("Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0", None);
+        assert!(ff_android.android && !ff_android.chromium);
+        for n in 4..=10 {
+            let mut axes = vec![0.0; n];
+            axes[0] = 0.1;
+            axes[1] = 0.2;
+            axes[2] = 0.3;
+            axes[3] = 0.4;
+            for (i, a) in axes.iter_mut().enumerate().skip(4) {
+                *a = -0.5 - i as f32 / 100.0; // extra axes after the sticks, never a stick
+            }
+            let p = pad("Generic pad (Vendor: 1234 Product: 0001)", "", 17, &axes);
+            assert_eq!(layout(&p, android), Layout::Standard, "{n} axes");
+            assert_eq!(PadMap::default().read(&p, android).sticks, [0.3, 0.4, 0.1, 0.2], "{n} axes: the right stick at 2 and 3");
+        }
+        let mut axes = vec![0.0; 6];
+        axes[3] = 0.4;
+        axes[5] = -0.7;
+        let p = pad("Generic pad (Vendor: 1234 Product: 0001)", "", 17, &axes);
+        assert_eq!(layout(&p, Browser::new(CHROME_WINDOWS, None)), Layout::Usage, "the control: Windows by its usages");
+        assert_eq!(PadMap::default().read(&p, Browser::new(CHROME_WINDOWS, None)).sticks[1], -0.7, "the control: Rz at 5 on Windows");
+        assert_eq!(PadMap::default().read(&p, android).sticks[1], 0.4, "Android: axis 3");
+    }
+
+    /// jib's board #423: on Android a pad with ten axes keeps its d-pad on
+    /// buttons 12 to 15, the standard layout's (by its usages it looked for a
+    /// hat at axis 9 and lost the buttons).
+    #[test]
+    fn chromium_on_android_keeps_the_dpad_with_ten_axes() {
+        let android = Browser::new(CHROME_ANDROID, None);
+        let mut p = pad("Generic pad (Vendor: 1234 Product: 0001)", "", 17, &[0.0; 10]);
+        for (i, want) in [(12, bit::UP), (13, bit::DOWN), (14, bit::LEFT), (15, bit::RIGHT)] {
+            press(&mut p, i, 1.0);
+            assert_eq!(PadMap::default().read(&p, android).buttons, want, "button {i}");
+            press(&mut p, i, 0.0);
+        }
+        assert_eq!(PadMap::default().read(&p, Browser::new(CHROME_WINDOWS, None)).buttons & bit::UP, 0, "the control: Windows looks for the hat at 9");
+    }
+
+    /// jib's board #423: on Android 8BitDo's D-input ids and a DS4 clone's take
+    /// the standard layout's button order, as Chromium there gives it (✕ at 0,
+    /// ○ 1, □ 2, △ 3), not their own D-input orders. The controls: on Windows
+    /// the same ids keep their own orders.
+    #[test]
+    fn chromium_on_android_gives_8bitdo_and_ds4_clones_the_standard_order() {
+        let android = Browser::new(CHROME_ANDROID, None);
+        let want = [(0, bit::CROSS), (1, bit::CIRCLE), (2, bit::SQUARE), (3, bit::TRIANGLE), (4, bit::L1), (5, bit::R1), (8, bit::SELECT), (9, bit::START), (10, bit::L3), (11, bit::R3)];
+        for id in ["8BitDo Pro 2 (Vendor: 2dc8 Product: 6006)", "DS4 Wired Controller (Vendor: 7545 Product: 0104)"] {
+            let p = pad(id, "", 17, &[0.0; 6]);
+            assert_eq!(layout(&p, android), Layout::Standard, "{id}");
+            assert_eq!(own_order(&p, layout(&p, android)), None, "{id}: no own order");
+            let mut m = PadMap::default();
+            for (i, k) in want {
+                let mut q = p.clone();
+                press(&mut q, i, 1.0);
+                assert_eq!(m.read(&q, android).buttons, k, "{id}: button {i}");
+            }
+            let chrome = Browser::new(CHROME_WINDOWS, None);
+            assert!(own_order(&p, layout(&p, chrome)).is_some(), "the control, {id}: its own order on Windows");
+        }
     }
 
     /// The tester's pad at rest (its right stick 0.127 off its middle),

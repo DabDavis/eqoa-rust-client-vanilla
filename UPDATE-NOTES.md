@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-28 · Controllers on Android's browser
+
+- **Pads on the web page on Android read right**: in Chrome (and other Chromium browsers) on Android, a controller the browser does not know by name (many 8BitDo pads in D-input mode, DualShock 4 copies, generic pads) now has its right stick, its d-pad and its buttons where they belong. Before, the right stick's up and down could come from the wrong axis, the d-pad could do nothing, and the face buttons could be swapped.
+
 ## 2026-11-28 · Auto-cast sees every buff
 
 - **Auto-cast buffs stop recasting when you carry many buffs**: a buff set to auto-cast (buff) is now seen as up even when it is your ninth buff or later (the game's own strip shows eight), so it is no longer cast again and again while it is on you. This needs the Buff Window (Extended > UI > HUD), on by default.
