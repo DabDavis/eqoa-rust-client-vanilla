@@ -3727,7 +3727,7 @@ mod held {
         for f in ["CHAR.ESF", "ITEM.ESF"] {
             lib.add(f, esf::Container::open(iso.read(f).unwrap()).unwrap());
         }
-        let races = net::creation::Creation {
+        let races = net::creation::Creation { classes: vec![],
             all_classes: true,
             races: vec![net::creation::Race { id: 29, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [GARGOYLE, GARGOYLE], name: "Gargoyle".into(), short: "GAR".into(), desc: String::new() }],
         };
@@ -3803,7 +3803,7 @@ mod held {
         for f in ["CHAR.ESF", "CHARCUST.CSF", "ITEM.ESF"] {
             lib.add(f, esf::Container::open(iso.read(f).unwrap()).unwrap());
         }
-        let races = net::creation::Creation {
+        let races = net::creation::Creation { classes: vec![],
             all_classes: true,
             races: vec![net::creation::Race { id: 30, like: 0, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [JALRAETH, JALRAETH], name: "Jal'Raeth".into(), short: "JAL".into(), desc: String::new() }],
         };
@@ -3869,7 +3869,7 @@ mod held {
         let holds = |w: &Walker| w.sprite.as_ref().map(|cs| (cs.holds_items, cs.item_node(0), cs.item_node(2)));
         p.grant_walker(&mut walker, &lib);
         assert_eq!(holds(&walker), Some((false, None, None)), "the control: no races listed");
-        p.session.creation = Some(net::creation::Creation {
+        p.session.creation = Some(net::creation::Creation { classes: vec![],
             all_classes: true,
             races: vec![net::creation::Race { id: 29, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [GARGOYLE, GARGOYLE], name: "Gargoyle".into(), short: "GAR".into(), desc: String::new() }],
         });
@@ -3901,7 +3901,7 @@ mod held {
         p.grant_walker(&mut walker, &lib);
         let (w, idle) = wave(&walker).unwrap();
         assert_eq!(w, idle, "the control: no races listed, the idle");
-        p.session.creation = Some(net::creation::Creation {
+        p.session.creation = Some(net::creation::Creation { classes: vec![],
             all_classes: true,
             races: vec![net::creation::Race { id: 11, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [HILL_GIANT, HILL_GIANT], name: "Hill Giant".into(), short: "HGT".into(), desc: String::new() }],
         });
@@ -4070,6 +4070,8 @@ impl Play {
         // a server's races' own options and the looks chosen (`raceopts`): the
         // creatures in a look made again in it (`apply`)
         crate::raceopts::set_options(self.session.race_options.as_ref());
+        // a class the game does not have, by its own words (`classlabel`)
+        crate::classlabel::take_from(&mut self.session);
         if let Some(b) = self.session.race_looks.take() {
             crate::raceopts::take_looks(&b);
         }

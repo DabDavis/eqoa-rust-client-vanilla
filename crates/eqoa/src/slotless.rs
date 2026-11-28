@@ -4120,7 +4120,7 @@ mod tests {
         let t = Tables::retail();
         let hm = crate::raceemote::Rig::load(&lib, vi::hash::hash_resource_id("HumanMale")).unwrap();
         let human_refs: std::collections::HashSet<i32> = hm.refs.iter().flatten().copied().collect();
-        let races = net::creation::Creation { all_classes: true, races: RACE_BODIES.iter().map(|&(b, _)| net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [b, b], name: String::new(), short: String::new(), desc: String::new() }).collect() };
+        let races = net::creation::Creation { all_classes: true, classes: vec![], races: RACE_BODIES.iter().map(|&(b, _)| net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [b, b], name: String::new(), short: String::new(), desc: String::new() }).collect() };
         for &(id, label) in RACE_BODIES {
             let Some(r) = lib.lookup(id as i32) else {
                 eprintln!("{id:08X} {label}: NOT ON THE DISC");
@@ -4233,7 +4233,7 @@ mod tests {
     fn every_race_body_wears_a_full_set() {
         let Some(front) = disc() else { return };
         let y2002 = disc_2002();
-        let races = net::creation::Creation { all_classes: true, races: RACE_BODIES.iter().map(|&(b, _)| net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [b, b], name: String::new(), short: String::new(), desc: String::new() }).collect() };
+        let races = net::creation::Creation { all_classes: true, classes: vec![], races: RACE_BODIES.iter().map(|&(b, _)| net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [b, b], name: String::new(), short: String::new(), desc: String::new() }).collect() };
         let mut missing = Vec::new();
         let mut checked = 0;
         for (lib, art) in [Some((&front, Era::Frontiers)), y2002.as_ref().map(|l| (l, Era::Y2002))].into_iter().flatten() {

@@ -114,6 +114,20 @@ pub const OP_CREATION_OFFER: u16 = 0x7E1E;
 /// The races, to a client that answered [`OP_CREATION_OFFER`]: `creation::read`,
 /// kept as [`Session::creation`].
 pub const OP_CREATION_RACES: u16 = 0x7E1F;
+/// The answer this client gives creation's offer: 2, so the server sends
+/// version 2 of [`OP_CREATION_RACES`], its classes past the game's too
+/// (`creation`); a server of before takes any answer as 1.
+pub const CREATION_ANSWER: u32 = 2;
+/// go-eqoa-server's own, no retail message either: a class the server has and
+/// the game does not, by its own words (`classlabel`), a u32 after the opcode,
+/// both ways. The server offers them (1) after the session's first character
+/// list where it has such a class; this client answers 1 at once and is sent who
+/// reads differently ([`OP_CLASS_LABELS_DATA`]), before the world (character
+/// select shows them) and in it, whenever that changes. A PS2 ignores the offer.
+pub const OP_CLASS_LABELS: u16 = 0x7E98;
+/// The list, to a client that answered [`OP_CLASS_LABELS`]: `classlabel::read`,
+/// kept as [`Session::class_labels`] until the game takes it.
+pub const OP_CLASS_LABELS_DATA: u16 = 0x7E99;
 /// go-eqoa-server's own, no retail message either: a custom race's own character
 /// options and the looks its characters chose (`raceopts`), a u32 after the
 /// opcode, both ways. The server offers them (1) after the session's first
@@ -1776,6 +1790,9 @@ pub struct Session {
     /// until the game takes it (`raceopts`), whatever screen is up: the
     /// pregame's, the world's, a script's straight login.
     pub race_looks: Option<Vec<u8>>,
+    /// The class labels the server last sent ([`OP_CLASS_LABELS_DATA`]), until
+    /// the game takes them (`classlabel`), whatever screen is up.
+    pub class_labels: Option<crate::classlabel::Labels>,
     /// The NPCs' body tints the server last sent ([`OP_NPC_TINTS`], by name as
     /// `crate::npctint::key` keys one), until the game takes them (`npctint`):
     /// the empty set at its offer and at a new connection, this client holding
@@ -2146,6 +2163,7 @@ impl Session {
 
             race_options: None,
             race_looks: None,
+            class_labels: None,
             npc_tints: None,
             npc_tints_layout: 1,
             decor: None,
@@ -3518,9 +3536,19 @@ impl Session {
             // creation's races offered: taken (the create pages offer them)
             OP_CREATION_OFFER => {
                 if r.u32() != 0 && !r.error {
-                    self.send_op_int(OP_CREATION_OFFER, 1);
+                    self.send_op_int(OP_CREATION_OFFER, CREATION_ANSWER);
                 }
             }
+            // a class's own words offered: taken (`classlabel`)
+            OP_CLASS_LABELS => {
+                if r.u32() != 0 && !r.error {
+                    self.send_op_int(OP_CLASS_LABELS, 1);
+                }
+            }
+            OP_CLASS_LABELS_DATA => match crate::classlabel::read(&m.data[2.min(m.data.len())..]) {
+                Some(l) => self.class_labels = Some(l),
+                None => debug_line(&format!("[net] class labels: {} bytes not read", m.data.len())),
+            },
             OP_CREATION_RACES => match crate::creation::read(&m.data[2.min(m.data.len())..]) {
                 Some(c) => self.creation = Some(c),
                 None => debug_line(&format!("[net] creation's races: {} bytes not read", m.data.len())),
@@ -7034,7 +7062,8 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the list answered nothing");
     }
 
-    // Creation's races (0x7E1E): the offer answered with 1 at once, and the races
+    // Creation's races (0x7E1E): the offer answered with 2 at once (version 2,
+    // the classes past the game's too: `CREATION_ANSWER`), and the races
     // (0x7E1F) kept on the session for the create pages, answering nothing and
     // passing nothing on. The controls: a session never offered one says nothing
     // and keeps none; an offer cut short or of 0 is not answered; races that do
@@ -7056,7 +7085,7 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the control: an offer of 0");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x1E, 0x7E, 1, 0, 0, 0]);
         assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
-        assert_eq!(answers(&mut s), [(251, vec![0x1E, 0x7E, 1, 0, 0, 0])]);
+        assert_eq!(answers(&mut s), [(251, vec![0x1E, 0x7E, 2, 0, 0, 0])]);
         let mut races = vec![0x1F, 0x7E, 1, 1, 1, 13, 2, 0, 0, 5, 10, 15, 0, 5, 0, 0x49, 0x7E, 0xE0, 0x08, 0x13, 0x6C, 0, 0, 0, 0];
         races.extend([6, b'G', b'o', b'b', b'l', b'i', b'n', 3, b'G', b'O', b'B', 4, 0, b'S', b'l', b'y', b'.']);
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, races);
@@ -7068,6 +7097,34 @@ mod tests {
         assert_eq!((g.like, g.class_mask, g.body_for(1), g.name.as_str(), g.desc.as_str()), (2, 0x7E49, 0x6C13_08E0, "Goblin", "Sly."));
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x1F, 0x7E, 1, 0, 1, 13]);
         assert_eq!(s.creation, Some(c), "the control: races cut short leave what was kept");
+    }
+
+    // The class labels (0x7E98): the offer answered with 1 at once, the list
+    // (0x7E99) kept on the session until the game takes it, passing nothing on.
+    // The controls: an offer of 0 is not answered; a list cut short keeps none.
+    #[test]
+    fn the_class_labels_offer_is_answered_and_its_list_kept() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x98, 0x7E, 0, 0, 0, 0]);
+        assert_eq!(answers(&mut s), [], "the control: an offer of 0");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x98, 0x7E, 1, 0, 0, 0]);
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(answers(&mut s), [(251, vec![0x98, 0x7E, 1, 0, 0, 0])]);
+        let mut list = vec![0x99, 0x7E];
+        list.extend(crate::classlabel::tests::list(&[(15, 8, "Totemcaller", "TOT", &["Totemguy"])]));
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, list.clone());
+        assert!(ev.is_empty(), "{ev:?}");
+        let l = s.class_labels.take().expect("kept");
+        assert_eq!(l["Totemguy"].long, "Totemcaller");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, list[..list.len() - 2].to_vec());
+        assert!(s.class_labels.is_none(), "the control: a list cut short keeps none");
     }
 
     fn ready_builder(w: &[crate::serverworlds::World]) -> std::sync::mpsc::Receiver<Vec<u8>> {

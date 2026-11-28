@@ -350,7 +350,7 @@ mod tests {
 
     fn races(bodies: &[[u32; 2]]) -> Creation {
         let race = |(k, &body): (usize, &[u32; 2])| Race { id: 11 + k as i32, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body, name: format!("R{k}"), short: "R".into(), desc: String::new() };
-        Creation { all_classes: true, races: bodies.iter().enumerate().map(race).collect() }
+        Creation { classes: vec![], all_classes: true, races: bodies.iter().enumerate().map(race).collect() }
     }
 
     /// The sprite a body's header makes, holding no items (`npc` 0), its

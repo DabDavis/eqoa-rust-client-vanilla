@@ -391,7 +391,7 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
     let mut rand = Rand(1);
     let mut cs = load_csprite(lib, r, &mut anims, &mut AnimCache::new(), &mut rand).ok_or("not a character")?;
     if words.race {
-        let races = net::creation::Creation {
+        let races = net::creation::Creation { classes: vec![],
             all_classes: false,
             races: vec![net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [model as u32, 0], name: String::new(), short: String::new(), desc: String::new() }],
         };

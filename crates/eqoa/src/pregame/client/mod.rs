@@ -849,6 +849,8 @@ impl Client {
         // what the server said creation takes past the game's (`net::creation`),
         // for the create pages and character select's stand-ins
         create::tables::set_offer(s.creation.as_ref());
+        // the class labels (`classlabel`): character select shows them
+        crate::classlabel::take_from(s);
         // the characters' capes, on a server with capes (`cape`); they come
         // after the list, and with every list
         crate::cape::set_offered(s.capes);
@@ -1442,7 +1444,7 @@ mod tests {
     #[test]
     fn a_created_character_waits_in_its_chosen_body() {
         let race = net::creation::Race { id: 28, like: 1, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [0x4A4D_88FB; 2], name: "Fungusman".into(), short: "FNG".into(), desc: String::new() };
-        create::tables::set_offer(Some(&net::creation::Creation { all_classes: true, races: vec![race] }));
+        create::tables::set_offer(Some(&net::creation::Creation { all_classes: true, classes: vec![], races: vec![race] }));
         crate::raceopts::set_options(Some(&crate::raceopts::tests::fungus_options()));
         let mut form = net::session::NewChar { name: "Spore".into(), race: 28, class: 9, sex: 0, hair_color: 0, hair_length: 0, hair_style: 0, face: 0, city: 0, stats: [0; 7], options: vec![("body".into(), 1)], hardcore: None, og: None };
         let mut c = Client::new();

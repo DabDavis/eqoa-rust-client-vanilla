@@ -1673,7 +1673,7 @@ mod tests {
         for &id in crate::racebody::MERFOLK {
             let (mut cs, _) = sprite(&lib, id);
             let body = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
-            let races = net::creation::Creation { all_classes: true, races: vec![net::creation::Race { id: 32, like: 8, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [id, id], name: "M".into(), short: "M".into(), desc: String::new() }] };
+            let races = net::creation::Creation { classes: vec![], all_classes: true, races: vec![net::creation::Race { id: 32, like: 8, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [id, id], name: "M".into(), short: "M".into(), desc: String::new() }] };
             crate::racebody::grant(&mut cs, id, true, Some(&races));
             let n = cs.h.nodes.len();
             let f = Frame::of(&worn_bones(id, &cs), &body).unwrap_or_else(|| panic!("{id:08X}: a frame"));
@@ -1718,7 +1718,7 @@ mod tests {
             let (mut cs, _) = sprite(&lib, id);
             let n = cs.h.nodes.len();
             assert!(Frame::of(&worn_bones(id, &cs), &lib.build_model(lib.lookup(id as i32).unwrap()).unwrap()).is_none(), "{id:08X}: the control, no frame as its header has it");
-            let races = net::creation::Creation { all_classes: true, races: vec![net::creation::Race { id: 30, like: 8, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [id, id], name: "J".into(), short: "J".into(), desc: String::new() }] };
+            let races = net::creation::Creation { classes: vec![], all_classes: true, races: vec![net::creation::Race { id: 30, like: 8, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [id, id], name: "J".into(), short: "J".into(), desc: String::new() }] };
             crate::racebody::grant(&mut cs, id, true, Some(&races));
             for s in STYLES {
                 let m = model(&lib, Cape { style: s.id, color: 0 }, id, &cs).unwrap_or_else(|| panic!("{id:08X}: style {}", s.id));

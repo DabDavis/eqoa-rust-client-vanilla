@@ -1303,7 +1303,7 @@ mod tests {
 
     fn races(bodies: &[u32]) -> Creation {
         let race = |(k, &b): (usize, &u32)| Race { id: 11 + k as i32, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [b, b], name: format!("R{k}"), short: "R".into(), desc: String::new() };
-        Creation { all_classes: true, races: bodies.iter().enumerate().map(race).collect() }
+        Creation { classes: vec![], all_classes: true, races: bodies.iter().enumerate().map(race).collect() }
     }
 
     /// A sprite as `load_csprite` leaves one whose play list names the idle

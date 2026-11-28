@@ -181,6 +181,7 @@ mod quickchat;
 mod racebody;
 mod raceemote;
 mod seabody;
+mod classlabel;
 mod racelabel;
 mod raceopts;
 mod wisp;

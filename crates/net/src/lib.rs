@@ -7,6 +7,7 @@ pub mod addr;
 pub mod auth;
 pub mod buffs;
 pub mod cape;
+pub mod classlabel;
 pub mod creation;
 pub mod decor;
 pub mod dump;

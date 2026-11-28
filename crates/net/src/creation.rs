@@ -9,8 +9,10 @@
 
 use crate::stream::Reader;
 
-/// The one version this client reads.
+/// The versions this client reads: 1 the races, 2 the races and the classes
+/// past the game's (the Totemcaller), sent to a client that answered the offer 2.
 pub const VERSION: u8 = 1;
+pub const VERSION_CLASSES: u8 = 2;
 
 /// What creation takes past the game's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +21,35 @@ pub struct Creation {
     pub all_classes: bool,
     /// The races past the game's, by id.
     pub races: Vec<Race>,
+    /// The classes past the game's, by id (version 2; none from version 1).
+    pub classes: Vec<Class>,
+}
+
+/// A class the server has and the game does not (the Totemcaller).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Class {
+    /// As a character's record holds it (`characters.tclass`): what 0x002B sends.
+    pub id: i32,
+    /// The game's class it passes as on the wire (what it wears, its word on a PS2).
+    pub wire: i32,
+    /// The game's class whose archetype and formulas it takes.
+    pub like: i32,
+    /// STR STA AGI DEX WIS INT CHA
+    pub bonus: [i32; 7],
+    /// The class page's highlighted stats: bit N stat N.
+    pub stat_mask: i32,
+    /// The races it is offered to: bit N race N.
+    pub races: u64,
+    pub name: String,
+    pub short: String,
+    pub desc: String,
+}
+
+impl Class {
+    /// Whether a character of `race` may be of it.
+    pub fn has_race(&self, race: i32) -> bool {
+        (0..64).contains(&race) && (self.races >> race) & 1 != 0
+    }
 }
 
 /// A race the server has and the game does not (or the froglok, race 10).
@@ -47,6 +78,11 @@ impl Creation {
     pub fn race(&self, id: i32) -> Option<&Race> {
         self.races.iter().find(|r| r.id == id)
     }
+
+    /// The class of this id, if the server listed it.
+    pub fn class(&self, id: i32) -> Option<&Class> {
+        self.classes.iter().find(|c| c.id == id)
+    }
 }
 
 impl Race {
@@ -66,9 +102,14 @@ impl Race {
 /// s8 bonuses, u16 classes, u32 male and female bodies, its name and short name
 /// (a u8 byte count and UTF-8 each) and its description (a u16 byte count and
 /// UTF-8). None when it is short or of another version.
+///
+/// Version 2 goes on after the races: u8 classes, then each: u8 id, u8 wire
+/// class, u8 like class, seven s8 bonuses, u8 stat mask, u64 races, its name and
+/// short name (u8 counts) and its description (a u16 count).
 pub fn read(data: &[u8]) -> Option<Creation> {
     let mut r = Reader::new(data);
-    if r.u8() != VERSION {
+    let version = r.u8();
+    if version != VERSION && version != VERSION_CLASSES {
         return None;
     }
     let flags = r.u8();
@@ -88,7 +129,24 @@ pub fn read(data: &[u8]) -> Option<Creation> {
         let desc = text(&mut r, len);
         races.push(Race { id, like, city, bonus, class_mask, body, name, short, desc });
     }
-    (!r.error).then_some(Creation { all_classes: flags & 1 != 0, races })
+    let mut classes = Vec::new();
+    if version == VERSION_CLASSES {
+        let n = r.u8() as usize;
+        for _ in 0..n {
+            let (id, wire, like) = (r.u8() as i32, r.u8() as i32, r.u8() as i32);
+            let bonus = std::array::from_fn(|_| r.u8() as i8 as i32);
+            let stat_mask = r.u8() as i32;
+            let races = u64::from(r.u32()) | u64::from(r.u32()) << 32;
+            let len = r.u8() as usize;
+            let name = text(&mut r, len);
+            let len = r.u8() as usize;
+            let short = text(&mut r, len);
+            let len = r.u16() as usize;
+            let desc = text(&mut r, len);
+            classes.push(Class { id, wire, like, bonus, stat_mask, races, name, short, desc });
+        }
+    }
+    (!r.error).then_some(Creation { all_classes: flags & 1 != 0, races, classes })
 }
 
 #[cfg(test)]
@@ -127,12 +185,14 @@ mod tests {
             assert_eq!(read(&SERVERS[..n]), None, "cut at {n}");
         }
         let mut other = SERVERS.to_vec();
-        other[0] = 2;
+        other[0] = 3;
         assert_eq!(read(&other), None);
+        other[0] = 2;
+        assert_eq!(read(&other), None, "version 2 with no class count");
         let mut all = SERVERS.to_vec();
         all[1] = 1;
         assert!(read(&all).expect("read").all_classes);
-        assert_eq!(read(&[1, 1, 0]), Some(Creation { all_classes: true, races: vec![] }));
+        assert_eq!(read(&[1, 1, 0]), Some(Creation { all_classes: true, races: vec![], classes: vec![] }));
     }
 
     #[test]
@@ -141,5 +201,32 @@ mod tests {
         assert_eq!((r.body_for(0), r.body_for(1)), (7, 7));
         let r = Race { body: [7, 9], ..r };
         assert_eq!(r.body_for(1), 9, "the control: its own");
+    }
+
+    /// Version 2: version 1's races, then the Totemcaller, as go-eqoa-server's
+    /// `TestCreationClassesVersion2` writes it; every cut refused.
+    #[test]
+    fn version_2_reads_the_classes() {
+        let mut v2 = SERVERS.to_vec();
+        v2[0] = 2;
+        let races: u64 = 1 << 10 | ((1u64 << 23) - 1) << 11;
+        v2.extend([1, 15, 8, 8, 0xF6, 10, 0, 0xFB, 15, 0xF6, 0, 0x12]);
+        v2.extend(races.to_le_bytes());
+        v2.push(11);
+        v2.extend(b"Totemcaller");
+        v2.push(3);
+        v2.extend(b"TOT");
+        v2.extend([8, 0]);
+        v2.extend(b"Spirits.");
+        let c = read(&v2).expect("read");
+        assert_eq!(c.races.len(), 2, "the races as version 1's");
+        let t = c.class(15).expect("the Totemcaller");
+        assert_eq!((t.wire, t.like, t.bonus, t.stat_mask), (8, 8, [-10, 10, 0, -5, 15, -10, 0], 0x12));
+        assert_eq!((t.name.as_str(), t.short.as_str(), t.desc.as_str()), ("Totemcaller", "TOT", "Spirits."));
+        assert!(t.has_race(10) && t.has_race(11) && t.has_race(33) && !t.has_race(9) && !t.has_race(34));
+        for n in SERVERS.len()..v2.len() {
+            assert_eq!(read(&v2[..n]), None, "cut at {n}");
+        }
+        assert!(read(&SERVERS).expect("version 1").classes.is_empty());
     }
 }
