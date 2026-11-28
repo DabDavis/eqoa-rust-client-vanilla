@@ -730,7 +730,7 @@ impl BuddyList {
             let Some(race) = race_short(b.race) else { continue };
             r.draw_string([left + 240, y], c, &crate::racelabel::short(&b.name).map_or_else(|| word(race), |s| wide(&s)));
             let Some(class) = class_short(b.class) else { continue };
-            r.draw_string([left + 302, y], c, &word(class));
+            r.draw_string([left + 302, y], c, &crate::classlabel::short(&b.name).map_or_else(|| word(class), |s| wide(&s)));
             r.draw_string([left + 364, y], c, &wide(&(b.level as u32).to_string()));
             // the world: a text box placed off the window's corner twice over,
             // as shipped

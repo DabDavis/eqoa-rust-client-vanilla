@@ -297,13 +297,14 @@ pub fn order(sort: Sort, list: &[WhoRow], word: &dyn Fn(i32) -> String) -> Vec<u
     let name = |i: usize| list[i].name.to_lowercase();
     let spelled = |id: i32| word(id).to_lowercase();
     let spelled_race = |e: &WhoRow| crate::racelabel::short(&e.name).map_or_else(|| spelled(race_word(e.race)), |s| s.to_lowercase());
+    let spelled_class = |e: &WhoRow| crate::classlabel::long(&e.name).map_or_else(|| spelled(class_word(e.class)), |s| s.to_lowercase());
     let mut v: Vec<usize> = (0..list.len()).collect();
     v.sort_by(|&a, &b| {
         let (ea, eb) = (&list[a], &list[b]);
         let by = match sort {
             Sort::Name => std::cmp::Ordering::Equal,
             Sort::Race => spelled_race(ea).cmp(&spelled_race(eb)),
-            Sort::Class => spelled(class_word(ea.class)).cmp(&spelled(class_word(eb.class))),
+            Sort::Class => spelled_class(ea).cmp(&spelled_class(eb)),
             Sort::Level => eb.level.cmp(&ea.level),
         };
         by.then_with(|| name(a).cmp(&name(b))).then(a.cmp(&b))
@@ -702,10 +703,11 @@ impl WhoList {
         while i < n && row < 11 {
             let e = &who.list[self.view[i as usize]];
             let c = UI_COLORS[(i == self.sel) as usize];
-            let (race, class) = (crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s)), class_word(e.class));
+            let race = crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s));
+            let class = crate::classlabel::long(&e.name).map_or_else(|| w(class_word(e.class)), |s| wide(&s));
             self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2);
             self.window.text_box(vui, r, &race, x[1], row, x[2] - x[1], 1, c, 2);
-            self.window.text_box(vui, r, &w(class), x[2], row, x[3] - x[2], 1, c, 2);
+            self.window.text_box(vui, r, &class, x[2], row, x[3] - x[2], 1, c, 2);
             self.window.text_box(vui, r, &wide(&e.level.to_string()), x[3], row, width - x[3] - 40, 1, c, 2);
             self.hits.push(rows_rect(&self.window, vui, r, x[0], row, width - x[0] - 40, 1), i);
             if i == self.sel {

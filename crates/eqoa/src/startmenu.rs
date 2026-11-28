@@ -433,7 +433,8 @@ impl MainMenu {
                 vui.blit_bar(r, &word(menu.x04), white, [(640 - w) / 2, 8], 33, 34, w, 0, 1.0, 0, true);
             }
         } else if !self.sub2 {
-            let class = vui.words.get(165 + st.class.clamp(0, 14), vui.language).to_string();
+            // your own class, a class the game does not have by the server's word (`classlabel`)
+            let class = crate::classlabel::long(&st.name).unwrap_or_else(|| vui.words.get(165 + st.class.clamp(0, 14), vui.language).to_string());
             let s = wide(&format!("{}: {} {} {}", st.name, vui.words.get(503, vui.language), st.level, class));
             let w = vui.string_width(r, &s) + 64;
             vui.blit_bar(r, &s, white, [(640 - w) / 2, 8], 33, 34, w, 0, 1.0, 0, true);

@@ -460,13 +460,14 @@ impl Sort {
 pub fn order(sort: Sort, g: &Guild, word: &dyn Fn(i32) -> String) -> Vec<i32> {
     let spelled = |id: Option<i32>| id.map_or_else(String::new, |id| word(id).to_lowercase());
     let spelled_race = |m: &Member| crate::racelabel::short(&m.name).map_or_else(|| spelled(race_short(m.race)), |s| s.to_lowercase());
+    let spelled_class = |m: &Member| crate::classlabel::short(&m.name).map_or_else(|| spelled(class_short(m.class)), |s| s.to_lowercase());
     let mut v: Vec<&Member> = g.members.values().collect();
     v.sort_by(|a, b| {
         let by = match sort {
             Sort::Name => std::cmp::Ordering::Equal,
             Sort::Rank => b.rank.cmp(&a.rank),
             Sort::Race => spelled_race(a).cmp(&spelled_race(b)),
-            Sort::Class => spelled(class_short(a.class)).cmp(&spelled(class_short(b.class))),
+            Sort::Class => spelled_class(a).cmp(&spelled_class(b)),
             Sort::Level => b.level.cmp(&a.level),
             Sort::Online => b.online.cmp(&a.online),
         };
@@ -920,8 +921,9 @@ impl WndGuild {
             if let Some(race) = race {
                 cell(r, &race, x[2], y, c);
             }
-            if let Some(class) = class_short(m.class) {
-                cell(r, &word(class), x[3], y, c);
+            let class = crate::classlabel::short(&m.name).map(|s| wide(&s)).or_else(|| class_short(m.class).map(word));
+            if let Some(class) = class {
+                cell(r, &class, x[3], y, c);
             }
             cell(r, &wide(&(m.level as u32).to_string()), x[4], y, c);
             cell(r, &word(if m.online { 21 } else { 22 }), x[5], y, c);

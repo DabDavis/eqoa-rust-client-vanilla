@@ -541,6 +541,33 @@ pub(crate) mod tests {
         assert_eq!(bonus(11), [0; 7], "no server: an empty slot");
     }
 
+    /// The Totemcaller as a server's class (version 2 of creation's offer):
+    /// offered to the races its row names that the server has (the froglok, the
+    /// hill giant), after the game's classes with no description word, its own
+    /// bonuses, highlighted stats and name; never a game race's. The controls:
+    /// with no class offered the list is the game's fifteen and class 15 no class.
+    #[test]
+    fn a_servers_class_on_the_class_page() {
+        let mut o = servers_offer(false);
+        o.classes.push(net::creation::Class { id: 15, wire: 8, like: 8, bonus: [-10, 10, 0, -5, 15, -10, 0], stat_mask: 0x12,
+            races: 1 << 10 | ((1u64 << 23) - 1) << 11, name: "Totemcaller".into(), short: "TOT".into(), desc: "Spirits.".into() });
+        set_offer(Some(&o));
+        assert_eq!(class_list(3).last(), Some(&(15, -1)));
+        assert_eq!(class_list(3).len(), 16);
+        assert!(valid_combo(10, 15, 0) && valid_combo(11, 15, 0) && valid_combo(13, 15, 0));
+        assert!(!valid_combo(6, 15, 0) && !valid_combo(0, 15, 1), "never a game race's");
+        assert!(!valid_combo(14, 15, 0), "a race the server did not list (the aviak here)");
+        assert!(valid_combo_expansion(11, 15, 0, 3), "the Shaman's expansion");
+        assert_eq!(class_bonus(15), [-10, 10, 0, -5, 15, -10, 0]);
+        assert!(stat_highlighted(15, 1) && stat_highlighted(15, 4) && !stat_highlighted(15, 0));
+        assert_eq!(String::from_utf16_lossy(&class_desc(15)), "Spirits.");
+        assert_eq!((class_like(15), class_like(3)), (8, 3));
+        assert_eq!(class_bonus(8), get_class(8).bonus, "a game class keeps its own");
+        set_offer(None);
+        assert_eq!(class_list(3).len(), 15, "the control: the game's alone");
+        assert!(!valid_combo(11, 15, 0) && server_class(15).is_none());
+    }
+
     #[test]
     fn the_models_are_the_races_hashes() {
         assert_eq!(get_race(0).model_id(0), vi::hash::hash_resource_id("HumanMale"));

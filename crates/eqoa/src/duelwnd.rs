@@ -180,7 +180,11 @@ pub fn invite_text(vui: &Vui, rec: &Invite) -> String {
     }
     let race = crate::racelabel::long(&rec.name).unwrap_or_else(|| w(crate::auctionwnd::race_word(rec.race as i32)));
     s += &format!("{}: {}\n", w(510), race);
-    let class = if rec.title.is_empty() { w(crate::auctionwnd::class_word(rec.class as i32)) } else { String::from_utf16_lossy(&rec.title) };
+    let class = if rec.title.is_empty() {
+        crate::classlabel::long(&rec.name).unwrap_or_else(|| w(crate::auctionwnd::class_word(rec.class as i32)))
+    } else {
+        String::from_utf16_lossy(&rec.title)
+    };
     s += &format!("{}: {}\n", w(511), class);
     s += &format!("{}: {}\n", w(503), rec.level);
     s

@@ -10191,7 +10191,11 @@ impl Play {
     /// level and class (WORDS.TXT 165 + the class), the target's name.
     fn expand_context(&self) -> vi::ui::ExpandContext {
         let cls = self.dump.player.class;
-        let class_name = if (0..=14).contains(&cls) { self.words.as_ref().map_or_else(String::new, |w| w.get(165 + cls as i32, 0).to_string()) } else { String::new() };
+        let class_name = match crate::classlabel::long(&self.dump.player.name) {
+            Some(own) => own, // a class the game does not have (`classlabel`)
+            None if (0..=14).contains(&cls) => self.words.as_ref().map_or_else(String::new, |w| w.get(165 + cls as i32, 0).to_string()),
+            None => String::new(),
+        };
         vi::ui::ExpandContext { player_name: self.dump.player.name.clone(), level: self.dump.player.level as i32, class_name, target_name: self.target_name().unwrap_or_default() }
     }
 
@@ -13008,7 +13012,8 @@ impl Play {
         let race = if (c.race as usize) < 21 { RACE_WORDS.get(c.race as usize).copied().unwrap_or(-1) } else { 183 };
         // a race the game does not have, by the server's word for this name
         let race = crate::racelabel::long(&c.name).unwrap_or_else(|| word(race));
-        let class = word(if c.class < 15 { 165 + c.class as i32 } else { 165 });
+        // and a class, the same (`classlabel`)
+        let class = crate::classlabel::long(&c.name).unwrap_or_else(|| word(if c.class < 15 { 165 + c.class as i32 } else { 165 }));
         let level = format!("{} {}", word(503), c.level);
         // the server's lines under the level (`OP_MOB_INFO`'s layout 2, entry
         // 680: the player's own merc's `/merc` commands), for this one alone

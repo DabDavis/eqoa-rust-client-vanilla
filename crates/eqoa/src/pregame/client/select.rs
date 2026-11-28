@@ -49,7 +49,8 @@ pub fn info_lines(c: &CharRecord, word: &dyn Fn(i32) -> Vec<u16>, race_name: &dy
         out.push(wide(&format!("{} CM{}", info.cms, if info.cms == 1 { "" } else { "s" })));
         out.push(if info.race_name.is_empty() { race_name(info.race as i32) } else { wide(&info.race_name) });
     }
-    out.push(word(get_class(c.class).name));
+    // a class the game does not have, by the server's word for this name (`classlabel`)
+    out.push(crate::classlabel::long(&c.name).map_or_else(|| word(get_class(c.class).name), |s| wide(&s)));
     // Hardcore (`net::hardcore`): its mark under them, a fallen one's death
     match &c.hc {
         // (its level and masteries then only where the lines above lack them)
@@ -1076,6 +1077,25 @@ mod tests {
         assert_eq!(text(&c), ["w503 60", &alchemist, "[OG]"]);
         c.hc = Some(net::hardcore::Char { name: "Squeak".into(), og_open: true, ..Default::default() });
         assert_eq!(text(&c), ["w503 60", &alchemist], "the control: still to choose, no mark");
+    }
+
+    /// A Totemcaller (a server's class, passing as a Shaman on the wire) reads
+    /// "Totemcaller" at select by the class labels; the control: a name not on
+    /// the list, and no list, the wire class's word.
+    #[test]
+    fn a_server_class_reads_its_own_word_at_select() {
+        let word = |id: i32| wide(&format!("w{id}"));
+        let race_name = |race: i32| wide(&format!("race{race}"));
+        let text = |c: &CharRecord| info_lines(c, &word, &race_name).iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>();
+        let shaman = String::from_utf16_lossy(&word(get_class(8).name));
+        let c = CharRecord { level: 12, class: 8, ..rec("Totemguy", 11) };
+        crate::classlabel::clear();
+        assert_eq!(text(&c), ["w503 12".to_string(), shaman.clone()], "the control: no list");
+        crate::classlabel::tests::given(&[("Totemcaller", "TOT", &["Totemguy"])]);
+        assert_eq!(text(&c), ["w503 12", "Totemcaller"]);
+        let other = CharRecord { level: 12, class: 8, ..rec("Shamguy", 5) };
+        assert_eq!(text(&other), ["w503 12".to_string(), shaman], "a name not on the list");
+        crate::classlabel::clear();
     }
 
     /// Enter on a fallen Hardcore character: refused with our line, nothing sent,
