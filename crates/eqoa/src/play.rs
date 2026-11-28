@@ -1422,9 +1422,12 @@ fn dressed_as_player(e: &net::entity::Entity, mercs: Option<&net::session::Mercs
 }
 
 /// The look a server's race's player chose for its parts (`raceopts`), by the
-/// name its channel carries; none for an NPC or any other player.
-fn race_look_of(e: &net::entity::Entity) -> Option<std::rc::Rc<net::raceopts::Look>> {
-    e.creature.as_ref().filter(|_| a_player(e)).and_then(|c| crate::raceopts::look_of(&c.name))
+/// name its channel carries; none for an NPC or any other player. `dressed`:
+/// the creature is dressed as a player's character (`dressed_as_player`: a
+/// player's, or a server's merc, whose look the server sends by its name too:
+/// a Wisp merc's wisp, Heirloom petition 3567).
+fn race_look_of(e: &net::entity::Entity, dressed: bool) -> Option<std::rc::Rc<net::raceopts::Look>> {
+    e.creature.as_ref().filter(|_| dressed).and_then(|c| crate::raceopts::look_of(&c.name))
 }
 
 /// The tint the server names for an NPC's body (`npctint`), by the name its
@@ -1506,7 +1509,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     }
                     // a server's race's player: its parts in the look it chose, on
                     // the body it chose it on (`raceopts`)
-                    let race_look = race_look_of(e);
+                    let race_look = race_look_of(e, player);
                     if let Some(l) = &race_look {
                         crate::raceopts::dress(lib, e.drawn_model, &mut model, l);
                     }
@@ -1858,7 +1861,7 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
     let r = p.as_ref().map_or(Redo::Build, |p| redo((p.id, p.model, p.look, p.held), (e.id, e.drawn_model, look, held_by(p.sprite.as_ref(), e.creature.as_ref()))));
     // a server's race's look come, changed or gone (`raceopts`): made anew
     let r = match p.as_ref() {
-        Some(p) if r != Redo::Build && p.race_look != race_look_of(e) => Redo::Build,
+        Some(p) if r != Redo::Build && p.race_look != race_look_of(e, player) => Redo::Build,
         _ => r,
     };
     // a tint on its body come, changed or gone (`npctint`), or a worn
@@ -3380,6 +3383,25 @@ mod far_poses {
 #[cfg(test)]
 mod held {
     use super::*;
+
+    /// Heirloom petition 3567 ("Merc is a wisp but not in wisp form"): the
+    /// server sends a Wisp merc's look by its name as a player's, and a merc
+    /// (dressed as a player) takes it, its wisp with it. The controls: an NPC
+    /// of the same name (no merc's) takes none, and a player's is as before.
+    #[test]
+    fn a_wisp_merc_takes_its_race_look() {
+        let look = net::raceopts::Look { body: 0x70D8_98C6, parts: vec![(net::raceopts::Kind::Texture, 0x8143_DC70, net::raceopts::Part { entries: vec![2], rects: vec![] })] };
+        crate::raceopts::set_look_of("Carian", Some(look.clone()));
+        let mercs = net::session::Mercs { own: false, names: vec!["Carian".into()], owners: vec!["Owner".into()], classes: vec![(0, 0)] };
+        let of = |p256: u8| net::entity::Entity { creature: Some(net::entity::Creature { p256, name: "Carian".into(), ..Default::default() }), ..Default::default() };
+        let merc = of(3);
+        assert!(a_merc(&merc, Some(&mercs)));
+        assert_eq!(race_look_of(&merc, dressed_as_player(&merc, Some(&mercs))).as_deref(), Some(&look), "the merc: its look");
+        assert_eq!(race_look_of(&merc, dressed_as_player(&merc, None)), None, "the control: no merc list, an NPC");
+        let player = of(2);
+        assert_eq!(race_look_of(&player, dressed_as_player(&player, None)).as_deref(), Some(&look), "the control: a player's");
+        crate::raceopts::set_look_of("Carian", None);
+    }
 
     /// A player turned into a creature keeps its weapons on its channel
     /// (the reference server's bard in Mouse Form, `pcaps/ps2_main_capture.pcap`: both
@@ -13289,7 +13311,7 @@ impl Play {
                 if self.self_shown {
                     let actor = self.self_actor.map(|a| a.actor).filter(|&a| a < walker.scene.actors.len());
                     let off = self.self_puppet.as_ref().map_or(crate::lod::OFF_DIST, |p| crate::lod::off_dist(&p.gpu.lod_dists));
-                    let wisp = crate::wisp::is(lib, e.drawn_model, race_look_of(e).as_deref());
+                    let wisp = crate::wisp::is(lib, e.drawn_model, race_look_of(e, a_player(e)).as_deref());
                     out.extend(crate::shadows::walker_caster(walker, lib, self.self_model).map(|c| c.on(actor, off).casting(!wisp)));
                 }
                 continue;

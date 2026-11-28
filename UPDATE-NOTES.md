@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-28 · Wisp mercenaries
+
+- **A Wisp mercenary looks like a Wisp**: a mercenary of the Wisp race now shows its wisp glowing in its helm's place with its armour around it, as a Wisp player in its Raiment does, instead of a plain human body. This needs the server update that came with it.
+
 ## 2026-11-28 · Controllers on Android's browser
 
 - **Pads on the web page on Android read right**: in Chrome (and other Chromium browsers) on Android, a controller the browser does not know by name (many 8BitDo pads in D-input mode, DualShock 4 copies, generic pads) now has its right stick, its d-pad and its buttons where they belong. Before, the right stick's up and down could come from the wrong axis, the d-pad could do nothing, and the face buttons could be swapped.
