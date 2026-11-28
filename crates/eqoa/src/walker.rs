@@ -689,7 +689,26 @@ impl Walker {
         if self.flying {
             self.fly_pitch(c.walk_view.map(|v| v.tilt));
         }
+        // In the air against a wall or a slope (B1, `Move`'s bump, on no floor):
+        // the walk's `Run` and `Walk` thrust a body that has B1 as one on a
+        // floor, but `UpdatePhysics` damps it as one in the air (0.8 a second
+        // against the floor's 0.02), so each frame's run thrust (some 1.1 a
+        // frame) stays and the next adds to it: a jump into a wall or up a
+        // slope slid along it faster and faster, past 24 a second in a few
+        // jumps (Heirloom petition 3533). On a server that offers jumps the
+        // body in the air takes no thrust from the stick, as in the open air;
+        // elsewhere (no jumps, the game's walk) it is as it was.
+        let aloft = c.jumps && !self.flying && {
+            let p = &self.cam.walk.phys;
+            p.flags & flags::B1 != 0 && p.flags & (ON_FLOOR | flags::LIQUID) == 0
+        };
+        if aloft {
+            self.cam.walk.phys.flags &= !flags::B1;
+        }
         let changed = crate::controls::update_controls(self, keys, &c);
+        if aloft {
+            self.cam.walk.phys.flags |= flags::B1;
+        }
         if self.flying {
             self.fly_on_the_floor();
         }
@@ -3675,6 +3694,54 @@ pub(crate) mod tests {
         for (before, again) in [(150, true), (400, false)] {
             let d = run(Some(landed - before)).unwrap();
             assert_eq!(leaves(&d) == 2, again, "asked {before} ms before the landing at {landed}: left the ground {} times", leaves(&d));
+        }
+    }
+
+    /// Jumps into the rocks south of the road at (19323, 30480), the spot of
+    /// Heirloom petition 3533 ("When jumping against walls and inclines, player
+    /// speed while airborne is increased exponentially"), run at for 5 s with a
+    /// jump asked every third frame, at the console's rate and drawn at 144: the
+    /// body slides along them in the air (B1 on no floor) many frames, and its
+    /// speed stays the run's: its velocity never past the run speed, and no
+    /// half second moving farther than the run speed allows. Before the fix the
+    /// run's thrust stayed in the air's damping and grew 1.1 a frame, to 24 a
+    /// second and 29 drawn. The control: the jumps were taken (it left the
+    /// floor) and it met the rocks in the air.
+    #[test]
+    fn a_jump_against_a_wall_or_a_slope_keeps_the_run_speed() {
+        let go = Controls { fwd: 1.0, ..Default::default() };
+        let (x, z, heading) = (19330.0f32, 30470.0f32, 14.0 * std::f32::consts::PI / 8.0);
+        for hz in [1000.0 / CONSOLE_FRAME_MS, 144.0] {
+            let Some(mut world) = tunaria_round(x, z) else { return };
+            let sy = floor_under(&mut world, x, z, 56.0, 8.0).expect("the ground there");
+            let mut w = Walker::arrive(world, Spawn { pos: [x, sy, z], heading, placing: Placing::AsGiven });
+            w.cam.set_camera_mode(2);
+            let run = w.cam.walk.run_speed.0;
+            let t0 = w.scene.time;
+            let (mut fastest, mut window, mut against, mut aloft) = (0.0f32, 0.0f32, 0, 0);
+            let mut trail: Vec<(i64, f32, f32)> = Vec::new();
+            for k in 1..=(hz * 5.0) as u64 {
+                let now = drawn_at(t0, hz, 0.0, k);
+                if k % 3 == 0 {
+                    w.ask_jump();
+                }
+                w.frame_with(go.axes(), now, &jumper(), true);
+                let p = w.cam.walk.phys;
+                fastest = fastest.max((p.velocity.x.0.powi(2) + p.velocity.z.0.powi(2)).sqrt());
+                aloft += (p.flags & ON_FLOOR == 0) as u32;
+                against += (p.flags & (ON_FLOOR | flags::B1) == flags::B1) as u32;
+                trail.push((now, p.position.x.0, p.position.z.0));
+                if let Some(o) = trail.iter().find(|q| now - q.0 <= 500)
+                    && now - o.0 >= 400
+                {
+                    let d = ((p.position.x.0 - o.1).powi(2) + (p.position.z.0 - o.2).powi(2)).sqrt();
+                    window = window.max(d * 1000.0 / (now - o.0) as f32);
+                }
+            }
+            eprintln!("{hz:.0} Hz: fastest {fastest:.2}, over half a second {window:.2}, run {run}; {aloft} frames aloft, {against} against the rocks");
+            assert!(aloft > 10 && against > 3, "{hz} Hz, the control: jumps into the rocks ({aloft} aloft, {against} against)");
+            assert!(fastest <= run + 0.05, "{hz} Hz: the velocity {fastest} past the run speed {run}");
+            assert!(window <= run + 0.05, "{hz} Hz: {window} a second over half a second, past the run speed {run}");
         }
     }
 

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-28 · No speed-up jumping into walls
+
+- **Jumps keep your run speed**: jumping into a wall, a rock or up a slope no longer makes you slide along it faster and faster while you are in the air. In the air you now carry the speed you jumped with, as you do in the open.
+
 ## 2026-11-28 · Quiet bank pages
 
 - **No din when turning a bank page**: turning the bank to its next or previous page plays its one click again, not a sound for every item leaving and arriving.
