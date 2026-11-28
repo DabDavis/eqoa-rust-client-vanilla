@@ -2,6 +2,9 @@
 //! game does (`Play::observers`) and a layer over the finished frame
 //! (`App::overlay`). Both are empty in the game as it is, and the game does
 //! not look for them anywhere else.
+//!
+//! A layer over a map's picture (`Map::overlay`) is the third; it is empty
+//! too.
 
 use crate::play::Play;
 use crate::walker::Walker;
@@ -29,6 +32,10 @@ pub trait Observer {
     fn hit(&self, _play: &Play, _attacker: u32, _amount: i32, _defender: u32, _rgb: Option<[u8; 3]>, _tag: Option<net::session::NumberTag>) {}
     /// The art turned (F9, `Play::art_changed`).
     fn art_changed(&self) {}
+    /// The parts of the HUD this observer holds back this frame (`hideui`).
+    fn held(&self, _play: &Play) -> crate::hideui::Parts {
+        crate::hideui::Parts::NONE
+    }
 }
 
 /// A layer drawn over the finished frame, offered each window event first.
@@ -66,4 +73,11 @@ pub struct OverlayFrame<'a> {
     pub play: Option<&'a Play>,
     pub walker: Option<&'a Walker>,
     pub server: Option<&'a str>,
+}
+
+/// A layer over a map's picture (`Map::overlay`).
+pub trait MapOverlay {
+    /// Over a map's picture, under its frame: `project` puts a world point on
+    /// it, `bounds` is its rectangle, `mini` whether it is the minimap.
+    fn draw(&self, _ui: &mut render::ui::Ui, _white: usize, _world: i32, _project: &dyn Fn([f32; 2]) -> [f32; 2], _bounds: [f32; 4], _mini: bool) {}
 }

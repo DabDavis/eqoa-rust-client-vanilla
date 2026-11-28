@@ -316,6 +316,8 @@ pub struct Map {
     /// the minimap's own (`mini`): its zoom, whether it is drawn this
     /// frame, where, and the tiles it keeps on the GPU
     pub mini: mini::Mini,
+    /// a layer over each picture the map draws, the minimap's and the world map's (`MapOverlay`)
+    pub overlay: Option<Box<dyn crate::hooks::MapOverlay>>,
     /// the community's markers, their asks and a suggestion's (`community`)
     pub community: community::Community,
     /// a keyboard was in use last frame (a pad's cross is not then)
@@ -2150,6 +2152,7 @@ impl Map {
         } else if let Some(m) = card {
             markers::draw_card(ui, &l.assets, vui, white, m, f(v.to_window(size, m.at())), win);
         }
+        if let Some(o) = &self.overlay { o.draw(ui, white, w.index, &|at| f(v.to_window(size, at)), [win[0][0],win[0][1],win[1][0],win[1][1]], false); }
         let mut r = l.assets.raster(ui);
         self.buttons = chrome::draw(&mut r, vui, &c);
         self.glyphs = r.glyphs;
@@ -2414,6 +2417,8 @@ fn source(lib: &esf::Library) -> Option<Box<dyn crate::stream::ZoneSource>> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod overlay_test;
 
 /// A map without a GPU for the tests here and beside it (`play`'s pointer).
 #[cfg(test)]

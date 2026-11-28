@@ -687,7 +687,7 @@ pub fn shot_with(
                 // the wheel over the minimap: its zoom, as the window's (`mini_wheel`)
                 let at = [mouse.cursor.0 as f32, mouse.cursor.1 as f32];
                 if let (Some(n), Some(p)) = (step.strip_prefix("wheel ").and_then(|n| n.trim().parse::<f32>().ok()), play.as_mut())
-                    && p.map.mini_contains(at)
+                    && crate::hideui::shows(crate::hideui::Part::Minimap) && p.map.mini_contains(at)
                 {
                     p.map.mini_wheel(n);
                     eprintln!("mouse {step}: the minimap's zoom, {} units a frame pixel", p.map.mini.scale);
@@ -6507,7 +6507,7 @@ impl App {
                     }
                     if down && button == MouseButton::Left && self.mouse.idle()
                         && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                        && p.spell_gem_press(at, (g.config.width, g.config.height), p.session.now())
+                        && p.hud_menus.shown() && p.spell_gem_press(at, (g.config.width, g.config.height), p.session.now())
                     {
                         return;
                     }
@@ -6624,7 +6624,7 @@ impl App {
                 }
                 if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
                     p.map.wheel(steps, Some(at));
-                } else if let Some(p) = self.play.as_mut().filter(|p| p.map.mini_contains(at)) {
+                } else if let Some(p) = self.play.as_mut().filter(|p| crate::hideui::shows(crate::hideui::Part::Minimap) && p.map.mini_contains(at)) {
                     // over the minimap: its zoom, not the camera's
                     p.map.mini_wheel(steps);
                 } else if let Some(h) = self.host.as_mut().filter(|_| self.walker.is_none()) {

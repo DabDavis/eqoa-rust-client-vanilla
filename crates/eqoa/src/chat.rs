@@ -3304,3 +3304,23 @@ mod tests {
         assert_eq!(c.shown.first().unwrap().seq, 17, "two lines back");
     }
 }
+
+/// A raster that draws nothing, for a window that goes on stepping while its
+/// part is held back (its text ages, its scroll repeats, it opens and
+/// closes).
+pub struct Unseen;
+
+impl crate::ui::Layout for Unseen {}
+
+impl Raster for Unseen {
+    fn blit(&mut self, _id: u32, _flags: u32, _at: [i32; 2], _a: [i32; 2], _b: [i32; 2], _mode: i32, _alpha: f32) {}
+    fn stretch_blit(&mut self, _id: u32, _flags: u32, _at: [i32; 2], _size: [i32; 2], _a: [i32; 2], _b: [i32; 2], _mode: i32, _alpha: f32) {}
+    fn fill_fan(&mut self, _color: [f32; 4], _corners: [[i32; 2]; 4]) {}
+    fn blit_full(&mut self, _id: u32, _flags: u32, _at: [i32; 2], _mode: i32, _alpha: f32) {}
+    fn draw_string(&mut self, _at: [i32; 2], _color: [f32; 4], _s: &[u16]) {}
+    fn draw_centered_string(&mut self, _at: [i32; 2], _color: [f32; 4], _s: &[u16], _mode: u32) {}
+    fn string_width(&self, _s: &[u16]) -> i32 { 0 }
+    fn point_size(&self) -> i32 { 12 }
+    fn viewport(&self) -> [i32; 4] { [0, 0, 639, 447] }
+    fn set_viewport(&mut self, _v: [i32; 4]) {}
+}

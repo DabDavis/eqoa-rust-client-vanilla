@@ -673,6 +673,7 @@ impl Map {
                 plain(ui, white, diamond(q, rr).map(f), color, cut);
             }
         }
+        if let Some(o) = &self.overlay { o.draw(ui, white, cx.world, &|at| f(to_px(at)), [a[0], a[1], b[0], b[1]], true); }
         let mut r = l.assets.raster(ui);
         if let Some(vui) = cx.vui {
             // the border, a window's frame round it, placed as the HUD's right side is
