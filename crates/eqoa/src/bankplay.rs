@@ -21,11 +21,33 @@ pub struct BankPlay {
     search_open: Option<u32>,
     open: bool,
     keys: Vec<(i32, bool)>,
+    /// Until when a page turn's item messages play no sound (petition 3530:
+    /// a turn takes every record of the page off with 0x1250 and puts the
+    /// next page's on with 0x1251, and a sound each made a din; the turn's
+    /// own click, cue 11, is its sound)
+    page_quiet: Option<web_time::Instant>,
+}
+
+/// How long after a page turn its items come and go in silence.
+const PAGE_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl BankPlay {
+    /// Whether an item's coming or going plays its sound now: not while a
+    /// page turn's items arrive (`page_quiet`).
+    fn item_sound(&mut self) -> bool {
+        match self.page_quiet {
+            Some(t) if web_time::Instant::now() < t => false,
+            _ => {
+                self.page_quiet = None;
+                true
+            }
+        }
+    }
 }
 
 impl Default for BankPlay {
     fn default() -> Self {
-        BankPlay { state: 0, auction: crate::auction::Auction::new(), wnd: Bank::default(), search: Default::default(), search_open: None, open: false, keys: Vec::new() }
+        BankPlay { state: 0, auction: crate::auction::Auction::new(), wnd: Bank::default(), search: Default::default(), search_open: None, open: false, keys: Vec::new(), page_quiet: None }
     }
 }
 
@@ -110,7 +132,9 @@ impl Play {
                 let item = net::dump::read_net_item(&mut r);
                 let limit = item.item.max_stack;
                 crate::inventory::add_item(&mut self.dump.bank.items, &item, limit, crate::inventory::bank_cap());
-                self.cues.push(crate::sound::Cue::Ui(5));
+                if self.bank.item_sound() {
+                    self.cues.push(crate::sound::Cue::Ui(5));
+                }
                 self.bank.state = 0;
             }
             0x1250 => {
@@ -120,7 +144,9 @@ impl Play {
                 if slot < self.dump.bank.items.items.len() {
                     crate::inventory::took(&mut self.dump.bank.items, slot, n);
                 }
-                self.cues.push(crate::sound::Cue::Ui(5));
+                if self.bank.item_sound() {
+                    self.cues.push(crate::sound::Cue::Ui(5));
+                }
                 self.bank.state = 0;
             }
             0x1206 => {
@@ -253,7 +279,10 @@ impl Play {
                 }
                 // the bank's page (petition 3297): the server's own "/bank
                 // next" or "/bank prev", sent as the chat line sends it typed
-                BankOut::Page(d) => self.chat_line(crate::bank::page_line(d)),
+                BankOut::Page(d) => {
+                    self.bank.page_quiet = Some(web_time::Instant::now() + PAGE_QUIET);
+                    self.chat_line(crate::bank::page_line(d))
+                }
             }
         }
     }
@@ -358,5 +387,25 @@ mod tests {
         p.bank_key(key::L1, true);
         p.run_bank(&vui, &mut r);
         assert_eq!(said(&mut p), vec![line("/bank prev", target)]);
+    }
+}
+
+#[cfg(test)]
+mod page_quiet_tests {
+    use super::*;
+
+    /// Petition 3530: a page turn's items come and go in silence for a
+    /// while (the turn's own click is its sound); otherwise, and once that
+    /// is over, each plays its sound as ever.
+    #[test]
+    fn a_page_turns_items_play_no_sound() {
+        let mut b = BankPlay::default();
+        assert!(b.item_sound(), "no turn: an item's sound plays");
+        b.page_quiet = Some(web_time::Instant::now() + PAGE_QUIET);
+        assert!(!b.item_sound(), "during a turn: none");
+        assert!(!b.item_sound());
+        b.page_quiet = Some(web_time::Instant::now() - std::time::Duration::from_millis(1));
+        assert!(b.item_sound(), "after it: plays again");
+        assert!(b.page_quiet.is_none());
     }
 }
