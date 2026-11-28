@@ -12,6 +12,22 @@ use crate::autocast::{self, Foe, Kind, Seen};
 /// (`autocast::BUSY_MS`, 983.04 ticks a second).
 const BUSY_TICKS: i64 = autocast::BUSY_MS * 98304 / 100_000;
 
+/// The player's effects as auto-cast reads them: channel 0x43's names (the
+/// game's strip, eight at most), then each of the player's lines of the buff
+/// window's set (`net::buffs`, the server's 0x7E58: sixteen) not among them.
+/// The server gives an effect past the eighth no slot of channel 0x43, so a buff
+/// landing ninth was never seen there and auto-cast (buff) cast it again and
+/// again (Heirloom petition 3540: a bard's Celebration of Nife, landing as
+/// her ninth to twelfth effect, recast every few seconds).
+fn effect_names(mut channel: Vec<String>, set: Option<&[net::buffs::Line]>) -> Vec<String> {
+    for l in set.unwrap_or_default() {
+        if l.whose == net::buffs::ON_PLAYER && !l.name.is_empty() && !channel.iter().any(|n| n.eq_ignore_ascii_case(&l.name)) {
+            channel.push(l.name.clone());
+        }
+    }
+    channel
+}
+
 impl Play {
     /// The player's side besides itself: its pet, its group, its raid.
     fn auto_friends(&self) -> Vec<u32> {
@@ -77,7 +93,9 @@ impl Play {
     fn auto_frame_at(&mut self, at: glam::Vec3) {
         self.autocast.character(self.player.server_id, &self.dump.player.name);
         let ms = self.session.now() as i64;
-        let names: Vec<String> = (0..self.effects.count.clamp(0, 8) as usize).map(|i| String::from_utf16_lossy(&self.effects.name[i])).collect();
+        let channel: Vec<String> = (0..self.effects.count.clamp(0, 8) as usize).map(|i| String::from_utf16_lossy(&self.effects.name[i])).collect();
+        let set = self.session.buffs_on().then(|| self.session.buffs_left(self.session.now()));
+        let names = effect_names(channel, set.as_deref());
         self.autocast.effects(&names, ms);
         self.hud_menus.auto = if crate::settings::auto_cast() { self.autocast.on.keys().copied().collect() } else { Vec::new() };
         if let Some(id) = self.autocast.held_long(ms)
@@ -257,7 +275,8 @@ const AUTO_OFF_HERE: &str = "Auto-cast and auto target are off on this server.";
 mod tests {
     use super::super::commands::guaranteed;
     use super::super::*;
-    use crate::autocast::Kind;
+    use crate::autocast::{self, Kind};
+    use super::effect_names;
 
     /// Play on a session that records what it sends, the player 0x100 with
     /// 200 of 200 hit points and 100 power, the ability `ab` on the first bar.
@@ -347,6 +366,34 @@ mod tests {
         p.auto_hit(0x300, 0x100);
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!(uses(&mut p, &sent), [(2, 0x300)], "hit: a fight");
+    }
+
+    /// Heirloom petition 3540: a buff past the strip's eight (Celebration of Nife
+    /// landing ninth) shows only in the buff window's set; auto-cast reads it
+    /// there and holds the slot. The controls: the strip's names first, once
+    /// (a name in both is not twice, any case), the pet's lines and a nameless
+    /// one left out, and with no set (no buff window) the strip's alone.
+    #[test]
+    fn a_buff_past_the_strips_eight_counts_as_up() {
+        use net::buffs::{Line, NO_END, ON_PET, ON_PLAYER};
+        let line = |whose, name: &str| Line { whose, removable: true, id: 1, icon: 2, left_ms: NO_END, name: name.into() };
+        let strip: Vec<String> = (1..=8).map(|i| format!("Buff {i}")).collect();
+        let set = [line(ON_PLAYER, "buff 3"), line(ON_PLAYER, "Celebration of Nife"), line(ON_PET, "Pet Ward"), line(ON_PLAYER, "")];
+        let names = effect_names(strip.clone(), Some(&set));
+        assert_eq!(names.len(), 9, "{names:?}");
+        assert_eq!(names[8], "Celebration of Nife");
+        assert_eq!(effect_names(strip.clone(), None), strip, "the control: no set, the strip alone");
+
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let (mut p, sent) = rig(&[ability(3, 0, "Celebration of Nife", 0)]);
+        p.autocast.set(3, Some(Kind::Buff));
+        let ms = p.session.now() as i64;
+        p.autocast.effects(&names, ms);
+        let now = autocast::Now { ms, hp: 200, hp_max: 200, power: 100, effects: names, bars: 2, ..Default::default() };
+        assert!(p.autocast.choose(&p.abilities, &now).is_none(), "seen in the set: held");
+        let now = autocast::Now { effects: strip, ..now };
+        assert!(p.autocast.choose(&p.abilities, &now).is_some(), "the control: the strip alone, cast again");
+        let _ = sent;
     }
 
     /// A buff slot goes at the player while its effect is not on it, and a
