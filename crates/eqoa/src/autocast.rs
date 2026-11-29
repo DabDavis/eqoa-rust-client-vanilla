@@ -173,7 +173,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && d.contains("gaining units of blood") {
         return Some(Kind::Attack);
     }
-    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "form of", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "grow", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "stance", "raiment", "experience", "familiar", "eye of"]) {
+    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "form of", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "grow", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -200,7 +200,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "strike", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "strike", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
     // a buff's own words go first: "increases the target's armor", "Defensive
     // Proc" (a proc names damage it does when the player is struck); never in
     // a harm's own words: a "debuff" is no buff, "Increase 30% based on DEX"
@@ -941,6 +941,12 @@ mod tests {
         assert_eq!(g("Impart", "Pet Heal", 3), None);
         // an aura on the weapon is a buff, not a pet
         assert_eq!(g("Chilling Aura", "Summons an aura that surrounds your weapon, inflicting unholy damage.", 0), Some(Kind::Buff));
+        // Heirloom petition 3619 (Colosselle): Provoke's words name no harm ("gain the attention of your enemy"), a
+        // stance is a buff kept up (Fortitude, a 10 minute self buff), and "stance" no longer matches "resistance"
+        // (Elemental Resistance was taken for a stance and given no kind)
+        assert_eq!(g("Provoke", "Allows you to gain the attention of your enemy. Modified by STR.", 1), Some(Kind::Attack));
+        assert_eq!(g("Fortitude", "A defensive stance that increases your stamina.", 0), Some(Kind::Buff));
+        assert_eq!(g("Elemental Resistance", "Self, Increase LR/FR/CR/AR by 10, Increase 10% based on WIS, 5min", 0), Some(Kind::Buff));
         // the vampires' Feed bites its target for a Unit of Blood (petition 3178)
         assert_eq!(g("Feed", "Primary method for gaining Units of Blood, which is used to power all Vampire abilities.", 1), Some(Kind::Attack));
     }

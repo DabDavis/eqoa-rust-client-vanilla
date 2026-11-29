@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-29 · Auto-cast: Provoke, stances, resist buffs
+
+- **More abilities can be set to auto-cast**: Provoke is taken for an attack (it is used on your target in a fight), and stances such as the warrior's Fortitude and self buffs with "resistance" in their name (Elemental Resistance) are taken for buffs kept up. Before, auto-cast could not tell when to use them.
+
 ## 2026-11-29 · Missing worlds are rebuilt as you enter
 
 - **A missing world no longer has to log you out** (browser page): if your browser loses its saved copy of a world, such as the Neriak Duel Arena, the game now tries to build it again from your disc and finish taking you there. The loading screen can stay up longer while it does. If it can't be rebuilt, you're still logged out, and the message says why.
