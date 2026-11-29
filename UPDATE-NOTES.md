@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-29 · The Totemcaller
+
+- **A new class, the Totemcaller** (Heirloom server): on the create pages for the Froglok and the new races, after the Alchemist, with its own description, bonuses and highlighted stats. A Totemcaller plants totems of fire, water, earth and air that burn, mend, quicken and slow, and learns its spells as it levels, with no scrolls.
+- **Its name everywhere**: character select, the target's details, the Character summary, the who list, guild roster, buddy list, group search, duel window and the start menu say "Totemcaller" (a PS2 sees a Shaman).
+
 ## 2026-11-28 · Wisp mercenaries
 
 - **A Wisp mercenary looks like a Wisp**: a mercenary of the Wisp race now shows its wisp glowing in its helm's place with its armour around it, as a Wisp player in its Raiment does, instead of a plain human body. This needs the server update that came with it.
