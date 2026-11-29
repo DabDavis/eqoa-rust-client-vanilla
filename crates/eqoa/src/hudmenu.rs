@@ -258,42 +258,46 @@ pub(crate) fn draw_cursor_gem(vui: &Vui, r: &mut dyn Raster, a: &Ability, p: [f3
 /// from its frame's left, its rows 31 apart), which the stacked bars scale.
 const CELL: [i32; 2] = [36, 31];
 
-/// Fit a shortcut, including its two-pixel shadow, inside a cell. Long
-/// names are abbreviated here; the hover label retains the complete name.
-fn shortcut_label(r: &dyn Raster, cell: [i32; 4], label: &str) -> Option<([i32; 2], Vec<u16>)> {
-    let width = cell[2] - cell[0] - 5;
-    if width <= 0 || r.point_size() <= 0 || r.point_size() + 3 > cell[3] - cell[1] { return None; }
-    let mut chars: Vec<char> = label.chars().collect();
-    let mut wide = crate::ui::wide(label);
-    if r.string_width(&wide) > width {
-        loop {
-            if chars.pop().is_none() { return None; }
-            let abbreviated = format!("{}..", chars.iter().collect::<String>());
-            wide = crate::ui::wide(&abbreviated);
-            if r.string_width(&wide) <= width { break; }
-        }
-    }
-    let w = r.string_width(&wide);
-    if w < 0 || w > width { return None; }
-    Some(([cell[2] - 3 - w, cell[1] + 1], wide))
+/// A key label's shadow at `scale` of the font, frame pixels down and right.
+fn shortcut_shadow(scale: f32) -> f32 {
+    (2.0 * scale).max(1.0)
 }
 
-/// `shortcut_label` at `scale` of the font (Hotkey Label Size %, petition
-/// 2945): cut to the cell's width as drawn so small, at its top right.
-fn shortcut_label_scaled(r: &dyn Raster, cell: [i32; 4], label: &str, scale: f32) -> Option<([f32; 2], Vec<u16>)> {
-    let width = (cell[2] - cell[0] - 5) as f32;
-    let h = r.point_size() as f32 * scale;
-    if width <= 0.0 || h <= 0.0 || h + 3.0 > (cell[3] - cell[1]) as f32 {
+/// A slot's key label at the cell's top right: where, its scale of the font
+/// and the text. It and its shadow stay in the cell's top half, off the icon,
+/// at no more than `most` of the font (Hotkey Label Size %, petition 2945).
+/// The whole name shrinks to the cell's width ("Shift+1"); one that would be
+/// under `HOTKEY_LABEL_MIN` is written short ("C+S+1", "M4"), then without
+/// its pluses ("CAS1"), and only one too long even so loses its end.
+fn shortcut_label(r: &dyn Raster, cell: [i32; 4], key: &str, most: f32) -> Option<([f32; 2], f32, Vec<u16>)> {
+    let (width, font) = ((cell[2] - cell[0] - 5) as f32, r.point_size() as f32);
+    // under the cell's top line; the shadow is a pixel, or two of the font's
+    let room = (cell[3] - cell[1]) as f32 / 2.0 - 1.0;
+    if width <= 0.0 || font <= 0.0 || room <= 1.0 {
         return None;
     }
-    let w = |s: &[u16]| r.string_width(s) as f32 * scale;
-    let mut chars: Vec<char> = label.chars().collect();
-    let mut wide = crate::ui::wide(label);
-    while w(&wide) > width {
-        chars.pop()?;
-        wide = crate::ui::wide(&format!("{}..", chars.iter().collect::<String>()));
+    let tall = most.min((room - 1.0) / font).min(room / (font + 2.0));
+    let least = tall.min(f32::from(crate::settings::HOTKEY_LABEL_MIN) / 100.0);
+    let place = |scale: f32, s: Vec<u16>| ([cell[2] as f32 - 3.0 - r.string_width(&s) as f32 * scale, cell[1] as f32 + 1.0], scale, s);
+    let short = crate::binds::display_short(key, "");
+    for name in [&crate::binds::display(key), &crate::binds::display_short(key, "+"), &short] {
+        let s = crate::ui::wide(name);
+        let w = r.string_width(&s) as f32;
+        if w < 0.0 {
+            return None;
+        }
+        if w * least <= width {
+            return Some(place(tall.min(width / w.max(1.0)), s));
+        }
     }
-    Some(([cell[2] as f32 - 3.0 - w(&wide), cell[1] as f32 + 1.0], wide))
+    let mut chars: Vec<char> = short.chars().collect();
+    loop {
+        chars.pop()?;
+        let s = crate::ui::wide(&format!("{}..", chars.iter().collect::<String>()));
+        if r.string_width(&s) as f32 * least <= width {
+            return Some(place(least, s));
+        }
+    }
 }
 
 /// How far the stacked bars stand above the chat box's window top, frame pixels:
@@ -1032,16 +1036,9 @@ impl HudMenus {
                     let row = if menu >= MENUS { Some(format!("pcbar{}_slot{}", menu - MENUS + 3, n + 1)) }
                         else { BAR_MENUS.iter().position(|&m| m == menu).map(|bar| format!("bar{}_slot{}", bar + 1, n + 1)) };
                     if let Some(row) = row {
-                        let label = crate::binds::row_named(&row).and_then(|i| crate::settings::with_binds(|b| b.profile_key(i, true).filter(|k| !k.is_empty()).map(crate::binds::display)));
-                        // Hotkey Label Size % (petition 2945): the font's own
-                        // at 100, as ever; smaller, scaled
-                        let scale = crate::settings::hotkey_label_scale();
-                        if scale >= 1.0 {
-                            if let Some((at, label)) = label.and_then(|label| shortcut_label(r, [x, y, x + cw, y + ch], &label)) {
-                                vui.draw_string_ex(r, &label, at[0], at[1], [1.0, 1.0, 1.0, 1.0], true);
-                            }
-                        } else if let Some((at, label)) = label.and_then(|label| shortcut_label_scaled(r, [x, y, x + cw, y + ch], &label, scale)) {
-                            let shadow = (2.0 * scale).max(1.0);
+                        let key = crate::binds::row_named(&row).and_then(|i| crate::settings::with_binds(|b| b.profile_key(i, true).filter(|k| !k.is_empty()).map(str::to_string)));
+                        if let Some((at, scale, label)) = key.and_then(|key| shortcut_label(r, [x, y, x + cw, y + ch], &key, crate::settings::hotkey_label_scale())) {
+                            let shadow = shortcut_shadow(scale);
                             r.draw_string_scaled([at[0] + shadow, at[1] + shadow], [0.0, 0.0, 0.0, 1.0], &label, scale);
                             r.draw_string_scaled(at, [1.0; 4], &label, scale);
                         }
@@ -1557,20 +1554,32 @@ mod tests {
         assert_eq!(r.0.iter().map(|v| v.0).collect::<Vec<_>>(), [0x12345678, 0x22345678]);
         assert!(r.0.iter().all(|(_, at, size, _)| at[0] + size[0] < 638 && at[1] + size[1] < 446), "the gem stays visible at the pointer near the edge");
     }
+    /// A slot's key label and its shadow stay in the cell's top half at any
+    /// Hotkey Label Size, and it always has its key: Shift+1's 1 was cut off
+    /// ("S.."). Only a key itself too long is cut.
     #[test]
-    fn pc_shortcut_text_and_shadow_stay_inside_the_cell() {
+    fn pc_key_labels_stay_in_the_top_half_and_keep_their_key() {
         use vi::ui::Raster;
         let r = crate::pointer::testing::NullRaster;
+        let text = |s: &[u16]| String::from_utf16_lossy(s);
         for cell in [[150, 390, 184, 419], [456, 419, 490, 448]] {
-            for key in ["1", "0", "shift+f12", "ctrl+shift+9"] {
-                let (at, text) = super::shortcut_label(&r, cell, key).expect("a compact label fits");
-                assert!(at[0] >= cell[0] && at[1] >= cell[1]);
-                assert!(at[0] + r.string_width(&text) + 2 <= cell[2]);
-                assert!(at[1] + r.point_size() + 2 <= cell[3]);
-                if key.len() > 3 { assert!(String::from_utf16_lossy(&text).ends_with("..")); }
+            for most in [1.0, 0.6, 0.4] {
+                for (key, want) in [("1", "1"), ("f12", "F12"), ("shift+1", "Shift+1"), ("ctrl+0", "Ctrl+0"), ("ctrl+shift+9", "C+S+9"), ("alt+shift+f12", "A+S+F12"), ("ctrl++", "Ctrl++"), ("ctrl+alt+shift+f12", "C+A+S+F12"), ("ctrl+alt+shift+pagedown", "CASPgDn"), ("shift+pagedown", "S+PgDn"), ("ctrl+shift+pagedown", "C+S+PgDn"), ("shift+mouse4", "S+M4"), ("backspace", "Backspace")] {
+                    let (at, scale, s) = super::shortcut_label(&r, cell, key, most).expect("a label fits");
+                    assert_eq!(text(&s), want, "{key} at {most}");
+                    assert!(scale <= most && scale >= 0.4, "{key}: {scale}");
+                    let end = super::shortcut_shadow(scale);
+                    assert!(at[0] >= cell[0] as f32 && at[1] >= cell[1] as f32);
+                    assert!(at[0] + r.string_width(&s) as f32 * scale + end <= cell[2] as f32);
+                    assert!(at[1] + r.point_size() as f32 * scale + end <= (cell[1] + cell[3]) as f32 / 2.0 + 0.01, "{key} at {most} runs under the half");
+                }
             }
         }
-        assert!(super::shortcut_label(&r, [0, 0, 10, 10], "1").is_none(), "do not spill out when even the font cannot fit");
+        let (_, scale, s) = super::shortcut_label(&r, [0, 0, 34, 29], "ctrl+alt+shift+unheardof", 1.0).unwrap();
+        assert!(text(&s).starts_with("CASUNH") && text(&s).ends_with("..") && scale == 0.4, "{:?}", text(&s));
+        assert!(r.string_width(&s) as f32 * scale <= 29.0);
+        assert!(super::shortcut_label(&r, [0, 0, 5, 29], "1", 1.0).is_none(), "no room across");
+        assert!(super::shortcut_label(&r, [0, 0, 34, 2], "1", 1.0).is_none(), "nor down");
     }
     /// Spell Cooldowns (petition 2946): a lockout counts down from when it
     /// came, is gone at its end and at the server's 0, and only while shown;
@@ -1630,23 +1639,14 @@ mod tests {
         assert!(c.came(8, &mut h8, 0, 100), "the control: a lockout with no timer kept");
     }
 
-    /// Hotkey Label Size % (petition 2945): a smaller label is narrower and
-    /// shorter than the font's own, at the cell's top right, a long one cut
-    /// later than at 100 (more of it fits). The control: in a cell the font's
-    /// own size overflows, a half-size label still fits.
+    /// Hotkey Label Size % (petition 2945): it is the most a label is drawn
+    /// at, so a smaller one shrinks it, and 100 leaves it filling its half.
     #[test]
     fn hotkey_labels_shrink_with_their_size() {
-        use vi::ui::Raster;
         let r = crate::pointer::testing::NullRaster;
-        let cell = [150, 390, 184, 419];
-        let (full_at, full) = super::shortcut_label(&r, cell, "shift+f12").unwrap();
-        let (at, small) = super::shortcut_label_scaled(&r, cell, "shift+f12", 0.5).unwrap();
-        assert!(small.len() > full.len(), "more of it fits: {:?} vs {:?}", String::from_utf16_lossy(&small), String::from_utf16_lossy(&full));
-        assert!(at[0] + r.string_width(&small) as f32 * 0.5 + 3.0 <= cell[2] as f32 + 0.01);
-        assert!(at[0] >= cell[0] as f32 && at[1] as i32 == full_at[1]);
-        let short = [0, 0, 30, r.point_size() + 2];
-        assert!(super::shortcut_label(&r, short, "1").is_none(), "the control: the font's own does not fit");
-        assert!(super::shortcut_label_scaled(&r, short, "1", 0.5).is_some(), "half of it does");
+        let at = |most| super::shortcut_label(&r, [150, 390, 184, 419], "1", most).unwrap().1;
+        assert!(at(1.0) > 0.6 && at(1.0) < 1.0);
+        assert_eq!((at(0.5), at(0.4)), (0.5, 0.4));
     }
     #[test]
     fn pc_pairs_real_menus_and_keeps_packed_slots_accessible() {
