@@ -290,6 +290,12 @@ $('gate').addEventListener('submit', async (ev) => {
     try {
       server = await serverAddress(relay);
     } catch { /* the game's Network Setup can name one */ }
+    // Play pressed while the client was still downloading: its exports
+    // are not there yet ("Cannot read properties of undefined (reading
+    // 'boot')", the owner 2026-11-29), so wait for it; a client that
+    // failed to load throws here and the gate says why
+    if (!clientReady) status('loading the client...');
+    await ready;
     // resolves once the game is running on the canvas (window.eqoaBooted)
     await boot(file, { relay, server });
   } catch (e) {
@@ -315,6 +321,7 @@ $('view').addEventListener('click', async () => {
   started = true;
   busy(true);
   try {
+    await ready; // as Play: the client may still be downloading
     show(null);
     $('eqoa').focus();
     await view(file, $('viewargs').value.trim() || 'CHAR.ESF 0x70D898C6');

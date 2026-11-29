@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-29 · Play right after the page opens
+
+- **Pressing Play before the game has finished downloading works** (browser page): the page now waits for the game to finish loading and then starts it, instead of stopping with "Cannot read properties of undefined (reading 'boot')". The same goes for the model viewer's button.
+
 ## 2026-11-28 · Key names on your spell bars
 
 - **The whole key shows on each slot** (PC interface): key names on the spell bars are now smaller and stay in the top half of the slot, so a slot on **Shift+1** says **Shift+1** instead of a big **S..** that hid the number. Longer combinations use one letter for each held key, so **Ctrl+Shift+1** shows as **C+S+1**, and long key names are shortened (**PgDn**, or **M4** for Mouse 4). You can still make them smaller with **Hotkey Label Size %** under **Options → Extended → UI → Interface Size**. It now sets the largest size, so near 100% you may not see a change.
