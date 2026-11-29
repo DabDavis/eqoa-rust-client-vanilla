@@ -670,16 +670,7 @@ impl WhoList {
         }
         crate::ui::window_backdrop(vui, r, 642);
         self.window.draw(vui, r);
-        if self.sel > n - 1 {
-            self.sel = n - 1;
-        }
-        self.sel = self.sel.max(0);
-        if self.sel - self.top > 9 {
-            self.top = self.sel - 9;
-        } else if self.sel < self.top {
-            self.top = self.sel;
-        }
-        let t = if n == 10 { 0.0 } else { self.top as f32 / (n - 10) as f32 };
+        let t = scroll(&mut self.sel, &mut self.top, n);
         let width = self.window.size[0];
         self.window.draw_frame_vscroll(vui, r, 30, 1, width - 65, 10, t);
         let x = [50, 300, 400, 500];
@@ -744,19 +735,29 @@ impl WhoList {
         if self.options.visible {
             self.options.draw(vui, r);
         }
-        if self.flash.pulse(138) {
-            if self.sel > 0 {
-                self.sel -= 1;
-                self.window.reset_tick_pulse(now);
-                cues.push(11);
-            } else {
-                cues.push(9);
-            }
-        }
-        if self.flash.pulse(139) {
-            if self.sel < n - 1 {
-                self.sel += 1;
-                self.window.reset_tick_pulse(now);
+        step(&mut self.flash, &mut self.sel, n, &mut self.window, now, cues);
+    }
+}
+
+/// `OnDrawSelf`'s rows, ten at a time: the selection kept in a list of `n`,
+/// the top row moved to show it. How far down the scroll bar is.
+pub(crate) fn scroll(sel: &mut i32, top: &mut i32, n: i32) -> f32 {
+    *sel = (*sel).min(n - 1).max(0);
+    if *sel - *top > 9 {
+        *top = *sel - 9;
+    } else if *sel < *top {
+        *top = *sel;
+    }
+    if n == 10 { 0.0 } else { *top as f32 / (n - 10) as f32 }
+}
+
+/// Up and down as they are held, at `OnDrawSelf`'s end: a row a pulse.
+pub(crate) fn step(flash: &mut KeyFlash, sel: &mut i32, n: i32, window: &mut Window, now: i64, cues: &mut Vec<i32>) {
+    for (key, by) in [(138, -1), (139, 1)] {
+        if flash.pulse(key) {
+            if (0..n).contains(&(*sel + by)) {
+                *sel += by;
+                window.reset_tick_pulse(now);
                 cues.push(11);
             } else {
                 cues.push(9);

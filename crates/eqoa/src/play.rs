@@ -4329,6 +4329,8 @@ impl Play {
                 }
                 Event::Opcode { op: 0x0D41, data } => self.mail_recv(&data),
                 Event::Opcode { op: crate::gram::OP_LIVE_MAIL, data } => self.mail_offer(&data),
+                // the Board of Memories' list (`memoryboard`)
+                Event::Opcode { op: net::session::OP_MEMORY_BOARD_DATA, data } => self.memory_data(&data),
                 Event::Opcode { op: crate::mailattach::OP_MAIL_ATTACH, data } => self.mail_attach(&data),
                 Event::Opcode { op: 0x1402, data } => self.cm_msgs.push(data),
                 Event::Opcode { op: 0x0468, data } => {
@@ -12394,6 +12396,7 @@ impl Play {
             41 => "Factions",
             recordplay::MODE => "Character Record",
             bestiaryplay::MODE => "Bestiary",
+            crate::memoryboard::MODE => "Board of Memories",
             mercplay::ITEMS_MODE => "Mercenary Equipment",
             mercplay::SPELLS_MODE => "Mercenary Spells",
             dyeplay::MODE => "Dye",

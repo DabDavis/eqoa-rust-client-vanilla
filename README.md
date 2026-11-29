@@ -1349,6 +1349,12 @@ or a browser (each described where it lives below):
 - **Sorted lists**: the Who list and the guild's roster by name, or by any
   column with ○ (C on the keyboard) or a click on its heading (the game keeps
   the server's order).
+- **The Board of Memories** (on a server that has one): its window lists who
+  the players were on other servers, in the Who list's rows. ○ (C) or a
+  heading sorts it, ties keeping the order before; □ (Q) looks for part of a
+  name, a guild and a server together; a row's popup writes to its player,
+  whom the server alone knows. A name two or more accounts claim is in red,
+  with how many. On any other server there is none.
 - **Network Setup** on the title: the address of the server to play on (on a
   PS2 it starts the console's network utility), and a "Use eqoaclassic.com"
   row always there under it that keeps eqoaclassic.com. On the web page it is

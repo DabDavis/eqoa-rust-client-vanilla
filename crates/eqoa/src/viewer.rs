@@ -4991,6 +4991,8 @@ impl App {
                 Key::Named(NamedKey::Enter) => Some(K::CROSS),
                 Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(K::CROSS),
                 Key::Character(c) if c.eq_ignore_ascii_case("q") => Some(133),
+                // the Board of Memories' sort (circle), as the who list's
+                Key::Character(c) if c.eq_ignore_ascii_case("c") && p.memory_list_up() => Some(135),
                 Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
                 _ => None,
             };

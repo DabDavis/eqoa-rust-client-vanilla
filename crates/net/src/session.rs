@@ -430,6 +430,14 @@ pub const OP_BESTIARY: u16 = 0x7EF4;
 /// A page of the bestiary: this client's ask (a u16 page, 0 the first), the
 /// server's page (`bestiary::read`).
 pub const OP_BESTIARY_DATA: u16 = 0x7EF5;
+/// go-eqoa-server's own, no retail message either: the Board of Memories' window
+/// (`memoryboard`), a u32 after the opcode, both ways. The server offers it (1)
+/// once the player is in the world; this client answers 1 at once, and the
+/// board's list comes to it whole ([`OP_MEMORY_BOARD_DATA`]) instead of in boxes.
+pub const OP_MEMORY_BOARD: u16 = 0x7ED8;
+/// The board's list, the server's (`memoryboard::Board::recv`); this client's ask
+/// for it again (a u8 1), or a letter to a row (a u8 2: `Grams::send_friend`).
+pub const OP_MEMORY_BOARD_DATA: u16 = 0x7ED9;
 /// go-eqoa-server's own, no retail message either: worlds the server has past
 /// the disc's, each made of the disc's own zones (`serverworlds`), a u32 after
 /// the opcode, both ways. The server offers them (1) after the session's first
@@ -3411,6 +3419,12 @@ impl Session {
                 if r.u32() != 0 && !r.error {
                     self.bestiary = true;
                     self.send_op_int(OP_BESTIARY, 1);
+                }
+            }
+            // the Board of Memories' window offered: taken (`memoryboard`)
+            OP_MEMORY_BOARD => {
+                if r.u32() != 0 && !r.error {
+                    self.send_op_int(OP_MEMORY_BOARD, 1);
                 }
             }
             // the live duel's messages offered: taken (the client has the
@@ -7435,6 +7449,30 @@ mod tests {
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF5, 0x7E, 1, 0, 0]);
         assert!(matches!(&ev[..], [Event::Opcode { op: OP_BESTIARY_DATA, data }] if data[..] == [1, 0, 0]), "{ev:?}");
         assert_eq!(answers(&mut s), [], "the page answered nothing");
+    }
+
+    // The Board of Memories (0x7ED8): the offer answered with 1 at once; a part of
+    // its list (0x7ED9) passed on for `memoryboard`, answered with nothing. The
+    // controls: an offer cut short and an offer of 0 are not answered.
+    #[test]
+    fn the_memory_board_offer_is_answered() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 1, 0, 0]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 0, 0, 0, 0]);
+        assert_eq!(answers(&mut s), [], "cut short, or 0");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 1, 0, 0, 0]);
+        assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
+        assert_eq!(answers(&mut s), [(251, vec![0xD8, 0x7E, 1, 0, 0, 0])]);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD9, 0x7E, 1, 3, 0]);
+        assert!(matches!(&ev[..], [Event::Opcode { op: OP_MEMORY_BOARD_DATA, data }] if data[..] == [1, 3, 0]), "{ev:?}");
+        assert_eq!(answers(&mut s), [], "the list answered nothing");
     }
 
     // Capes (0x7E25): the offer answered with 1 at once and kept; then the list's

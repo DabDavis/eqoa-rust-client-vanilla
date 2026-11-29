@@ -320,6 +320,16 @@ impl Grams {
         self.out.push(w.data);
     }
 
+    /// A letter to the player of row `id` of the Board of Memories
+    /// (`memoryboard`), which the server sends to its characters: no name is
+    /// in it. Its answer is a send's.
+    pub fn send_friend(&mut self, id: i64, subject: &[u16], text: &[u16]) {
+        self.state = 3;
+        let mut w = Writer::op(net::session::OP_MEMORY_BOARD_DATA);
+        w.u8(2).signed(id).wide(&String::from_utf16_lossy(subject)).wide(&String::from_utf16_lossy(text));
+        self.out.push(w.data);
+    }
+
     /// A live send that carries tunar and a pack record (`mailattach`): its
     /// answer is the live send's.
     pub fn send_gram_attached(&mut self, names: &[Vec<u8>], subject: &[u16], text: &[u16], tunar: u32, item: Option<(u32, i64)>) {
@@ -799,6 +809,10 @@ pub struct Compose {
     /// name) and tunar
     pub item: Option<(u32, i64, String)>,
     pub tunar: u32,
+    /// The row of the Board of Memories the letter is for (`memoryboard`): To
+    /// is who it was, not a name to send to, so it is not edited, the letter
+    /// goes by the row (`Grams::send_friend`) and carries nothing.
+    pub friend: Option<i64>,
     /// Attach's pick of the pack's records, and how many of a stack
     picker: OptionList,
     picks: Vec<PackItem>,
@@ -835,7 +849,7 @@ impl Compose {
         let mut mbox = MBox::default();
         mbox.kind = 1;
         mbox.pos = [100, 100];
-        Compose { reply, visible: false, sel: 0, to: Vec::new(), subject: Vec::new(), body: Vec::new(), x7b4: 0, window: Window::default(), status: Window::default(), edit: EditBox::default(), editing: false, message: Message::default(), mbox, mbox_up: false, dots: Dots::default(), hits: Hits::default(), time: 0, busy: false, live: false, said: Vec::new(), attaching: false, laid: false, item: None, tunar: 0, picker: OptionList::default(), picks: Vec::new(), qty: Quantity::default(), qty_pick: None }
+        Compose { reply, visible: false, sel: 0, to: Vec::new(), subject: Vec::new(), body: Vec::new(), x7b4: 0, window: Window::default(), status: Window::default(), edit: EditBox::default(), editing: false, message: Message::default(), mbox, mbox_up: false, dots: Dots::default(), hits: Hits::default(), time: 0, busy: false, live: false, said: Vec::new(), attaching: false, laid: false, item: None, tunar: 0, friend: None, picker: OptionList::default(), picks: Vec::new(), qty: Quantity::default(), qty_pick: None }
     }
 
     /// The Send row: after Attach and Tunar when the gram may carry
@@ -847,7 +861,7 @@ impl Compose {
     /// The window: 14 rows, 18 with Attach and Tunar.
     fn lay_out(&mut self, vui: &Vui, r: &dyn Raster) {
         self.window.init(vui, r, [320, 180], 500, if self.laid { 18 } else { 14 }, 0);
-        let title = wide(&word(vui, if self.reply { 894 } else { 895 }));
+        let title = wide(&word(vui, if self.reply && self.friend.is_none() { 894 } else { 895 }));
         self.window.set_title(Some(&title));
         self.window.open(true);
     }
@@ -944,7 +958,7 @@ impl Compose {
 
     pub fn key(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &mut Grams, key: i32, down: bool, now: i64, cues: &mut Vec<i32>) -> Option<ComposeUp> {
         self.live = grams.live;
-        self.attaching = grams.live && grams.attach.offer.is_some();
+        self.attaching = grams.live && grams.attach.offer.is_some() && self.friend.is_none();
         if self.qty.visible {
             match self.qty.key(key, down, cues) {
                 Some(QuantityUp::Value(n, _)) => {
@@ -1070,6 +1084,7 @@ impl Compose {
     fn select(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &mut Grams, now: i64) -> Option<ComposeUp> {
         let center = self.window.center;
         match self.sel {
+            0 if self.friend.is_some() => {}
             3 if self.attaching => self.open_picker(vui, r, grams),
             4 if self.attaching => {
                 let t = if self.tunar > 0 { wide(&self.tunar.to_string()) } else { Vec::new() };
@@ -1100,6 +1115,10 @@ impl Compose {
                     // a gram that carries something needs no text
                     // (`mailattach`; Heirloom petition 3341)
                     return Some(ComposeUp::Warn(873));
+                }
+                if let Some(id) = self.friend {
+                    grams.send_friend(id, &self.subject, &self.body);
+                    return None;
                 }
                 if self.live {
                     let names = parse_recipients(&self.to);
@@ -1166,7 +1185,7 @@ impl Compose {
     /// and -2 and -3 are no state of its.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &Grams, now: i64, cues: &mut Vec<i32>) -> Option<ComposeUp> {
         self.live = grams.live;
-        self.attaching = grams.live && grams.attach.offer.is_some();
+        self.attaching = grams.live && grams.attach.offer.is_some() && self.friend.is_none();
         if self.attaching != self.laid {
             self.laid = self.attaching;
             self.lay_out(vui, r);
@@ -1250,6 +1269,14 @@ impl Compose {
                     up = Some(ComposeUp::Sent);
                 }
             }
+            // a letter by the board, refused: the server said why in the chat
+            -4 if self.friend.is_some() => {
+                if self.x7b4 == 1 {
+                    self.x7b4 = -4;
+                    let (t, s) = (wide(&word(vui, 889)), wide("Your letter was not sent. The chat says why."));
+                    self.message.setup(vui, r, &t, &s, PROMPT_OK, [320, 180], 300);
+                }
+            }
             // a send that carried something, refused: the server's words
             -4 if grams.attach.refusal.is_some() => {
                 if self.x7b4 == 1 {
@@ -1267,7 +1294,7 @@ impl Compose {
             -5 => fail(self, vui, r, 893, -3),
             0 if self.x7b4 != 0 => {
                 self.x7b4 = 0;
-                if self.live {
+                if self.live && self.friend.is_none() {
                     // ShowText(839): the live window says it, not RecvSend
                     self.said.push((word(vui, 839), WHITE));
                 }

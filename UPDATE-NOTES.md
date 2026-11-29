@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-29 · Board of Memories: find old friends
+
+- **Find the people you used to play with**: a new board by Freeport's well, the **Board of Memories**, lists who players were on older servers. Choose **Find old friends** to read it: filter by any mix of name, guild and server with **□** (Q), and sort with **○** (C) or by clicking a heading. Sorting keeps the earlier order for ties, so sort by guild and then by server to group each server's guilds.
+- **Write without knowing who they are now**: choose a name and then **Mail them**. Your letter goes once to every character on their account that can get mail. You won't see who they are here unless they reply or choose to show it.
+- **Add yourself**: choose **Register a character** at the board and enter your old name, server and, if you like, guild. **My characters** is where you add alts and show or hide your character here. It is hidden until you show it.
+- **Watch for names in red**: the number beside a red name is how many accounts say they were that character. Check who you are talking to before you trust them.
+- This needs the server update that comes with it.
+
 ## 2026-11-29 · Auto-cast: Provoke, stances, resist buffs
 
 - **More abilities can be set to auto-cast**: Provoke is taken for an attack (it is used on your target in a fight), and stances such as the warrior's Fortitude and self buffs with "resistance" in their name (Elemental Resistance) are taken for buffs kept up. Before, auto-cast could not tell when to use them.
