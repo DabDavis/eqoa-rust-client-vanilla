@@ -249,6 +249,14 @@ impl WebDisc {
                     super::log(&format!("{name}: {e}: trying again with the file opened anew"));
                     r = open_world(&name, x, z, None, fresh, t).await;
                 }
+                // Reopening cannot recover a file that is no longer in storage.
+                if r.as_ref().is_err_and(|e| e.contains("NotFoundError")) {
+                    match super::worlds::rebuild(&name).await {
+                        Ok(Some(fresh)) => r = open_world(&name, x, z, None, fresh, t).await,
+                        Ok(None) => {}
+                        Err(e) => r = r.map_err(|first| format!("{first}; rebuilding the cached world failed: {e}")),
+                    }
+                }
                 *o.borrow_mut() = Some(r);
             });
             out

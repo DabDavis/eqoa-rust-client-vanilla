@@ -37,12 +37,17 @@ use std::path::PathBuf;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+struct CachedWorld {
+    file: web_sys::File,
+    world: World,
+}
+
 thread_local! {
     /// The player's disc, which the builder reads (`install`).
     static DISC: RefCell<Option<web_sys::File>> = const { RefCell::new(None) };
-    /// The server's worlds held in the origin's storage, each its file there,
-    /// by the place `Held::path` names.
-    static FILES: RefCell<HashMap<String, web_sys::File>> = RefCell::new(HashMap::new());
+    /// Files held in the origin's storage and the recipes to rebuild them,
+    /// keyed by `Held::path`.
+    static FILES: RefCell<HashMap<PathBuf, CachedWorld>> = RefCell::new(HashMap::new());
 }
 
 /// The name a world is kept under: its id and CRC, as natively.
@@ -82,7 +87,7 @@ pub fn install(disc: web_sys::File) {
 /// here.
 pub fn disc_of(name: &str) -> Option<WebDisc> {
     let path = serverworlds::path_of(name)?;
-    let file = FILES.with(|f| f.borrow().get(&path.to_string_lossy().into_owned()).cloned())?;
+    let file = FILES.with(|f| f.borrow().get(&path).map(|cached| cached.file.clone()))?;
     Some(WebDisc::of_file(file, name))
 }
 
@@ -92,17 +97,34 @@ pub fn disc_of(name: &str) -> Option<WebDisc> {
 /// kept, and a disc of it. None when it is not one of the server's held here,
 /// or its file is gone or not the size it was.
 pub async fn reopen(name: &str) -> Option<WebDisc> {
-    let path = serverworlds::path_of(name)?.to_string_lossy().into_owned();
-    let old = FILES.with(|f| f.borrow().get(&path).cloned())?;
-    let kept = path.rsplit('/').next()?.to_string();
+    let path = serverworlds::path_of(name)?;
+    let size = FILES.with(|f| f.borrow().get(&path).map(|cached| cached.world.size))?;
+    let kept = path.file_name()?.to_str()?;
     let page = page_worlds()?;
     let f = js_sys::Reflect::get(&page, &"reopen".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
-    let p = f.call1(&page, &JsValue::from(kept.as_str())).ok()?;
+    let p = f.call1(&page, &JsValue::from(kept)).ok()?;
     let v = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&p)).await.ok()?;
-    let file = v.dyn_into::<web_sys::File>().ok().filter(|f| f.size() == old.size())?;
+    let file = v.dyn_into::<web_sys::File>().ok().filter(|f| f.size() == f64::from(size))?;
+    if serverworlds::path_of(name).as_ref() != Some(&path) {
+        return None;
+    }
+    FILES.with(|f| f.borrow_mut().get_mut(&path).map(|cached| cached.file = file.clone()))?;
     super::log(&format!("server worlds: {name} opened again off this browser's storage (worlds/{kept})"));
-    FILES.with(|f| f.borrow_mut().insert(path, file.clone()));
     Some(WebDisc::of_file(file, name))
+}
+
+/// Replace a missing cached world using the disc and its checked server recipe.
+pub async fn rebuild(name: &str) -> Result<Option<WebDisc>, String> {
+    let Some(path) = serverworlds::path_of(name) else { return Ok(None) };
+    let Some(world) = FILES.with(|f| f.borrow().get(&path).map(|cached| cached.world.clone())) else { return Ok(None) };
+    let disc = DISC.with(|d| d.borrow().clone()).ok_or("the Frontiers disc is unavailable")?;
+    let (file, how, _) = hold(&disc, &world, false).await.map_err(|(reason, _)| reason)?;
+    if serverworlds::path_of(name).as_ref() != Some(&path) {
+        return Ok(None);
+    }
+    FILES.with(|f| f.borrow_mut().insert(path, CachedWorld { file: file.clone(), world }));
+    super::log(&format!("server worlds: {name} recovered in this browser's storage ({how})"));
+    Ok(Some(WebDisc::of_file(file, name)))
 }
 
 /// The notice at the page's top that says how far the build has come
@@ -131,7 +153,7 @@ fn build_all(worlds: &[World]) -> std::sync::mpsc::Receiver<Vec<u8>> {
             let t = web_time::Instant::now();
             super::log(&format!("server worlds: world {} {:?} ({} zones): the copy kept in this browser checked, else built off the disc", w.id, w.name, w.parts.len()));
             let r = match &disc {
-                Some(d) => hold(d, w).await,
+                Some(d) => hold(d, w, true).await,
                 None => Err(("no disc".to_string(), false)),
             };
             match r {
@@ -146,7 +168,7 @@ fn build_all(worlds: &[World]) -> std::sync::mpsc::Receiver<Vec<u8>> {
                         t.elapsed().as_millis(),
                         heap / 1048576.0
                     ));
-                    FILES.with(|f| f.borrow_mut().insert(path.to_string_lossy().into_owned(), file));
+                    FILES.with(|f| f.borrow_mut().insert(path.clone(), CachedWorld { file, world: w.clone() }));
                     serverworlds::keep(Held { id: w.id, file: format!("WORLD{}.ESF", w.id), path, parts: w.parts.clone(), name: w.name.clone() });
                     ids.push(w.id);
                 }
@@ -180,7 +202,7 @@ fn title_name(name: &str) -> String {
 /// says how far it has come (the notice); the kept file, which of the two
 /// was done, and the worker's heap at its end. An error says why, and
 /// whether it is only that this browser cannot (`quiet`: nothing to tell).
-async fn hold(disc: &web_sys::File, w: &World) -> Result<(web_sys::File, String, f64), (String, bool)> {
+async fn hold(disc: &web_sys::File, w: &World, show_progress: bool) -> Result<(web_sys::File, String, f64), (String, bool)> {
     let plain = |e: &str| (e.to_string(), false);
     let page = page_worlds().ok_or_else(|| plain("the page has no eqoaWorlds"))?;
     let build = js_sys::Reflect::get(&page, &"build".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).ok_or_else(|| plain("the page has no eqoaWorlds.build"))?;
@@ -190,6 +212,9 @@ async fn hold(disc: &web_sys::File, w: &World) -> Result<(web_sys::File, String,
     // kept copy (a fraction of one) only once it has taken a while
     let started = web_time::Instant::now();
     let progress = Closure::<dyn FnMut(String, f64, f64)>::new(move |phase: String, done: f64, total: f64| {
+        if !show_progress {
+            return;
+        }
         let pc = if total > 0.0 { (done / total * 100.0).floor() as i32 } else { 0 };
         let text = match phase.as_str() {
             "build" => format!("Building {what} from your disc: {pc}% ({:.0} of {mb:.0} MB). A character who is there waits for it; any other can play now.", done / 1048576.0),
