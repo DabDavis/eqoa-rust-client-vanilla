@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 - **A new class, the Totemcaller** (Heirloom server): on the create pages for the Froglok and the new races, after the Alchemist, with its own description, bonuses and highlighted stats. A Totemcaller plants totems of fire, water, earth and air that burn, mend, quicken and slow, and learns its spells as it levels, with no scrolls.
 - **Its name everywhere**: character select, the target's details, the Character summary, the who list, guild roster, buddy list, group search, duel window and the start menu say "Totemcaller" (a PS2 sees a Shaman).
 
+## 2026-11-28 · Key names on your spell bars
+
+- **The whole key shows on each slot** (PC interface): key names on the spell bars are now smaller and stay in the top half of the slot, so a slot on **Shift+1** says **Shift+1** instead of a big **S..** that hid the number. Longer combinations use one letter for each held key, so **Ctrl+Shift+1** shows as **C+S+1**, and long key names are shortened (**PgDn**, or **M4** for Mouse 4). You can still make them smaller with **Hotkey Label Size %** under **Options → Extended → UI → Interface Size**. It now sets the largest size, so near 100% you may not see a change.
+
 ## 2026-11-28 · Wisp mercenaries
 
 - **A Wisp mercenary looks like a Wisp**: a mercenary of the Wisp race now shows its wisp glowing in its helm's place with its armour around it, as a Wisp player in its Raiment does, instead of a plain human body. This needs the server update that came with it.

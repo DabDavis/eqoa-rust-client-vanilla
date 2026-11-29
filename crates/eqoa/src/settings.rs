@@ -1361,8 +1361,8 @@ pub struct ClientOptions {
     pub chat_rows: u8,
     /// Hotkey Label Size % (Heirloom petition 2945: "The hotkey label for the
     /// spells/spellbar are quite large compared to the icons. Could the
-    /// size/scale be an option"): the PC bars' key names drawn at this share
-    /// of the font, 40 to 100, 100 (the font's own) by default.
+    /// size/scale be an option"): the most of the font the PC bars' key names
+    /// are drawn at, 40 to 100, 100 (as large as fits) by default.
     pub hotkey_label_scale: u8,
     pub chat_opacity: u8,
     /// PC chat idle fade delay in seconds; zero leaves chat visible.
@@ -3643,7 +3643,8 @@ pub fn spell_cooldowns() -> bool {
 /// The smallest Hotkey Label Size % (petition 2945).
 pub const HOTKEY_LABEL_MIN: u8 = 40;
 
-/// Hotkey Label Size %: the PC bars' key names' share of the font (`hudmenu`).
+/// Hotkey Label Size %: the most of the font the PC bars' key names are drawn
+/// at (`hudmenu::shortcut_label` fits them to their slot's top half).
 pub fn hotkey_label_scale() -> f32 {
     f32::from(client().hotkey_label_scale.clamp(HOTKEY_LABEL_MIN, 100)) / 100.0
 }

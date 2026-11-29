@@ -531,8 +531,8 @@ or a browser (each described where it lives below):
   Volume (100%, the game's, down to 1% and off, finer near the bottom) scales the whole output after the
   mix, eased as Sound in Background's silence is, and is kept in `client.opt` only when turned down.
 - **Hotkey Label Size %** (petition 2945): the PC bars' key names at 40-100% of the font (Extended > UI >
-  Interface Size, PC), 100 the font's own as before; smaller, scaled (`Raster::draw_string_scaled`) and cut
-  to the cell later.
+  Interface Size, PC), the most they are drawn at: each is fitted to its cell's width and top half
+  (`hudmenu::shortcut_label`), written short ("C+S+1", "M4", "CAS1") before it would go under 40%.
 - **HUD layouts** (petition 2947; `hudlayout`): `/hud save <name>` keeps the HUD as it is (every piece's
   place and size, and the interface's HUD Scale) under a name, `/hud load <name>`, `/hud delete <name>`,
   `/hud list`; Extended > UI > HUD Layout's Load HUD Layout steps through them and ✕ loads one, and its Save

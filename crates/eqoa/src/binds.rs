@@ -1722,17 +1722,33 @@ pub fn base_name(code: winit::keyboard::KeyCode) -> Option<&'static str> {
 
 /// A key's name as the page shows it, its modifiers before it ("Shift+1").
 pub fn display(name: &str) -> String {
-    let ((ctrl, alt, shift), key) = split_combo(name);
-    if key.len() == name.len() {
-        return display_key(name);
-    }
-    let mut s = String::new();
-    for (held, m) in [(ctrl, "Ctrl+"), (alt, "Alt+"), (shift, "Shift+")] {
-        if held {
-            s.push_str(m);
-        }
-    }
-    s + &display_key(key)
+    let (held, key) = split_combo(name);
+    modifiers(held, ["Ctrl", "Alt", "Shift"], "+") + &display_key(key)
+}
+
+/// `display` for where the whole name has no room (a slot's key, `hudmenu`):
+/// each modifier its letter, `join` after it ("C+S+1", "CS1"), and the long
+/// keys cut short ("PgDn", "M4").
+pub fn display_short(name: &str, join: &str) -> String {
+    let (held, key) = split_combo(name);
+    let key = match key {
+        "space" => "Spc".into(),
+        "enter" => "Ent".into(),
+        "backspace" => "Bksp".into(),
+        "pageup" => "PgUp".into(),
+        "pagedown" => "PgDn".into(),
+        "insert" => "Ins".into(),
+        "delete" => "Del".into(),
+        "wheelup" => "WhUp".into(),
+        "wheeldown" => "WhDn".into(),
+        n if is_mouse(n) => format!("M{}", &n[5..]),
+        n => display_key(n),
+    };
+    modifiers(held, ["C", "A", "S"], join) + &key
+}
+
+fn modifiers((ctrl, alt, shift): (bool, bool, bool), names: [&str; 3], join: &str) -> String {
+    [ctrl, alt, shift].into_iter().zip(names).filter(|(held, _)| *held).map(|(_, m)| format!("{m}{join}")).collect()
 }
 
 fn display_key(name: &str) -> String {
@@ -2917,6 +2933,7 @@ mod tests {
         assert_eq!(display("shift+1"), "Shift+1");
         assert_eq!(display("ctrl+alt+pageup"), "Ctrl+Alt+Page Up");
         assert_eq!(display("+"), "+");
+        assert_eq!([display_short("shift+1", "+"), display_short("ctrl+alt+shift+f5", ""), display_short("ctrl++", "+"), display_short("q", "+")], ["S+1", "CASF5", "C++", "Q"]);
         assert_eq!(base_name(winit::keyboard::KeyCode::Digit1), Some("1"));
         let mut b = Binds::default();
         let slot = row_named("bar1_slot1").unwrap();
@@ -2953,6 +2970,7 @@ mod tests {
         assert_eq!(mouse_name(M::Other(2)), None, "a number Back and Forward have");
         assert_eq!(mouse_name(M::Other(MOUSE_MOST + 1)), None);
         assert_eq!([display("mouse3"), display("mouse4"), display("mouse5"), display("mouse7")], ["Middle Mouse", "Mouse 4", "Mouse 5", "Mouse 7"]);
+        assert_eq!([display_short("mouse3", "+"), display_short("shift+mouse12", "+"), display_short("wheeldown", "+")], ["M3", "S+M12", "WhDn"]);
         assert_eq!([display("wheelup"), display("wheeldown"), display("shift+wheelup")], ["Wheel Up", "Wheel Down", "Shift+Wheel Up"]);
         for n in ["mouse3", "mouse16", "wheelup", "ctrl+wheeldown", "shift+mouse4"] {
             assert!(is_mouse(n), "{n}");
