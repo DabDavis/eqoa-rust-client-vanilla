@@ -714,7 +714,8 @@ pub const NPC_DEBUFF_MERC: u8 = 2;
 /// Colors (`Play::damage_indication`; the user, 2026-11-09: "we can add the
 /// number colors to extended menu"). The offer, server to client once the
 /// player is in the world: a u8, the newest tag layout it tells (1; 2 from
-/// 2026-11-11, the merc's bit: [`NumberTag::merc`]). CLIENT has no such case,
+/// 2026-11-11, the merc's bit: [`NumberTag::merc`]; 3, both bits on damage by
+/// a merc's own pet). CLIENT has no such case,
 /// so a PS2 ignores it; nothing is asked of a server that made no offer.
 pub const OP_NUMBER_TAGS_OFFER: u16 = 0x7E38;
 /// The answer to [`OP_NUMBER_TAGS_OFFER`], client to server, at once and
@@ -725,10 +726,11 @@ pub const OP_NUMBER_TAGS_OFFER: u16 = 0x7E38;
 /// ([`number_tag`]); every other is the retail body. A server that offered 1
 /// reads any answer but 0 as 1 and never sets the merc's bit.
 pub const OP_NUMBER_TAGS_ANSWER: u16 = 0x7E39;
-/// The newest number tag layout this client reads: 2, the merc's bit
-/// (go-eqoa-server, petition 1613: "Is there a way that the text color for
+/// The newest number tag layout this client reads: 3, the pet's and the
+/// merc's bits together on damage by a merc's own pet (for Mercenary
+/// Numbers); 2, the merc's bit (go-eqoa-server, petition 1613: "Is there a way that the text color for
 /// mercs damage be changed to be different than the chars?").
-pub const NUMBER_TAGS_LAYOUT: u8 = 2;
+pub const NUMBER_TAGS_LAYOUT: u8 = 3;
 /// go-eqoa-server's own: a damage meter, who in the player's group did how much
 /// damage in the fight and how fast (`dpsmeter`, the Extended page's DPS Meter;
 /// the server owner, 2026-11-10: "lets add dps meters, will work solo, group,
@@ -1028,7 +1030,8 @@ pub struct NumberTag {
     pub kind: u8,
     /// Bit 7: the player's pet made it.
     pub pet: bool,
-    /// Bit 6 (layout 2): the player's merc made it. A server of layout 1 never
+    /// Bit 6 (layout 2): the player's merc made it; with bit 7 (layout 3),
+    /// that merc's own pet did. A server of layout 1 never
     /// sets it (its kinds end at 7), and tells a merc's hit as the pet's.
     pub merc: bool,
 }
@@ -6249,7 +6252,7 @@ mod tests {
     // offer's, not a constant).
     #[test]
     fn number_tags_answer_names_the_layout() {
-        for (offer, want) in [(1u8, 1u8), (2, 2), (9, NUMBER_TAGS_LAYOUT), (0, 1)] {
+        for (offer, want) in [(1u8, 1u8), (2, 2), (3, 3), (9, NUMBER_TAGS_LAYOUT), (0, 1)] {
             let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
             deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x38, 0x7E, offer]);
@@ -6258,7 +6261,7 @@ mod tests {
             let got: Vec<_> = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0x39, 0x7E])).collect();
             assert_eq!(got, [(251, vec![0x39, 0x7E, want])], "offered {offer}");
         }
-        assert_eq!(NUMBER_TAGS_LAYOUT, 2);
+        assert_eq!(NUMBER_TAGS_LAYOUT, 3);
     }
 
     // The NPCs' body tints (go-eqoa-server's 0x7E3E-0x7E40): an offer is
@@ -6834,6 +6837,9 @@ mod tests {
         assert_eq!(number_tag(&[0x41], true), Some(NumberTag { kind: 1, pet: false, merc: true }), "the merc's swing");
         assert_eq!(number_tag(&[0x46], true), Some(NumberTag { kind: 6, pet: false, merc: true }), "the merc's heal");
         assert_eq!(number_tag(&[0x40], true), None, "the merc's bit alone");
+        // layout 3: both bits, the merc's own pet's
+        assert_eq!(number_tag(&[0xC1], true), Some(NumberTag { kind: 1, pet: true, merc: true }), "the merc's pet's swing");
+        assert_eq!(number_tag(&[0xC0], true), None, "both bits alone");
         assert_eq!(number_tag(&[0x05], false), None, "no offer: a stray byte is no tag");
         assert_eq!(number_tag(&[], true), None);
         assert_eq!(number_tag(&[0x00], true), None);

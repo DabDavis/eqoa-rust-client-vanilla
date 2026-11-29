@@ -16,6 +16,12 @@
 //! `Session::agree_profanity_filter`), taken by Save Changes and put back by
 //! Triangle as an Extended row is.
 //!
+//! And on its Game page, where the server has mercenaries (go-eqoa-server's
+//! 0x7E5B heard, `WndOptions::mercs`): Mercenary Numbers under Damage Numbers
+//! (On by default; Off, the floating numbers mercenaries make are not drawn:
+//! `Play::damage_indication`), kept and put back as Profanity Filter is. On
+//! any other server, and before a login, the page is the game's three rows.
+//!
 //! The client's own, beside the game's: an Extended row between Sound and
 //! Save Changes (the menu a row longer), its words the client's (no
 //! WORDS.TXT entry). It opens a menu of its own over the options menu, drawn
@@ -504,6 +510,11 @@ pub struct WndOptions {
     /// Mercs as Own Rows' note: the server sends no merc's own figures (a
     /// layout before 5).
     pub meter_merc_rows_note: Option<&'static str>,
+    /// Whether the server has mercenaries (`Play::agree_number_tags`), so
+    /// Game's page has Mercenary Numbers.
+    pub mercs: bool,
+    /// `mercs` when Game's page opened: its rows stay while it is up.
+    merc_row: bool,
     /// The Faction Tracker page's legend (`Play::agree_faction_track` sets
     /// it): that this server keeps none, or the faction followed, or how to
     /// pick one
@@ -877,6 +888,8 @@ impl WndOptions {
                 }
                 // the client's Profanity Filter under the game's rows
                 last[1] += 1;
+                // and Mercenary Numbers under Game's
+                last[0] += self.merc_row as i32;
                 last[page as usize]
             }
         };
@@ -958,6 +971,13 @@ impl WndOptions {
             PROFANITY => {
                 let mut c = crate::settings::client();
                 c.profanity_filter = c.profanity_filter.step(d);
+                crate::settings::set_client(c);
+            }
+            // Mercenary Numbers (Game, the client's row): kept as Profanity
+            // Filter is
+            MERC_NUMBERS => {
+                let mut c = crate::settings::client();
+                c.merc_numbers = !c.merc_numbers;
                 crate::settings::set_client(c);
             }
             // Slow When Not Focused: this window's (petition 1634)
@@ -1589,7 +1609,12 @@ impl WndOptions {
         cues.push(8);
         self.row = 0;
         let rows = match self.sel {
-            0 => 6,
+            // with the client's Mercenary Numbers a row more, where the
+            // server has mercenaries
+            0 => {
+                self.merc_row = self.mercs;
+                6 + self.merc_row as i32
+            }
             // with the client's Profanity Filter a row more
             1 => {
                 if FEATURES & 0x200 != 0 {
@@ -1868,12 +1893,23 @@ impl WndOptions {
         self.window2.text(vui, r, &s, 40, row, UI_COLORS[0], 0);
     }
 
-    /// `DrawGamePage`: Faction Messages, Loot Messages, Damage Numbers.
+    /// `DrawGamePage`: Faction Messages, Loot Messages, Damage Numbers; then,
+    /// on a server with mercenaries, the client's Mercenary Numbers, its
+    /// words the client's.
     fn draw_game(&mut self, vui: &Vui, r: &mut dyn Raster, o: &GameOptions) {
-        self.item = [8, 9, 7].get(self.row as usize).copied().unwrap_or(self.item);
         let on_off = |v: u8| Some(wide(vui.words.get(if v != 0 { 551 } else { 552 }, vui.language)));
-        self.draw_rows(vui, r, &words(vui, &[738, 739, 759]), &[on_off(self.edit[0]), on_off(self.edit[1]), on_off((o.no_damage == 0) as u8)]);
-        self.back_legend(vui, r, 5);
+        let mut items = vec![8, 9, 7];
+        let mut labels = words(vui, &[738, 739, 759]);
+        let mut values = vec![on_off(self.edit[0]), on_off(self.edit[1]), on_off((o.no_damage == 0) as u8)];
+        if self.merc_row {
+            items.push(MERC_NUMBERS);
+            labels.push(wide(MERC_NUMBERS_LABEL));
+            values.push(on_off(crate::settings::merc_numbers() as u8));
+        }
+        self.item = items.get(self.row as usize).copied().unwrap_or(self.item);
+        let n = labels.len() as i32;
+        self.draw_rows(vui, r, &labels, &values);
+        self.back_legend(vui, r, n + 2);
     }
 
     /// `DrawInterfacePage`: Auto Attack, 3rd Person Camera, Camera Pitch
@@ -3073,6 +3109,10 @@ const HIT_ROWS: i32 = 100;
 /// item past every Extended one's.
 const PROFANITY: i32 = 74;
 const PROFANITY_LABEL: &str = "Profanity Filter";
+/// The Game page's client row, Mercenary Numbers (`draw_game`). 360, not the
+/// next free (sibling lanes take the next ones).
+const MERC_NUMBERS: i32 = 360;
+const MERC_NUMBERS_LABEL: &str = "Mercenary Numbers";
 const LABEL: i32 = HIT_ROWS;
 
 /// WORDS.TXT's entries `ids`, wide.
@@ -3252,6 +3292,59 @@ mod tests {
         w.draw(&vui, &mut r, &o, &mut ups);
         assert_eq!(ups, vec![OptionsUp::PreviewEnd], "ended, not forgotten");
         assert!(!w.take_preview());
+    }
+
+    /// Where the server has mercenaries, Game's last row is the client's
+    /// Mercenary Numbers: down to it past the game's three, right turns it off
+    /// and left on, Triangle on the menu puts it back. The controls: Damage
+    /// Numbers above it leaves it alone, and with no mercenaries there is no
+    /// such row (down stops at Damage Numbers).
+    #[test]
+    fn the_game_page_turns_mercenary_numbers_where_there_are_mercs() {
+        use crate::pointer::key;
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        let vui = vui();
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let mut ups = Vec::new();
+        let mut press = |w: &mut WndOptions, o: &mut GameOptions, k: i32| {
+            w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut ups);
+            w.draw(&vui, &mut NullRaster, o, &mut ups);
+        };
+        // no mercenaries: the game's three rows
+        w.open(&vui, &NullRaster, &o);
+        press(&mut w, &mut o, key::CROSS);
+        for _ in 0..4 {
+            press(&mut w, &mut o, key::DOWN);
+        }
+        assert_eq!((w.page, w.row, w.item, w.window2.rows), (0, 2, 7, 6), "Damage Numbers the last");
+        press(&mut w, &mut o, key::TRIANGLE);
+        // mercenaries: a row more
+        w.mercs = true;
+        w.open(&vui, &NullRaster, &o);
+        press(&mut w, &mut o, key::CROSS);
+        for _ in 0..2 {
+            press(&mut w, &mut o, key::DOWN);
+        }
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!((w.item, o.no_damage), (7, 1), "Damage Numbers off");
+        assert!(crate::settings::merc_numbers(), "the control: Damage Numbers is not it");
+        for _ in 0..2 {
+            press(&mut w, &mut o, key::DOWN);
+        }
+        assert_eq!((w.row, w.item, w.window2.rows), (3, MERC_NUMBERS, 7), "the last row, and no row past it");
+        press(&mut w, &mut o, key::RIGHT);
+        assert!(!crate::settings::merc_numbers(), "off");
+        press(&mut w, &mut o, key::LEFT);
+        assert!(crate::settings::merc_numbers(), "and on");
+        press(&mut w, &mut o, key::RIGHT);
+        // Triangle to the menu, Triangle there: every setting as it was
+        press(&mut w, &mut o, key::TRIANGLE);
+        press(&mut w, &mut o, key::TRIANGLE);
+        assert!(crate::settings::merc_numbers(), "put back on");
+        assert_eq!(o.no_damage, 0);
+        crate::settings::testing::reset(false);
     }
 
     /// The Interface page's last row is the client's Profanity Filter (petition

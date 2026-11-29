@@ -8874,6 +8874,12 @@ impl Play {
         if self.options.no_damage != 0 {
             return;
         }
+        // Mercenary Numbers off (Options > Game): the figure alone is not
+        // drawn; all that follows the hit above went as ever
+        let tag = if patch { None } else { net::session::number_tag(rest, tags) };
+        if self.merc_numbers_hidden() && self.merc_number(attacker, tag) {
+            return;
+        }
         if Some(attacker) == me {
             self.damage.add_colored(defender, amount, 0, rgb);
         } else if camera_mode != 0 && self.mode != 38
@@ -8881,6 +8887,22 @@ impl Play {
         {
             self.damage.add_colored(me, amount, 1, rgb);
         }
+    }
+
+    /// Whether mercenaries' numbers are kept off the screen: Mercenary
+    /// Numbers off, on a server that has mercenaries (the only one whose
+    /// Options show the row).
+    fn merc_numbers_hidden(&self) -> bool {
+        !crate::settings::merc_numbers() && self.session.mercs.is_some()
+    }
+
+    /// Whether a mercenary made a number: the player's own merc's, or damage
+    /// by that merc's own pet (layout 3), as its tag says (a hit or a tick
+    /// comes from the player itself), or one from
+    /// another player's merc on the screen (its heal on the player,
+    /// untagged).
+    fn merc_number(&self, attacker: u32, tag: Option<net::session::NumberTag>) -> bool {
+        tag.is_some_and(|t| t.merc) || self.entities.slots.iter().flatten().any(|e| e.id == attacker && a_merc(e, self.session.mercs.as_ref()))
     }
 
     /// A 0x00DB as if the server had sent it (`EQOA_DAMAGE` in a playshot):
@@ -12230,9 +12252,12 @@ impl Play {
     }
 
     /// Number Colors: the server told to tag the numbers while a row is not
-    /// Default, and to stop when every one is (`numcolor::wanted`).
+    /// Default, and to stop when every one is (`numcolor::wanted`); also
+    /// while Mercenary Numbers is off, whose numbers the tags tell.
     fn agree_number_tags(&mut self) {
-        self.session.agree_number_tags(crate::numcolor::wanted(&crate::settings::number_colors()));
+        let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden();
+        self.session.agree_number_tags(want);
+        self.options_wnd.mercs = self.session.mercs.is_some();
     }
 
     /// The DPS Meter: the server told what the Extended row says (off, the
@@ -16482,6 +16507,73 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// Mercenary Numbers off (Options > Game): its merc's hits, ticks, procs
+    /// and heals are not drawn, nor its merc's pet's hits, nor another player's merc's heal on it; its
+    /// own, its pet's, a player's heal and a hit taken are. The controls: On
+    /// draws all of them, and Off on a server with no mercenaries too.
+    #[test]
+    fn mercenary_numbers_off_hides_the_mercs_alone() {
+        crate::settings::testing::reset(false);
+        let (foe, pet, merc, others, healer) = (0x200, 0x300, 0x400, 0x500, 0x600);
+        let run = |shown: bool, mercs: bool| -> Vec<i32> {
+            let mut c = crate::settings::client();
+            c.merc_numbers = shown;
+            crate::settings::set_client(c);
+            let mut p = play();
+            p.session.number_tags_offer = true;
+            if mercs {
+                p.session.mercs = Some(net::session::Mercs { own: true, names: vec!["Ralthas".into(), "Kel".into()], ..Default::default() });
+            }
+            for (slot, id, name, p256) in [(1, others, "Kel", 3), (2, healer, "Kel", 0)] {
+                p.entities.slots[slot] = Some(net::entity::Entity {
+                    id,
+                    creature: Some(net::entity::Creature { name: name.into(), p256, ..Default::default() }),
+                    ..Default::default()
+                });
+            }
+            let me = p.self_id32().expect("the player's id");
+            p.pet_id = pet;
+            let mut tell = |attacker: u32, amount: i64, defender: u32, tag: Option<u8>| {
+                let mut w = net::stream::Writer::default();
+                w.u32(attacker).signed(amount).u32(defender);
+                if let Some(t) = tag {
+                    w.u8(t);
+                }
+                p.damage_indication(&w.data, 1);
+            };
+            // its merc's swing, spell, tick, shield and proc; its heal on the
+            // player and its heal over time's tick, on the player and a merc
+            for (k, tag) in (0x41..=0x45).enumerate() {
+                tell(me, -(101 + k as i64), foe, Some(tag));
+            }
+            tell(merc, 106, me, Some(0x46));
+            tell(me, 107, me, Some(0x47));
+            tell(me, 108, merc, Some(0x47));
+            tell(others, 109, me, None); // another's merc's heal
+            // its merc's pet's swing, spell, tick, shield and proc (layout 3)
+            for (k, tag) in (0xC1..=0xC5).enumerate() {
+                tell(me, -(110 + k as i64), foe, Some(tag));
+            }
+            // the rest: its own hit and heal, its pet's hit and heal, a
+            // player's heal (of a merc's name), a hit taken
+            tell(me, -1, foe, Some(0x01));
+            tell(me, 2, me, Some(0x06));
+            tell(me, -3, foe, Some(0x81));
+            tell(pet, 4, me, Some(0x86));
+            tell(healer, 5, me, None);
+            tell(foe, -6, me, None);
+            let all = |_| Some(crate::damage::Target { pos: [0.0; 3], slot4: None });
+            p.damage.step(33, all).iter().map(|s| s.amount).collect()
+        };
+        let rest = [-1, 2, -3, 4, 5, -6];
+        let mut every = vec![-101, -102, -103, -104, -105, 106, 107, 108, 109, -110, -111, -112, -113, -114];
+        every.extend(rest);
+        assert_eq!(run(true, true), every, "the control: On, every one");
+        assert_eq!(run(false, true), rest, "Off: all but the mercs'");
+        assert_eq!(run(false, false), every, "the control: no mercenaries on this server");
+        crate::settings::testing::reset(false);
+    }
+
     /// Number Colors asks the server for the tags while a row is not Default
     /// and stops it when every row is again (0x7E39), only once it offered
     /// them (0x7E38); the control: no offer, nothing asked.
@@ -16526,6 +16618,57 @@ mod commands {
         set(0, "orange");
         p.agree_number_tags();
         assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 1]], "a row chosen: asked");
+        crate::settings::testing::reset(false);
+    }
+
+    /// Mercenary Numbers off asks for the tags with every colour Default, where
+    /// there are mercenaries alone (the control: nothing asked), and on again
+    /// stops them.
+    #[test]
+    fn mercenary_numbers_off_asks_the_server_for_the_tags() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        crate::settings::testing::reset(false);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let mut p = Play::new(s, Player::default(), Box::default());
+        let answers = |p: &mut Play| -> Vec<Vec<u8>> {
+            p.session.flush();
+            let m = guaranteed(&sent.borrow()).into_iter().filter(|m| m.starts_with(&[0x39, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let set = |row: usize, key: &str| {
+            let mut c = crate::settings::client();
+            c.number_colors[row] = crate::numcolor::from_key(key).unwrap();
+            crate::settings::set_client(c);
+        };
+        let mercs = |on: bool| {
+            let mut c = crate::settings::client();
+            c.merc_numbers = on;
+            crate::settings::set_client(c);
+        };
+        set(6, "default");
+        set(7, "default");
+        mercs(false);
+        p.session.number_tags_offer = true;
+        p.agree_number_tags();
+        assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 0]], "the control: a server with no mercenaries");
+        assert!(!p.options_wnd.mercs, "nor the row");
+        p.session.mercs = Some(Default::default());
+        p.agree_number_tags();
+        assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 1]], "mercenaries: asked");
+        assert!(p.options_wnd.mercs, "and the row");
+        mercs(true);
+        p.agree_number_tags();
+        assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 0]], "on again: stopped");
         crate::settings::testing::reset(false);
     }
 

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-29 · Hide mercenary numbers
+
+- **Mercenary Numbers**: a new switch in Options > Game, under Damage Numbers. Turn it Off to stop seeing your mercenaries' damage and healing numbers, damage from pets your mercenaries summon, and the heals other players' mercenaries land on you. Your own numbers, your pet's, and the hits you take stay, and the DPS meter still counts your mercenaries. It is On until you turn it off; pick Save Changes to keep it. Heals from pets your mercenaries summon, and other players' mercenaries' heals over time, still show. The switch is there only on servers with mercenaries. Hiding damage from your mercenaries' pets needs the server update that goes with this.
+
 ## 2026-11-29 · The Totemcaller
 
 - **A new class, the Totemcaller** (Heirloom server): on the create pages for the Froglok and the new races, after the Alchemist, with its own description, bonuses and highlighted stats. A Totemcaller plants totems of fire, water, earth and air that burn, mend, quicken and slow, and learns its spells as it levels, with no scrolls.
