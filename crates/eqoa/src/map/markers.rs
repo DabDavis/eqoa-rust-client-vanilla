@@ -782,6 +782,19 @@ mod tests {
         assert!(siloths.note.contains("Valuable ring drops"), "the guide's note kept: {}", siloths.note);
     }
 
+    /// Quintashi spawned at none of the Abyssmal Sea's camps but his lair (Live petitions 5738-5740, jibrish
+    /// 2026-11-30): the Kerran Priests', the Hama Dryads' and the south Kerrans' cards name no rare creature. The
+    /// controls: his lair and the other camps EQOA-Data named him near still do.
+    #[test]
+    fn quintashi_is_rare_only_where_he_spawned() {
+        let camp = |name: &str| CAMPS.iter().find(|c| c.name == name).unwrap();
+        for name in ["Kerran Priests (Abyssmal Sea)", "Hama Dryads (Abyssmal Sea)", "Kerran (Abyssmal Sea, south)"] {
+            assert!(camp(name).rare.is_empty(), "{name}: {:?}", camp(name).rare);
+        }
+        assert_eq!(camp("Quintashi's Lair").rare, ["Quintashi"], "his lair");
+        assert_eq!(camp("Kerran (Abyssmal Sea, north)").rare, ["Quintashi"], "not asked about");
+    }
+
     /// A camp's card: its name, its levels, the guide's note, its rare
     /// creatures and drops when it has them; a coach's: its town, coachman
     /// and route. The control: a camp with no rare creature has no Rare line.
