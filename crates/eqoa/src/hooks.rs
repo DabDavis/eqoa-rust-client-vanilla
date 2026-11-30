@@ -18,7 +18,7 @@ use winit::window::Window;
 /// method gets the `Play` shared, and the observer keeps its own state behind
 /// `Cell`/`RefCell`, so a line added to the chat while an event is being told
 /// still reaches every observer.
-pub trait Observer {
+pub trait Observer: std::any::Any {
     /// A frame drawn begins (`Play::frame`); `game_frame` on the game's own
     /// 30 a second, not on every frame drawn.
     fn frame(&self, _play: &Play, _walker: &Walker, _lib: &Library, _game_frame: bool) {}
