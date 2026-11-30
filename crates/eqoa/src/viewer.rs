@@ -7056,8 +7056,18 @@ impl App {
                     let dynamic = crate::settings::client().dynamic_lighting;
                     // and Sun Shadows (`render::sunshadow`) and Light Shadows
                     // (`render::lightshadow`), with it
-                    let sun_shadows = crate::settings::client().sun_shadows;
-                    let light_shadows = crate::settings::client().light_shadows;
+                    // never on Apple's WebGPU (an iPhone's or iPad's page, every
+                    // browser there WebKit's): its first frame in the world
+                    // stopped there with "setPipeline: validation failed"
+                    // (Heirloom 3707-3711, Zann, Darkdracoo; 11-19 Dagnir)
+                    let apple = { let i = render::device_info(&g.device); shadows_refused(i.backend, &i.name) };
+                    let sun_shadows = crate::settings::client().sun_shadows && !apple;
+                    let light_shadows = crate::settings::client().light_shadows && !apple;
+                    if apple && (crate::settings::client().sun_shadows || crate::settings::client().light_shadows) && !APPLE_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        crate::say("lighting: Sun Shadows and Light Shadows left off on Apple's WebGPU (they stopped the page there)");
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::problem("lighting", "Sun Shadows and Light Shadows are left off on iPhones and iPads for now: they stopped the game there. The rest draws as before.");
+                    }
                     // and how far they reach (the options' Shadow Distance)
                     g.renderer.set_shadow_distance(crate::settings::shadow_scale());
                     if g.renderer.dynamic_lighting() != dynamic || g.renderer.sun_shadows() != sun_shadows || g.renderer.light_shadows() != light_shadows {
@@ -7711,5 +7721,33 @@ mod tests {
         assert_eq!(verts(&lib), 3644, "Frontiers' human");
         lib.set_view(esf::Era::Y2002);
         assert_eq!(verts(&lib), 2882, "the 2002 disc's human");
+    }
+}
+
+/// Whether Sun Shadows and Light Shadows are left off on this device: Apple's
+/// WebGPU (a page on an iPhone or iPad, whose browsers are all WebKit's, its
+/// adapter named "apple"), where the first frame in the world stopped with
+/// "setPipeline: validation failed" (Heirloom 3707-3711) until the pipeline
+/// WebKit refuses is found. Anything else: as the options say.
+pub(crate) fn shadows_refused(backend: render::wgpu::Backend, name: &str) -> bool {
+    backend == render::wgpu::Backend::BrowserWebGpu && name.trim().to_ascii_lowercase() == "apple"
+}
+
+/// Whether the player was told `shadows_refused` (once a run).
+static APPLE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+mod apple_shadow_tests {
+    use super::shadows_refused;
+
+    /// Heirloom 3707-3711: a page on Apple's WebGPU draws no Sun or Light
+    /// Shadows; the controls: Apple's GPU natively (Metal) and another page's
+    /// WebGPU (Windows, Android) keep them as the options say.
+    #[test]
+    fn shadows_are_left_off_on_apples_webgpu_alone() {
+        assert!(shadows_refused(render::wgpu::Backend::BrowserWebGpu, "apple"));
+        assert!(!shadows_refused(render::wgpu::Backend::Metal, "Apple M2"), "a Mac's native client");
+        assert!(!shadows_refused(render::wgpu::Backend::BrowserWebGpu, "nvidia"), "Chrome on Windows");
+        assert!(!shadows_refused(render::wgpu::Backend::Gl, "apple"), "a page's WebGL2");
     }
 }

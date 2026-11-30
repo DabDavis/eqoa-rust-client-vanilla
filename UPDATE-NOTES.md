@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-30 · iPhone and iPad: no crash entering the world
+
+- **The page no longer stops on iPhones and iPads as you enter the world** with Sun Shadows or Light Shadows on ("setPipeline: validation failed"): on those devices both shadows are left off for now, whatever the options say, while we find which part Apple's browser refuses. Everything else draws as before.
+
 ## 2026-11-30 · Auto-cast: taunting shouts
 
 - **Auto-cast fires the warrior's shouts again** (Taunting, Provoking, Baiting, Inciting and Goading Shout): their "Increase Hate" read as a buff, so auto-cast cast them at you and switched them off. They are now attacks, fired at your target in a fight like the other taunts. If you had turned one off, mark it auto again.
