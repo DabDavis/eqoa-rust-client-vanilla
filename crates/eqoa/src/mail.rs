@@ -5,12 +5,14 @@
 //! plus the buddy list's own compose window, which its menu's Mail opens over
 //! the list (mode 18); and the Board of Memories (`memoryboard`, the client's
 //! own mode), whose list's Mail opens a compose window of its own over it in
-//! the same way. The windows are `gram`'s and `memoryboard`'s; this ties them
-//! to the session. A child of `play`, for `Play`'s fields.
+//! the same way, and its form (`memoryform`, the same mode). The windows are
+//! `gram`'s, `memoryboard`'s and `memoryform`'s; this ties them to the session.
+//! A child of `play`, for `Play`'s fields.
 
 use super::Play;
 use crate::gram::{Compose, ComposeUp, Grams, Inbox, InboxUp, Tell, TellUp};
 use crate::memoryboard::{self, Board, BoardUp, BoardWnd};
+use crate::memoryform::{self, FormAsk, FormUp, FormWnd};
 
 pub struct MailWindows {
     pub grams: Grams,
@@ -32,6 +34,10 @@ pub struct MailWindows {
     board_open: bool,
     friend: Compose,
     friend_open: Option<(i64, String)>,
+    /// its form, instead of the list while it is visible (laid out with the
+    /// next HUD frame)
+    form: FormWnd,
+    form_open: bool,
     keys: Vec<(i32, bool)>,
     /// `EQOA_MAIL_TEXT`: the playshot's fields, typed one a field as each
     /// editor opens: (field, character)
@@ -40,7 +46,7 @@ pub struct MailWindows {
 
 impl Default for MailWindows {
     fn default() -> Self {
-        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, keys: Vec::new(), script: (0, 0, false) }
+        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, form: FormWnd::default(), form_open: false, keys: Vec::new(), script: (0, 0, false) }
     }
 }
 
@@ -63,6 +69,7 @@ impl Play {
             28 => m.tell.point(f),
             29 => m.reply.point(f),
             18 if m.buddy.visible => m.buddy.point(f),
+            memoryboard::MODE if m.form.visible => m.form.point(f),
             memoryboard::MODE if m.friend.visible => m.friend.point(f),
             memoryboard::MODE => m.board_wnd.point(f),
             _ => Vec::new(),
@@ -83,6 +90,7 @@ impl Play {
             28 => m.tell.typing(),
             29 => m.reply.typing(),
             18 => m.buddy.visible && m.buddy.typing(),
+            memoryboard::MODE if m.form.visible => m.form.typing(),
             memoryboard::MODE if m.friend.visible => m.friend.typing(),
             memoryboard::MODE => m.board_wnd.typing(),
             _ => false,
@@ -104,25 +112,58 @@ impl Play {
         self.mail.keys.clear();
     }
 
-    /// A part of the Board of Memories' list (`OP_MEMORY_BOARD_DATA`), kept; the
-    /// window opened when it says so, over play or the board's box just answered.
+    /// The Board of Memories' (`OP_MEMORY_BOARD_DATA`): a part of its list, kept;
+    /// its form opened, or answered.
     pub(super) fn memory_data(&mut self, data: &[u8]) {
-        let Some(open) = self.mail.board.recv(data) else {
-            eprintln!("play: a part of the Board of Memories of {} bytes not read", data.len());
-            return;
+        let read = match data.first() {
+            Some(&memoryform::OPEN) => FormAsk::read(data).map(|ask| {
+                if self.memory_open() {
+                    self.mail.form.start(ask);
+                    self.mail.form_open = true;
+                }
+            }),
+            Some(&memoryform::ANSWER) => memoryform::read_answer(data).map(|why| self.memory_answer(&why)),
+            _ => self.mail.board.recv(data).map(|open| {
+                if open && self.memory_open() {
+                    self.mail.board_open = true;
+                }
+            }),
         };
-        if open && matches!(self.mode, 0 | 7 | 9 | memoryboard::MODE) {
-            self.mode = memoryboard::MODE;
-            self.mail.board_open = true;
-            self.mail.friend.visible = false;
-            self.mail.friend_open = None;
-            self.mail.keys.clear();
+        if read.is_none() {
+            eprintln!("play: a message of the Board of Memories of {} bytes not read", data.len());
         }
     }
 
-    /// The Board of Memories' window is up, its letter not over it.
+    /// The Board of Memories' mode with none of its windows up, for the one to
+    /// open: over play or the board's box just answered, and nothing else.
+    fn memory_open(&mut self) -> bool {
+        let over = matches!(self.mode, 0 | 7 | 9 | memoryboard::MODE);
+        if over {
+            self.mode = memoryboard::MODE;
+            let m = &mut self.mail;
+            (m.board_open, m.form_open, m.form.visible) = (false, false, false);
+            m.friend.visible = false;
+            m.friend_open = None;
+            m.keys.clear();
+        }
+        over
+    }
+
+    /// The form's answer: one taken closes it, back to play for the board's next
+    /// box; one refused says why in it, or in the chat when it was closed.
+    fn memory_answer(&mut self, why: &str) {
+        let mine = self.mail.form.answered(why);
+        if mine && !self.mail.form.visible && self.mode == memoryboard::MODE {
+            self.mode = 0;
+        }
+        if !why.is_empty() && !(mine && self.mode == memoryboard::MODE) {
+            self.add_chat(why.to_string(), [1.0, 0.25, 0.25, 1.0]);
+        }
+    }
+
+    /// The Board of Memories' window is up, neither its letter nor its form.
     pub fn memory_list_up(&self) -> bool {
-        self.mode == memoryboard::MODE && !self.mail.friend.visible
+        self.mode == memoryboard::MODE && !self.mail.friend.visible && !self.mail.form.visible
     }
 
     /// `Recv0D41`.
@@ -232,6 +273,9 @@ impl Play {
         if std::mem::take(&mut self.mail.board_open) {
             self.mail.board_wnd.open(vui, r);
         }
+        if std::mem::take(&mut self.mail.form_open) {
+            self.mail.form.open(vui, r);
+        }
         if let Some((id, name)) = self.mail.friend_open.take() {
             // as the buddy list's Mail, its To the old name
             let f = &mut self.mail.friend;
@@ -244,6 +288,7 @@ impl Play {
         let mut cues = Vec::new();
         let mut board_ups = Vec::new();
         let mut friend_ups = Vec::new();
+        let mut form_ups = Vec::new();
         let mut tell_ups = Vec::new();
         let mut compose_ups = Vec::new();
         let mut buddy_ups = Vec::new();
@@ -256,6 +301,7 @@ impl Play {
                 28 => tell_ups.extend(m.tell.key(vui, r, k, down, now, &mut cues)),
                 29 => tell_ups.extend(m.reply.key(vui, r, k, down, now, &mut cues)),
                 18 if m.buddy.visible => buddy_ups.extend(m.buddy.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
+                memoryboard::MODE if m.form.visible => form_ups.extend(m.form.key(vui, r, k, down, now, &mut cues)),
                 memoryboard::MODE if m.friend.visible => friend_ups.extend(m.friend.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
                 memoryboard::MODE => board_ups.extend(m.board_wnd.key(vui, r, &m.board, k, down, now, &mut cues)),
                 _ => {}
@@ -269,6 +315,7 @@ impl Play {
                 28 => m.tell.draw(vui, r, now, &mut cues),
                 29 => m.reply.draw(vui, r, now, &mut cues),
                 18 if m.buddy.visible => buddy_ups.extend(m.buddy.draw(vui, r, &m.grams, now, &mut cues)),
+                memoryboard::MODE if m.form.visible => m.form.draw(vui, r, now, &mut cues),
                 memoryboard::MODE if m.friend.visible => friend_ups.extend(m.friend.draw(vui, r, &m.grams, now, &mut cues)),
                 memoryboard::MODE => m.board_wnd.draw(vui, r, &m.board, now, &mut cues),
                 _ => {}
@@ -308,6 +355,15 @@ impl Play {
                 // as the buddy list's: the letter put away, the board's list again
                 ComposeUp::Close | ComposeUp::Sent => self.mail.friend.visible = false,
                 ComposeUp::Warn(id) => self.warn(id),
+            }
+        }
+        for up in form_ups {
+            match up {
+                FormUp::Close => {
+                    self.mail.form.visible = false;
+                    self.mode = 0;
+                }
+                FormUp::Send(msg) => self.session.send(&msg),
             }
         }
         for up in board_ups {
@@ -384,6 +440,68 @@ mod tests {
         assert_eq!(p.mail.grams.out.pop().unwrap(), [0x01, 0x0D, 3, 10], "the live open");
         p.mail_offer(&[0, 0, 0, 0]);
         assert!(!p.mail.grams.live && sent(&mut p).is_empty(), "0: the disc's, unanswered");
+    }
+
+    /// The Board of Memories' form: opened over play or the box just answered, in
+    /// place of the list, not over another window (the control), it has the keys
+    /// and the typing; filled in, it is sent. Refused, it stays with why and the
+    /// chat says nothing; taken, play is back for the board's box. One refused
+    /// after it was closed is said in the chat, and the next opens empty. The list
+    /// opens in its place.
+    #[test]
+    fn the_memory_boards_form() {
+        use crate::memoryboard::{self, tests::{part, rows}};
+        use crate::memoryform::tests::{answer, ask, opening, sent as form};
+        use crate::pointer::key;
+        let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let mut p = play();
+        sent(&mut p);
+        let press = |p: &mut Play, r: &mut crate::pointer::testing::NullRaster, keys: &[i32]| {
+            for &k in keys {
+                p.mail_key(k, true);
+                p.mail_key(k, false);
+                p.run_mail(&vui, r);
+            }
+        };
+        let x = key::CROSS;
+        let fill = [x, x, x, 'A' as i32, 'n' as i32, 'n' as i32, 13, key::DOWN, x];
+        let filled = form(0, "Ann", "Castle Lightwolf", "");
+        p.mode = 13;
+        p.memory_data(&opening(&ask()));
+        assert!(p.mode == 13 && !p.mail_owns(), "over the start menu: not opened");
+        for mode in [0, 7, 9, memoryboard::MODE] {
+            p.mode = mode;
+            p.memory_data(&opening(&ask())[..9]);
+            assert_eq!(p.mode, mode, "cut short");
+            p.memory_data(&opening(&ask()));
+            assert!(p.mode == memoryboard::MODE && p.mail_owns() && !p.memory_list_up() && !p.mail_typing(), "from {mode}");
+        }
+        p.run_mail(&vui, &mut r);
+        press(&mut p, &mut r, &fill[..3]);
+        assert!(p.mail_typing());
+        press(&mut p, &mut r, &fill[3..]);
+        assert_eq!(sent(&mut p), [filled.clone()]);
+        let lines = p.chat.len();
+        p.memory_data(&answer("No."));
+        assert!(p.mode == memoryboard::MODE && p.mail.form.visible && p.chat.len() == lines);
+        press(&mut p, &mut r, &[x]);
+        assert_eq!(sent(&mut p), [filled.clone()], "sent again");
+        p.memory_data(&answer(""));
+        assert!(p.mode == 0 && !p.mail_owns() && p.chat.len() == lines, "taken");
+
+        p.memory_data(&opening(&ask()));
+        p.run_mail(&vui, &mut r);
+        press(&mut p, &mut r, &fill);
+        assert_eq!(sent(&mut p), [filled], "from nothing again");
+        press(&mut p, &mut r, &[key::TRIANGLE]);
+        assert_eq!(p.mode, 0);
+        p.memory_data(&answer("No."));
+        assert!(p.mode == 0 && p.chat.len() == lines + 1, "closed: said in the chat");
+
+        p.memory_data(&opening(&ask()));
+        p.memory_data(&part(7, &rows()));
+        p.run_mail(&vui, &mut r);
+        assert!(p.memory_list_up(), "the list in its place");
     }
 
     /// The Board of Memories: its list opens its window over play or the box

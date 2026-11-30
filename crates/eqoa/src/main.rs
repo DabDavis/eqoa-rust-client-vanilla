@@ -190,6 +190,7 @@ mod toys;
 mod record;
 mod bestiary;
 mod memoryboard;
+mod memoryform;
 mod alarm;
 mod startmenu;
 mod textlist;

@@ -1354,7 +1354,9 @@ or a browser (each described where it lives below):
   heading sorts it, ties keeping the order before; □ (Q) looks for part of a
   name, a guild and a server together; a row's popup writes to its player,
   whom the server alone knows. A name two or more accounts claim is in red,
-  with how many. On any other server there is none.
+  with how many. Register a character and Add an alt, at the board, open a
+  form for the server, the name and, if it had one, the guild
+  (`memoryform.rs`). On any other server there is none.
 - **Network Setup** on the title: the address of the server to play on (on a
   PS2 it starts the console's network utility), and a "Use eqoaclassic.com"
   row always there under it that keeps eqoaclassic.com. On the web page it is

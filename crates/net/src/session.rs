@@ -432,11 +432,15 @@ pub const OP_BESTIARY: u16 = 0x7EF4;
 pub const OP_BESTIARY_DATA: u16 = 0x7EF5;
 /// go-eqoa-server's own, no retail message either: the Board of Memories' window
 /// (`memoryboard`), a u32 after the opcode, both ways. The server offers it (1)
-/// once the player is in the world; this client answers 1 at once, and the
-/// board's list comes to it whole ([`OP_MEMORY_BOARD_DATA`]) instead of in boxes.
+/// once the player is in the world; this client answers 3 at once, 1 for the
+/// window and 2 for the form (`memoryform`; a server without it takes any answer
+/// but 0 for the window), and the board's list comes to it whole
+/// ([`OP_MEMORY_BOARD_DATA`]) and registering in the form instead of in boxes.
 pub const OP_MEMORY_BOARD: u16 = 0x7ED8;
-/// The board's list, the server's (`memoryboard::Board::recv`); this client's ask
-/// for it again (a u8 1), or a letter to a row (a u8 2: `Grams::send_friend`).
+/// From the server, by its first byte: the board's list (1,
+/// `memoryboard::Board::recv`), the form to open and its answer (2 and 3,
+/// `memoryform`). This client's: the ask for the list again (1), a letter to a row
+/// (2, `Grams::send_friend`), the form filled in (3, `memoryform`).
 pub const OP_MEMORY_BOARD_DATA: u16 = 0x7ED9;
 /// go-eqoa-server's own, no retail message either: worlds the server has past
 /// the disc's, each made of the disc's own zones (`serverworlds`), a u32 after
@@ -3421,10 +3425,11 @@ impl Session {
                     self.send_op_int(OP_BESTIARY, 1);
                 }
             }
-            // the Board of Memories' window offered: taken (`memoryboard`)
+            // the Board of Memories' window offered: taken, with the form
+            // (`memoryboard`, `memoryform`)
             OP_MEMORY_BOARD => {
                 if r.u32() != 0 && !r.error {
-                    self.send_op_int(OP_MEMORY_BOARD, 1);
+                    self.send_op_int(OP_MEMORY_BOARD, 3);
                 }
             }
             // the live duel's messages offered: taken (the client has the
@@ -7451,8 +7456,9 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the page answered nothing");
     }
 
-    // The Board of Memories (0x7ED8): the offer answered with 1 at once; a part of
-    // its list (0x7ED9) passed on for `memoryboard`, answered with nothing. The
+    // The Board of Memories (0x7ED8): the offer answered with 3 at once (the window
+    // and the form); a part of its list (0x7ED9) passed on for `memoryboard`,
+    // answered with nothing. The
     // controls: an offer cut short and an offer of 0 are not answered.
     #[test]
     fn the_memory_board_offer_is_answered() {
@@ -7469,7 +7475,7 @@ mod tests {
         assert_eq!(answers(&mut s), [], "cut short, or 0");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 1, 0, 0, 0]);
         assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
-        assert_eq!(answers(&mut s), [(251, vec![0xD8, 0x7E, 1, 0, 0, 0])]);
+        assert_eq!(answers(&mut s), [(251, vec![0xD8, 0x7E, 3, 0, 0, 0])]);
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD9, 0x7E, 1, 3, 0]);
         assert!(matches!(&ev[..], [Event::Opcode { op: OP_MEMORY_BOARD_DATA, data }] if data[..] == [1, 3, 0]), "{ev:?}");
         assert_eq!(answers(&mut s), [], "the list answered nothing");
