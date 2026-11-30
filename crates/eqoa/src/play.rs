@@ -2318,7 +2318,13 @@ fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, view_proj: glam::Mat4,
         }
         queued.push((clip.w, min, max, ndc, p, fade));
     }
-    queued.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // nearest first, but a plate with a quest mark ahead of every plate
+    // without one: a quest giver behind a nearer creature whose plate meets
+    // his (a servant at his side) kept his plate and its mark, the nearer
+    // name dropped instead (Live petition 5758: the "!" over a giver with
+    // his servant in front of him was never drawn); among marked plates, and
+    // among unmarked ones, the game's order
+    queued.sort_by(|a, b| b.4.mark.is_some().cmp(&a.4.mark.is_some()).then(a.0.total_cmp(&b.0)));
     /// A kept plate: its depth, its rect's corners, where it is drawn, what.
     type Kept<'a> = (f32, (i32, i32), (i32, i32), glam::Vec3, &'a Plate, f32);
     let mut kept: Vec<Kept> = Vec::new();
@@ -2328,6 +2334,8 @@ fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, view_proj: glam::Mat4,
             kept.push((w, min, max, ndc, p, fade));
         }
     }
+    // drawn nearest first again, whatever went first above
+    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
     if view.overlap {
         kept.reverse();
     }
@@ -3119,6 +3127,30 @@ mod name_plates {
         assert!(size_at(4.0) > size_at(18.0), "near {} far {}", size_at(4.0), size_at(18.0));
         assert_eq!(mark_size(1.0), MARK_SIZE * MARK_SCALE.1);
         assert_eq!(mark_size(1000.0), MARK_SIZE * MARK_SCALE.0);
+    }
+
+    /// A quest giver behind a nearer creature whose plate meets his (Live
+    /// petition 5758: a servant a step in front of his master, the names a
+    /// few pixels apart) keeps his plate and its "!", the nearer name dropped
+    /// with Overlapping Names at Hide; both drawn at Show, nearest over the
+    /// rest as before; a plate that meets neither is kept. The control: the
+    /// same plates unmarked, the farther one is dropped, as the game drops it.
+    #[test]
+    fn a_marked_plate_behind_a_nearer_one_keeps_its_mark() {
+        let proj = Mat4::from_cols(glam::Vec4::X, glam::Vec4::Y, glam::Vec4::new(0.0, 0.0, 1.0, 1.0), glam::Vec4::ZERO);
+        let view = PlateView::game(Vec3::ZERO);
+        let scene = |marked: bool| {
+            let servant = plate([0.1, 0.0, 6.75], "Spectral Servant");
+            let mut giver = plate([0.0, 0.0, 7.62], "Grand Defiler J`Narus");
+            giver.mark = marked.then_some(net::headmarks::TAKE);
+            let aside = plate([6.0, 0.0, 10.0], "Keeper Saxos");
+            [servant, giver, aside]
+        };
+        let shown = |view: &PlateView, plates: &[Plate]| labels_by(plates, view, proj, width, 12).into_iter().map(|l| l.text).collect::<Vec<_>>();
+        assert_eq!(shown(&view, &scene(true)), ["Grand Defiler J`Narus", "!", "Keeper Saxos"], "the giver and his mark kept");
+        let show = PlateView { overlap: true, ..view };
+        assert_eq!(shown(&show, &scene(true)), ["Keeper Saxos", "Grand Defiler J`Narus", "!", "Spectral Servant"], "Show: all, farthest first");
+        assert_eq!(shown(&view, &scene(false)), ["Spectral Servant", "Keeper Saxos"], "the control: unmarked, the farther dropped");
     }
 
     /// Zoomed out to 50 the plates round the player stay, measured from the

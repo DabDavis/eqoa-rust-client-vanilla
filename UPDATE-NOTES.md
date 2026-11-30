@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-30 · Quest marks over crowded givers
+
+- **A quest giver's "!" or "?" is no longer hidden by a creature standing in front of him**: with Overlapping Names at Hide (the default), a nearer name that overlapped the giver's used to win, and the giver's name went with his mark (Grand Defiler J`Narus behind his Spectral Servant, for one). Now the marked name is kept and the nearer one is hidden instead. Overlapping Names at Show draws both, as before.
+
 ## 2026-11-30 · Board of Memories: a form to register
 
 - **Registering has a form**: choose **Register a character** at the Board of Memories and pick your old **server**, then type your **character name** and, if you like, your **guild**. Before, the board only asked for your name in chat, which was easy to miss, so it looked as if nothing happened. Pick **Another server** if yours isn't listed. If something can't be accepted, the form says why and keeps what you typed.
