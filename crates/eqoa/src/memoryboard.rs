@@ -2,7 +2,7 @@
 //! servers before this one, on a server that has the board (go-eqoa-server's
 //! offer, `net::session::OP_MEMORY_BOARD`). The client's own: the game has no such
 //! list. The board's box (Find old friends) has the server send the whole list
-//! and open the window; registering is the box's.
+//! and open the window; registering has a form of its own (`memoryform`).
 //!
 //! It is the who list (`wholist`): its ten rows and their scrolling (`scroll`,
 //! `step`), its headings that sort, its popup (`OptionList`). The columns are the
