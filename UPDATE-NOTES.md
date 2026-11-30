@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-30 · Lighter PS2 particles
+
+- **Faint particles cost less to draw** (Extended > Particles at PS2, the default): the Red Swarming Death's swarm, flies, smoke and the like no longer make the PS2 blending work over the whole screen when one of them is behind the camera. The picture is exactly the same. If the swarm still slows your game a lot, Particles at Exact is lighter still.
+
 ## 2026-11-29 · Board of Memories: find old friends
 
 - **Find the people you used to play with**: a new board by Freeport's well, the **Board of Memories**, lists who players were on older servers. Choose **Find old friends** to read it: filter by any mix of name, guild and server with **□** (Q), and sort with **○** (C) or by clicking a heading. Sorting keeps the earlier order for ties, so sort by guild and then by server to group each server's guilds.
