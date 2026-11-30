@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-11-30 · Auto-cast: taunting shouts
+
+- **Auto-cast fires the warrior's shouts again** (Taunting, Provoking, Baiting, Inciting and Goading Shout): their "Increase Hate" read as a buff, so auto-cast cast them at you and switched them off. They are now attacks, fired at your target in a fight like the other taunts. If you had turned one off, mark it auto again.
+
 ## 2026-11-30 · Map: Quintashi's camps
 
 - **The World map no longer says Quintashi is a rare** at the Kerran Priests, the Hama Dryads of the Abyssmal Sea and the southern Kerrans: he never spawned there. His lair still shows him.
