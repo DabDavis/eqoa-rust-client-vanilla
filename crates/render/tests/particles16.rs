@@ -250,3 +250,24 @@ fn particles_cost() {
     let (none, exact, ps2) = (time(&[], false), time(&batches, false), time(&batches, true));
     eprintln!("a frame: no particles {none:.3} ms; the swarm as it is +{:.3} ms; as a PS2 frame keeps it +{:.3} ms", exact - none, ps2 - none);
 }
+
+/// Particles behind the eye change nothing, the sums or the sequential
+/// reference: the frame with a run of them behind is the frame without,
+/// bit for bit (they are clipped whole, and left out of the rectangle the
+/// sums and the resolve cover: `fog16::rect_quads`, Heirloom 3701).
+#[test]
+fn particles_behind_the_eye_change_nothing() {
+    let Some(g) = gpu() else { return };
+    let clear = Vec3::new(0.2, 0.4, 0.6);
+    let ahead = particles(&[0.25, 0.1, 0.4, 3.0 / 128.0], 3, true);
+    let mut both = ahead.clone();
+    let quads = (0..6).map(|i| Quad { center: [EYE.x, EYE.y, EYE.z - 5.0 - i as f32], half: [40.0, 40.0], frame: 0, color: [1.0, 1.0, 1.0, 0.3] }).collect();
+    both.push(Batch { texture: 7, blend: 3, ztest: true, zwrite: false, quads });
+    for sequential in [false, true] {
+        let mut r = renderer(&g, true);
+        r.set_ps2_sequential(sequential);
+        let want = frame(&g, &mut r, clear, &ahead);
+        assert_ne!(want, frame(&g, &mut renderer(&g, false), clear, &ahead), "the PS2 particles show");
+        assert_eq!(frame(&g, &mut r, clear, &both), want, "sequential {sequential}");
+    }
+}

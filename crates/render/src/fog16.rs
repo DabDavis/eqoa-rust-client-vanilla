@@ -84,6 +84,19 @@ pub(crate) fn rect(corners: &[[f32; 3]], rel: glam::Mat4, size: (u32, u32)) -> O
     (x1 > x0 && y1 > y0).then(|| (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
+/// `rect` of particles' quads, four of `corners` a quad: a quad wholly
+/// behind the eye left out. A billboard's four corners are at its one view
+/// depth, so it is behind the eye whole or not at all, and one behind is
+/// clipped whole (it draws nothing); left in, it made the rectangle the
+/// whole frame, and the copy, the sums and the resolve with it, wherever
+/// the particles in front were (Heirloom 3701: the PS2 particles at five to
+/// ten times their cost while any of them was behind the camera).
+pub(crate) fn rect_quads(corners: &[[f32; 3]], rel: glam::Mat4, size: (u32, u32)) -> Option<Rect> {
+    let ahead = |q: &[[f32; 3]]| q.iter().any(|c| (rel * glam::Vec3::from(*c).extend(1.0)).w > 1e-3);
+    let front: Vec<[f32; 3]> = corners.chunks(4).filter(|q| ahead(q)).flatten().copied().collect();
+    rect(&front, rel, size)
+}
+
 /// The resolve's pipeline, and the textures of the last frame size.
 pub(crate) struct Fog16 {
     layout: wgpu::BindGroupLayout,
@@ -262,7 +275,7 @@ impl Fog16 {
 
 #[cfg(test)]
 mod tests {
-    use super::rect;
+    use super::{rect, rect_quads};
     use glam::Mat4;
 
     /// A quad's rectangle on the frame, a pixel over each side; the whole
@@ -279,5 +292,21 @@ mod tests {
         q[0][2] = -1.0;
         assert_eq!(rect(&q, behind, (64, 48)), Some((0, 0, 64, 48)), "a corner behind the eye: all of it");
         assert_eq!(rect(&[], id, (64, 48)), None);
+    }
+
+    /// Particles' quads: one wholly behind the eye left out (it draws
+    /// nothing), the rest as `rect`; only quads behind, none.
+    #[test]
+    fn a_quad_behind_the_eye_is_left_out() {
+        let persp = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.5, 100.0);
+        let quad = |x: f32, z: f32| [[x - 0.5, -0.5, z], [x - 0.5, 0.5, z], [x + 0.5, -0.5, z], [x + 0.5, 0.5, z]];
+        let ahead = quad(0.0, -10.0);
+        let behind = quad(0.0, 5.0);
+        let both: Vec<[f32; 3]> = ahead.iter().chain(behind.iter()).copied().collect();
+        let want = rect(&ahead, persp, (200, 100));
+        assert!(want.is_some() && want != Some((0, 0, 200, 100)));
+        assert_eq!(rect(&both, persp, (200, 100)), Some((0, 0, 200, 100)), "rect: the whole frame");
+        assert_eq!(rect_quads(&both, persp, (200, 100)), want, "rect_quads: the one ahead's");
+        assert_eq!(rect_quads(&behind, persp, (200, 100)), None);
     }
 }

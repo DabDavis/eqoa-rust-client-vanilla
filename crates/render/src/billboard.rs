@@ -718,7 +718,7 @@ impl Renderer {
         let copyable = t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
         let first = if copyable { draws.iter().position(|d| d.5) } else { None };
         let frame_size = (t.width(), t.height());
-        let ps2_rect = first.and_then(|_| crate::fog16::rect(ps2_corners, proj, frame_size));
+        let ps2_rect = first.and_then(|_| crate::fog16::rect_quads(ps2_corners, proj, frame_size));
         if ps2_rect.is_some() {
             let layout = fog16.get_or_insert_with(|| crate::fog16::Fog16::new(device, format)).sums_layout().clone();
             for d in draws.iter().filter(|d| d.5) {
@@ -783,7 +783,7 @@ impl Renderer {
                 let mut j = 0;
                 for d in &runs {
                     for start in (d.1..d.2).step_by(6) {
-                        if let Some(r) = ps2_corners.get(4 * j..4 * j + 4).and_then(|c| crate::fog16::rect(c, proj, frame_size)) {
+                        if let Some(r) = ps2_corners.get(4 * j..4 * j + 4).and_then(|c| crate::fog16::rect_quads(c, proj, frame_size)) {
                             fog.draw(device, encoder, target, depth, r, true, |pass, second| draw(pass, second, d, start..start + 6));
                         }
                         j += 1;
