@@ -45,6 +45,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod audio;
+mod modhost;
 mod era;
 #[cfg(target_os = "macos")]
 mod macos;
