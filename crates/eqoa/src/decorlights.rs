@@ -423,13 +423,13 @@ pub fn boned_keys() -> Vec<String> {
 /// `holders`, and those placed in world `world`, within [`REACH`] of `eye`, lit
 /// at `ms` (the game's time).
 pub fn batches(holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
-    DECOR.with_borrow(|d| batches_of(d, holders, world, eye, ms))
+    DECOR.with_borrow(|d| batches_of(d, holders, world, eye, ms, true))
 }
 
 /// The bulbs of `d`'s strings placed in world `world` (a worn String of
 /// Lights', `toys::placed`), as [`batches`] draws a server's.
 pub fn batches_in(d: &Decor, world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
-    batches_of(d, &[], world, eye, ms)
+    batches_of(d, &[], world, eye, ms, true)
 }
 
 /// The cords of `d`'s strings placed in world `world`, as [`cords`] draws a
@@ -438,7 +438,56 @@ pub fn cords_in(d: &Decor, world: i64, eye: [f32; 3]) -> Vec<Strips> {
     cords_of(d, &[], world, eye)
 }
 
-fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
+/// How much of a cord's way toward the eye a bulb's glow or globe is drawn
+/// nearer it, at most ([`lifted`]): just behind the cord.
+pub const LIFT_UNDER_CORD: f32 = 0.9;
+
+/// How far nearer the eye `e` than the bulb at `p` the cord of `s` is drawn
+/// there: a cord laid on a decoration's art (`axis`, its axis), [`OUTWARD`]
+/// from the axis, as much of that as faces the eye; any other, the eye's own
+/// nudge ([`NUDGE`], more the farther: `cords_of`); a string of no cord, as
+/// far as anything goes.
+fn cord_ahead(s: &net::decor::LightString, p: glam::Vec3, e: glam::Vec3, axis: Option<glam::Vec3>, scale: f32) -> f32 {
+    if s.cord & 0xFF == 0 || s.cord_width <= 0.0 {
+        return f32::INFINITY;
+    }
+    let to = (e - p).normalize_or_zero();
+    match axis {
+        Some(a) => OUTWARD * scale.max(0.1) * outward(p, a).dot(to).max(0.0),
+        None => NUDGE + NUDGE_PER * (e - p).length(),
+    }
+}
+
+/// A bulb's glow or globe at `p`, `size` across, drawn nearer the eye `e`
+/// along its line to it, as large on the screen: where it is drawn and its
+/// size there. A glow is a flat quad turned to the eye at its bulb's depth,
+/// a globe a small model there, and a bulb hangs a little off what it is on
+/// (the boughs a fir's lights were fitted to: 0.22 off them, the glow 1.1
+/// across; a cape a fortieth of its height off it, the glow three times
+/// that): wherever the eye looked along the surface rather than square onto
+/// it, the surface cut the glow, and a fir's needles (alpha-tested, each
+/// mip level's holes their own) bit the globes, a different cut at each step
+/// of the zoom (the owner, 2026-12-01: "the christmas lights on the
+/// christmas light cape glitch visually when zooming in and out", then "the
+/// christmas tree decorations visual glitch when zooming in/out"). Moved by
+/// half its size, only what stands in front of the bulb by more than that
+/// hides it; never past the string's cord (`ahead`, [`cord_ahead`]), which
+/// the glows (wider than a bulb's spacing) washed out along its length
+/// when lifted over it.
+pub fn lifted(p: glam::Vec3, e: glam::Vec3, size: f32, ahead: f32) -> (glam::Vec3, f32) {
+    let to = e - p;
+    let d = to.length();
+    if !(d > 0.0) {
+        return (p, size);
+    }
+    let pull = (0.5 * size).min(LIFT_UNDER_CORD * ahead).min(0.5 * d).max(0.0);
+    (p + to * (pull / d), size * (d - pull) / d)
+}
+
+/// `lift`: the glows drawn nearer the eye (`lifted`), as the game draws them;
+/// without, where their bulbs are (the tests of their places).
+fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, lift: bool) -> Vec<Batch> {
+    let e = glam::Vec3::from(eye);
     let t = ms as f64 / 1000.0;
     let mut out: Vec<Batch> = Vec::new();
     // each batch's colour key (usize::MAX the star's), beside it
@@ -450,16 +499,17 @@ fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64)
     for (si, s) in d.strings.iter().enumerate() {
         // where it hangs: each NPC of its name's frame, or the world's own
         let boned = rides_bones(s);
-        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>)> = match &s.anchor {
-            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned))).collect(),
-            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None)],
+        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>, bool)> = match &s.anchor {
+            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned), h.art)).collect(),
+            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None, false)],
             Anchor::World(_) => Vec::new(),
         };
         if frames.is_empty() {
             continue;
         }
         let first = out.len();
-        for (at, heading, scale, bones) in frames {
+        for (at, heading, scale, bones, art) in frames {
+            let axis = art.then(|| glam::Vec3::from(at));
             if matches!(s.anchor, Anchor::Npc(_)) && !near(at) {
                 continue;
             }
@@ -484,7 +534,15 @@ fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64)
                 let rgb = [(c >> 24) as u8, (c >> 16) as u8, (c >> 8) as u8];
                 let lit = if top { 0.85 + 0.15 * net::decor::lit(net::decor::Effect::Twinkle, 3.0, 0, t) } else { net::decor::lit(s.effect, s.period, b.phase, t) };
                 let k = (lit * s.bright).clamp(0.0, 2.0);
-                let half = 0.5 * s.size * scale.max(0.1) * if top { 4.0 } else { 1.0 } * (0.85 + 0.15 * lit);
+                let mut half = 0.5 * s.size * scale.max(0.1) * if top { 4.0 } else { 1.0 } * (0.85 + 0.15 * lit);
+                // nearer the eye, so what it hangs on never cuts it (`lifted`;
+                // the star is on no cord)
+                let mut p = p;
+                if lift {
+                    let ahead = if top { f32::INFINITY } else { cord_ahead(s, glam::Vec3::from(p), e, axis, scale) };
+                    let (q, across) = lifted(glam::Vec3::from(p), e, 2.0 * half, ahead);
+                    (p, half) = (q.to_array(), 0.5 * across);
+                }
                 let color = [rgb[0] as f32 / 255.0 * k, rgb[1] as f32 / 255.0 * k, rgb[2] as f32 / 255.0 * k, 1.0];
                 let texture = if top { STAR } else { BULB };
                 // a batch a colour (and the star its own), so Dynamic Lighting
@@ -759,12 +817,13 @@ fn globes_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, 
         }
         let Some(m) = model(s.look.bulb_model) else { continue };
         let boned = rides_bones(s);
-        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>)> = match &s.anchor {
-            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned))).collect(),
-            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None)],
+        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>, bool)> = match &s.anchor {
+            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned), h.art)).collect(),
+            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None, false)],
             Anchor::World(_) => Vec::new(),
         };
-        for (at, heading, scale, bones) in frames {
+        for (at, heading, scale, bones, art) in frames {
+            let axis = art.then(|| Vec3::from(at));
             let (sin, cos) = heading.sin_cos();
             for (bi, b) in s.bulbs.iter().enumerate().filter(|(_, b)| b.color & TOP == 0) {
                 let [x, y, z] = b.at;
@@ -783,7 +842,10 @@ fn globes_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, 
                 let color = [((c >> 24) & 0xFF) as f32 / 255.0 * k, ((c >> 16) & 0xFF) as f32 / 255.0 * k, ((c >> 8) & 0xFF) as f32 / 255.0 * k, 1.0];
                 // the rest (a stand) as it is, lit a little with it
                 let plain = [0.75 + 0.25 * lit, 0.75 + 0.25 * lit, 0.75 + 0.25 * lit, 1.0];
-                let f = s.look.bulb_scale.max(0.01) * scale.max(0.1) / m.across;
+                // nearer the eye, as large on the screen (`lifted`): a fir's
+                // needles no longer bite it
+                let (p, across) = lifted(p, e, s.look.bulb_scale.max(0.01) * scale.max(0.1), cord_ahead(s, p, e, axis, scale));
+                let f = across / m.across;
                 for material in m.materials() {
                     let i = match by.iter().position(|batch| batch.texture == material.texture) {
                         Some(i) => i,
@@ -988,7 +1050,7 @@ mod tests {
     fn the_bulbs_hang_on_the_tree() {
         let d = tree(Effect::Steady);
         let h = [Holder { name: "Christmas Tree", at: [100.0, 50.0, 200.0], heading: 0.0, scale: 2.0, bones: None, art: false }];
-        let b = batches_of(&d, &h, 0, [100.0, 55.0, 190.0], 0);
+        let b = batches_of(&d, &h, 0, [100.0, 55.0, 190.0], 0, false);
         let quads: usize = b.iter().map(|b| b.quads.len()).sum();
         assert_eq!(quads, 4);
         assert!(b.iter().all(|b| b.blend == 1 && !b.zwrite && b.ztest));
@@ -1004,12 +1066,12 @@ mod tests {
         assert_eq!(red.quads.len(), 2);
         // turned half round: x 1 goes to x -1
         let h2 = [Holder { name: "christmas tree", at: [0.0; 3], heading: std::f32::consts::PI, scale: 1.0, bones: None, art: false }];
-        let b2 = batches_of(&d, &h2, 0, [0.0; 3], 0);
+        let b2 = batches_of(&d, &h2, 0, [0.0; 3], 0, false);
         let low = b2.iter().flat_map(|b| b.quads.iter()).find(|q| (q.center[1] - 2.0).abs() < 1e-4).unwrap();
         assert!((low.center[0] + 1.0).abs() < 1e-4, "{:?}", low.center);
         // another name, or past the reach: nothing
-        assert!(batches_of(&d, &[Holder { name: "Christmas Bush", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }], 0, [0.0; 3], 0).is_empty());
-        assert!(batches_of(&d, &h, 0, [100.0 + REACH + 10.0, 50.0, 200.0], 0).is_empty());
+        assert!(batches_of(&d, &[Holder { name: "Christmas Bush", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }], 0, [0.0; 3], 0, false).is_empty());
+        assert!(batches_of(&d, &h, 0, [100.0 + REACH + 10.0, 50.0, 200.0], 0, false).is_empty());
     }
 
     /// The cord runs bulb to bulb, the star off it, a break starting a new
@@ -1091,10 +1153,15 @@ mod tests {
         let g = globes_of(&d, &h, 0, [0.0, 3.0, -20.0], 0, &|id| (id == 0xF8E6_C045).then(|| rc.clone()));
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].instances.len(), 3, "a triangle a bulb, the star none");
-        // the first bulb at (1, 2, 0): the corners a quarter of their way from the middle
+        // the first bulb at (1, 2, 0), drawn nearer the eye (`lifted`): the
+        // corners a quarter of their way from the middle, as large on the screen
         let first = &g[0].instances[0];
         let corner = first.center + first.triangles[0].1 * first.scale;
-        assert!((corner - glam::Vec3::new(0.75, 1.75, 0.0)).length() < 1e-4, "{corner:?}");
+        let e = glam::Vec3::new(0.0, 3.0, -20.0);
+        let bulb = glam::Vec3::new(1.0, 2.0, 0.0);
+        let (c, across) = lifted(bulb, e, 0.5, cord_ahead(&d.strings[0], bulb, e, None, 1.0));
+        assert!(c.distance(bulb) > 0.05, "drawn nearer the eye");
+        assert!((corner - (c + glam::Vec3::new(-0.25, -0.25, 0.0) * (across / 0.5))).length() < 1e-4, "{corner:?}");
         assert!(first.color[0] > 1.0 && first.color[1] < 0.3, "red, lifted");
         assert!(Arc::ptr_eq(&first.triangles, &g[0].instances[1].triangles));
         // no model read: none
@@ -1106,7 +1173,7 @@ mod tests {
         assert!(c[0].strips.iter().all(|s| s.len() == 2 * (CORD_PIECES + 1) && s[0].0[0] == 0.0 && s[s.len() - 1].0[0] == 1.0));
         // a garland: no glow but the star
         d.strings[0].size = 0.0;
-        let b = batches_of(&d, &h, 0, [0.0; 3], 0);
+        let b = batches_of(&d, &h, 0, [0.0; 3], 0, false);
         assert_eq!(b.iter().map(|b| b.quads.len()).sum::<usize>(), 1);
         assert_eq!(b[0].texture, STAR);
         // a present of paper: its faces a Strips of the paper's texture, tinted
@@ -1119,6 +1186,64 @@ mod tests {
         assert_eq!((p[0].texture, p[0].strips.len()), (0, 6));
         assert_eq!((p[1].texture, p[1].strips.len()), (0x58B4_1D37, 5));
         assert!((p[1].colors[0][0][0] - 2.0 * 0x80 as f32 / 255.0).abs() < 1e-4, "its colour times its gain");
+    }
+
+    /// A fir's lights and ornaments seen from 10 to 70 away, as the camera
+    /// zooms: each glow and globe drawn nearer the eye along its line to it
+    /// (where it was on the screen, as large there), by half its size where
+    /// it has no cord (the ornaments), else just behind its cord: on the
+    /// fir's own art the cord's way out from the axis that faces the eye
+    /// ([`OUTWARD`]), elsewhere the eye's nudge ([`NUDGE`]); the star by half
+    /// its size. The control: unlifted, each is at its bulb, where a bough
+    /// 0.22 behind it cuts a glow 1.1 across.
+    #[test]
+    fn glows_and_globes_drawn_off_what_they_hang_on() {
+        use glam::Vec3;
+        let tree_at = Vec3::new(25270.0, 54.1, 15754.7);
+        let mut d = tree(Effect::Steady);
+        d.strings[0].size = 1.1;
+        let mut ornaments = d.strings[0].clone();
+        ornaments.cord = 0;
+        d.strings.push(ornaments);
+        let on = |art: bool| [Holder { name: "Christmas Tree", at: tree_at.to_array(), heading: 0.0, scale: 1.0, bones: None, art }];
+        for dist in [10.0f32, 25.0, 40.0, 70.0] {
+            let e = tree_at + Vec3::new(0.0, 4.0, -dist);
+            for art in [true, false] {
+                let h = on(art);
+                let near = batches_of(&d, &h, 0, e.to_array(), 0, false);
+                let far = batches_of(&d, &h, 0, e.to_array(), 0, true);
+                let quads = |b: &[Batch]| b.iter().flat_map(|b| b.quads.iter().copied()).collect::<Vec<_>>();
+                let (near, far) = (quads(&near), quads(&far));
+                assert_eq!(near.len(), far.len());
+                // the strings' quads in order: the corded string's, then the ornaments'
+                let mut pulled = Vec::new();
+                for (a, b) in near.iter().zip(&far) {
+                    let (p, q) = (Vec3::from(a.center), Vec3::from(b.center));
+                    assert!((p - e).normalize().dot((q - e).normalize()) > 1.0 - 1e-5, "{dist}: where it was on the screen");
+                    let k = (q - e).length() / (p - e).length();
+                    assert!((b.half[0] / (a.half[0] * k) - 1.0).abs() < 2e-3, "{dist}: as large");
+                    pulled.push((p, p.distance(q), a.half[0]));
+                }
+                // four a string (three bulbs and a star): the corded string's,
+                // then the ornaments'; the star the one four times as large
+                assert_eq!(pulled.len(), 8);
+                let star = |half: f32| half > 1.5;
+                for (i, &(p, by, half)) in pulled.iter().enumerate() {
+                    if i >= 4 || star(half) {
+                        assert!((by - half).abs() < 0.01, "{dist} art {art}: no cord, by {by}, its half {half}");
+                        continue;
+                    }
+                    let cord = if art { OUTWARD * outward(p, tree_at).dot((e - p).normalize()).max(0.0) } else { NUDGE + NUDGE_PER * (e - p).length() };
+                    assert!(by <= LIFT_UNDER_CORD * cord + 0.01 && by <= half + 1e-3, "{dist} art {art}: by {by}, cord {cord}");
+                }
+                assert!(pulled.iter().any(|&(_, by, _)| by > 0.1), "{dist} art {art}: lifted");
+            }
+        }
+        // the control: a bough 0.22 behind a bulb, seen at 45 degrees, cuts its glow 1.1 across
+        let (half, off) = (0.55f32, 0.22f32);
+        assert!(-half * std::f32::consts::FRAC_1_SQRT_2 + off < 0.0, "unlifted, cut");
+        let (_, across) = lifted(Vec3::ZERO, Vec3::new(0.0, 0.0, 20.0), 2.0 * half, f32::INFINITY);
+        assert!(-0.5 * across * std::f32::consts::FRAC_1_SQRT_2 + off + half * std::f32::consts::FRAC_1_SQRT_2 > 0.0, "lifted by its half, whole");
     }
 
     /// A decoration's art is known by its model, nothing else is.
@@ -1225,7 +1350,7 @@ mod tests {
         let d = tree(Effect::Twinkle);
         let h = [Holder { name: "christmas tree", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }];
         let light = |ms| -> Vec<f32> {
-            let mut v: Vec<(f32, f32)> = batches_of(&d, &h, 0, [0.0; 3], ms).iter().filter(|b| b.texture == BULB).flat_map(|b| b.quads.iter().map(|q| (q.center[1], q.color[0] + q.color[1] + q.color[2]))).collect();
+            let mut v: Vec<(f32, f32)> = batches_of(&d, &h, 0, [0.0; 3], ms, false).iter().filter(|b| b.texture == BULB).flat_map(|b| b.quads.iter().map(|q| (q.center[1], q.color[0] + q.color[1] + q.color[2]))).collect();
             v.sort_by(|a, b| a.0.total_cmp(&b.0));
             v.into_iter().map(|x| x.1).collect()
         };

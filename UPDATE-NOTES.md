@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · Christmas decorations: steady while you zoom
+
+- **The Christmas tree's lights and ornaments no longer flicker as you zoom**: the fir's needles used to cut each light's glow and bite into the glass ornaments, a different cut at every step of the zoom. The glows and ornaments now sit just in front of the boughs, the same size on screen. The same goes for the lights on Freeport's walls, the well and the stalls.
+
 ## 2026-12-01 · String of Lights: steady while you zoom
 
 - **The String of Lights cape no longer flickers as you zoom the camera in and out**: the cape used to cut each bulb's glow with a hard edge wherever you looked along it (over the shoulders, round its sides, down its back from close above), a different cut at every step of the zoom. The glows now sit in front of the cape, the same size on screen.

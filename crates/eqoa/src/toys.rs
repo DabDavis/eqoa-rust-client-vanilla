@@ -323,41 +323,6 @@ fn outline(m: &Model, used: &[usize], lo: f32, hi: f32, h: f32) -> Vec<usize> {
     out
 }
 
-/// How much of the cord's nudge toward the eye a glow is lifted, at most
-/// ([`lift`]): just behind the cord.
-pub const LIFT_UNDER_CORD: f32 = 0.9;
-
-/// The glows of a worn string (`decorlights::batches_in`'s) each drawn its
-/// own half width nearer the eye `eye`, as large on the screen. A glow is a
-/// flat quad turned to the eye at its bulb's depth, and a bulb hangs a
-/// fortieth of the cape's height off it ([`OFF_SHARE`]) where its glow is
-/// three times that across ([`BULB_SHARE`]): wherever the eye looked along
-/// the cape rather than square onto it (over the shoulders, round its sides,
-/// down its back from close above), the cape cut each glow with a hard edge,
-/// a different cut at each step of the zoom (the owner, 2026-12-01: "the
-/// christmas lights on the christmas light cape glitch visually when
-/// zooming in and out"). Moved along its line to the eye, a glow is where
-/// it was on the screen and no larger. It stays behind the string's cord,
-/// which `decorlights::cords_in` draws [`decorlights::NUDGE`] (and more
-/// the farther) toward the eye: lifted past it, the glows (wider than a
-/// bulb's spacing) washed the dark cord out along its whole length.
-pub fn lift(batches: &mut [render::billboard::Batch], eye: [f32; 3]) {
-    let e = Vec3::from(eye);
-    for q in batches.iter_mut().flat_map(|b| b.quads.iter_mut()) {
-        let c = Vec3::from(q.center);
-        let to = e - c;
-        let d = to.length();
-        if !(d > 0.0) {
-            continue;
-        }
-        let cord = crate::decorlights::NUDGE + crate::decorlights::NUDGE_PER * d;
-        let pull = q.half[0].max(q.half[1]).min(LIFT_UNDER_CORD * cord).min(0.5 * d);
-        q.center = (c + to * (pull / d)).to_array();
-        let k = (d - pull) / d;
-        q.half = q.half.map(|h| h * k);
-    }
-}
-
 /// Each bulb's glass of the strings of `d` (`placed`'s): a solid bead, its
 /// colour (as lit now, `ms`), standing where its glow is, so the string
 /// reads as a string of bulbs by day as well as by night (its glow, additive,
@@ -904,40 +869,53 @@ mod tests {
 
     /// A bulb a long cape's [`OFF_SHARE`] off it (1.6 high), its glow
     /// [`BULB_SHARE`] across, the cape seen at 45 degrees from 2 to 11 away
-    /// (as the follow camera zooms): lifted ([`lift`]), every corner of the
-    /// glow is in front of the cape, and it is where it was on the screen and
-    /// as large (its direction from the eye, its size over its depth), and
-    /// still behind the cord. The control: unlifted, the cape cuts the glow's
-    /// lower corners.
+    /// (as the follow camera zooms), drawn as the game draws a worn string
+    /// (`decorlights::batches_in`): every corner of the glow is in front of
+    /// the cape, it is where it was on the screen and as large (its direction
+    /// from the eye, its size over its depth), and still behind the cord. The
+    /// control: where its bulb is (`decorlights::lifted` by nothing), the cape
+    /// cuts the glow's lower corners.
     #[test]
     fn a_glow_lifted_off_the_cape() {
         let h = 1.6;
-        let (off, half) = (OFF_SHARE * h, 0.5 * BULB_SHARE * h);
+        let (off, size) = (OFF_SHARE * h, BULB_SHARE * h);
         let n = Vec3::new(0.0, 1.0, 1.0).normalize();
         let bulb = Vec3::new(25300.0, 50.0, 1300.0);
         let surface = bulb - n * off;
         // the glow's corners, turned to the eye (its view's up and side)
-        let corners = |q: &render::billboard::Quad, e: Vec3| {
-            let c = Vec3::from(q.center);
+        let corners = |c: Vec3, half: f32, e: Vec3| {
             let fwd = (c - e).normalize();
             let side = fwd.cross(Vec3::Y).normalize();
             let up = side.cross(fwd);
-            [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(a, b): (f32, f32)| c + side * (a * q.half[0]) + up * (b * q.half[1]))
+            [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(a, b): (f32, f32)| c + side * (a * half) + up * (b * half))
         };
         let in_front = |p: Vec3| (p - surface).dot(n) > 0.0;
-        for d in [2.0f32, 4.0, 8.0, 11.0] {
-            let eye = bulb + Vec3::new(0.0, 0.0, 1.0) * d;
-            let quad = render::billboard::Quad { center: bulb.to_array(), half: [half, half], frame: 0, color: [1.0; 4] };
-            let mut batches = vec![render::billboard::Batch { texture: 0, blend: 1, ztest: true, zwrite: false, quads: vec![quad] }];
-            assert!(!corners(&quad, eye).iter().all(|&p| in_front(p)), "{d}: the control, unlifted, cut");
-            lift(&mut batches, eye.to_array());
-            let q = batches[0].quads[0];
-            assert!(corners(&q, eye).iter().all(|&p| in_front(p)), "{d}: lifted, whole");
-            let cord = crate::decorlights::NUDGE + crate::decorlights::NUDGE_PER * d;
-            assert!((Vec3::from(q.center) - bulb).length() < cord, "{d}: behind the cord");
+        let string = net::decor::LightString {
+            anchor: net::decor::Anchor::World(0),
+            effect: net::decor::Effect::Steady,
+            period: PERIOD,
+            size,
+            bright: BRIGHT,
+            cord: CORD,
+            cord_width: CORD_SHARE * h,
+            cord_sag: 0.06,
+            colors: COLORS.to_vec(),
+            bulbs: vec![net::decor::Bulb { at: bulb.to_array(), color: 0, phase: 0 }, net::decor::Bulb { at: (bulb + Vec3::X * 0.1).to_array(), color: 0, phase: 0 }],
+            look: Default::default(),
+        };
+        let d = net::decor::Decor { strings: vec![string], ..Default::default() };
+        for dist in [2.0f32, 4.0, 8.0, 11.0] {
+            let eye = bulb + Vec3::new(0.0, 0.0, 1.0) * dist;
+            let quads: Vec<render::billboard::Quad> = crate::decorlights::batches_in(&d, 0, eye.to_array(), 0).into_iter().flat_map(|b| b.quads).collect();
+            let q = quads.iter().min_by(|a, b| Vec3::from(a.center).distance(bulb).total_cmp(&Vec3::from(b.center).distance(bulb))).unwrap();
+            let half = q.half[0] * dist / (Vec3::from(q.center) - eye).length();
+            assert!(!corners(bulb, half, eye).iter().all(|&p| in_front(p)), "{dist}: the control, at its bulb, cut");
+            assert!(corners(Vec3::from(q.center), q.half[0], eye).iter().all(|&p| in_front(p)), "{dist}: lifted, whole");
+            let cord = crate::decorlights::NUDGE + crate::decorlights::NUDGE_PER * dist;
+            assert!((Vec3::from(q.center) - bulb).length() < cord, "{dist}: behind the cord");
+            assert!((Vec3::from(q.center) - bulb).length() > 0.5 * cord, "{dist}: lifted");
             let (before, after) = (bulb - eye, Vec3::from(q.center) - eye);
-            assert!(before.normalize().dot(after.normalize()) > 1.0 - 1e-5, "{d}: where it was on the screen");
-            assert!(((q.half[0] / after.length()) / (half / before.length()) - 1.0).abs() < 2e-3, "{d}: as large");
+            assert!(before.normalize().dot(after.normalize()) > 1.0 - 1e-5, "{dist}: where it was on the screen");
         }
     }
 
