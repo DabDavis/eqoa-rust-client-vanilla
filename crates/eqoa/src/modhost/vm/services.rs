@@ -2,7 +2,7 @@
 //! sound loading, the callbacks `eqoa.settings` and the manager call, the log, the mod's two paths). It is a registry
 //! table of the Lua state, not a global: a mod's Lua cannot see it, and `eqoa.textures`, `eqoa.fonts`, `eqoa.sound` and
 //! `eqoa.settings` fetch their functions back from it by the keys below. (It was the global `legacy UI` of the
-//! Legacy compatibility layer until that layer left, 2026-11-29.)
+//! Legacy compatibility layer until that layer left, .)
 use mlua::{Lua, Result, Table};
 
 const REGISTRY_KEY: &str = "eqoa_services";

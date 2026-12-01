@@ -125,7 +125,7 @@ pub(crate) fn take_close_options_on_open() -> bool {
 /// Runs a test's body on its own thread with a 16 MiB stack. The GPU addon harnesses hold a `Play`
 /// (about 110 KB), a `Manager` and more by value (`Bv` about 170 KB, `Rm` about 190 KB), and a debug
 /// build copies them several times while building one, so these tests sit near the 2 MiB default
-/// test-thread stack; CI's build went over it (2026-11-19, STATUS_STACK_OVERFLOW, which aborts the
+/// test-thread stack; CI's build went over it (STATUS_STACK_OVERFLOW, which aborts the
 /// whole test binary). A panic in the body fails the test as before.
 #[cfg(test)]
 pub(crate) fn big_stack(body: fn()) {

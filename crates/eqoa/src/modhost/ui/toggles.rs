@@ -20,7 +20,7 @@ pub struct ModToggle {
     pub explicit_in_memory: bool,
 }
 
-/// The bundled mods' rows of the build's options page. Item 2000 was the stats window mod's until it left the bundle (2026-11-27); it is not reused.
+/// The bundled mods' rows of the build's options page. Item 2000 was the stats window mod's until it left the bundle; it is not reused.
 pub const BUNDLED_TOGGLES: &[(&str, &str, &str, i32, bool)] = &[
     (
         "eqoa_target_of_target",
