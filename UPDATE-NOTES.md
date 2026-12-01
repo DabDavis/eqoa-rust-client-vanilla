@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · Mail between Vanilla and Sandbox
+
+- **Mail works between the two servers**: write to **v.Name** for someone on Vanilla or **s.Name** for someone on Sandbox, the same names you use in tells. A name on its own still means someone on your server. **Reply** and **Reply All** go back to the right server, and one letter can go to people on both.
+- **Mail to the other server is text only**: items and tunar can't be sent there.
+- **The Board of Memories is one board on both servers**: you can see and write to everyone on it, and manage your own characters, from either server. Letters go to all of their characters that can get mail, on both. If someone shows a character from the other server, you'll see it as v.Name or s.Name.
+- **The board's window works after server updates again**: you no longer get the plain menus if you were online when the server was updated.
+- This needs the server update that comes with it.
+
 ## 2026-12-01 · String of Lights: steady while you zoom
 
 - **The String of Lights cape no longer flickers as you zoom the camera in and out**: the cape used to cut each bulb's glow with a hard edge wherever you looked along it (over the shoulders, round its sides, down its back from close above), a different cut at every step of the zoom. The glows now sit in front of the cape, the same size on screen.
