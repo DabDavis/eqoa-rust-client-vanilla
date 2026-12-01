@@ -89,7 +89,7 @@ pub(crate) const MANAGER_ID: &str = "mods_addons";
 pub(crate) const MANAGER_LABEL: &str = "Mods & Addons";
 pub(crate) const MANAGER_DEFAULT_KEY: &str = "shift+f10";
 
-/// Saved keys that were the default of a bundled binding until upstream's sync of 2026-11-25 gave the key to the
+/// Saved keys that were the default of a bundled binding until upstream's sync of gave the key to the
 /// game (F10 is Settings, F4 the Stat Window): (mod, binding, key). The save is dropped, once, while the game
 /// still has the key, and the binding is on its default again (the manager's is Shift+F10, Map Search's
 /// "Clear map guide" has none). A key the player chose himself, or one the game gave up, is kept.
@@ -1483,7 +1483,7 @@ mod tests {
             Some(("test_addon".into(), "toggle_window".into()))
         );
     }
-    /// The stats window mod is not shipped any more (2026-11-27), but a player may have a saved key for it
+    /// The stats window mod is not shipped any more, but a player may have a saved key for it
     /// (`mod.eqoa_stats_box.toggle=f1`; here F2, a key the game leaves free as his F1 is once Controls moved off it: a mod's
     /// default key never takes one the game has). Nothing registers that binding, so the saved line makes no Controls row,
     /// fires nothing, raises nothing and holds no key: another mod's binding on the same key gets it. Control: a mod that
@@ -1570,7 +1570,7 @@ mod tests {
         reset_in_memory();
     }
 
-    // ---- sync 2026-11-25 (H3): the PC interface has its own keyboard profile ----------------------------------
+    // ---- sync (H3): the PC interface has its own keyboard profile ----------------------------------
 
     fn interface(pc: bool) {
         crate::settings::testing::reset(false);
@@ -1697,7 +1697,7 @@ mod.eqoa_map_search.clear=f6
         reset_in_memory();
     }
 
-    /// M3 of the 2026-11-25 delta review: the drop of an old saved F10 / F4 happens once. After the first run a key the
+    /// M3 of the delta review: the drop of an old saved F10 / F4 happens once. After the first run a key the
     /// player binds (F10 for Mods & Addons in the PC interface) is never taken again, not at a restart in the other
     /// interface and not at one in the same. Negative control (run red): with the marker ignored, the Controller
     /// restart (where the game's Settings has F10 too) wiped the player's own F10.

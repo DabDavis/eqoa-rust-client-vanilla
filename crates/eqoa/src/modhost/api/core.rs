@@ -837,7 +837,7 @@ pub(crate) fn observe_text_from(text: &str, color: [f32; 4], speaker: Option<(u1
     }
     let text = text[..end].to_owned();
     let channel = CORE.with(|c| c.borrow().text_channel);
-    // round A6: what the chat box's tabs sort a line by (`chat::kind_of`)
+    // What the chat box's tabs sort a line by (`chat::kind_of`)
     let kind = crate::chat::kind_of(&text, color).key();
     defer(text.len() + 256, move |c| {
         let message = json!({"seq":c.seq+1,"time":c.source_time.unwrap_or_else(||time_unborrowed(c)),"text":text,"color":{"r":color[0],"g":color[1],"b":color[2],"a":color[3]},"channel":channel,"sender":sender,"kind":kind});

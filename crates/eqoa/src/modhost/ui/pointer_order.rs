@@ -132,7 +132,7 @@ fn bring_to_front(id: u32) {
     });
 }
 
-// ---- which mod a window is: a click on any mod window gives that mod Escape (2026-11-27) -------------------------------
+// ---- which mod a window is: a click on any mod window gives that mod Escape -------------------------------
 //
 // A mod draws its windows inside its own `render` (`native_events::render`), so a top-level window that first becomes active
 // this frame while a mod draws is that mod's. A click on a real ImGui window (a mod's `ImGui.Begin` window with no
@@ -200,7 +200,7 @@ pub(in crate::modhost) fn real_window_vm_at(x: f32, y: f32) -> Option<u64> {
     OWNERS.with(|o| o.borrow().get(&id).copied())
 }
 
-/// One frame's windows in the order the pointer rule needs (2026-11-27h): the pointer is settled for the frame FIRST
+/// One frame's windows in the order the pointer rule needs: the pointer is settled for the frame FIRST
 /// (`begin_frame`: the window the last press landed on raised, and a real window under a claimed mod window in front of it
 /// left without the pointer), THEN the client's own windows are built (Mods & Addons, a mod's settings, the profile
 /// set-up), then the mods' windows with the client's question on top (`runtime::with_question_on_top`). Built before the

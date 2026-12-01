@@ -1,12 +1,17 @@
-//! Physical player gesture gate and synthetic report guard for game actions.
+//! Physical player gesture scopes and the synthetic report guard for game actions.
 //!
-//! Actions require an active, unconsumed `GestureToken` bound to the calling VM
-//! during:
+//! A `GestureToken` bound to the calling VM is active while one of these runs:
 //! 1. Its own Controls-page key press (`eqoa.input.bind` matching non-repeat,
 //!    non-synthetic key down),
 //! 2. A `pointer.pressed` inside the VM's claimed pointer rectangle, or
 //! 3. An interactive ImGui widget returning true/changed during that VM's
 //!    `render` / `settings.render` callback.
+//!
+//! The scopes are entered and the token is kept (`peek_token`); the broker does not
+//! require it today: an action is allowed by the capability its manifest declares,
+//! and by the report guard below (`is_forbidden_report_text`), which every route
+//! that carries text asks. `take_single_token` and `take_batch_token` are for a
+//! check that wants a gesture behind an action.
 
 use std::cell::{Cell, RefCell};
 

@@ -803,7 +803,7 @@ fn deliver_data(
                 b.subscriptions.retain(|s| s.token != t);
                 b.subs_changed();
             }
-            // 2026-11-27: a window whose key handling or drawing just failed cannot act on Escape: its claim of Escape
+            // a window whose key handling or drawing just failed cannot act on Escape: its claim of Escape
             // ends, and the window before it holds Escape (or the game has it), never a window that cannot close
             if matches!(e.name.as_str(), "render" | "input.key") {
                 let vm = shared.borrow().vm;
