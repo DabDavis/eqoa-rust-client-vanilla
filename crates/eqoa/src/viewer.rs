@@ -5735,7 +5735,18 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::gpustart::step("asking for an adapter");
+        // with two cards (a laptop's built-in graphics and its gaming card)
+        // the faster one: asked for neither, wgpu took the built-in one on
+        // such a laptop, on Vulkan and on DirectX 12 alike. `WGPU_POWER_PREF`
+        // (`low`, `high` or `none`) chooses instead, as `WGPU_BACKEND` does the
+        // API. A page's card is the browser's to choose
+        let power_preference = if cfg!(target_arch = "wasm32") {
+            wgpu::PowerPreference::None
+        } else {
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance)
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))

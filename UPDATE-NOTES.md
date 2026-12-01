@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · Laptops with two graphics chips
+
+- **The PC client now asks for the faster graphics card** when a computer has two, such as a gaming laptop. Before, it could use the slower built-in graphics instead, which can mean fewer frames a second in crowded places like Freeport. The web page hasn't changed.
+- Support reports show which card the game is using. Want the built-in graphics instead, to save battery? Set the environment variable `WGPU_POWER_PREF` to `low` before starting the game.
+
 ## 2026-12-01 · Mail between Vanilla and Sandbox
 
 - **Mail works between the two servers**: write to **v.Name** for someone on Vanilla or **s.Name** for someone on Sandbox, the same names you use in tells. A name on its own still means someone on your server. **Reply** and **Reply All** go back to the right server, and one letter can go to people on both.
