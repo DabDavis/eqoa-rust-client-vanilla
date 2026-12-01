@@ -114,6 +114,7 @@ mod rollwnd;
 mod masterloot;
 mod damage;
 mod numcolor;
+mod numsize;
 mod minimapcolor;
 mod autocast;
 mod dpsmeter;

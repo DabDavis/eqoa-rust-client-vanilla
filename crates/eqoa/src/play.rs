@@ -8908,12 +8908,14 @@ impl Play {
         if self.options.no_damage != 0 {
             return;
         }
+        // the size of its kind (`numsize`)
+        let size = crate::numsize::scale(amount, Some(attacker) == me, &crate::settings::number_sizes());
         if Some(attacker) == me {
-            self.damage.add_colored(defender, amount, 0, rgb);
+            self.damage.add_sized(defender, amount, 0, rgb, size);
         } else if camera_mode != 0 && self.mode != 38
             && let Some(me) = me
         {
-            self.damage.add_colored(me, amount, 1, rgb);
+            self.damage.add_sized(me, amount, 1, rgb, size);
         }
     }
 
@@ -16396,6 +16398,44 @@ mod commands {
         let mut p = play();
         p.damage_indication(&num(0x300, -40, me), 1);
         assert_eq!(shown(&mut p, me)[0].color, yellow, "Default: the game's yellow");
+    }
+
+    /// Number sizes (Heirloom petition 3807): the player's hit and heal, and
+    /// another's hit and heal on the player, each at its own row's size, what
+    /// the player does to itself its own; tagged (a pet's, a mercenary's) or
+    /// not, with nothing asked of the server for them. As they come, the
+    /// game's size (the control).
+    #[test]
+    fn each_kind_of_number_is_its_rows_size() {
+        crate::settings::testing::reset(false);
+        let sizes = |p: &mut Play| {
+            let me = p.self_id32().expect("the player's id");
+            let mut send = |attacker: u32, amount: i64, defender: u32, tag: Option<u8>| {
+                let mut w = net::stream::Writer::default();
+                w.u32(attacker).signed(amount).u32(defender);
+                if let Some(t) = tag {
+                    w.u8(t);
+                }
+                p.damage_indication_tagged(&w.data, 1, tag.is_some());
+            };
+            send(me, -40, 0x300, None); // a hit dealt
+            send(0x300, -40, me, None); // one taken
+            send(me, 25, 0x301, None); // a heal done
+            send(0x301, 25, me, None); // one taken
+            send(me, 25, me, None); // the player's own on itself
+            send(me, -40, 0x300, Some(0x81)); // its pet's hit
+            send(me, 25, me, Some(0x46)); // its mercenary's heal on it
+            let all = p.damage.step(33, |_| Some(crate::damage::Target { pos: [0.0; 3], slot4: None }));
+            all.iter().map(|s| s.size).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&mut play()), [1.0; 7], "the control: as they come, the game's");
+        let mut c = crate::settings::client();
+        c.number_sizes = [50, 80, 150, 200];
+        c.number_colors = [0; crate::numcolor::ROWS];
+        crate::settings::set_client(c);
+        assert_eq!(sizes(&mut play()), [0.5, 0.8, 1.5, 2.0, 1.5, 0.5, 1.5]);
+        assert!(!crate::numcolor::wanted(&crate::settings::number_colors()), "no tags asked for");
+        crate::settings::testing::reset(false);
     }
 
     /// What colours a number (`number_rgb`): a patch's three bytes when it

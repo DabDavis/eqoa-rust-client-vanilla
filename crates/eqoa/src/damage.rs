@@ -37,6 +37,8 @@ struct Number {
     /// bytes after 0x00DB's body), in place of the game's white, yellow or
     /// green
     rgb: Option<[u8; 3]>,
+    /// its size over the game's (`numsize`), 1 the game's
+    size: f32,
 }
 
 /// Where a number's entity is this frame (`GetActorPos`), and its slot 4
@@ -56,6 +58,7 @@ pub struct Shown {
     pub amount: i32,
     pub color: [f32; 4],
     pub time: f32,
+    pub size: f32,
     pub defender: u32,
     pub from: Vec3,
 }
@@ -105,14 +108,21 @@ impl Damage {
         self.add_colored(defender, amount, z, None);
     }
 
-    /// `AddDamage` with the colour a server's patch sent (`s2`: the reference server's
-    /// damage colours), the game's own without one.
+    /// `add_sized` at the game's size.
+    #[cfg(test)]
     pub fn add_colored(&mut self, defender: u32, amount: i32, z: i16, rgb: Option<[u8; 3]>) {
+        self.add_sized(defender, amount, z, rgb, 1.0);
+    }
+
+    /// `AddDamage` with the colour a server's patch sent (`s2`: the reference server's
+    /// damage colours), the game's own without one, drawn `size` times the
+    /// game's size (`numsize`), which it keeps.
+    pub fn add_sized(&mut self, defender: u32, amount: i32, z: i16, rgb: Option<[u8; 3]>, size: f32) {
         if self.free.is_empty() {
             return;
         }
         let n = self.free.remove(0);
-        self.numbers[n] = Number { amount, offset: [0.0; 3], z, slot: self.slot[z as usize], defender, time: 0.0, rgb };
+        self.numbers[n] = Number { amount, offset: [0.0; 3], z, slot: self.slot[z as usize], defender, time: 0.0, rgb, size };
         self.active.push(n);
         self.slot[z as usize] = (self.slot[z as usize] + 1) % 3;
     }
@@ -165,7 +175,7 @@ impl Damage {
             } else {
                 [1.0, 1.0, 1.0, 1.0]
             };
-            out.push(Shown { at, amount: n.amount, color, time: n.time, defender: n.defender, from: Vec3::from(e.pos) });
+            out.push(Shown { at, amount: n.amount, color, time: n.time, size: n.size, defender: n.defender, from: Vec3::from(e.pos) });
             k += 1;
         }
         out
@@ -182,7 +192,7 @@ impl Damage {
                 continue;
             }
             let at = render::ui::frame_from_ndc(size, [h.x / h.w, h.y / h.w]);
-            self.draw(&mut out, tex, at, s.amount, s.color, s.time);
+            self.draw(&mut out, tex, at, s.amount, s.color, s.time, s.size);
         }
         out
     }
@@ -201,7 +211,7 @@ impl Damage {
                 continue;
             }
             let mut quads = Vec::new();
-            self.draw(&mut quads, tex, [0.0, 0.0], s.amount, s.color, s.time);
+            self.draw(&mut quads, tex, [0.0, 0.0], s.amount, s.color, s.time, s.size);
             self.laid.push(Laid { defender: s.defender, rel: s.at - s.from, at: s.at, quads });
         }
     }
@@ -239,8 +249,11 @@ impl Damage {
     /// 13 up, each 12x24 scaled by 0.9 + 1.2 t and 10 apart, fading in over
     /// 0.2 s and out from 0.5, each corner thrown up to 10 pixels while it
     /// shakes (two `rand()`s a corner, drawn whether it shakes or not; the
-    /// y's first, as the oracle's compiler evaluates a call's arguments).
-    fn draw(&mut self, out: &mut Vec<Quad>, tex: usize, pos: [f32; 2], amount: i32, col: [f32; 4], t: f32) {
+    /// y's first, as the oracle's compiler evaluates a call's arguments). All
+    /// of it, the shake too, is `size` times that about `pos` (`numsize`; 1,
+    /// the game's, to the bit).
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, out: &mut Vec<Quad>, tex: usize, pos: [f32; 2], amount: i32, col: [f32; 4], t: f32, size: f32) {
         let a = if t < 0.2 {
             t / 0.2
         } else if t > 0.5 {
@@ -252,15 +265,15 @@ impl Damage {
         let a = a.clamp(0.0, 1.0);
         let text = amount.wrapping_abs().to_string();
         let len = text.len() as f32;
-        let scale = t * 1.2 + 0.9;
+        let scale = (t * 1.2 + 0.9) * size;
         let mut p = [pos[0] - (len * 10.0 * 0.5 * scale + scale), pos[1] - scale * 13.0];
         let corners = [[0.0, 0.0], [scale * 12.0, 0.0], [scale * 12.0, scale * 24.0], [0.0, scale * 24.0]];
         for c in text.bytes() {
             let uv = glyph_uv(c as i32 - '0' as i32);
             let mut q = [[0.0f32; 2]; 4];
             for (v, c) in q.iter_mut().zip(corners) {
-                let y = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake;
-                let x = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake;
+                let y = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake * size;
+                let x = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake * size;
                 *v = [p[0] + c[0] + x, p[1] + c[1] + y];
             }
             out.push(Quad { tex, blend: 3, pos: q, uv, color: [col[0], col[1], col[2], a], clip: None });
@@ -382,7 +395,7 @@ mod tests {
         let mut d = Damage::default();
         let quads = |d: &mut Damage, t: f32| {
             let mut out = Vec::new();
-            d.draw(&mut out, 0, [320.0, 224.0], -123, [1.0; 4], t);
+            d.draw(&mut out, 0, [320.0, 224.0], -123, [1.0; 4], t, 1.0);
             out
         };
         // past 0.6 s, still: the corners exact
@@ -413,13 +426,60 @@ mod tests {
         assert_eq!(a.rand.0, b.rand.0);
     }
 
+    /// A number's size (`numsize`) grows or shrinks all of it, its shake
+    /// too, about where it floats, at every moment of its second, and changes
+    /// nothing else (its colour and fade, its `rand()`s); 1 is the game's to
+    /// the bit. It is kept from when the number came to where it is drawn.
+    #[test]
+    fn a_numbers_size_is_all_of_it_about_its_point() {
+        let at = [320.0f32, 224.0];
+        let quads = |t: f32, size: f32| {
+            let (mut d, mut out) = (Damage::default(), Vec::new());
+            d.draw(&mut out, 0, at, -123, [1.0; 4], t, size);
+            (out, d.rand.0)
+        };
+        for t in [0.05f32, 0.3, 0.7] {
+            let (game, rand) = quads(t, 1.0);
+            for size in [0.5f32, 2.0] {
+                let (q, r) = quads(t, size);
+                assert_eq!((q.len(), r), (game.len(), rand));
+                for (a, b) in game.iter().zip(&q) {
+                    assert_eq!((a.color, a.uv), (b.color, b.uv));
+                    for (v, w) in a.pos.iter().zip(&b.pos) {
+                        for k in 0..2 {
+                            let want = at[k] + (v[k] - at[k]) * size;
+                            assert!((w[k] - want).abs() < 1e-3, "size {size} at {t}: {} for {want}", w[k]);
+                        }
+                    }
+                }
+            }
+        }
+        // through the frames the game lays out and the display places
+        let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
+        let vp = proj * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let find = |id: u32| (id == 3).then_some(Target { pos: [0.0, 0.0, -12.0], slot4: None });
+        let width = |size: f32| {
+            let mut d = Damage::default();
+            d.add_sized(3, -8, 0, None, size);
+            for f in 0..30 {
+                d.frame(Some(7), 1000 + f * 33, vp, find);
+            }
+            let q = d.place(vp, (640, 448), |id| find(id).map(|t| t.pos));
+            assert_eq!(q.len(), 1, "one digit, past its shake");
+            q[0].pos[1][0] - q[0].pos[0][0]
+        };
+        let game = width(1.0);
+        assert!(game > 10.0, "{game}");
+        assert!((width(2.0) - game * 2.0).abs() < 1e-3 && (width(0.5) - game * 0.5).abs() < 1e-3);
+    }
+
     #[test]
     fn only_numbers_in_the_frustum_are_drawn() {
         let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
         let vp = proj * view;
         let mut d = Damage::default();
-        let show = |z: f32, x: f32| Shown { at: Vec3::new(x, 0.0, z), amount: -5, color: [1.0; 4], time: 0.7, defender: 0, from: Vec3::ZERO };
+        let show = |z: f32, x: f32| Shown { at: Vec3::new(x, 0.0, z), amount: -5, color: [1.0; 4], time: 0.7, size: 1.0, defender: 0, from: Vec3::ZERO };
         // ahead, behind, past the far plane, off to the side
         let q = d.quads(&[show(-10.0, 0.0), show(10.0, 0.0), show(-901.0, 0.0), show(-10.0, 50.0)], vp, (640, 480), 0);
         assert_eq!(q.len(), 1);
