@@ -100,6 +100,13 @@ or a browser (each described where it lives below):
   interface keeps its own of each (`controller_hud_scale`, petition 2912;
   `controller_nameplate_scale`, petition 2908), so a PC choice never changes it;
   there the raid prompts and the target info, drawn as windows, keep their size.
+- **Number sizes** (petition 3807, `numsize`). On the same page, **Damage Dealt %**,
+  **Damage Taken %**, **Healing Done %** and **Healing Taken %** size the floating
+  numbers from **50% to 200%** by tens (100%, the game's, by default), each on its own,
+  from the next number. Your pet's and your mercenaries' numbers reach you as your own,
+  so they count as dealt and done, and so does what you do to yourself. Either interface
+  uses the same sizes, no server is asked for anything, and the colours
+  (**Number Colors**) are as before.
 - **PC windows**. Type `/hud` before opening a window to show its layout
   controls. Drag the title bar to move the window, or drag its bottom-right
   corner to change its width and height. Use **−** and **+**

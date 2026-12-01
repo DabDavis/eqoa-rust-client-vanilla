@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · Resize damage and healing numbers
+
+- **You can now make the floating damage and healing numbers bigger or smaller**: go to **Extended > UI > Interface Size**. There are four sliders: **Damage Dealt %**, **Damage Taken %**, **Healing Done %** and **Healing Taken %**. Each goes from **50% to 200%**, starts at **100%** (the size they are now), and changes the next number you see.
+- Numbers from your pet and your mercenaries count as **Damage Dealt** and **Healing Done**. So does healing yourself.
+
 ## 2026-12-01 · Laptops with two graphics chips
 
 - **The PC client now asks for the faster graphics card** when a computer has two, such as a gaming laptop. Before, it could use the slower built-in graphics instead, which can mean fewer frames a second in crowded places like Freeport. The web page hasn't changed.

@@ -1261,6 +1261,12 @@ impl WndOptions {
                     // petition 2908 and the owner's of 2026-11-24)
                     NAMEPLATE_SCALE if c.pc_mode => slide(&mut c.nameplate_scale, NAMEPLATE_MIN, 200, 5),
                     NAMEPLATE_SCALE => slide(&mut c.controller_nameplate_scale, NAMEPLATE_MIN, 200, 5),
+                    // the numbers' sizes (petition 3807), from the next number
+                    370..=373 => {
+                        if let Some(row) = crate::numsize::row_of_item(self.item) {
+                            slide(&mut c.number_sizes[row], crate::numsize::MIN, crate::numsize::MAX, crate::numsize::STEP);
+                        }
+                    }
                     CHAT_WIDTH => slide(&mut c.chat_width, 50, 125, 5),
                     CHAT_ROWS => slide(&mut c.chat_rows, 3, 12, 1),
                     // Hotkey Label Size (petition 2945): the PC bars' key
@@ -2285,6 +2291,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TOWN_MAP, "Town Map First"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
+    (crate::numsize::ITEMS[0], crate::numsize::LABELS[0]),
+    (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
+    (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
+    (crate::numsize::ITEMS[3], crate::numsize::LABELS[3]),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2614,7 +2624,9 @@ const ALL_CATEGORIES: [Category; 31] = [
     // how they do texture packs like precaching"): Textures' page is full;
     // natively, as Textures (a page's list ends before it)
     Category { name: "Texture Cache", items: &[PACK_PRECACHE, PACK_COMPRESS, PACK_REBUILD], note: Note::Textures, group: Group::Graphics },
-    Category { name: "Interface Size", items: &[HUD_SCALE, NAMEPLATE_SCALE, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL], note: Note::None, group: Group::Ui },
+    // the floating numbers' sizes here (petition 3807, `numsize`): UI's menu is
+    // full, and they are sizes
+    Category { name: "Interface Size", items: &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL], note: Note::None, group: Group::Ui },
     // what the HUD tells of its own pieces (petitions 2924-2928): HUD's page
     // is full
     Category { name: "HUD Extras", items: &[BUFF_TIMERS, STAT_WINDOW, ITEM_ICONS, SPELL_COOLDOWNS, TARGET_OF_TARGET], note: Note::None, group: Group::Ui },
@@ -2645,8 +2657,8 @@ fn category(i: usize) -> Category {
     let mut cat = CATEGORIES[i];
     cat.items = match (crate::settings::pc_mode(), cat.name) {
         // the Controller's: HUD Scale and Nameplate Size (petitions 2912,
-        // 2908), the chat's sizes the PC's
-        (false, "Interface Size") => &[HUD_SCALE, NAMEPLATE_SCALE],
+        // 2908) and the numbers' sizes (3807), the chat's sizes the PC's
+        (false, "Interface Size") => &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373],
         (false, "Chat") => &[73, 89, R2_CHANNELS],
         (false, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT],
         // Mouseover Casting is the mouse's (petition 2960)
@@ -3027,6 +3039,10 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
             let v = c.display_ui().nameplate_scale;
             (at(v as f32, NAMEPLATE_MIN as f32, 200.0), Some(v as u16))
         }
+        370..=373 => {
+            let v = c.number_sizes[crate::numsize::row_of_item(item)?];
+            (at(v as f32, crate::numsize::MIN as f32, crate::numsize::MAX as f32), Some(v as u16))
+        }
         CHAT_WIDTH => (at(c.chat_width as f32, 50.0, 125.0), Some(c.chat_width as u16)),
         CHAT_ROWS => (at(c.chat_rows as f32, 3.0, 12.0), Some(c.chat_rows as u16)),
         HOTKEY_LABEL => (at(c.hotkey_label_scale as f32, crate::settings::HOTKEY_LABEL_MIN as f32, 100.0), Some(c.hotkey_label_scale as u16)),
@@ -3205,9 +3221,9 @@ mod tests {
         w.key(&vui, &mut r, &mut o, click[0], 0, &mut cues, &mut ups);
         assert!(!settings::pc_mode());
         let size = CATEGORIES.iter().position(|c| c.name == "Interface Size").unwrap();
-        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE], "the Controller's: HUD Scale and Nameplate Size (petitions 2912, 2908)");
+        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373], "the Controller's: HUD Scale and Nameplate Size (petitions 2912, 2908), the numbers' sizes (3807)");
         w.key(&vui, &mut r, &mut o, 17, 0, &mut cues, &mut ups);
-        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL]);
+        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL]);
         w.key(&vui, &mut r, &mut o, 13, 0, &mut cues, &mut ups);
         assert!(!settings::pc_mode());
     }
@@ -4438,6 +4454,26 @@ mod tests {
             press(&mut w, &mut o, key::RIGHT, &mut cues);
         }
         assert_eq!(settings::client().controller_nameplate_scale, 100, "and back");
+        // the numbers' sizes (petition 3807): each its own slider, 50 to 200
+        // by tens, sound 11 a step and 9 at either end, no other row moved
+        for (row, item) in crate::numsize::ITEMS.into_iter().enumerate() {
+            goto!(item);
+            assert_eq!((w.item, slider_at(item)), (item, Some((1.0 / 3.0, Some(100)))), "{}: the game's", label_of(item));
+            for (k, n, end) in [(key::LEFT, 5, 50u8), (key::RIGHT, 15, 200)] {
+                for _ in 0..n {
+                    press(&mut w, &mut o, k, &mut cues);
+                }
+                let mut want = [100; crate::numsize::ROWS];
+                want[row] = end;
+                assert_eq!((settings::number_sizes(), cues.last()), (want, Some(&11)), "{}: all the way", label_of(item));
+                press(&mut w, &mut o, k, &mut cues);
+                assert_eq!((settings::number_sizes(), cues.last()), (want, Some(&9)), "{}: no further", label_of(item));
+            }
+            for _ in 0..10 {
+                press(&mut w, &mut o, key::LEFT, &mut cues);
+            }
+            assert_eq!(settings::number_sizes(), [100; crate::numsize::ROWS], "{}: and back", label_of(item));
+        }
         // R2 Channel Switch Off by default (the server owner, 2026-11-18), two values
         goto!(R2_CHANNELS);
         assert_eq!(w.item, R2_CHANNELS, "R2 Channel Switch");
@@ -4729,7 +4765,7 @@ mod tests {
                 ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
                 ("Chat", vec!["Item Links", "Chat Always Shown", "R2 Channel Switch"]),
                 ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System"]),
-                ("Interface Size", vec!["HUD Scale %", "Nameplate Size %"]),
+                ("Interface Size", ["HUD Scale %", "Nameplate Size %"].into_iter().chain(crate::numsize::LABELS).collect()),
                 ("HUD Extras", vec!["Buff Timers", "Stat Window", "Item Slot Icons", "Spell Cooldowns", "Target of Target"]),
                 ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
                 ("Inventory", vec!["Inventory Style", "Bag Sort", "Compare Gear"]),

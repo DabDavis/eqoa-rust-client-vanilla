@@ -1220,6 +1220,10 @@ pub struct ClientOptions {
     /// `numcolor::DEFAULTS`), so only a merc's numbers change until one is
     /// chosen.
     pub number_colors: [crate::numcolor::Choice; crate::numcolor::ROWS],
+    /// The floating numbers' sizes (`numsize`; Heirloom petition 3807, jibrish,
+    /// 2026-12-01: damage and healing, "both outbound and inbound"), in percent
+    /// of the game's, in `numsize::ROWS`' order. 100 by default.
+    pub number_sizes: [u8; crate::numsize::ROWS],
     /// DPS Meter (`dpsmeter`; the server owner's of 2026-11-10: "lets add dps
     /// meters, will work solo, group, raid"): the HUD's damage meter of the
     /// player's group, where the server keeps one (go-eqoa-server's offer,
@@ -1904,6 +1908,7 @@ impl Default for ClientOptions {
             raid_mercs: false,
             loading_tips: true,
             number_colors: crate::numcolor::DEFAULTS,
+            number_sizes: [crate::numsize::GAME; crate::numsize::ROWS],
             dps_meter: false,
             dps_view: crate::dpsmeter::View::Fight,
             dps_columns: crate::dpsmeter::Columns::Dps,
@@ -2142,6 +2147,12 @@ impl ClientOptions {
         for ((key, &c), d) in crate::numcolor::KEYS.iter().zip(&self.number_colors).zip(crate::numcolor::DEFAULTS) {
             if c != d {
                 s.push_str(&format!("number_color.{key}={}\n", crate::numcolor::paint(c).map_or("default", |p| p.key)));
+            }
+        }
+        // the numbers' sizes only where one is not the game's
+        for (key, &n) in crate::numsize::KEYS.iter().zip(&self.number_sizes) {
+            if n != crate::numsize::GAME {
+                s.push_str(&format!("number_size.{key}={n}\n"));
             }
         }
         // the DPS Meter only when on, what it shows only when Overall
@@ -2855,6 +2866,12 @@ impl ClientOptions {
                     let row = crate::numcolor::KEYS.iter().position(|&r| r == &k["number_color.".len()..]);
                     if let (Some(row), Some(choice)) = (row, crate::numcolor::from_key(v)) {
                         c.number_colors[row] = choice;
+                    }
+                }
+                (k, v) if k.starts_with("number_size.") => {
+                    let row = crate::numsize::KEYS.iter().position(|&r| r == &k["number_size.".len()..]);
+                    if let (Some(row), Some(n)) = (row, crate::numsize::from_key(v)) {
+                        c.number_sizes[row] = n;
                     }
                 }
                 (k, v) if k.starts_with("controller.") => {
@@ -3728,6 +3745,11 @@ pub fn minimap_colors() -> ([crate::numcolor::Choice; crate::minimapcolor::ROLES
 /// Number Colors now: each row's choice (`numcolor`).
 pub fn number_colors() -> [crate::numcolor::Choice; crate::numcolor::ROWS] {
     client().number_colors
+}
+
+/// The floating numbers' sizes now, in percent (`numsize`).
+pub fn number_sizes() -> [u8; crate::numsize::ROWS] {
+    client().number_sizes
 }
 
 /// The DPS Meter (`dpsmeter`).
@@ -5985,6 +6007,23 @@ mod tests {
         let text = m.to_text();
         assert!(text.contains("number_color.merc_damage=default\n") && text.contains("number_color.merc_heals=green\n"), "{text}");
         assert_eq!(ClientOptions::from_text(&text).number_colors, m.number_colors, "read back");
+    }
+
+    /// The numbers' sizes: 100 by default and written not at all; one changed
+    /// is one line by its row's key and reads back to itself, nothing else
+    /// changed; a row or size not understood is 100 (the control).
+    #[test]
+    fn number_sizes_are_kept_only_when_changed() {
+        let d = ClientOptions::default();
+        assert_eq!(d.number_sizes, [100; 4]);
+        assert!(!d.to_text().contains("number_size"));
+        let c = ClientOptions { number_sizes: [50, 100, 150, 200], ..d };
+        let text = c.to_text();
+        assert!(text.contains("number_size.dealt=50\nnumber_size.healing_done=150\nnumber_size.healing_taken=200\n"), "{text}");
+        assert_eq!(text.matches("number_size.").count(), 3, "{text}");
+        assert_eq!(ClientOptions::from_text(&text), c, "read back, and nothing else changed");
+        let odd = ClientOptions::from_text("number_size.dealt=49\nnumber_size.taken=300\nnumber_size.elbows=150\nnumber_size.healing_done=105\nnumber_size.healing_taken=big");
+        assert_eq!(odd, d);
     }
 
     /// Map Pointer: Facing by default and then written nothing; Camera
