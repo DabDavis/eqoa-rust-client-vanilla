@@ -761,7 +761,10 @@ or a browser (each described where it lives below):
 - **SOE's final mail**, on a server that offers it (go-eqoa-server's 0x7E0A;
   the reference server and eqoa.live keep the game's): a gram to several names, the ones
   unknown named in the box and the ones not delivered to named in red with
-  why, the To line in the reader and its Reply All. On every server, as the
+  why, the To line in the reader and its Reply All. When the offer says mail
+  also goes to another server (its bit 2, answered), a name may begin with that
+  server's mark as a tell's does, "v.Bob" or "s.Bob", in the To line and in
+  Reply and Reply All; the live client drops the dot. On every server, as the
   live game had them: one Master Class at a time (a second refused in red),
   the destroy and sell boxes naming the item (selling loot still asks
   nothing), a closed petition's -8 saying it has been addressed, the inbox's

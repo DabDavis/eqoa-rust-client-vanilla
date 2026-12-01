@@ -128,6 +128,8 @@ pub struct Grams {
     pub shown: Vec<i32>,
     /// the server takes the live client's forms (its offer)
     pub live: bool,
+    /// the server reads a name with a server's mark, "v.Bob" (its offer)
+    pub realms: bool,
     /// live: the gram opened's To line (`m_message`'s `to`, +0xB0)
     pub to: Vec<u16>,
     /// live: the last send's names (+0x08, `VIArray<char[24]>`): the ones
@@ -148,8 +150,13 @@ pub struct Grams {
 /// speaks the live forms from then on (`Grams::live`). The server tells the
 /// two by the request itself (a disc request carries the envelope, `06 41 0D
 /// <sub>` after the sub-op, which a live one cannot), so the answer only says
-/// what is coming. A PS2 ignores the offer, as it ignores 0x7E00's.
+/// what is coming. A PS2 ignores the offer, as it ignores 0x7E00's. Its bit
+/// [`MAIL_REALMS`], either way, is for names with a server's mark: offered by one
+/// whose mail goes to another server, answered by this client (`Grams::realms`).
 pub const OP_LIVE_MAIL: u16 = 0x7E0A;
+
+/// [`OP_LIVE_MAIL`]'s bit for names with a server's mark.
+pub const MAIL_REALMS: u32 = 2;
 
 /// `VIMAIL_RECIPIENTS_LENGTH`: the live compose's To, 512 characters with
 /// its terminator (`m_to`, +0x840; the disc's took 24).
@@ -157,7 +164,7 @@ pub const RECIPIENTS: usize = 512;
 
 impl Default for Grams {
     fn default() -> Self {
-        Grams { state: 0, x08: 0, count: -1, headers: Vec::new(), message: Header::default(), text: Vec::new(), out: Vec::new(), shown: Vec::new(), live: false, to: Vec::new(), names: Vec::new(), codes: Vec::new(), delivered: false, attach: Default::default() }
+        Grams { state: 0, x08: 0, count: -1, headers: Vec::new(), message: Header::default(), text: Vec::new(), out: Vec::new(), shown: Vec::new(), live: false, realms: false, to: Vec::new(), names: Vec::new(), codes: Vec::new(), delivered: false, attach: Default::default() }
     }
 }
 
@@ -167,31 +174,41 @@ impl Default for Grams {
 /// dropped and every other character skipped; each name capitalised
 /// (`strlwr(name + 1)`). A name given twice is kept twice, and there is no
 /// cap on how many.
-pub fn parse_recipients(to: &[u16]) -> Vec<Vec<u8>> {
-    let mut names = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
+///
+/// With `realms` (`Grams::realms`; not the live client's) a name may begin with
+/// its server's mark, as a tell's does: "v." or "vanilla.", "s." or "sandbox.",
+/// kept as "v." or "s." in the name's 23. Any other dot is skipped as ever. Without
+/// it a reply to "v.Bob" would go to "Vbob", who may be someone else.
+pub fn parse_recipients(to: &[u16], realms: bool) -> Vec<Vec<u8>> {
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let (mut mark, mut cur): (&[u8], Vec<u8>) = (b"", Vec::new());
     let bytes = crate::admin::str16to8(to);
-    for c in bytes.iter().take(RECIPIENTS - 1).map(|c| c.to_ascii_uppercase()) {
+    // a last ';' ends the last name
+    for c in bytes.iter().take(RECIPIENTS - 1).map(|c| c.to_ascii_uppercase()).chain([b';']) {
         match c {
             b'A'..=b'Z' => {
-                if cur.len() + 1 < 24 {
+                if mark.len() + cur.len() + 1 < 24 {
                     cur.push(c);
                 }
             }
+            b'.' if realms && mark.is_empty() => {
+                mark = match &cur[..] {
+                    b"V" | b"VANILLA" => b"v.",
+                    b"S" | b"SANDBOX" => b"s.",
+                    _ => continue,
+                };
+                cur.clear();
+            }
             b',' | b';' => {
                 if !cur.is_empty() {
-                    names.push(std::mem::take(&mut cur));
+                    cur[1..].make_ascii_lowercase();
+                    names.push([mark, &cur].concat());
                 }
+                mark = b"";
                 cur.clear();
             }
             _ => {}
         }
-    }
-    if !cur.is_empty() {
-        names.push(cur);
-    }
-    for n in &mut names {
-        n[1..].make_ascii_lowercase();
     }
     names
 }
@@ -1121,7 +1138,7 @@ impl Compose {
                     return None;
                 }
                 if self.live {
-                    let names = parse_recipients(&self.to);
+                    let names = parse_recipients(&self.to, grams.realms);
                     if names.is_empty() {
                         return Some(ComposeUp::Warn(1632));
                     }
@@ -1350,6 +1367,8 @@ pub struct Read {
     pub me: Vec<u8>,
     /// the live window (set before its focus)
     pub live: bool,
+    /// the server reads a name's mark (`Grams::realms`, set with `live`)
+    pub realms: bool,
     full: Vec<u16>,
     dirty: bool,
     rows: i32,
@@ -1381,7 +1400,7 @@ enum ReadAct {
 
 impl Default for Read {
     fn default() -> Self {
-        Read { visible: false, from: Vec::new(), subject: Vec::new(), date: Vec::new(), text: Vec::new(), to: Vec::new(), id: 0, me: Vec::new(), live: false, full: Vec::new(), dirty: true, rows: 0, top: 0, deleting: 0, window: Window::default(), status: Window::default(), options: OptionList::default(), message: Message::default(), compose: Compose::new(true), keys: KeyFlash::default(), dots: Dots::default(), acts: Vec::new(), carried: String::new() }
+        Read { visible: false, from: Vec::new(), subject: Vec::new(), date: Vec::new(), text: Vec::new(), to: Vec::new(), id: 0, me: Vec::new(), live: false, realms: false, full: Vec::new(), dirty: true, rows: 0, top: 0, deleting: 0, window: Window::default(), status: Window::default(), options: OptionList::default(), message: Message::default(), compose: Compose::new(true), keys: KeyFlash::default(), dots: Dots::default(), acts: Vec::new(), carried: String::new() }
     }
 }
 
@@ -1416,7 +1435,7 @@ impl Read {
     /// (`strcasecmp`) made the sender's, or the sender added at the end
     /// when none is; joined with ";" in 1,024 bytes.
     pub fn reply_all_to(&self) -> Vec<u16> {
-        let mut names = parse_recipients(&self.to);
+        let mut names = parse_recipients(&self.to, self.realms);
         let from = crate::admin::str16to8(&self.from).into_iter().take(23).collect::<Vec<u8>>();
         match names.iter().position(|n| n.eq_ignore_ascii_case(&self.me)) {
             Some(i) => names[i] = from,
@@ -1845,6 +1864,7 @@ impl Inbox {
                 self.read.set_text(&text);
                 // live (0x013610B8): its To line too
                 self.read.live = grams.live;
+                self.read.realms = grams.realms;
                 if grams.live {
                     self.read.set_to(&grams.to);
                 }
@@ -2222,12 +2242,29 @@ mod tests {
     /// capitalised; empty names dropped, one given twice kept twice.
     #[test]
     fn recipients_parse_as_the_live_client() {
-        let p = |s: &str| parse_recipients(&wide(s)).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        let p = |s: &str| parse_recipients(&wide(s), false).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        assert_eq!(p("v.bob; s.Ann"), ["Vbob", "Sann"], "a dot is skipped");
         assert_eq!(p("bob, ANN;;  carl-x;d4e,;"), ["Bob", "Ann", "Carlx", "De"]);
         assert_eq!(p("Ann;ann"), ["Ann", "Ann"]);
         assert_eq!(p(" ,;;"), Vec::<String>::new());
         assert_eq!(p(&"a".repeat(30)), ["A".to_string() + &"a".repeat(22)]);
         assert_eq!(p("Zo\u{eb} Bo"), ["Zobo"], "a letter past A-Z is skipped, a space too");
+    }
+
+    /// On a server whose mail goes to another, a name keeps its server's mark, in
+    /// either spelling and any case, within its 23; any other dot, a second one
+    /// and a mark with no name are skipped, and every other name is as above. What
+    /// is read is written as it was: a reply's To is read again as it is sent.
+    #[test]
+    fn recipients_keep_a_servers_mark() {
+        let p = |s: &str| parse_recipients(&wide(s), true).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        assert_eq!(p("v.bob; S.ANN,vanilla.cy;SandBox. dee"), ["v.Bob", "s.Ann", "v.Cy", "s.Dee"]);
+        assert_eq!(p("x.bob;sv.ann;v.s.bob;v.bob.ann;.cy"), ["Xbob", "Svann", "v.Sbob", "v.Bobann", "Cy"]);
+        assert_eq!(p("v.;s. ;v;Vbob"), ["V", "Vbob"]);
+        assert_eq!(p("bob, ANN;;  carl-x;d4e,;"), ["Bob", "Ann", "Carlx", "De"]);
+        assert_eq!(p(&format!("v.{0};{0}", "a".repeat(30))), [format!("v.A{}", "a".repeat(20)), format!("A{}", "a".repeat(22))]);
+        let names = parse_recipients(&wide("v.bob;ann;s.cy"), true);
+        assert_eq!(parse_recipients(&join_names(&names, 1024), true), names);
     }
 
     /// `JoinNames` (0x0133DF80): ";" between, in the bytes given.
@@ -2255,6 +2292,11 @@ mod tests {
         assert_eq!(to("Bob;Me;Me"), "Bob;Ann;Me", "the first only");
         assert_eq!(to("Bob, Cy"), "Bob;Cy;Ann", "not in it: the sender last");
         assert_eq!(to(""), "Ann");
+        // from the other server, on one that reads its mark: each goes back there
+        rd.realms = true;
+        rd.set_from(&wide("s.Ann"));
+        rd.set_to(&wide("s.Me;Me;Bob;s.Cy"));
+        assert_eq!(String::from_utf16_lossy(&rd.reply_all_to()), "s.Me;s.Ann;Bob;s.Cy", "s.Me is someone else");
     }
 
     /// The live compose: a To of several names (512 long), sent to each

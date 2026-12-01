@@ -173,17 +173,20 @@ impl Play {
 
     /// go-eqoa-server's offer of the live client's mail forms
     /// (`gram::OP_LIVE_MAIL`, a u32): taken and answered 1, the forms the
-    /// live ones from then on; 0 back to the disc's. One cut short is not
-    /// taken.
+    /// live ones from then on; 0 back to the disc's. One with
+    /// `gram::MAIL_REALMS` is answered with it, and names keep their server's
+    /// mark. One cut short is not taken.
     pub(super) fn mail_offer(&mut self, data: &[u8]) {
         let mut r = net::stream::Reader::new(data);
         let v = r.u32();
         if r.error {
             return;
         }
+        let realms = v & crate::gram::MAIL_REALMS;
         self.mail.grams.live = v != 0;
+        self.mail.grams.realms = realms != 0;
         if v != 0 {
-            self.session.send_op_int(crate::gram::OP_LIVE_MAIL, 1);
+            self.session.send_op_int(crate::gram::OP_LIVE_MAIL, 1 | realms);
         }
         eprintln!("mail: the live client's forms {} (0x7E0A {v})", if v != 0 { "on" } else { "off" });
     }
@@ -438,8 +441,14 @@ mod tests {
         assert_eq!(sent(&mut p), [vec![0x0A, 0x7E, 1, 0, 0, 0]]);
         p.mail.grams.request_message(5);
         assert_eq!(p.mail.grams.out.pop().unwrap(), [0x01, 0x0D, 3, 10], "the live open");
+        assert!(!p.mail.grams.realms, "1: no server's mark is kept");
+        p.mail_offer(&[3, 0, 0, 0]);
+        assert!(p.mail.grams.live && p.mail.grams.realms);
+        assert_eq!(sent(&mut p), [vec![0x0A, 0x7E, 3, 0, 0, 0]], "3: the marks too");
+        p.mail_offer(&[1, 0, 0, 0]);
+        assert!(p.mail.grams.live && !p.mail.grams.realms && sent(&mut p).len() == 1, "another server's 1");
         p.mail_offer(&[0, 0, 0, 0]);
-        assert!(!p.mail.grams.live && sent(&mut p).is_empty(), "0: the disc's, unanswered");
+        assert!(!p.mail.grams.live && !p.mail.grams.realms && sent(&mut p).is_empty(), "0: the disc's, unanswered");
     }
 
     /// The Board of Memories' form: opened over play or the box just answered, in
