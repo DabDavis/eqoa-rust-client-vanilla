@@ -13223,7 +13223,10 @@ impl Play {
         if d.strings.is_empty() {
             return Vec::new();
         }
-        crate::decorlights::batches_in(&d, self.player.world, eye, ms)
+        let mut batches = crate::decorlights::batches_in(&d, self.player.world, eye, ms);
+        // nearer the eye, so the cape never cuts them (`toys::lift`)
+        crate::toys::lift(&mut batches, eye);
+        batches
     }
 
     /// The Strings of Lights' cords this frame, unlit.

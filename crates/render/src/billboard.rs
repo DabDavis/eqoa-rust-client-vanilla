@@ -148,6 +148,28 @@ impl Decorations {
     }
 }
 
+/// `view` taken to its own eye, and `verts` moved there with it: what the
+/// billboard program draws, from the eye, as `shader.wgsl` draws the models.
+/// A world position is tens of thousands (Freeport is at x 25,300, where a
+/// float steps 2 mm), and `view * center` on the GPU cancelled nearly all of
+/// it, a few millimetres wrong and differently wrong for every place of the
+/// eye: a String of Lights' cord (14 mm across) and glass beads shimmered
+/// as the camera zoomed (the owner, 2026-12-01: "the christmas lights on
+/// the christmas light cape glitch visually when zooming in and out"). The
+/// eye (`o`, a float) taken off each centre is exact (two floats within a
+/// factor of two of each other), and the view's translation back to it is
+/// worked in doubles, so the GPU's sums are of small numbers. A view with no
+/// translation (the sky's) has its eye at 0: nothing moves.
+fn eye_relative(view: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
+    let d = view.as_dmat4();
+    let o = d.inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
+    if !o.is_finite() || o == Vec3::ZERO {
+        return (view, verts.to_vec());
+    }
+    let rel = (d * glam::DMat4::from_translation(o.as_dvec3())).as_mat4();
+    (rel, verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect())
+}
+
 fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>) {
     for s in strips {
         let start = verts.len() as u32;
@@ -166,6 +188,38 @@ fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>)
 #[cfg(test)]
 mod decor_tests {
     use super::*;
+
+    /// A point at Freeport's x (25,300) seen from a camera zooming in toward
+    /// it: the billboard program's `view * center` in floats, against the
+    /// same matrix applied in doubles. From the eye (`eye_relative`) it is
+    /// within a hundredth of a millimetre at every step; the control, the
+    /// world position as it was drawn, is out by a millimetre or more, a
+    /// different way at each step (a String of Lights' cord, 14 mm across,
+    /// shimmered as the camera zoomed).
+    #[test]
+    fn billboards_are_drawn_from_the_eye() {
+        let pivot = glam::DVec3::new(25300.37, 52.1, 1312.6);
+        let p = (pivot + glam::DVec3::new(0.1, -0.3, -0.25)).as_vec3();
+        let dir = glam::DVec3::new(0.2, 0.35, -1.0).normalize();
+        let vert = Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
+        let (mut worst, mut worst_world) = (0.0f64, 0.0f64);
+        for k in 0..=40 {
+            let eye = pivot + dir * (3.0 + 0.2 * k as f64);
+            let view = glam::camera::rh::view::look_at_mat4(eye.as_vec3(), pivot.as_vec3(), Vec3::Y);
+            let truth = view.as_dmat4().transform_point3(p.as_dvec3());
+            let (rel, verts) = eye_relative(view, &[vert]);
+            let drawn = rel * Vec3::from(verts[0].center).extend(1.0);
+            worst = worst.max((drawn.truncate().as_dvec3() - truth).length());
+            let world = view * p.extend(1.0);
+            worst_world = worst_world.max((world.truncate().as_dvec3() - truth).length());
+        }
+        assert!(worst < 1e-5, "from the eye: {worst} off");
+        assert!(worst_world > 1e-3, "the control, from the world's origin: {worst_world} off");
+        // the sky's view (no translation): nothing moves
+        let sky = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let (rel, verts) = eye_relative(sky, &[vert]);
+        assert_eq!((rel, verts[0].center), (sky, vert.center));
+    }
 
     #[test]
     fn shared_bulbs_keep_the_vertex_bytes_and_draw_order() {
@@ -671,7 +725,9 @@ impl Renderer {
         // the renderer's one copy and sums (the fans' too, `draw_fans`)
         let fog16 = &mut self.fog16;
         let bb = self.billboards.get_or_insert_with(|| Billboards::new(device));
-        let bytes: &[u8] = bytemuck::cast_slice(verts);
+        // the vertices from the eye, as the models' (`eye_relative`)
+        let (view, verts) = eye_relative(view, verts);
+        let bytes: &[u8] = bytemuck::cast_slice(&verts);
         let size = bytes.len() as u64;
         let kept = &mut bb.slots[slot as usize];
         if kept.as_ref().is_none_or(|k| k.capacity < size) {

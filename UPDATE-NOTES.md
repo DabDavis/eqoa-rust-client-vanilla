@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · String of Lights: steady while you zoom
+
+- **The String of Lights cape no longer flickers as you zoom the camera in and out**: the cape used to cut each bulb's glow with a hard edge wherever you looked along it (over the shoulders, round its sides, down its back from close above), a different cut at every step of the zoom. The glows now sit in front of the cape, the same size on screen.
+- **Its cord and bulbs hold still while the camera moves**: they were drawn a few millimetres off, a different way each time the camera moved, which made the thin cord and the small bulbs shimmer. Far out in the world (Freeport, for one) this showed most. The same steadiness reaches every other particle, spell bolt, weapon trail and holiday decoration.
+
 ## 2026-11-30 · Quest marks over crowded givers
 
 - **A quest giver's "!" or "?" is no longer hidden by a creature standing in front of him**: with Overlapping Names at Hide (the default), a nearer name that overlapped the giver's used to win, and the giver's name went with his mark (Grand Defiler J`Narus behind his Spectral Servant, for one). Now the marked name is kept and the nearer one is hidden instead. Overlapping Names at Show draws both, as before.
