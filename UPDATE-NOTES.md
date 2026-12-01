@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-01 · Laptops with two graphics chips
+
+- **The PC client now asks for the faster graphics card** when a computer has two, such as a gaming laptop. Before, it could use the slower built-in graphics instead, which can mean fewer frames a second in crowded places like Freeport. The web page hasn't changed.
+- Support reports show which card the game is using. Want the built-in graphics instead, to save battery? Set the environment variable `WGPU_POWER_PREF` to `low` before starting the game.
+
 ## 2026-11-30 · Quest marks over crowded givers
 
 - **A quest giver's "!" or "?" is no longer hidden by a creature standing in front of him**: with Overlapping Names at Hide (the default), a nearer name that overlapped the giver's used to win, and the giver's name went with his mark (Grand Defiler J`Narus behind his Spectral Servant, for one). Now the marked name is kept and the nearer one is hidden instead. Overlapping Names at Show draws both, as before.
