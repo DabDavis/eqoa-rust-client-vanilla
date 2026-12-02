@@ -38,10 +38,17 @@
 //! of a zone the player is nowhere near, or of another world's file (Odus's
 //! tents for Freeport's presents): the server names it ([`net::decor::Asset`]),
 //! and each zone named is read off the player's own disc once ([`poll_assets`]:
-//! natively at once, in a page through `set_asset_reader`), its textures kept
-//! for the decorations alone (`render::set_decor_texture`: never the library's,
-//! so nothing of another world's dictionary stands in for this world's), its
-//! models here.
+//! natively on a thread of its own, in a page through `set_asset_reader`), its
+//! textures kept for the decorations alone (`render::set_decor_texture`: never
+//! the library's, so nothing of another world's dictionary stands in for this
+//! world's), its models here. Natively the thread also walks the zone and makes
+//! its textures and models ready (`prepare`), so no frame waits for the disc.
+//! Read on the game's thread, the five zones Freeport's decorations wear held
+//! the first frame drawn in the world for some 760 reads scattered over the
+//! disc image (each zone opened the image and walked its world's directory
+//! again): 23 ms off an NVMe drive with the image cached, a seek each off a
+//! hard disk (the owner, 2026-12-01: players on the PC client "freezing in FP
+//! ... when looking at the main area around the well").
 //!
 //! A server that sends none, and a PS2, draw nothing of it.
 
@@ -71,7 +78,7 @@ thread_local! {
 pub type ZoneBytes = std::rc::Rc<RefCell<Option<Result<Vec<u8>, String>>>>;
 
 /// How a page reads zone `zone` of the disc's world file `name`
-/// (`set_asset_reader`); natively it is read at once ([`read_zone_now`]).
+/// (`set_asset_reader`); natively it is read on a thread (`read_on_thread`).
 pub type AssetReader = Box<dyn Fn(&str, u16) -> ZoneBytes>;
 
 /// Makes `f` the way the decorations' assets are read (a page's disc).
@@ -151,38 +158,110 @@ fn greyed(mut levels: Vec<esf::Image>, floor: f32) -> Vec<esf::Image> {
 #[derive(Default)]
 struct Assets {
     /// (world, zone) -> its read, while under way
-    reading: Vec<((u8, u16), ZoneBytes)>,
+    reading: Vec<((u8, u16), Reading)>,
     /// (world, zone) read (or failed), never read again
     read: std::collections::HashSet<(u8, u16)>,
     /// the models read, by DictID, with their middle and size across
     models: std::collections::HashMap<u32, std::rc::Rc<Globe>>,
 }
 
-/// Zone `zone` of world file `name` off the player's disc, read now.
+/// A zone of assets being read.
+enum Reading {
+    /// a page's read (`set_asset_reader`): its bytes, walked here once they
+    /// come
+    Page(ZoneBytes),
+    /// natively: read off the disc and made ready on a thread ([`prepare`])
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread(std::sync::mpsc::Receiver<Result<Ready, String>>),
+}
+
+impl Reading {
+    /// The zone's assets `ids` made ready, once, when its read is done.
+    fn poll(&mut self, ids: &[u32]) -> Option<Result<Ready, String>> {
+        match self {
+            Reading::Page(bytes) => bytes.borrow_mut().take().map(|r| r.map(|b| prepare(esf::Container::parse_records(b), ids))),
+            #[cfg(not(target_arch = "wasm32"))]
+            Reading::Thread(rx) => match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the reading thread stopped".into())),
+            },
+        }
+    }
+}
+
+/// A zone asked of the reading thread: its world file, the zone, the ids
+/// asked of it, and where its assets go once made ready.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_zone_now(name: &str, zone: u16) -> Result<Vec<u8>, String> {
-    let iso_path = crate::disc_path(None);
-    let disc = iso::Iso::open(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
-    let e = disc.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
-    let f = iso::open_file(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
-    let mut w = esf::Window::new(f, e.lba as u64 * iso::SECTOR, e.size as u64);
-    let def = esf::Container::open_deferred(&mut w).map_err(|e| e.to_string())?;
-    let zn = *def.zones().get(zone as usize).ok_or_else(|| format!("{name}: no zone {zone}"))?;
-    let (off, len) = def.node(zn).deferred.ok_or_else(|| format!("{name}: zone {zone} is not deferred"))?;
-    let mut b = vec![0u8; len];
-    esf::ReadAt::read_at(&mut w, off, &mut b).map_err(|e| e.to_string())?;
-    Ok(b)
+type Job = (String, u16, Vec<u32>, std::sync::mpsc::Sender<Result<Ready, String>>);
+
+/// The zones `jobs` read off the player's disc one after another, and the
+/// assets of each made ready, on a thread of their own (one for them all,
+/// so their reads do not seek against each other): each the game's
+/// thread's once it is done ([`Reading::poll`]). A thread that cannot be
+/// made drops the senders, and each read is said to have failed.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_on_thread(jobs: Vec<Job>) {
+    let _ = std::thread::Builder::new().name("decoration assets".into()).spawn(move || {
+        let mut disc = DiscZones::default();
+        for (name, zone, ids, tx) in jobs {
+            let _ = tx.send(disc.read(&name, zone).map(|b| prepare(esf::Container::parse_records(b), &ids)));
+        }
+    });
+}
+
+/// The disc's world files as the reading thread opens them: each one's
+/// directory walked once (`esf::Container::open_deferred`: some 190 reads
+/// across Tunaria's 997 MB, after the disc's own directory's 18), however
+/// many of its zones are read. Opened again for each zone, Freeport's five
+/// cost some 760 reads.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct DiscZones {
+    worlds: Vec<(String, esf::Window<std::fs::File>, esf::Container)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DiscZones {
+    /// Zone `zone` of world file `name` off the player's disc.
+    fn read(&mut self, name: &str, zone: u16) -> Result<Vec<u8>, String> {
+        let i = match self.worlds.iter().position(|w| w.0 == name) {
+            Some(i) => i,
+            None => {
+                let iso_path = crate::disc_path(None);
+                let disc = iso::Iso::open(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
+                let e = disc.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
+                let f = iso::open_file(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
+                let mut w = esf::Window::new(f, e.lba as u64 * iso::SECTOR, e.size as u64);
+                let def = esf::Container::open_deferred(&mut w).map_err(|e| e.to_string())?;
+                self.worlds.push((name.to_string(), w, def));
+                self.worlds.len() - 1
+            }
+        };
+        let (_, w, def) = &mut self.worlds[i];
+        let zn = *def.zones().get(zone as usize).ok_or_else(|| format!("{name}: no zone {zone}"))?;
+        let (off, len) = def.node(zn).deferred.ok_or_else(|| format!("{name}: zone {zone} is not deferred"))?;
+        let mut b = vec![0u8; len];
+        esf::ReadAt::read_at(w, off, &mut b).map_err(|e| e.to_string())?;
+        Ok(b)
+    }
 }
 
 /// Begins reading every asset zone of the set not yet read, and keeps what
 /// has come of each: its textures for the decorations (`render`), its models
-/// here. Called each frame the decorations are drawn.
+/// here. Called each frame the decorations are drawn; a frame never waits for
+/// a read (natively they are on a thread, `read_on_thread`).
 pub fn poll_assets() {
     let wanted: Vec<(u8, u16, Vec<u32>)> = DECOR.with_borrow(|d| d.assets.iter().map(|a| (a.world, a.zone, a.ids.clone())).collect());
     if wanted.is_empty() {
         return;
     }
+    // every id asked of zone `k` (two sets may name one zone: a look's globe
+    // and a pet's catapult)
+    let ids_of = |k: (u8, u16)| -> Vec<u32> { wanted.iter().filter(|w| (w.0, w.1) == k).flat_map(|w| w.2.iter().copied()).collect() };
     ASSETS.with_borrow_mut(|st| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut jobs = Vec::new();
         for (world, zone, _) in &wanted {
             let k = (*world, *zone);
             if st.read.contains(&k) || st.reading.iter().any(|(r, _)| *r == k) {
@@ -192,25 +271,36 @@ pub fn poll_assets() {
                 st.read.insert(k);
                 continue;
             };
-            let bytes = READER.with_borrow(|r| r.as_ref().map(|f| f(name, *zone)));
-            #[cfg(not(target_arch = "wasm32"))]
-            let bytes = bytes.unwrap_or_else(|| std::rc::Rc::new(RefCell::new(Some(read_zone_now(name, *zone)))));
-            #[cfg(target_arch = "wasm32")]
-            let Some(bytes) = bytes else { continue };
-            st.reading.push((k, bytes));
+            let reading = match READER.with_borrow(|r| r.as_ref().map(|f| f(name, *zone))) {
+                Some(bytes) => Reading::Page(bytes),
+                #[cfg(not(target_arch = "wasm32"))]
+                None => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    jobs.push((name.to_string(), *zone, ids_of(k), tx));
+                    Reading::Thread(rx)
+                }
+                #[cfg(target_arch = "wasm32")]
+                None => continue,
+            };
+            st.reading.push((k, reading));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !jobs.is_empty() {
+            read_on_thread(jobs);
         }
         let mut i = 0;
         while i < st.reading.len() {
-            let Some(r) = st.reading[i].1.borrow_mut().take() else {
+            let k = st.reading[i].0;
+            let ids = ids_of(k);
+            let Some(r) = st.reading[i].1.poll(&ids) else {
                 i += 1;
                 continue;
             };
-            let (k, _) = st.reading.swap_remove(i);
+            st.reading.swap_remove(i);
             st.read.insert(k);
-            let ids: Vec<u32> = wanted.iter().filter(|w| (w.0, w.1) == k).flat_map(|w| w.2.iter().copied()).collect();
             match r {
-                Ok(b) => {
-                    let n = keep_assets(&mut st.models, esf::Container::parse_records(b), &ids);
+                Ok(ready) => {
+                    let n = keep(&mut st.models, ready);
                     eprintln!("decorations: world {} zone {}: {n} of {} assets kept", k.0, k.1, ids.len());
                 }
                 Err(e) => eprintln!("decorations: world {} zone {}: {e}", k.0, k.1),
@@ -219,23 +309,34 @@ pub fn poll_assets() {
     });
 }
 
-/// The textures and models `ids` of the zone `c`: each texture's levels for
-/// the decorations, each model with the textures it is drawn with.
-fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, c: esf::Container, ids: &[u32]) -> usize {
-    let mut kept = 0;
+/// A zone's assets made ready ([`prepare`]), for [`keep`]: the decorations'
+/// textures' levels, each by its id in the order kept (one of an id kept
+/// again takes the first's place), and the models with their middle, size
+/// across and tinted batch; how many of the ids asked for the zone has.
+struct Ready {
+    textures: Vec<(i32, Vec<esf::Image>)>,
+    models: Vec<(u32, esf::Model, glam::Vec3, f32, usize)>,
+    kept: usize,
+}
+
+/// The textures and models `ids` of the zone `c` made ready: each texture's
+/// levels for the decorations, each model with the textures it is drawn
+/// with. Touches nothing of the game's (a reading thread's work).
+fn prepare(c: esf::Container, ids: &[u32]) -> Ready {
+    let mut out = Ready { textures: Vec::new(), models: Vec::new(), kept: 0 };
     // each texture as it is and grey (a cord's: tinsel, a rope, tinted its colour)
-    let texture = |id: i32| {
+    let texture = |id: i32, textures: &mut Vec<(i32, Vec<esf::Image>)>| {
         if let Some(s) = c.surface(id) {
             let levels = s.decode_levels(&c.data);
-            render::set_decor_texture(grey_id(id), greyed(levels.clone(), CORD_FLOOR));
-            render::set_decor_texture(id, levels);
+            textures.push((grey_id(id), greyed(levels.clone(), CORD_FLOOR)));
+            textures.push((id, levels));
         }
     };
     for &id in ids {
         let id32 = id as i32;
         if c.surface(id32).is_some() {
-            texture(id32);
-            kept += 1;
+            texture(id32, &mut out.textures);
+            out.kept += 1;
             continue;
         }
         let Some(&n) = c.dict.get(&id32) else {
@@ -244,11 +345,11 @@ fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, 
         };
         let Some(m) = c.build_model(n) else { continue };
         for b in &m.batches {
-            texture(b.texture());
+            texture(b.texture(), &mut out.textures);
         }
         let tinted = (0..m.batches.len()).max_by_key(|&i| m.batches[i].indices.len()).unwrap_or(0);
         if let Some(s) = m.batches.get(tinted).and_then(|b| c.surface(b.texture())) {
-            render::set_decor_texture(grey_id(m.batches[tinted].texture()), greyed(s.decode_levels(&c.data), GLOBE_FLOOR));
+            out.textures.push((grey_id(m.batches[tinted].texture()), greyed(s.decode_levels(&c.data), GLOBE_FLOOR)));
         }
         let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
         for p in &m.pos {
@@ -256,10 +357,23 @@ fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, 
             hi = hi.max(glam::Vec3::from(*p));
         }
         let across = (hi - lo).max_element().max(1e-3);
-        models.insert(id, std::rc::Rc::new(Globe { model: m, mid: (lo + hi) / 2.0, across, tinted, materials: OnceCell::new() }));
-        kept += 1;
+        out.models.push((id, m, (lo + hi) / 2.0, across, tinted));
+        out.kept += 1;
     }
-    kept
+    out
+}
+
+/// A zone's assets made ready kept: its textures for the decorations
+/// (`render::set_decor_texture`, in order), its models here. How many of the
+/// ids asked for it had.
+fn keep(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, ready: Ready) -> usize {
+    for (id, levels) in ready.textures {
+        render::set_decor_texture(id, levels);
+    }
+    for (id, model, mid, across, tinted) in ready.models {
+        models.insert(id, std::rc::Rc::new(Globe { model, mid, across, tinted, materials: OnceCell::new() }));
+    }
+    ready.kept
 }
 
 /// A pet's look's model off the assets (`net::decor::Asset`: its zone read

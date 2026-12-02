@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · No wait for the Christmas decorations' art (PC)
+
+- **The PC client now reads the Christmas decorations' art in the background**: the globes on Freeport's tree, the presents' wrapping paper and the tinsel. Before, the game stopped and waited while it read them from your disc on your first moment in the world, which could hold the picture still for a moment, longest on a hard drive. They look the same as before. The web page already read them in the background.
+
 ## 2026-12-02 · Auto-cast for the kerran's Claw
 
 - **The kerran's Claw can be set to auto-cast** again like any other attack: right-click its row on a quick bar (long press on a touch screen). Its description says it hits harder "as it grows", and the client read that as a size spell, which can't be made auto.
