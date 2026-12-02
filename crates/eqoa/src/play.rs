@@ -4135,6 +4135,17 @@ impl Play {
         if crate::crashfile::test_panic_due(game_ms) {
             panic!("EQOA_CRASH_TEST: a crash on purpose, {game_ms} ms into play");
         }
+        // an ability's lockout a second past its own time with no end heard
+        // (its end kept out as the last one's, 3012, was its own): its lock
+        // badge let go (petition 3821, `Cooldowns::overdue`)
+        for id in self.hud_menus.cooldowns.overdue(now as i64) {
+            if let Some(a) = self.abilities.get_mut(&id)
+                && a.lockout > 0
+            {
+                eprintln!("play: ability {id}'s lockout ran out with no 0x00CD end heard: let go");
+                a.lockout = 0;
+            }
+        }
         for e in events {
             self.event_no += 1;
             match e {
