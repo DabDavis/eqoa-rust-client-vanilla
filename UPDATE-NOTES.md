@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Dyes show on the swarm pets
+
+- **A dyed Red Swarming Death now shows its dye.** It is drawn as a cloud of particles, so the Pet Groomer's dye had almost nothing to colour; now its swarm takes the dye's colour. The same goes for the other swarm-bodied pets. A very dark dye gives a dim, dark swarm rather than an invisible one. Other pets look as before.
+
 ## 2026-12-02 · Spell buttons that stayed dark
 
 - **A spell button no longer stays dark after its recast.** Sometimes, after a lag spike or a moment with the game in the background, a button kept its dark lock after the spell was ready again (it still cast). Now the lock clears on its own about a second after the recast ends.
