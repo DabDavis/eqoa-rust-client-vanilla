@@ -1288,6 +1288,9 @@ pub struct ClientOptions {
     pub inventory_bags: bool,
     /// Bag Sort: the order the Bags grid lays the pack out in (`bags::Sort`).
     pub bag_sort: crate::bags::Sort,
+    /// Bank Sort (petition 3843): the order the bank's Bags grid lays the
+    /// bank out in (`bank::Sort`), turned by its own Sort button.
+    pub bank_sort: crate::bank::Sort,
     /// Compare Gear (petition 3118): an equippable item beside what it would
     /// replace (`compare`): in the Bags grid only (the default), with the
     /// Retail List too, or never.
@@ -1930,6 +1933,7 @@ impl Default for ClientOptions {
             mouseover_cast: MouseoverCast::Off,
             inventory_bags: false,
             bag_sort: crate::bags::Sort::Pack,
+            bank_sort: crate::bank::Sort::Bank,
             compare_gear: CompareGear::Bags,
             weapon_swap_back: false,
             auto_loot: false,
@@ -2208,6 +2212,9 @@ impl ClientOptions {
         }
         if self.bag_sort != crate::bags::Sort::Pack {
             s.push_str(&format!("bag_sort={}\n", self.bag_sort.key()));
+        }
+        if self.bank_sort != crate::bank::Sort::Bank {
+            s.push_str(&format!("bank_sort={}\n", self.bank_sort.key()));
         }
         match self.compare_gear {
             CompareGear::Bags => {}
@@ -2626,6 +2633,7 @@ impl ClientOptions {
                 ("inventory_style", "bags") => c.inventory_bags = true,
                 ("inventory_style", "list") => c.inventory_bags = false,
                 ("bag_sort", v) if crate::bags::Sort::from_key(v).is_some() => c.bag_sort = crate::bags::Sort::from_key(v).unwrap_or_default(),
+                ("bank_sort", v) if crate::bank::Sort::from_key(v).is_some() => c.bank_sort = crate::bank::Sort::from_key(v).unwrap_or_default(),
                 ("compare_gear", "bags") => c.compare_gear = CompareGear::Bags,
                 ("compare_gear", "always") => c.compare_gear = CompareGear::Always,
                 ("compare_gear", "off") => c.compare_gear = CompareGear::Off,
@@ -3618,6 +3626,18 @@ pub fn bag_sort() -> crate::bags::Sort {
 /// Changes keeps it.
 pub fn set_bag_sort(sort: crate::bags::Sort) -> Result<(), String> {
     set_client(ClientOptions { bag_sort: sort, ..client() });
+    save_client()
+}
+
+/// Bank Sort now (petition 3843).
+pub fn bank_sort() -> crate::bank::Sort {
+    client().bank_sort
+}
+
+/// Bank Sort turned and kept (the bank's Sort button, or its ○), as Bag
+/// Sort is.
+pub fn set_bank_sort(sort: crate::bank::Sort) -> Result<(), String> {
+    set_client(ClientOptions { bank_sort: sort, ..client() });
     save_client()
 }
 
@@ -5588,8 +5608,14 @@ mod tests {
                 assert_eq!((back.inventory_bags, back.bag_sort, back.compare_gear), (true, sort, compare));
             }
         }
-        let odd = ClientOptions::from_text("inventory_style=heap\nbag_sort=size\ncompare_gear=maybe\n");
+        let odd = ClientOptions::from_text("inventory_style=heap\nbag_sort=size\ncompare_gear=maybe\nbank_sort=size\n");
         assert!(!odd.inventory_bags && odd.bag_sort == crate::bags::Sort::Pack && odd.compare_gear == CompareGear::Bags);
+        // Bank Sort (petition 3843): Bank Order by default and not written,
+        // each other written and read back, an unknown word the default
+        assert!(d.bank_sort == crate::bank::Sort::Bank && !text.contains("bank_sort") && odd.bank_sort == crate::bank::Sort::Bank);
+        for sort in crate::bank::Sort::ALL {
+            assert_eq!(ClientOptions::from_text(&ClientOptions { bank_sort: sort, ..d }.to_text()).bank_sort, sort);
+        }
         assert_eq!(CompareGear::Off.step(1), CompareGear::Bags);
         assert_eq!(CompareGear::Bags.step(-1), CompareGear::Off);
         testing::reset(false);

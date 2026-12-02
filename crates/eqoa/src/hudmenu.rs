@@ -735,6 +735,26 @@ impl Cooldowns {
         true
     }
 
+    /// The abilities whose kept lockout ran out more than `STALE_END_MS`
+    /// before `now` with no end heard, their timers let go: the caller lets
+    /// go their `Ability::lockout` too (Heirloom petition 3821: the
+    /// spell buttons stayed dark after their recast). An end `came` kept
+    /// out as the last lockout's (`stale_end`, 3012) can be the lockout's own
+    /// when the one kept began late (a start the trip or a stalled frame held
+    /// back): no other end follows, and the lock badge stayed for good. The
+    /// kept time never ends before the server's (it starts when its start
+    /// came, after the server's), so one a second past it is over there too.
+    /// The session's clock wraps (`Session::now`, a u32): the time gone is
+    /// counted round it.
+    pub fn overdue(&mut self, now: i64) -> Vec<i64> {
+        let gone = |at: i64| (now as u32).wrapping_sub(at as u32) as i64;
+        let due: Vec<i64> = self.on.iter().filter(|&(_, &(at, total))| gone(at) > total + STALE_END_MS).map(|(&id, _)| id).collect();
+        for id in &due {
+            self.on.remove(id);
+        }
+        due
+    }
+
     /// What is left of ability `id`'s lockout now: the share of it (1 at its
     /// start) and the milliseconds; none when it is not shown, has none, or
     /// its time is up.
@@ -1637,6 +1657,42 @@ mod tests {
         assert!(c.came(8, &mut held, 0, 100), "the control: nothing kept");
         let mut h8 = 4000;
         assert!(c.came(8, &mut h8, 0, 100), "the control: a lockout with no timer kept");
+    }
+
+    /// Heirloom petition 3821: a swallowed end clears at its own time. A
+    /// lockout whose start came late (here 2 s) has its own end kept out as
+    /// stale (3012's guard, unchanged), and no other end follows: a second
+    /// past its kept time it is let go, the badge with it. The 3012 case
+    /// keeps its badge until then; the controls: none let go before the
+    /// second is up, one already ended is not named, and a lockout begun
+    /// before the session's clock wrapped is counted round the wrap.
+    #[test]
+    fn a_swallowed_end_clears_at_its_own_time() {
+        let mut c = super::Cooldowns { now: 0, shown: true, ..Default::default() };
+        let mut held = 0;
+        // the start held back 2 s: kept from 2000 to 7000; the server's end at 5000
+        assert!(c.came(7, &mut held, 5000, 2000));
+        assert!(!c.came(7, &mut held, 0, 5000), "3012's guard: kept out");
+        assert_eq!(held, 5000);
+        assert!(c.overdue(7000).is_empty(), "its kept time just up");
+        assert!(c.overdue(8000).is_empty(), "the second's margin");
+        assert_eq!(c.overdue(8001), vec![7], "a second past its own time");
+        c.now = 8001;
+        assert_eq!(c.left(7), None);
+        assert!(c.overdue(9000).is_empty(), "named once");
+        // the 3012 case: the new lockout's badge kept to its own end
+        let mut h9 = 0;
+        assert!(c.came(9, &mut h9, 5000, 10_000));
+        assert!(!c.came(9, &mut h9, 0, 10_040));
+        assert!(c.overdue(14_000).is_empty(), "the new lockout still running");
+        assert!(c.came(9, &mut h9, 0, 15_050), "its own end");
+        assert!(c.overdue(20_000).is_empty(), "an ended lockout is not named");
+        // begun just before the clock wrapped (u32), 3 s gone after it
+        let wrap = 1_i64 << 32;
+        let mut h10 = 0;
+        assert!(c.came(10, &mut h10, 1000, wrap - 1000));
+        assert!(c.overdue(500).is_empty(), "1.5 s gone");
+        assert_eq!(c.overdue(2001), vec![10]);
     }
 
     /// Hotkey Label Size % (petition 2945): it is the most a label is drawn

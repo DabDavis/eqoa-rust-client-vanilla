@@ -125,6 +125,10 @@ struct Puppet {
     /// The dyes the server says its body wears (`petdye`: a pet's, by its id
     /// and body): others, or none, rebuild it.
     petdye: Option<crate::petdye::PetDye>,
+    /// The colour its own emitters are drawn in (`petdye::particle_tint`): a
+    /// dyed pet's whose body is drawn by its particles alone
+    /// (`petdye::particles_only`, petition 3837), none for every other.
+    pet_particles: Option<[u8; 3]>,
     /// Its auras' particles (`aura::Worn`): a body whose tint asks for them
     /// (`aura::npc_particles`) and each worn piece's whose aura does
     /// (`aura::pieces`, `aura::helm_aura`), none for every other. Its shells
@@ -1532,6 +1536,10 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                             crate::petdye::apply(&mut model, d);
                         }
                     }
+                    // a dyed body drawn by its particles alone (the Red Swarming
+                    // Death): its own emitters in the dye's colour too (petition
+                    // 3837, `in_hand`)
+                    let pet_particles = petdye.filter(|_| crate::petdye::particles_only(&model, crate::particles::part_emitters(lib, e.drawn_model).len())).and_then(crate::petdye::particle_tint);
                     // a gingerbread man's icing (`toys::ice`: the body's aura, while the
                     // Gingerbread Man's illusion is shown)
                     if let Some(cs) = &sprite
@@ -1574,7 +1582,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), cape: None, lights: None, race_look, tint, petdye, aura, pieces, wisp, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
                     p.set_casts();
                     Some(p)
                 })
@@ -4134,6 +4142,17 @@ impl Play {
         // the reports (never in a release build)
         if crate::crashfile::test_panic_due(game_ms) {
             panic!("EQOA_CRASH_TEST: a crash on purpose, {game_ms} ms into play");
+        }
+        // an ability's lockout a second past its own time with no end heard
+        // (its end kept out as the last one's, 3012, was its own): its lock
+        // badge let go (petition 3821, `Cooldowns::overdue`)
+        for id in self.hud_menus.cooldowns.overdue(now as i64) {
+            if let Some(a) = self.abilities.get_mut(&id)
+                && a.lockout > 0
+            {
+                eprintln!("play: ability {id}'s lockout ran out with no 0x00CD end heard: let go");
+                a.lockout = 0;
+            }
         }
         for e in events {
             self.event_no += 1;
@@ -13133,9 +13152,11 @@ impl Play {
     /// and its sprite's own emitters (`particles::part_emitters`) under their
     /// nodes, run while the creature is rastered (`UpdateParticleEmitters`,
     /// from `VICSprite::Raster`), a player-only one on the player alone
-    /// (`SetIsPlayer`). An NPC whose tint names particles carries them too
-    /// (`aura::body_emitters`: its source's emitter on its nodes, the Sword
-    /// of Virtue's by default, in its glow's hue), run while it is rastered.
+    /// (`SetIsPlayer`), in a dyed pet's colour when its body is drawn by them
+    /// alone (`Puppet::pet_particles`, petition 3837). An NPC whose tint
+    /// names particles carries them too (`aura::body_emitters`: its source's
+    /// emitter on its nodes, the Sword of Virtue's by default, in its glow's
+    /// hue), run while it is rastered.
     pub fn in_hand(&self, lib: &Library, walker: &Walker, matrix: [[f32; 4]; 4]) -> Vec<crate::particles::InHand> {
         use crate::particles::{How, InHand, OWN};
         let mut out = Vec::new();
@@ -13162,7 +13183,7 @@ impl Play {
                     continue;
                 }
                 let how = How::Part { use_location: e.use_location, once: e.once };
-                out.push(InHand { key: (holder, OWN, p.model, k), world: Matrix44::mul(&n.world, centre), def: e.def, how, drawn: shown.unwrap_or(p.shown), tint: None });
+                out.push(InHand { key: (holder, OWN, p.model, k), world: Matrix44::mul(&n.world, centre), def: e.def, how, drawn: shown.unwrap_or(p.shown), tint: p.pet_particles });
             }
             // its auras' particles: sources looked up only for a body that wears some
             if !p.aura.is_empty() {

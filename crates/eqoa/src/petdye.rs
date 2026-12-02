@@ -71,6 +71,47 @@ pub fn apply(model: &mut esf::Model, d: PetDye) {
     }
 }
 
+/// The least a dyed pet's particles' colour keeps of its largest channel
+/// (`particle_tint`): a darker dye is lifted to it, its hue kept.
+pub const PARTICLE_LEAST: u32 = 72;
+
+/// Whether a body is drawn by its particles alone (Heirloom petition 3837:
+/// "pet dye doesn't appear to be working on Red Swarming Death"): it
+/// carries emitters of its own (`emitters`, `particles::part_emitters`) and
+/// no opaque surface (no batch whose first layer is opaque, blend 0): its
+/// mesh none, or only a blended one. Of the disc's bodies, two: the Red
+/// Swarming Death (0x6E5E0E2A, a faint alpha-blended shape under its nine
+/// swarms) and the insect swarm (0x3670482D, no mesh). A dye on such a body's
+/// layers changes next to nothing of what is seen. The control: a body with
+/// a solid surface keeps its particles as they are, dyed or not.
+pub fn particles_only(model: &esf::Model, emitters: usize) -> bool {
+    emitters > 0 && !model.batches.iter().any(|b| b.layers.first().is_some_and(|l| l.blend == 0))
+}
+
+/// The colour a dyed body drawn by its particles alone ([`particles_only`])
+/// draws them in (`particles::InHand::tint`: each particle in its hue at its
+/// own brightness, `aura::recolor_quads`): the area the Pet Groomer dyes on
+/// such a body (it wears no clothing, so by the rule its one area is area 2,
+/// on a body of a `petdyeareas` row area 1), else the other; as much of the
+/// colour as its alpha says (`npctint::multipliers`). A colour darker than
+/// `PARTICLE_LEAST` is lifted to it, its hue kept: the particles light what
+/// is behind them, and a black one would put the pet out. None for dyes that
+/// change nothing.
+pub fn particle_tint(d: PetDye) -> Option<[u8; 3]> {
+    let order = if d.rule { [1, 0] } else { [0, 1] };
+    let c = order.into_iter().map(|i| d.area[i]).find(|&c| c != 0 && crate::npctint::changes(c))?;
+    let m = crate::npctint::multipliers(c);
+    let hi = m.into_iter().max().unwrap_or(0);
+    let m = if hi >= PARTICLE_LEAST {
+        m
+    } else if hi == 0 {
+        [PARTICLE_LEAST; 3]
+    } else {
+        m.map(|v| (v * PARTICLE_LEAST + hi / 2) / hi)
+    };
+    Some(m.map(|v| v.min(255) as u8))
+}
+
 /// How much of texture `tex` is clothing, by the rule (go-eqoa-server's
 /// layout 2, [`PetDye::rule`]): an armour set's or robe's texture all of it
 /// (`vi::cust::is_garment`), a pet texture's as `render::petart` has it; none
@@ -262,6 +303,71 @@ mod tests {
             assert!(m.batches.iter().all(|b| b.layers[0].color == [0, 0, 255, 255]), "{ts:08X?}");
         }
         assert_eq!(cloth_of(0x40B0_DDA7u32 as i32), Some(render::petart::Cloth::Whole), "set 4's plate: a garment");
+    }
+
+    /// Petition 3837: a body drawn by its particles alone (emitters of its
+    /// own, no opaque surface: none, or a blended glow) takes the dye on its
+    /// particles; the controls: a body with an opaque batch, and one with no
+    /// emitters, do not.
+    #[test]
+    fn a_particle_body_is_one_of_emitters_and_glow() {
+        let blended = |blend| esf::Model { batches: vec![esf::Batch { material: 0, layers: vec![esf::Layer { blend, ..layer([255; 4]) }], indices: vec![0, 1, 2], lod: None }], ..Default::default() };
+        assert!(particles_only(&esf::Model::default(), 9), "no mesh: the insect swarm");
+        assert!(particles_only(&blended(1), 9), "an additive glow: the Red Swarming Death's");
+        assert!(particles_only(&blended(3), 1), "an alpha-blended one");
+        assert!(!particles_only(&blended(0), 9), "the control: an opaque surface");
+        assert!(!particles_only(&esf::Model::default(), 0), "the control: no emitters");
+    }
+
+    /// Petition 3837: the particles' colour is the area the groomer dyes on
+    /// such a body (the rule's area 2, a row's area 1), the other when that
+    /// one is undyed; its alpha's share; a dark one lifted to
+    /// `PARTICLE_LEAST`, its hue kept (black a dim grey). The controls: no
+    /// dye, and a white or clear one, give none.
+    #[test]
+    fn the_particles_take_the_groomers_colour() {
+        let rule = |a: u32, b: u32| PetDye { look: 0x6E5E_0E2A, area: [a, b], mask: 0, rule: true };
+        let row = |a: u32, b: u32| PetDye { rule: false, ..rule(a, b) };
+        assert_eq!(particle_tint(rule(0, 0x28E6_1AFF)), Some([0x28, 0xE6, 0x1A]), "the petition's green, the rule's area 2");
+        assert_eq!(particle_tint(rule(0xFF00_00FF, 0x0000_FFFF)), Some([0, 0, 255]), "area 2 first by the rule");
+        assert_eq!(particle_tint(row(0xFF00_00FF, 0x0000_FFFF)), Some([255, 0, 0]), "area 1 first by a row");
+        assert_eq!(particle_tint(rule(0xFF00_00FF, 0)), Some([255, 0, 0]), "the other when one is undyed");
+        assert_eq!(particle_tint(rule(0, 0x0000_FF80)), Some([127, 127, 255]), "half its alpha: half the colour");
+        assert_eq!(particle_tint(rule(0, 0x0000_00FF)), Some([72, 72, 72]), "black: a dim grey");
+        assert_eq!(particle_tint(rule(0, 0x2000_00FF)), Some([72, 0, 0]), "a dark red lifted, still red");
+        for none in [rule(0, 0), rule(0, 0xFFFF_FFFF), rule(0, 0xFF00_0000)] {
+            assert_eq!(particle_tint(none), None, "{:08X?}", none.area);
+        }
+    }
+
+    /// Petition 3837 on the disc (CHAR.ESF; skips without one): the Red
+    /// Swarming Death (0x6E5E0E2A) and the insect swarm (0x3670482D) are
+    /// drawn by their particles alone, and no other CSprite is; the control:
+    /// a human (no emitters) is not.
+    #[test]
+    fn the_swarms_on_the_disc_are_particle_bodies() {
+        let path = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso"));
+        let Ok(mut disc) = iso::Iso::open(&path) else {
+            eprintln!("SKIP: no disc ($EQOA_ISO or run/eqoa.iso)");
+            return;
+        };
+        let mut lib = esf::Library::new();
+        lib.add("CHAR.ESF", esf::Container::open(disc.read("CHAR.ESF").unwrap()).unwrap());
+        let body = |id: u32| {
+            let model = lib.lookup(id as i32).and_then(|r| lib.build_model(r)).unwrap_or_default();
+            let emitters = crate::particles::part_emitters(&lib, id).len();
+            let blends: Vec<i32> = model.batches.iter().filter_map(|b| b.layers.first().map(|l| l.blend)).collect();
+            eprintln!("{id:08X}: {} batches, first layers' blends {blends:?}, {emitters} emitters", model.batches.len());
+            particles_only(&model, emitters)
+        };
+        assert!(body(0x6E5E_0E2A), "the Red Swarming Death");
+        assert!(body(0x3670_482D), "the insect swarm");
+        assert!(!body(0x70D8_98C6), "the control: a human");
+        // of CHAR.ESF's CSprites, those two alone
+        let c = lib.file(0);
+        let mut all: Vec<u32> = c.models().iter().filter(|m| m.ty == esf::types::CSPRITE).map(|m| m.dict_id as u32).filter(|&id| body(id)).collect();
+        all.sort();
+        assert_eq!(all, [0x3670_482D, 0x6E5E_0E2A], "{all:08X?}");
     }
 
     /// The set is by id and body: a pet in another body than the dyes' is

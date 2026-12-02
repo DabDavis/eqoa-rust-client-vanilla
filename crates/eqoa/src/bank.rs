@@ -29,6 +29,13 @@
 //! 0x1254, by the item's place in its list. Vanilla's own; Retail List keeps
 //! the game's lists.
 //!
+//! The bank's sort (Heirloom petition 3843, `Sort`): at Bags the bank's grid
+//! is laid out by Bank Sort, ○ (or the Sort button under the Filter's) turning
+//! it: Bank Order, A-Z, Z-A, Type (gear by where it is worn, then quest items,
+//! gems and the rest, A-Z within each). The inventory's grid keeps Bag Sort.
+//! Only the client's view: the server's bank keeps its order, and a move
+//! still names the item's place in it.
+//!
 //! The bank's pages (Heirloom petition 3297: "a way to change the bank pages
 //! while viewing the bank contents"): with go-eqoa-server's account bank
 //! (`world.account_bank`, 2000 records) the bank list a client holds is a
@@ -76,6 +83,104 @@ pub enum BankOut {
 /// The chat line that turns the bank's page `d` (-1 back, 1 on).
 pub fn page_line(d: i32) -> &'static str {
     if d < 0 { "/bank prev" } else { "/bank next" }
+}
+
+/// Bank Sort (Heirloom petition 3843: "Be able to sort bank
+/// armor/misc/quest items/crafting"; the owner, 2026-12-02: "alphabetically,
+/// reverse alphabetically, sort by type"): the order the bank's grid lays the
+/// bank out in at Bags, turned by its Sort button or ○ and kept in the
+/// options (`settings::bank_sort`). The client's own: nothing goes to a
+/// server, whose bank keeps its order, and a move names the item's place in
+/// it as before. Type is gear first by where it is worn (`SLOT_ORDER`), then
+/// quest items, gems and the rest (`kind_of`), A-Z within each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// the bank's own order (the server's)
+    #[default]
+    Bank,
+    AZ,
+    ZA,
+    Type,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Bank, Sort::AZ, Sort::ZA, Sort::Type];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Bank => "Bank Order",
+            Sort::AZ => "A-Z",
+            Sort::ZA => "Z-A",
+            Sort::Type => "Type",
+        }
+    }
+
+    /// Its word in the options' file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Bank => "bank",
+            Sort::AZ => "az",
+            Sort::ZA => "za",
+            Sort::Type => "type",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Sort> {
+        Sort::ALL.into_iter().find(|k| k.key() == s)
+    }
+
+    /// The next (`d` > 0) or the one before, round.
+    pub fn step(self, d: i32) -> Sort {
+        let i = Sort::ALL.iter().position(|&s| s == self).unwrap_or(0) as i32;
+        Sort::ALL[(i + d.signum()).rem_euclid(Sort::ALL.len() as i32) as usize]
+    }
+}
+
+/// The wear slots in the order Type lays gear out (the item record's
+/// `wear_slot`): head to foot (head, ears, neck, cape, robe, chest, forearms,
+/// both forearms, hands, rings, waist, legs, feet), then what is held
+/// (primary, secondary, two-handed, shield, held, bow, thrown), then the
+/// fishing pole, bait and the crafting tools. A slot not here comes after.
+pub const SLOT_ORDER: [i64; 28] = [1, 3, 4, crate::cape::WEAR_SLOT, 2, 5, 6, 7, 19, 8, 9, 10, 11, 12, 14, 15, 13, 18, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27];
+
+/// An item's group under Type and its place in it: 0 gear (by its slot's
+/// place in `SLOT_ORDER`), 1 a quest item, 2 a gem, 3 the rest (Misc). A
+/// quest item is the client's reading, as the bank's filter is (the item
+/// record says nothing of quests): an item a quest step of the guide's asks
+/// for (`questguide::asks_for`), or a NO TRADE one that is not used (no
+/// food, drink, potion, scroll or clicky: `infotext::is_usable`), not a
+/// crafting part and not a gem: the quests' parts, keys and tokens (most of
+/// what quests ask for on go-eqoa-server is NO TRADE). A gem is a crafting
+/// stone by its name (`bags::is_gem`).
+pub fn kind_of(it: &NetItem) -> (u8, usize) {
+    let i = &it.item;
+    if i.wear_slot != -1 {
+        return (0, SLOT_ORDER.iter().position(|&s| s == i.wear_slot).unwrap_or(SLOT_ORDER.len()));
+    }
+    if crate::questguide::asks_for(&i.name) {
+        return (1, 0);
+    }
+    if crate::bags::is_gem(&i.name) {
+        return (2, 0);
+    }
+    if i.no_trade != 0 && !crate::infotext::is_usable(it) && i.p54 == 0 {
+        return (1, 0);
+    }
+    (3, 0)
+}
+
+/// The bank's indices in `sort`'s order: its own; by name, any case (the
+/// place in the bank breaking a tie, both ways); by `kind_of`, then name.
+pub fn order(list: &ItemList, sort: Sort) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..list.items.len()).collect();
+    let name = |k: usize| list.items[k].item.name.trim().to_lowercase();
+    match sort {
+        Sort::Bank => {}
+        Sort::AZ => v.sort_by_cached_key(|&k| (name(k), k)),
+        Sort::ZA => v.sort_by_cached_key(|&k| (std::cmp::Reverse(name(k)), k)),
+        Sort::Type => v.sort_by_cached_key(|&k| (kind_of(&list.items[k]), name(k), k)),
+    }
+    v
 }
 
 /// The page that has the keys.
@@ -164,12 +269,16 @@ impl Default for BankItem {
 /// and seven rows shown, clear of the text between them.
 pub const GRIDS: [crate::bags::Grid; 2] = [crate::bags::Grid { origin: [24, 60], cols: 2, rows: 7 }, crate::bags::Grid { origin: [460, 60], cols: 2, rows: 7 }];
 /// The Filter button under the text (frame points).
-pub const FILTER_BUTTON: [i32; 4] = [212, 278, 428, 300];
+pub const FILTER_BUTTON: [i32; 4] = [212, 276, 428, 297];
+/// The Sort button under the Filter's (petition 3843), frame points.
+pub const SORT_BUTTON: [i32; 4] = [212, 300, 428, 321];
 /// The Page buttons under the bank's grid (petition 3297): back (L1) and on
 /// (R1), frame points.
 pub const PAGE_BUTTONS: [[i32; 4]; 2] = [[460, 299, 534, 320], [542, 299, 616, 320]];
 /// The hits of the Filter button and the two Page buttons.
 const FILTER_HIT: i32 = -2;
+/// The Sort button's hit.
+const SORT_HIT: i32 = -5;
 const PAGE_HITS: [i32; 2] = [-3, -4];
 /// A bank cell's hit is this and its number (an inventory cell's its number).
 const BANK_CELLS: i32 = 10_000;
@@ -290,11 +399,13 @@ impl Bank {
         self.page = Page::Items;
     }
 
-    /// The grids' orders now (petition 3265): each list by Bag Sort, then
-    /// what the filter keeps.
+    /// The grids' orders now (petition 3265): the inventory by Bag Sort,
+    /// the bank by Bank Sort (petition 3843, `order`), then what the filter
+    /// keeps.
     fn grid_orders(&self, v: &View) -> [Vec<usize>; 2] {
-        let (sort, f) = (crate::settings::bag_sort(), self.item.filter);
-        [crate::bags::order_filtered(v.inv, sort, f), crate::bags::order_filtered(v.bank, sort, f)]
+        let f = self.item.filter;
+        let bank = order(v.bank, crate::settings::bank_sort()).into_iter().filter(|&k| f.keeps(&v.bank.items[k])).collect();
+        [crate::bags::order_filtered(v.inv, crate::settings::bag_sort(), f), bank]
     }
 
     /// The grids' cells now, by their orders.
@@ -308,9 +419,10 @@ impl Bank {
 
     /// A key to the item page at Bags: the d-pad over the grid in use (left
     /// from the bank's first column, right from the inventory's last, to the
-    /// other side), □ the next filter (both grids from their tops), ✕ the
-    /// cell's item moved as the list's ✕ moves it (`items_key`), △ back,
-    /// L1 and R1 the bank's page (`turn_page`).
+    /// other side), □ the next filter (both grids from their tops), ○ the
+    /// next Bank Sort (the bank's grid from its top, kept in the options:
+    /// petition 3843), ✕ the cell's item moved as the list's ✕ moves it
+    /// (`items_key`), △ back, L1 and R1 the bank's page (`turn_page`).
     fn grid_key(&mut self, vui: &Vui, r: &dyn Raster, v: &View, key: i32, down: bool, cues: &mut Vec<i32>, out: &mut Vec<BankOut>) {
         if !down {
             return;
@@ -330,6 +442,13 @@ impl Bank {
                 cues.push(11);
                 it.filter = it.filter.step(1);
                 it.grids = Default::default();
+            }
+            135 => {
+                cues.push(11);
+                if let Err(e) = crate::settings::set_bank_sort(crate::settings::bank_sort().step(1)) {
+                    crate::say(&format!("options: could not save Bank Sort: {e}"));
+                }
+                it.grids[1] = Default::default();
             }
             140 | 142 => self.turn_page(v, if key == 140 { -1 } else { 1 }, cues, out),
             17 | 136 if s == 1 && col == 0 => {
@@ -586,6 +705,7 @@ impl Bank {
                 let it = &mut self.item;
                 match it.grid_hits.at(p) {
                     Some(FILTER_HIT) => vec![key::SQUARE],
+                    Some(SORT_HIT) => vec![key::CIRCLE],
                     Some(c) if c == PAGE_HITS[0] => vec![key::L1],
                     Some(c) if c == PAGE_HITS[1] => vec![key::R1],
                     Some(c) if c >= 0 => {
@@ -822,7 +942,8 @@ impl Bank {
     /// the room taken, the filter's count when filtered), its grid
     /// (`bags::draw_grid`, the selection only on the side in use), the
     /// framed panel between them with the selected item's text, and the
-    /// Filter button under it; the Page buttons under the bank's grid.
+    /// Filter and Sort buttons under it; the Page buttons under the bank's
+    /// grid.
     fn draw_grids(&mut self, vui: &Vui, r: &mut dyn Raster, info: &Info, v: &View, icon: &dyn Fn(&NetItem) -> i32, can_use: &dyn Fn(&NetItem) -> bool, now: i64) {
         let orders = self.grid_orders(v);
         let cells = self.grid_counts(v, &orders);
@@ -864,19 +985,22 @@ impl Bank {
                 .collect();
             crate::bags::draw_grid(vui, r, g, &it.grids[s], &shown, pulse, s == it.side, if s == 1 { BANK_CELLS } else { 0 }, &mut it.grid_hits);
         }
-        // the Filter button, □ before its words on the Controller interface
-        let b = FILTER_BUTTON;
-        r.fill_fan([0.12, 0.1, 0.06, 0.9], [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
-        crate::bags::outline(r, [0.62, 0.52, 0.28, 1.0], b, 1);
-        let label = wide(&format!("Filter: {}", it.filter.name()));
-        let w = vui.string_width(r, &label);
-        let glyph = if crate::settings::pc_mode() { 0 } else { vui.entry(71).uv1[0] + 4 };
-        let x = b[0] + (b[2] - b[0] - w - glyph) / 2;
-        if glyph > 0 {
-            vui.blit_ex(r, 71, [x, b[1] + (b[3] - b[1] - vui.entry(71).uv1[1]) / 2], 3, 1.0, 0);
+        // the Filter button, □ before its words on the Controller interface,
+        // and the Sort button under it, ○ before its (petition 3843)
+        let buttons = [(FILTER_BUTTON, format!("Filter: {}", it.filter.name()), 71, FILTER_HIT), (SORT_BUTTON, format!("Sort: {}", crate::settings::bank_sort().name()), 72, SORT_HIT)];
+        for (b, label, entry, hit) in buttons {
+            r.fill_fan([0.12, 0.1, 0.06, 0.9], [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
+            crate::bags::outline(r, [0.62, 0.52, 0.28, 1.0], b, 1);
+            let label = wide(&label);
+            let w = vui.string_width(r, &label);
+            let glyph = if crate::settings::pc_mode() { 0 } else { vui.entry(entry).uv1[0] + 4 };
+            let x = b[0] + (b[2] - b[0] - w - glyph) / 2;
+            if glyph > 0 {
+                vui.blit_ex(r, entry, [x, b[1] + (b[3] - b[1] - vui.entry(entry).uv1[1]) / 2], 3, 1.0, 0);
+            }
+            vui.draw_string_ex(r, &label, x + glyph, b[1] + 3, white, true);
+            it.grid_hits.push(b, hit);
         }
-        vui.draw_string_ex(r, &label, x + glyph, b[1] + 3, white, true);
-        it.grid_hits.push(b, FILTER_HIT);
         // the Page buttons (petition 3297): L1's glyph before the first's
         // word and R1's after the second's on the Controller interface,
         // arrows on the PC's
@@ -1267,5 +1391,124 @@ mod tests {
         assert_eq!((b.item.bank.sel, b.item.bank.top), (0, 0));
         b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
         assert!(b.point(mid(PAGE_BUTTONS[1])).iter().all(|&k| k != key::R1), "the control: no Page button on the game's lists");
+    }
+
+    fn named(name: &str, wear_slot: i64) -> NetItem {
+        NetItem { quantity: 1, equip_slot: -1, quick_slot: -1, item: Item { name: name.into(), wear_slot, ..Default::default() }, ..Default::default() }
+    }
+
+    /// Bank Sort (petition 3843): Bank Order is the bank's own; A-Z and Z-A
+    /// by name in any case; Type is gear by where it is worn, head to foot
+    /// (the helm before the leggings before the boots, two of a slot A-Z),
+    /// then quest items (one a quest of the guide asks for; a NO TRADE one
+    /// that is not used, not a part and not a gem), gems, the rest. The
+    /// controls: a NO TRADE potion and a NO TRADE crafting part are no quest
+    /// items, a tradeable plain one is Misc.
+    #[test]
+    fn the_bank_sorts_by_name_and_by_type() {
+        let mut bank = ItemList { p04: 0, items: vec![named("Leather Boots", 11), named("ruby", -1), named("Bone Chips", -1), named("Iron Helm", 1), named("Key of Torrents", -1)] };
+        bank.items.push(named("Apple Pie", -1));
+        bank.items.push(named("Bronze Helm", 1));
+        bank.items.push(named("Wolf Leggings", 10));
+        bank.items.push(named("Damaged Firefly Wings", -1));
+        bank.items[4].item.no_trade = 1;
+        let mut potion = named("Elixir of Fury", -1);
+        (potion.item.no_trade, potion.item.p4c) = (1, 2);
+        let mut part = named("Ooze Jar", -1);
+        (part.item.no_trade, part.item.p54) = (1, 1);
+        bank.items.push(potion);
+        bank.items.push(part);
+        let names = |o: Vec<usize>| o.into_iter().map(|k| bank.items[k].item.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(order(&bank, Sort::Bank), (0..11).collect::<Vec<_>>());
+        assert_eq!(
+            names(order(&bank, Sort::AZ)),
+            ["Apple Pie", "Bone Chips", "Bronze Helm", "Damaged Firefly Wings", "Elixir of Fury", "Iron Helm", "Key of Torrents", "Leather Boots", "Ooze Jar", "ruby", "Wolf Leggings"]
+        );
+        let mut za = names(order(&bank, Sort::AZ));
+        za.reverse();
+        assert_eq!(names(order(&bank, Sort::ZA)), za);
+        assert_eq!(
+            names(order(&bank, Sort::Type)),
+            ["Bronze Helm", "Iron Helm", "Wolf Leggings", "Leather Boots", "Damaged Firefly Wings", "Key of Torrents", "ruby", "Apple Pie", "Bone Chips", "Elixir of Fury", "Ooze Jar"]
+        );
+        assert_eq!(kind_of(&bank.items[8]).0, 1, "a quest of the guide asks for the wings");
+        assert!(crate::questguide::asks_for("damaged firefly WINGS") && !crate::questguide::asks_for("Apple Pie"));
+        assert_eq!(SLOT_ORDER.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), SLOT_ORDER.len(), "each slot once");
+        assert_eq!(kind_of(&named("Fishing Net", 99)), (0, SLOT_ORDER.len()), "an unknown slot: gear, last");
+        for s in Sort::ALL {
+            assert_eq!(Sort::from_key(s.key()), Some(s));
+            assert_eq!(s.step(1).step(-1), s);
+        }
+        assert_eq!((Sort::Type.step(1), Sort::from_key("size")), (Sort::Bank, None));
+    }
+
+    /// Bank Sort on the item page at Bags (petition 3843): ○ (or a click on
+    /// the Sort button) turns it, kept in the options; the bank's grid shows
+    /// the bank in its order, and ✕ on a cell moves that item by its place
+    /// in the server's bank (the order is the client's alone); with a filter
+    /// both hold. The controls: the inventory's grid keeps Bag Sort; Retail
+    /// List keeps the game's lists, ○ there does nothing.
+    #[test]
+    fn the_bank_grid_follows_bank_sort() {
+        use crate::pointer::key;
+        use crate::pointer::testing::mid;
+        crate::settings::testing::reset(false);
+        let mut c = crate::settings::client();
+        c.inventory_bags = true;
+        crate::settings::set_client(c);
+        let (vui, mut r) = (vui(), NullRaster);
+        let inv = ItemList { p04: 0, items: vec![named("Zinc", -1), named("Ale", -1)] };
+        let bank = ItemList { p04: 0, items: vec![named("Leather Boots", 11), named("ruby", -1), named("Iron Helm", 1), named("Apple Pie", -1)] };
+        let base = [0; 29];
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
+        let (icon, can_use) = (|it: &NetItem| it.inv_index as i32, |_: &NetItem| true);
+        let (mut cues, mut out) = (Vec::new(), Vec::new());
+        let mut b = Bank::default();
+        b.open(&vui, &r, false);
+        b.key(&vui, &r, &v, key::DOWN, true, 0, &mut cues, &mut out);
+        b.key(&vui, &r, &v, key::CROSS, true, 0, &mut cues, &mut out);
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!(b.item.shown, [vec![0, 1], vec![0, 1, 2, 3]], "Bank Order");
+        // ○: A-Z, kept; the click on the Sort button is ○
+        assert_eq!(b.point(mid(SORT_BUTTON)), vec![key::CIRCLE]);
+        cues.clear();
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        assert_eq!((crate::settings::bank_sort(), cues.clone()), (Sort::AZ, vec![11]));
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!(b.item.shown, [vec![0, 1], vec![3, 2, 0, 1]], "the bank A-Z; the inventory as Bag Sort has it");
+        // ✕ on the bank's first cell: Apple Pie, the bank's fourth
+        b.item.side = 1;
+        b.key(&vui, &r, &v, key::CROSS, true, 0, &mut cues, &mut out);
+        assert_eq!(out.last(), Some(&BankOut::Move(1, 3, 1)));
+        assert_eq!(b.item_at(mid(GRIDS[1].cell_rect(0, 0).unwrap())), Some((1, 3)));
+        // Z-A, then Type: the helm, the boots, the ruby, the pie
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!(b.item.shown[1], vec![1, 0, 2, 3]);
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!((crate::settings::bank_sort(), b.item.shown[1].clone()), (Sort::Type, vec![2, 0, 1, 3]));
+        // with a filter: Equipment keeps the helm and the boots, in Type's order
+        b.key(&vui, &r, &v, key::SQUARE, true, 0, &mut cues, &mut out);
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!(b.item.shown[1], vec![2, 0]);
+        b.item.side = 1;
+        b.key(&vui, &r, &v, key::RIGHT, true, 0, &mut cues, &mut out);
+        b.key(&vui, &r, &v, key::CROSS, true, 0, &mut cues, &mut out);
+        assert_eq!(out.last(), Some(&BankOut::Move(1, 0, 1)), "the boots, the bank's first");
+        // round to Bank Order
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        assert_eq!(crate::settings::bank_sort(), Sort::Bank);
+        // the control: Retail List, ○ does nothing and the rows are the bank's own
+        crate::settings::testing::reset(false);
+        b.page = Page::Items;
+        out.clear();
+        cues.clear();
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        assert!(out.is_empty() && cues.is_empty() && crate::settings::bank_sort() == Sort::Bank);
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert_eq!(b.item_at([475.0 + 57.0, 37.0 + 22.0]), Some((1, 0)), "the bank's first row its first item");
+        assert!(SORT_BUTTON[1] > FILTER_BUTTON[3] && SORT_BUTTON[3] < 322, "under the Filter, over the bar");
     }
 }
