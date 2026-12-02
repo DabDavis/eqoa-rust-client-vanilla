@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Hide mercenary numbers
+
+- **Mercenary Numbers**: a new switch in Options > Game, under Damage Numbers. Turn it Off to stop seeing your mercenaries' damage and healing numbers, damage from pets your mercenaries summon, and the heals other players' mercenaries land on you. Your own numbers, your pet's, and the hits you take stay, and the DPS meter still counts your mercenaries. It is On until you turn it off; pick Save Changes to keep it. Heals from pets your mercenaries summon, and other players' mercenaries' heals over time, still show. The switch is there only on servers with mercenaries. Hiding damage from your mercenaries' pets needs the server update that goes with this.
+
 ## 2026-12-02 · No wait for the Christmas decorations' art (PC)
 
 - **The PC client now reads the Christmas decorations' art in the background**: the globes on Freeport's tree, the presents' wrapping paper and the tinsel. Before, the game stopped and waited while it read them from your disc on your first moment in the world, which could hold the picture still for a moment, longest on a hard drive. They look the same as before. The web page already read them in the background.

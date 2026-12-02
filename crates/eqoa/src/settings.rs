@@ -1452,6 +1452,12 @@ pub struct ClientOptions {
     /// Interface. Three tiers since a GM's petition 1625: Off,
     /// Medium (only racial slurs) and High (every word, the old On).
     pub profanity_filter: Profanity,
+    /// Mercenary Numbers (jibrish, 2026-11-28: a toggle "to display mercenary
+    /// damage and healing numbers on your screen or not"): the floating
+    /// numbers mercenaries make; off, they are not drawn and nothing else
+    /// changes (the DPS meter, the fight). Options > Game, under Damage
+    /// Numbers, on a server with mercenaries. On by default.
+    pub merc_numbers: bool,
     /// Map (the user, 2026-11-09: "also add the map and quest helper we had
     /// in a former update"; on by default): the client's own map (M, the
     /// compass's click, `map`), the minimap, the waypoints on the compass and
@@ -1957,6 +1963,7 @@ impl Default for ClientOptions {
             shared_shortcuts: false,
             auto_save: false,
             profanity_filter: Profanity::High,
+            merc_numbers: true,
             map: true,
             minimap: true,
             map_here: false,
@@ -2310,6 +2317,10 @@ impl ClientOptions {
         // the Profanity Filter only when not High
         if self.profanity_filter != Profanity::High {
             s.push_str(&format!("profanity_filter={}\n", self.profanity_filter.key()));
+        }
+        // Mercenary Numbers only when off
+        if !self.merc_numbers {
+            s.push_str("merc_numbers=off\n");
         }
         // the map's and the quests' only when off
         for (on, key) in [
@@ -2703,6 +2714,8 @@ impl ClientOptions {
                         c.profanity_filter = p;
                     }
                 }
+                ("merc_numbers", "on") => c.merc_numbers = true,
+                ("merc_numbers", "off") => c.merc_numbers = false,
                 ("map", "on") => c.map = true,
                 ("map", "off") => c.map = false,
                 ("minimap", "on") => c.minimap = true,
@@ -3845,6 +3858,11 @@ pub fn utility_layout() -> crate::hudmenu::UtilityLayout {
 /// Profanity Filter (Options > Interface).
 pub fn profanity_filter() -> Profanity {
     client().profanity_filter
+}
+
+/// Mercenary Numbers (Options > Game): mercenaries' floating numbers drawn.
+pub fn merc_numbers() -> bool {
+    client().merc_numbers
 }
 
 /// Map Pointer: what the player's dart on the minimap and the map turns
@@ -5746,6 +5764,18 @@ mod tests {
         assert!(!ClientOptions::from_text("pet_effects=off").pet_effects);
         assert!(ClientOptions::from_text("pet_effects=on").pet_effects);
         assert!(ClientOptions::from_text("pet_effects=maybe").pet_effects, "the default");
+    }
+
+    /// Mercenary Numbers: on by default and written only when off.
+    #[test]
+    fn mercenary_numbers_are_kept_only_when_off() {
+        assert!(ClientOptions::default().merc_numbers, "on by default");
+        assert!(!ClientOptions::default().to_text().contains("merc_numbers"));
+        let text = ClientOptions { merc_numbers: false, ..Default::default() }.to_text();
+        assert!(text.contains("merc_numbers=off\n"), "{text}");
+        assert!(!ClientOptions::from_text(&text).merc_numbers, "read back");
+        assert!(ClientOptions::from_text("merc_numbers=on").merc_numbers);
+        assert!(ClientOptions::from_text("merc_numbers=maybe").merc_numbers, "the default");
     }
 
     /// Profanity Filter: on by default (the game's at every login) and

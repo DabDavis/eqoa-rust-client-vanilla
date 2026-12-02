@@ -131,9 +131,9 @@ pub fn from_key(key: &str) -> Option<Choice> {
 
 /// The row a tag colours: Damage for a swing, a spell, a tick and a shield
 /// (kinds 1-4), Procs for a proc (5), Heals for a heal and its ticks (6, 7),
-/// the pet's three for the pet's; the merc's (its bit, before the pet's) Merc
-/// Damage for any that hurts (a proc too) and Merc Heals for a heal and its
-/// ticks; none for a kind this client does not know.
+/// the pet's three for the pet's, a merc's own pet's too (both bits, layout
+/// 3: its colour as before that layout); the merc's Merc Damage for any that
+/// hurts (a proc too) and Merc Heals for a heal and its ticks; none for a kind this client does not know.
 pub fn row(tag: NumberTag) -> Option<usize> {
     let r = match tag.kind {
         1..=4 => 0,
@@ -141,10 +141,10 @@ pub fn row(tag: NumberTag) -> Option<usize> {
         6 | 7 => 2,
         _ => return None,
     };
-    Some(if tag.merc {
-        if r == 2 { 7 } else { 6 }
-    } else if tag.pet {
+    Some(if tag.pet {
         r + 3
+    } else if tag.merc {
+        if r == 2 { 7 } else { 6 }
     } else {
         r
     })
@@ -199,13 +199,16 @@ mod tests {
         }
         assert_eq!(row(NumberTag { kind: 8, pet: false, merc: false }), None);
         assert_eq!(row(NumberTag { kind: 0, pet: true, merc: false }), None);
-        // the merc's: its damage (a proc too) and its heals, before a pet's bit
+        // the merc's: its damage (a proc too) and its heals
         for kind in 1..=5 {
             assert_eq!(row(NumberTag { kind, pet: false, merc: true }), Some(6), "the merc's kind {kind}");
         }
         for kind in [6, 7] {
             assert_eq!(row(NumberTag { kind, pet: false, merc: true }), Some(7), "the merc's kind {kind}");
-            assert_eq!(row(NumberTag { kind, pet: true, merc: true }), Some(7), "the merc's bit first");
+        }
+        // a merc's own pet's (both bits): the pet's rows, as before layout 3
+        for (kind, r) in want {
+            assert_eq!(row(NumberTag { kind, pet: true, merc: true }), Some(r + 3), "the merc's pet's kind {kind}");
         }
         assert_eq!(row(NumberTag { kind: 9, pet: false, merc: true }), None);
         // the control: a table that put procs with damage would fail the above
