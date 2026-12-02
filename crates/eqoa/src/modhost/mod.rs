@@ -8,6 +8,8 @@ pub(crate) mod build_slots;
 #[cfg(desktop)]
 pub(crate) mod desktop_dir;
 #[cfg(desktop)]
+pub mod tools;
+#[cfg(desktop)]
 pub(crate) mod overlay;
 #[cfg(desktop)]
 pub(crate) mod perf;
@@ -21,6 +23,10 @@ pub(crate) mod change_events_tests;
 #[cfg(test)]
 #[path = "tests/sandbox_tests.rs"]
 pub(crate) mod sandbox_tests;
+#[cfg(desktop)]
+#[cfg(test)]
+#[path = "tests/docs_tests.rs"]
+pub(crate) mod docs_tests;
 #[cfg(desktop)]
 #[cfg(test)]
 #[path = "tests/icon_tests.rs"]
