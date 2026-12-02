@@ -4400,6 +4400,7 @@ impl Play {
                 }
                 Event::Opcode { op: 0x007C, data } => self.quests.recv_add(&data),
                 // VIClientPart3834C::Recv1102
+                Event::Opcode { op: 0x1102, data } if modplay::craft_reply(self, &data) => {}
                 Event::Opcode { op: 0x1102, data } => {
                     let modes = crate::craft::Modes { recipe: self.mode == 6, experiment: self.mode == 37 };
                     let words = self.words.clone().unwrap_or_default();
@@ -4886,6 +4887,7 @@ impl Play {
                 }
                 _ => {}
             }
+            modplay::divert_event(self);
             for o in &self.observers {
                 o.handled(self);
             }
@@ -9109,7 +9111,7 @@ impl Play {
                     self.show_dialog_b(&vi::ui::wide(&text), false);
                 }
                 // ShowNode < 0: the node cleared
-                Some(crate::classmastery::PartUp::Node) if !self.cm_wnd.show_node(vui, r, &self.cm, self.mode == 40) => self.cm.node = None,
+                Some(crate::classmastery::PartUp::Node) if !self.cm_wnd.show_node(vui, r, &self.cm, self.mode == 40) && !modplay::mastery_node_kept(self) => self.cm.node = None,
                 // Recv05, Recv06: `m_owner->SetSpeed(m_speed)`
                 Some(crate::classmastery::PartUp::Speed(v)) => self.set_speed(v),
                 _ => {}

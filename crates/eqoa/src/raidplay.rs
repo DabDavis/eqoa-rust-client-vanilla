@@ -453,6 +453,7 @@ impl Play {
     /// keyboard's arrows and Enter as those) are theirs and the chat box's
     /// scroll waits. True when the key was theirs.
     pub(super) fn roll_key(&mut self, key: i32, down: bool) -> bool {
+        if let Some(handled) = held::roll_key(self, key, down) { return handled; }
         // the ready check's strip first: right gives it the d-pad while it is up
         let ready = &mut self.raid.ready;
         if ready.focused() || down && matches!(key, 137 | 18) && !self.raid.rolls.focused() && ready.is_open() {
@@ -507,6 +508,7 @@ impl Play {
 
     /// A roll's strip is up (the keyboard's right, with C held, reaches it).
     pub fn rolls_up(&self) -> bool {
+        if let Some(up) = held::rolls_up(self) { return up; }
         self.raid.rolls.is_open() || self.raid.ready.is_open()
     }
 
@@ -518,6 +520,7 @@ impl Play {
     /// The rolls' strips are where frame point `f` is: a click there is
     /// theirs, a choice on one made. False when it is not on a strip.
     pub(super) fn roll_point(&mut self, f: [f32; 2]) -> bool {
+        if let Some(handled) = held::roll_point(self, f) { return handled; }
         if matches!(self.mode, 0 | 33 | 38) && self.raid.ready.covers(f) {
             if let Some((id, yes)) = self.raid.ready.point(f) {
                 self.cues.push(crate::sound::Cue::Ui(13));
@@ -542,6 +545,7 @@ impl Play {
     pub fn roll_wheel(&mut self, at: (f64, f64), size: (u32, u32), lines: f32) -> bool {
         let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
         let f = crate::hudlayout::local_point(crate::hudlayout::Piece::RaidPrompts, f, crate::hudlayout::Beyond::of(size));
+        if held::roll_taken() { return false; }
         self.rolls_shown() && !self.search.open && !crate::hideui::hidden() && self.raid.rolls.wheel(f, lines)
     }
 
@@ -550,6 +554,7 @@ impl Play {
     pub fn rolls_cover(&self, at: [f32; 2], size: (u32, u32)) -> bool {
         let f = render::ui::frame_from_window(size, at);
         let f = crate::hudlayout::local_point(crate::hudlayout::Piece::RaidPrompts, f, crate::hudlayout::Beyond::of(size));
+        if held::roll_taken() { return false; }
         self.rolls_shown() && !self.search.open && !crate::hideui::hidden() && self.raid.rolls.covers(f)
     }
 
@@ -566,6 +571,7 @@ impl Play {
         let now = self.session.now() as i64;
         self.raid.rolls.expire(now);
         self.raid.ready.expire(now);
+        if held::run_strips(self, vui, r, now) { return; }
         self.raid.rolls.skip = self.raid.ready.is_open() as usize;
         if matches!(self.mode, 0 | 33 | 38) {
             self.raid.ready.draw(vui, r, now);

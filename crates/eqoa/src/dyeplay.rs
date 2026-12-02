@@ -262,7 +262,7 @@ impl Play {
         let now = self.dyepick_now();
         // an open waiting: up where a window may come (play, the dyer's box
         // answered, the chat line's history)
-        if self.dyepick.pending.is_some() && matches!(self.mode, 0 | 7 | 9 | MODE) {
+        if self.dyepick.pending.is_some() && matches!(self.mode, 0 | 7 | 9 | MODE) && !super::modplay::server_window_blocked("dye picker") {
             let o = self.dyepick.pending.take().unwrap_or_default();
             if let Some(old) = self.dyepick.open.take().filter(|old| old.token != o.token && self.dyepick.picker.open) {
                 self.session.send(&net::dyepick::cancelled(old.token));

@@ -172,7 +172,7 @@ impl Play {
                         }
                         return true;
                     }
-                    if w.flags & OPEN != 0 && self.merc_win_may_open() {
+                    if w.flags & OPEN != 0 && self.merc_win_may_open() && !super::modplay::merc_open_waits(self, ITEMS_MODE) {
                         self.merc.items_open = true;
                         self.merc.keys.clear();
                         self.mode = ITEMS_MODE;
@@ -191,7 +191,7 @@ impl Play {
                         }
                         return true;
                     }
-                    if s.flags & OPEN != 0 && self.merc_win_may_open() {
+                    if s.flags & OPEN != 0 && self.merc_win_may_open() && !super::modplay::merc_open_waits(self, SPELLS_MODE) {
                         self.merc.book_open = true;
                         self.merc.keys.clear();
                         self.mode = SPELLS_MODE;
