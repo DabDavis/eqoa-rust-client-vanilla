@@ -254,6 +254,18 @@ pub(crate) fn draw_cursor_gem(vui: &Vui, r: &mut dyn Raster, a: &Ability, p: [f3
     draw_stacked_icon(vui, r, Entry::spell(a), [origin(0), origin(1)], true);
 }
 
+/// A macro gem held on a computer (`macrogems`): drawn by the pointer as a
+/// carried spell gem is (`draw_cursor_gem`).
+pub(crate) fn draw_cursor_macro(r: &mut dyn Raster, name: &[u16], p: [f32; 2], screen: [f32; 4]) {
+    let size = [stacked_px(CELL[0]), stacked_px(CELL[1])];
+    let origin = |axis: usize| {
+        let length = size[axis] as f32;
+        let after = p[axis] + 8.0;
+        (if after + length <= screen[axis + 2] { after } else { p[axis] - 8.0 - length }) as i32
+    };
+    draw_macro_gem(r, [origin(0) + 2, origin(1) + 2, size[0] - 4, size[1] - 4], name, 1.0, false);
+}
+
 /// A slot's cell in the carousel's list, frame pixels (`row_at`'s: 36 across
 /// from its frame's left, its rows 31 apart), which the stacked bars scale.
 const CELL: [i32; 2] = [36, 31];
@@ -485,7 +497,7 @@ impl HudMenu {
     /// the stack (2, its slot icons the live client's with `live`) or the
     /// sets (3).
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns) {
+    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
         if self.time < now {
             self.lit = -1;
         }
@@ -497,19 +509,21 @@ impl HudMenu {
         match self.index as usize {
             ITEMS => self.draw_stack(vui, r, menu, name, live),
             GEAR => self.draw_gear(vui, r, menu, name),
-            _ => self.draw_list(vui, r, menu, name, auto, cd),
+            _ => self.draw_list(vui, r, menu, name, auto, cd, macros),
         }
     }
 
     /// `DrawList`: the title bar with the selection's name, then the entries
     /// down a frame that grows past five, each its icon, badged while locked;
     /// an ability the player made auto (`autocast`, the client's own) marked
-    /// with a gold "A" in its icon's corner.
-    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns) {
+    /// with a gold "A" in its icon's corner; a macro gem (`macrogems`, the
+    /// client's own) its plate and name in the icon's place.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
         let a = self.alpha;
         let at = self.pos;
         let sel = menu.entries.get(self.sel.max(0) as usize).copied().unwrap_or_default();
-        let s = if sel.icon2 != -1 && sel.id >= 0 && sel.msg != 0 { name(sel.msg, sel.id) } else { Vec::new() };
+        let s = if (sel.icon2 != -1 || sel.msg == crate::macrogems::MSG) && sel.id >= 0 && sel.msg != 0 { name(sel.msg, sel.id) } else { Vec::new() };
         vui.blit_bar(r, &[], [1.0, 1.0, 1.0, a], at, 27, 28, 162, 3, a, 0, true);
         self.text.text_scroll(vui, r, &s, [1.0, 1.0, 1.0, a], 9);
         let mut pos = [at[0] + 159, at[1] - 12];
@@ -529,6 +543,9 @@ impl HudMenu {
             if e.icon2 != -1 {
                 // VIUI::Blit(int id, at, a, b): the texels (0, 0) .. (22, 22)
                 r.blit(e.icon2 as u32, 0, icon, [0, 0], [22, 22], 3, a);
+            }
+            if e.msg == crate::macrogems::MSG && let Some(m) = macros.get(&e.id) {
+                draw_macro_gem(r, [icon[0], icon[1], 22, 22], m, a, false);
             }
             if e.x08 == 61 {
                 vui.blit_ex_size(r, 61, [icon[0] - 2, icon[1] - 2], [26, 26], 3, a * 0.5, 0);
@@ -634,6 +651,50 @@ fn draw_auto_mark(r: &mut dyn Raster, icon: [i32; 2], a: f32) {
     r.draw_centered_string([at[0] + 6, at[1] + 6], [1.0, 0.82, 0.25, a], &[b'A' as u16], 0);
 }
 
+/// A macro gem (`macrogems`, the client's own) in rectangle `rect` (x, y, w,
+/// h) at alpha `a`: a blue plate, outlined, with its name as big as fits
+/// across it (at most `most` of the font; one too long even at the least is
+/// cut), shadowed, at its foot (`low`: a computer's cell keeps its top half
+/// for the key's label) or its middle.
+pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], name: &[u16], a: f32, low: bool) {
+    let [x, y, w, h] = rect;
+    r.fill_fan([0.08, 0.20, 0.42, 0.92 * a], [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
+    outline(r, [x, y, x + w, y + h], [0.55, 0.78, 1.0, 0.9 * a]);
+    let font = r.point_size() as f32;
+    let width = (w - 3) as f32;
+    if font <= 0.0 || width <= 0.0 {
+        return;
+    }
+    let most: f32 = if low { 0.62 } else { 0.55 };
+    const LEAST: f32 = 0.38;
+    let mut s: Vec<u16> = name.iter().copied().skip_while(|&c| c == b' ' as u16).collect();
+    while s.last() == Some(&(b' ' as u16)) {
+        s.pop();
+    }
+    let mut scale = most;
+    loop {
+        let sw = r.string_width(&s) as f32;
+        if sw <= 0.0 {
+            break;
+        }
+        scale = most.min(width / sw);
+        if scale >= LEAST || s.len() <= 1 {
+            scale = scale.max(LEAST);
+            break;
+        }
+        s.pop();
+    }
+    if s.is_empty() {
+        return;
+    }
+    let sw = r.string_width(&s).max(0) as f32 * scale;
+    let tall = font * scale;
+    let top = if low { (y + h) as f32 - tall - 1.0 } else { y as f32 + (h as f32 - tall) / 2.0 };
+    let at = [x as f32 + (w as f32 - sw) / 2.0, top];
+    r.draw_string_scaled([at[0] + 1.0, at[1] + 1.0], [0.0, 0.0, 0.0, a], &s, scale);
+    r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
+}
+
 /// A one-pixel outline of rectangle `c` (x0, y0, x1, y1) in `color`.
 fn outline(r: &mut dyn Raster, c: [i32; 4], color: [f32; 4]) {
     let [x0, y0, x1, y1] = c;
@@ -676,6 +737,8 @@ pub struct HudMenus {
     /// The abilities' recast timers as the server sent them (0x00CD), drawn
     /// on their icons with Spell Cooldowns on (petition 2946, `Cooldowns`).
     pub cooldowns: Cooldowns,
+    /// The macro gems on the bars (`place_macros`): their names by slot.
+    macro_names: BTreeMap<i64, Vec<u16>>,
 }
 
 /// Spell Cooldowns (Heirloom petition 2946: "a raw number on each spell icon
@@ -851,6 +914,7 @@ impl Default for HudMenus {
             named: false,
             hover: None,
             cooldowns: Cooldowns::default(),
+            macro_names: BTreeMap::new(),
         }
     }
 }
@@ -870,6 +934,66 @@ impl HudMenus {
             let i = (a.slot - 20) as usize;
             self.pc_defs[i / 10].entries[i % 10] = Entry::spell(a);
         }
+    }
+
+    /// The character's macro gems (`macrogems`, the client's own) on the
+    /// bars' slots, after `build` (and `sync_pc_slots`): a slot's entry is
+    /// the gem's (`macrogems::MSG`, its id the slot) where no spell or item
+    /// is (a spell's slot is the server's), slots 0-19 on the four bars'
+    /// menus (the first bar's 0-4, not its packed 252-255) and 20-39 on a
+    /// computer's rows three and four.
+    pub fn place_macros(&mut self, gems: &BTreeMap<i64, crate::macrogems::Gem>) {
+        self.macro_names.clear();
+        for (&slot, g) in gems {
+            let Ok(n) = usize::try_from(slot) else { continue };
+            let e = match n {
+                0..=19 => self.defs[BAR_MENUS[n / 5]].entries.get_mut(n % 5),
+                20..=39 => self.pc_defs[(n - 20) / 10].entries.get_mut((n - 20) % 10),
+                _ => None,
+            };
+            if let Some(e) = e
+                && e.msg == 0
+            {
+                *e = Entry { msg: crate::macrogems::MSG, id: slot, ..Entry::default() };
+                self.macro_names.insert(slot, g.name.clone());
+            }
+        }
+    }
+
+    /// The slot of the selection on the bar up, where ○ (E) puts a held macro
+    /// gem (`macrogems`): an ability bar's five (bar n's 5n to 5n + 4), not
+    /// the first bar's packed 252-255, the items or the sets.
+    pub fn selected_slot(&self) -> Option<i64> {
+        let k = self.up();
+        let bar = BAR_MENUS.iter().position(|&m| m == k)?;
+        let n = self.menus[k].sel;
+        (0..5).contains(&n).then_some(bar as i64 * 5 + i64::from(n))
+    }
+
+    /// A macro gem held for a slot (`macrogems`): `text` by the bars, kept
+    /// within `screen` as `draw_name` is: stacked, a line above where the
+    /// selection's name goes over the block; the carousel (at the screen's
+    /// top), under its frame.
+    pub fn draw_held(&self, vui: &Vui, r: &mut dyn Raster, text: &[u16], screen: Option<[i32; 2]>) {
+        let (cx, y) = if self.stacked && !self.stacked_hits.is_empty() {
+            let x0 = self.stacked_hits.iter().map(|h| h.2[0]).min().unwrap_or(0);
+            let x1 = self.stacked_hits.iter().map(|h| h.2[2]).max().unwrap_or(0);
+            let top = self.stacked_hits.iter().map(|h| h.2[1]).min().unwrap_or(0);
+            ((x0 + x1) / 2, top - r.point_size() * 3 / 2 - 6)
+        } else {
+            // `draw_list`'s frame: to 159 under the title bar, 31 more a row
+            // past five
+            let k = self.up();
+            let at = self.menus[k].pos;
+            let grown = (self.defs[k].count - 5).max(0) * 31;
+            (at[0] + 81, at[1] + 159 + grown + r.point_size() / 2 + 8)
+        };
+        let half = r.string_width(text) / 2;
+        let mut x = cx;
+        if let Some([lo, hi]) = screen {
+            x = x.min(hi - half).max(lo + half);
+        }
+        vui.draw_centered_string_ex(r, text, x, y, [1.0, 0.88, 0.45, 1.0], 0, true);
     }
     /// `UpdateQuickBars`' HUD menus, and the client's bars as menu 1 is
     /// built, from the ability list (in its map's order: by id), the
@@ -969,7 +1093,7 @@ impl HudMenus {
         let k = self.up();
         let def = self.defs[k].clone();
         let live = self.live;
-        self.menus[k].draw(vui, r, &def, now, name, live, &self.auto, &self.cooldowns);
+        self.menus[k].draw(vui, r, &def, now, name, live, &self.auto, &self.cooldowns, &self.macro_names);
     }
 
     /// Stacked Spell Bars (the module's doc): every bar shown (the second
@@ -1036,6 +1160,12 @@ impl HudMenus {
                 r.stretch_blit(vui.entry_id(&frame), 0, at, [cw, ch], frame.uv0, frame.uv1, 3, if unavailable { opacity * 0.35 } else { opacity });
                 let e = if unavailable { Entry::default() } else { def.entries.get(n as usize).copied().unwrap_or_default() };
                 let icon = draw_stacked_icon(vui, r, e, at, pc);
+                // a macro gem (`macrogems`): over the cell's inside on a
+                // computer's bars (its key's label over it), else the icon's
+                if e.msg == crate::macrogems::MSG && let Some(m) = self.macro_names.get(&e.id) {
+                    let rect = if pc { [x + 2, y + 2, cw - 4, ch - 4] } else { [icon[0], icon[1], s(22), s(22)] };
+                    draw_macro_gem(r, rect, m, 1.0, pc);
+                }
                 if e.msg == 0x8060000 && e.icon2 != -1 && self.auto.contains(&e.id) {
                     draw_auto_mark(r, icon, 1.0);
                 }
@@ -1359,8 +1489,9 @@ impl HudMenus {
     pub fn slot_entry(&self, bar: usize, slot: usize) -> Option<(u32, i64)> {
         let menu = key_menu(bar)?;
         let e = self.defs[menu].entries.get(slot).copied()?;
-        // an item's entry has no icon of its own (the stack draws the slot's)
-        (e.msg != 0 && e.id >= 0 && (e.icon2 != -1 || menu == ITEMS)).then_some((e.msg, e.id))
+        // an item's entry has no icon of its own (the stack draws the slot's),
+        // nor a macro gem's (`macrogems`: its plate is drawn)
+        (e.msg != 0 && e.id >= 0 && (e.icon2 != -1 || menu == ITEMS || e.msg == crate::macrogems::MSG)).then_some((e.msg, e.id))
     }
 
     /// A pointer at frame point `p`, in the menu's own place (before a wide
