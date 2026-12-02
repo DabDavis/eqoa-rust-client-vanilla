@@ -2,7 +2,10 @@
 //! `net::session::OP_BUG_NOTE`), sent just before a petition goes to a server
 //! that offered bug reports (`Session::bug_reports`): what the server cannot
 //! know of this client. Its build, the platform, the graphics adapter, the
-//! frame rate it draws at, the controllers connected and how each is read
+//! frame rate it draws at, its last stalls (frames a second or more late,
+//! `stall::lately`: where their time went, in short; the owner, 2026-12-02,
+//! of Freeport's freezes while the Turkey King is up: "we've had many
+//! tickets of this"), the controllers connected and how each is read
 //! (`input::note`: its layout and where its d-pad comes from), and what it
 //! shows of the player and its target (`Play::bug_note`). The GMs read it
 //! beside the petition; the player never does, and nothing goes to a server
@@ -126,6 +129,16 @@ pub fn graphics_now() -> Option<String> {
     (!g.is_empty()).then_some(g)
 }
 
+/// The note's line of the stalls lately (`stall::lately`, newest first), or
+/// that there were none.
+pub fn stalls_line(stalls: &[String]) -> String {
+    if stalls.is_empty() {
+        format!("stalls: none in the last {} minutes", crate::stall::KEPT_FOR.as_secs() / 60)
+    } else {
+        format!("stalls: {}", stalls.join("; "))
+    }
+}
+
 /// The note's lines, the client's facts first, then what play adds.
 pub fn compose(play: &[(&str, String)]) -> String {
     let mut lines = vec![format!("build: {}", build()), format!("platform: {}", platform())];
@@ -135,6 +148,10 @@ pub fn compose(play: &[(&str, String)]) -> String {
     if let Some(r) = frame_rate() {
         lines.push(format!("frame rate: {r:.0} a second"));
     }
+    // the frames a second or more late lately (`stall`), before the long
+    // lines, so a thousand bytes keep them: a freeze reported is the client's
+    // (where its time went) or, with none, its frames' never were
+    lines.push(stalls_line(&crate::stall::lately(web_time::Instant::now())));
     // the controllers and how each is read (its layout, where its d-pad
     // comes from): what a player's controller sends
     let pads = crate::input::note();
@@ -189,5 +206,16 @@ mod tests {
         assert!(lines.contains(&"graphics: Test GPU (Vulkan)"), "{note}");
         assert!(lines.contains(&"frame rate: 60 a second"), "{note}");
         assert_eq!(lines.last(), Some(&"place: world 0 (1.0, 2.0, 3.0)"));
+        // the stalls' line right after the frame rate, before the long lines
+        let at = lines.iter().position(|l| l.starts_with("stalls: ")).expect("a stalls line");
+        assert_eq!(lines[at - 1], "frame rate: 60 a second", "{note}");
+    }
+
+    // The stalls' line: the last ones, newest first, or none said so.
+    #[test]
+    fn the_stalls_line_names_them_or_says_none() {
+        assert_eq!(stalls_line(&[]), "stalls: none in the last 30 minutes");
+        let two = ["1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms)".to_string(), "1100 ms at 03:01:00 UTC: frame 10 ms".to_string()];
+        assert_eq!(stalls_line(&two), "stalls: 1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms); 1100 ms at 03:01:00 UTC: frame 10 ms");
     }
 }

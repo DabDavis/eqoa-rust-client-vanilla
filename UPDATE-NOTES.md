@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Freezes named in bug reports
+
+- **A bug report (F3 or /bug) now tells the GMs about your recent freezes**: if the game stood still for a second or more in the last half hour, the report says when, for how long and what the game was busy with. That helps track down freezes like Freeport's while the Turkey King is up. Send a report right after one. Nothing is sent unless you send a report.
+
 ## 2026-12-02 · Auto-cast for the monk's Form of the Master
 
 - **Form of the Master can be set to auto-cast** like any other buff: right-click its row on a quick bar (long press on a touch screen). The client read "Form of" in its name as an illusion, and those can't be made auto. A form that changes how you look still can't.
