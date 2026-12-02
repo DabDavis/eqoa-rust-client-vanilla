@@ -10,7 +10,10 @@
 //! waiting for that frame to read (`net::Session::pump`): a stall of the
 //! client's own leaves the server sending, a network gone quiet is older than
 //! the stall. A line comes at most once in `SAY_EVERY`, the stalls between
-//! counted into the next.
+//! counted into the next. Each, said or not, is kept in short for a bug
+//! report's note (`lately`, `bugnote`): the last three of the last half hour,
+//! so a player's report of a freeze says where its time went (the log stays
+//! on the player's machine).
 //!
 //! F3 20261029-025532 (Windows, two windows on the reference server, two DualSenses on
 //! Bluetooth): "Game keeps freezing on both windows at the same time.
@@ -132,6 +135,72 @@ impl Stall {
         }
         s
     }
+
+    /// The stall in short, for a bug report's note (`bugnote`, a thousand
+    /// bytes in all): its length and when it ended, the frame's two longest
+    /// phases, the time after the frame, the disc's read, the sound's wait
+    /// and how long the game server had been quiet, each when worth naming.
+    /// The server is quiet only with nothing waiting for the next frame
+    /// (`waiting`, as `words` takes it): datagrams waiting were sent while
+    /// the client stood still, the stall the client's own.
+    fn brief(&self, waiting: Option<u64>) -> String {
+        let mut s = format!("{} ms at {} UTC{}: frame {} ms", ms(self.gap), self.utc, if self.loading { " loading" } else { "" }, ms(self.frame));
+        let mut phases: Vec<&(&'static str, f64)> = self.phases.iter().filter(|p| p.1 >= NAMED.as_secs_f64()).collect();
+        phases.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let named: Vec<String> = phases.iter().take(2).map(|(n, t)| format!("{n} {:.0} ms", t * 1000.0)).collect();
+        if !named.is_empty() {
+            s += &format!(" ({})", named.join(", "));
+        }
+        if self.outside >= NAMED {
+            s += &format!(", {} ms after it", ms(self.outside));
+            if let Some((d, what)) = self.longest.filter(|l| l.0 >= NAMED) {
+                s += &format!(" ({what} {} ms)", ms(d));
+            }
+        }
+        if let Some((what, d, _)) = self.disc.filter(|d| d.1 >= NAMED) {
+            s += &format!(", disc {} {} ms", what.name(), ms(d));
+        }
+        if self.waited >= NAMED {
+            s += &format!(", sound {} ms", ms(self.waited));
+        }
+        if let (Some(since), Some(0)) = (self.since_heard.filter(|d| *d >= STALL), waiting) {
+            s += &format!(", server quiet {} ms", ms(since));
+        }
+        s
+    }
+}
+
+/// How many stalls a bug report's note names (`bugnote`), and how far back.
+const KEPT: usize = 3;
+pub const KEPT_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// The stalls lately found (`Stall::brief`), newest last: the last
+/// [`KEPT`], each when it was found, whether said or not (a line comes at
+/// most every ten seconds; a report's note names each).
+#[derive(Debug, Default)]
+pub struct Lately(std::collections::VecDeque<(Instant, String)>);
+
+impl Lately {
+    pub fn add(&mut self, at: Instant, brief: String) {
+        self.0.push_back((at, brief));
+        while self.0.len() > KEPT {
+            self.0.pop_front();
+        }
+    }
+
+    /// Those found in the [`KEPT_FOR`] before `now`, newest first.
+    pub fn of(&self, now: Instant) -> Vec<String> {
+        self.0.iter().rev().filter(|(t, _)| now.saturating_duration_since(*t) < KEPT_FOR).map(|(_, b)| b.clone()).collect()
+    }
+}
+
+/// This run's stalls lately, for a bug report's note (`bugnote::compose`).
+static LATELY: std::sync::Mutex<Lately> = std::sync::Mutex::new(Lately(std::collections::VecDeque::new()));
+
+/// The stalls found in the [`KEPT_FOR`] before `now`, newest first, in
+/// short.
+pub fn lately(now: Instant) -> Vec<String> {
+    LATELY.lock().unwrap_or_else(|e| e.into_inner()).of(now)
 }
 
 /// The stalls of a window's frames in the world: the frames as they begin
@@ -253,6 +322,8 @@ impl Watch {
     pub fn after_pump(&mut self, heard: Option<Heard>, now: Instant) -> Option<String> {
         let s = self.pending.take()?;
         let waiting = heard.zip(s.heard).map(|(h, before)| h.count.saturating_sub(before.count));
+        // kept for a report's note, said or not
+        LATELY.lock().unwrap_or_else(|e| e.into_inner()).add(now, s.brief(waiting));
         let words = s.words(waiting);
         let every = if self.lines >= SAID_SOON { SAY_LATER } else { SAY_EVERY };
         if self.said.is_some_and(|t| now.saturating_duration_since(t) < every) {
@@ -491,6 +562,53 @@ mod tests {
         v.begin(at(t0, t + 4010), Duration::ZERO, None);
         let line = v.after_pump(None, at(t0, t + 4011)).unwrap();
         assert!(line.contains("then 4016 ms to the next: 4001 ms the client's own in 1 call (the longest the loop's turn, 4000 ms), 15 ms no call from the event loop"), "{line}");
+    }
+
+    /// A stall in short, as a report's note names it: its length and when,
+    /// the frame's two longest phases, the disc's read and the game server's
+    /// quiet (nothing waiting for the frame). The controls: what is under
+    /// 50 ms (a phase) and a server heard within the second are not named,
+    /// the time after the frame, its longest call and the sound's wait are
+    /// when they are worth naming, and a server whose datagrams were waiting
+    /// was not quiet (the client stood still: its own stall).
+    #[test]
+    fn a_stall_in_short_for_a_reports_note() {
+        let d = Duration::from_millis;
+        let s = Stall {
+            gap: d(1840),
+            frame: d(1820),
+            phases: vec![("play", 1.700), ("encode", 0.090), ("hud", 0.060), ("sound", 0.010)],
+            loading: false,
+            outside: d(20),
+            own: d(20),
+            calls: 1,
+            longest: Some((d(20), "a key")),
+            waited: Duration::ZERO,
+            disc: Some((Read::Zone, d(300), false)),
+            heard: Some(Heard { count: 9, last: None }),
+            since_heard: Some(d(1900)),
+            utc: "03:12:05".into(),
+            run: "0:10:00".into(),
+        };
+        assert_eq!(s.brief(Some(0)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), disc a zone 300 ms, server quiet 1900 ms");
+        assert_eq!(s.brief(Some(12)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), disc a zone 300 ms", "the control: 12 waiting, not quiet");
+        let c = Stall { phases: vec![("play", 0.030)], loading: true, outside: d(1200), longest: Some((d(1100), "a key")), waited: d(400), disc: None, since_heard: Some(d(100)), ..s };
+        assert_eq!(c.brief(Some(0)), "1840 ms at 03:12:05 UTC loading: frame 1820 ms, 1200 ms after it (a key 1100 ms), sound 400 ms", "the control");
+    }
+
+    /// A report's note names the last three stalls, newest first, of the
+    /// last half hour. The controls: a fourth pushes out the first, and one
+    /// half an hour old is no longer named.
+    #[test]
+    fn a_note_names_the_last_three_stalls_of_half_an_hour() {
+        let t0 = Instant::now();
+        let mut l = Lately::default();
+        assert!(l.of(t0).is_empty());
+        for k in 0..4u64 {
+            l.add(at(t0, k * 60_000), format!("s{k}"));
+        }
+        assert_eq!(l.of(at(t0, 4 * 60_000)), ["s3", "s2", "s1"]);
+        assert_eq!(l.of(at(t0, 60_000 + 30 * 60_000)), ["s3", "s2"], "s1 half an hour old");
     }
 
     /// One line in ten seconds at most, the stalls between counted into the
