@@ -3439,6 +3439,7 @@ impl App {
         // a macro set up: the pad is there from then on, controller or none
         connected |= self.macro_run.connects();
         let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
+        crate::modhost::pad(&mut report, connected, true);
         let keys = self.console.poll(report, connected, motors, dead);
         #[cfg(not(target_arch = "wasm32"))]
         let keys = self.offer_pad(keys);
@@ -4277,6 +4278,7 @@ impl App {
             report.merge(&self.touch.report());
             connected = true;
         }
+        crate::modhost::pad(&mut report, connected, false);
         let keys = self.console.poll(report, connected, motors, false);
         #[cfg(not(target_arch = "wasm32"))]
         let keys = self.offer_pad(keys);
@@ -7553,7 +7555,7 @@ impl App {
                 let play = self.play.as_ref();
                 g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {
                     if let Some(p) = play {
-                        p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
+                        crate::modhost::draw_minimap(&p.map, &g.device, enc, &f.color, &f.depth, window, f.size, g.config.format);
                     }
                 });
                 // the map up, over the whole frame (laid out on the window

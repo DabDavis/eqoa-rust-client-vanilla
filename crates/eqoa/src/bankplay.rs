@@ -158,7 +158,7 @@ impl Play {
             0x1206 => {
                 // Recv1206: the auction's replies (IsAuctionMode: the search, mode 39)
                 let now = self.session.now() as i64;
-                let (state, notes) = self.bank.auction.recv(&mut self.dump.bank, data, self.mode == 39, now);
+                let (state, notes) = self.bank.auction.recv(&mut self.dump.bank, data, self.mode == 39 || super::modplay::auction_reading(), now);
                 if let Some(st) = state {
                     self.bank.state = st;
                 }
@@ -245,6 +245,7 @@ impl Play {
             b.wnd.draw(vui, r, &info, &view, &icon, &can_use, now, &mut cues);
         }
         self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
+        super::modplay::bank_requests(self, &mut out);
         for o in out {
             match o {
                 BankOut::Close => self.bank_close(),

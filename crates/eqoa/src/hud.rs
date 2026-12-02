@@ -858,6 +858,7 @@ impl Hud {
         let m = crate::hudlayout::begin(ui.ui, Piece::Target);
         self.draw_target(vui, ui, TARGET_AT, s);
         crate::hudlayout::end(ui.ui, m);
+        modhud::draw(vui, ui, s, self.glow0);
         // the minimap's place, out at a wide window's right and up a tall
         // one's top with the quick menus (`map::mini::FRAME`)
         if s.minimap {
