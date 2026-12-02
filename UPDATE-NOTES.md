@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Sort your bank
+
+- With **Inventory Style** set to **Bags** (**Options → Extended → UI → Inventory**), the bank's **Items** page has a new **Sort** button under **Filter**. Click it, or press **○** on a controller, to go through **Bank Order**, **A-Z**, **Z-A** and **Type**. The bank remembers your choice.
+- **Type** puts gear first, grouped by where it is worn from head to feet (helms together, chest pieces together, legs together, boots together and so on, then weapons, shields and held items), A-Z within each group. Then come quest items, then gems, then everything else.
+- Quest items are the game's best guess: items a quest asks for, and NO TRADE items that are not food, drink, potions, scrolls or crafting parts.
+- Sorting only changes how the bank is shown to you. Nothing moves on the server, and taking an item out works as before. The inventory's side of the bank page keeps your **Bag Sort**.
+
 ## 2026-12-02 · Dyes show on the swarm pets
 
 - **A dyed Red Swarming Death now shows its dye.** It is drawn as a cloud of particles, so the Pet Groomer's dye had almost nothing to colour; now its swarm takes the dye's colour. The same goes for the other swarm-bodied pets. A very dark dye gives a dim, dark swarm rather than an invisible one. Other pets look as before.

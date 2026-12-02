@@ -596,6 +596,15 @@ pub fn held(items: &[NetItem], name: &str) -> u32 {
         .sum()
 }
 
+/// Whether some quest step of the guide's asks for an item of this name (a
+/// show, give or loot step's `items`; any case): a quest item, for the
+/// bank's Type sort (`bank::kind_of`, petition 3843).
+pub fn asks_for(name: &str) -> bool {
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| QUESTS.iter().flat_map(|q| q.steps.iter()).flat_map(|s| s.items.iter()).map(|(n, _)| n.trim().to_lowercase()).collect());
+    names.contains(&name.trim().to_lowercase())
+}
+
 /// Item `name` as the player's inventory spells it, when it holds one.
 fn shown(items: &[NetItem], name: &str) -> String {
     let key = content(&words(name));
