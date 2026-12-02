@@ -330,6 +330,11 @@ pub(super) fn install(lua: &Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>) -> R
                 let value:String=lua.unpack_multi(args)?;
                 let value = text(&value)?;
                 f.borrow_mut().check()?;
+                // A tooltip is drawn above every window, the client's question included, so while the
+                // question is up a mod's tooltip is not drawn (a silent no-op)
+                if name == "SetTooltip" && crate::modhost::api::confirm::is_open() {
+                    return Ok(());
+                }
                 unsafe {
                     match name {
                         "BulletText" => sys::igBulletText(c"%s".as_ptr(), value.as_ptr()),
@@ -1200,19 +1205,19 @@ pub(super) fn install(lua: &Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>) -> R
             },
         )?,
     )?;
-    let windows: Table = lua.globals().get("ImGuiWindowFlags")?;
+    let windows: Table = imgui.get("WindowFlags")?;
     for &(name, value) in WINDOWS {
         windows.set(name, value)?;
     }
-    let colors: Table = lua.globals().get("ImGuiCol")?;
+    let colors: Table = imgui.get("Col")?;
     colors.set("PlotHistogram", sys::ImGuiCol_PlotHistogram)?;
     for (name, entries) in [
         (
-            "ImGuiChildFlags",
+            "ChildFlags",
             vec![("None", 0), ("Border", sys::ImGuiChildFlags_Borders)],
         ),
         (
-            "ImGuiTreeNodeFlags",
+            "TreeNodeFlags",
             vec![
                 ("None", 0),
                 ("DefaultOpen", sys::ImGuiTreeNodeFlags_DefaultOpen),
@@ -1221,7 +1226,7 @@ pub(super) fn install(lua: &Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>) -> R
             ],
         ),
         (
-            "ImGuiTabBarFlags",
+            "TabBarFlags",
             vec![
                 ("None", 0),
                 ("Reorderable", sys::ImGuiTabBarFlags_Reorderable),
@@ -1229,14 +1234,14 @@ pub(super) fn install(lua: &Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>) -> R
             ],
         ),
         (
-            "ImGuiTabItemFlags",
+            "TabItemFlags",
             vec![
                 ("None", 0),
                 ("SetSelected", sys::ImGuiTabItemFlags_SetSelected),
             ],
         ),
         (
-            "ImGuiHoveredFlags",
+            "HoveredFlags",
             vec![
                 ("None", 0),
                 (
@@ -1250,7 +1255,7 @@ pub(super) fn install(lua: &Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>) -> R
         for (key, value) in entries {
             table.set(key, value)?;
         }
-        lua.globals().set(name, table)?;
+        imgui.set(name, table)?;
     }
     Ok(())
 }

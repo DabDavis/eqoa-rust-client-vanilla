@@ -15,14 +15,14 @@ fn entry_of(dir: &Path, name: &str) -> Option<String> {
 pub(crate) fn write_mod_json(dir: &Path) -> bool {
     let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let manifest = dir.join("mod.json");
-    if manifest.exists() || dir.join("manifest.json").exists() {
+    if manifest.exists() {
         return false;
     }
     let Some(entry) = entry_of(dir, &name) else {
         return false;
     };
     let json = serde_json::json!({
-        "schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": name, "name": name, "entry": entry,
+        "schema_version": 1, "api": "eqoa/1", "id": name, "name": name, "entry": entry,
     });
     fs::write(manifest, serde_json::to_vec(&json).unwrap()).unwrap();
     true
@@ -50,5 +50,20 @@ pub(crate) fn eqoa1(root: &Path) {
         if path.is_dir() && !name.starts_with('.') && !["modules", "resources", "profiles"].contains(&name.as_str()) {
             write_mod_json(&path);
         }
+    }
+}
+
+/// A fixture mod's `main.lua` for a script written to run once per frame (a mod's entry runs once now): its body runs in each
+/// render. A body that registers a callback (`SERVICES.register_callback`, `eqoa.settings.on_save`) also runs at the entry,
+/// where the manager delivers the load, and that run replaces the first render's. A script that registers its own handlers
+/// (`eqoa.events.on(`) is a mod of the once-only kind already and is left as it is. The manifest needs the `eqoa.events.on`
+/// capability.
+pub(crate) fn per_frame_main(source: &str) -> String {
+    if source.contains("eqoa.events.on(") {
+        source.to_string()
+    } else if source.contains("register_callback") || source.contains("settings.on_") {
+        format!("local function body()\n{source}\nend\nbody()\nlocal first = true\neqoa.events.on('render', function() if first then first = false return end body() end)")
+    } else {
+        format!("eqoa.events.on('render', function()\n{source}\nend)")
     }
 }

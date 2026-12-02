@@ -89,22 +89,6 @@ pub(crate) fn install(host: &Host) -> Result<()> {
     bind(
         lua,
         "math",
-        "is_bit_zero",
-        lua.create_function(|lua, (v, m): (Value, Value)| {
-            match (uint(&v, u32::MAX as u64), uint(&m, u32::MAX as u64)) {
-                (Some(v), Some(m)) => lua.pack_multi((v & m == 0, Value::Nil)),
-                _ => error(
-                    lua,
-                    "eqoa.math.is_bit_zero",
-                    "invalid_argument",
-                    "expected u32 value and mask",
-                ),
-            }
-        })?,
-    )?;
-    bind(
-        lua,
-        "math",
         "signed_angle",
         lua.create_function(
             |lua, (a, b): (Value, Value)| match (number(&a), number(&b)) {

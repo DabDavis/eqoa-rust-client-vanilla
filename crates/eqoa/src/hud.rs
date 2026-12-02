@@ -15,6 +15,9 @@ use crate::ui::{Raster, UiRaster, Vui, icon_id, wide};
 use render::ui::{Anchor, Quad, Vertical};
 use vi::ui::TextScroll;
 
+#[path = "modhost/hud.rs"]
+pub(crate) mod modhud;
+
 /// What the HUD reads off the client this frame.
 #[derive(Clone, Debug, Default)]
 pub struct HudState {

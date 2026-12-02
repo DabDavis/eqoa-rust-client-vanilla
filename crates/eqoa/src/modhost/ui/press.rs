@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(
             capture.release(a),
             Owner::Addon,
-            "addon-owned release must not leak to game"
+            "mod-owned release must not leak to game"
         );
         assert_eq!(
             capture.release(b),

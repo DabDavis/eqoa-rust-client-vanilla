@@ -17,10 +17,10 @@ const FIXTURE_MOD: &str = r#"
     results.player_present = eqoa.capabilities.has('eqoa.player.get')
     eqoa.events.on('render', function()
         frames = frames + 1
-        if ImGui.Begin('Fixture window') then
-            ImGui.Text('hello from the fixture')
+        if eqoa.imgui.Begin('Fixture window') then
+            eqoa.imgui.Text('hello from the fixture')
         end
-        ImGui.End()
+        eqoa.imgui.End()
     end)
 "#;
 
@@ -39,11 +39,6 @@ fn a_fixture_mod_runs_draws_saves_and_is_kept_to_its_own_folder() {
     let scripts = Scratch::new();
     let config = Scratch::new();
     scripts.package("fixture_mod", true, FIXTURE_MOD);
-    // the entry script runs once, not at every frame (`entryMode`)
-    let manifest = scripts.0.join("fixture_mod").join("mod.json");
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    json["entryMode"] = serde_json::json!("once");
-    fs::write(&manifest, serde_json::to_vec(&json).unwrap()).unwrap();
     let mut manager = gpu.manager(&scripts.0, Some(config.0.clone()));
     gpu.frame(&mut manager);
     gpu.frame(&mut manager);
@@ -53,8 +48,8 @@ fn a_fixture_mod_runs_draws_saves_and_is_kept_to_its_own_folder() {
     assert!(r.get::<bool>("wrote_inside").unwrap(), "a file in the mod's own folder is written");
     assert_eq!(r.get::<String>("read_back").unwrap(), "hello");
     assert!(r.get::<bool>("refused_outside").unwrap(), "control: a path out of its folder is refused");
-    assert_eq!(r.get::<String>("player_status").unwrap(), "unknown", "the game API is not in this client yet");
-    assert!(!r.get::<bool>("player_present").unwrap());
+    assert_eq!(r.get::<String>("player_status").unwrap(), "supported", "the game API is in this client");
+    assert!(r.get::<bool>("player_present").unwrap());
     assert_eq!(first.globals().get::<i32>("frames").unwrap(), 2, "its window is drawn in each frame");
     // disabled, it draws no more
     manager.queue(Command::Enable("fixture_mod".into(), false));
@@ -73,7 +68,7 @@ fn a_fixture_mod_runs_draws_saves_and_is_kept_to_its_own_folder() {
 /// A manifest that asks to replace a game window without the takeover capability gets a diagnostic of its own when it is found;
 /// the controls are the plain mod and the two that ask with their capability, which get none.
 #[test]
-fn a_mod_that_asks_for_a_replaced_window_or_an_action_is_refused_and_a_plain_one_is_found() {
+fn a_mod_that_asks_for_a_replaced_window_without_the_capability_is_told_so_and_the_others_are_not() {
     let scripts = Scratch::new();
     scripts.package("plain", true, "-- fixture");
     for (name, extra) in [
@@ -91,11 +86,16 @@ fn a_mod_that_asks_for_a_replaced_window_or_an_action_is_refused_and_a_plain_one
     }
     let found = crate::modhost::vm::discovery::discover(&scripts.0);
     let ids: Vec<_> = found.addons.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(ids, ["plain"], "only the plain mod is found: {:?}", found.diagnostics);
-    for name in ["replacer", "taker", "actor"] {
+    assert_eq!(ids, ["actor", "plain", "replacer", "taker"], "{:?}", found.diagnostics);
+    assert!(
+        found.diagnostics.iter().any(|d| d.path.to_string_lossy().contains("replacer")),
+        "the replacer has a line of its own: {:?}",
+        found.diagnostics
+    );
+    for name in ["plain", "taker", "actor"] {
         assert!(
-            found.diagnostics.iter().any(|d| d.path.to_string_lossy().contains(name)),
-            "{name} is refused with a line of its own: {:?}",
+            !found.diagnostics.iter().any(|d| d.path.to_string_lossy().contains(name)),
+            "control: {name} has none: {:?}",
             found.diagnostics
         );
     }

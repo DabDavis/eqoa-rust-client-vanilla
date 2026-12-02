@@ -5,8 +5,6 @@ use mlua::chunk::ChunkMode;
 use mlua::{Lua, Result as LuaResult, Table, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -186,7 +184,7 @@ pub(crate) fn find_module_file(
         }
     }
     Err(format!(
-        "module '{name}' not found in addon module search paths: {:?}",
+        "module '{name}' not found in mod module search paths: {:?}",
         addon.module_dirs
     ))
 }
@@ -1192,18 +1190,18 @@ mod tests {
 }
 
 #[cfg(test)]
-mod round7a_tests {
+mod api_refusal_tests {
     use crate::modhost::vm::discovery::discover;
     use crate::modhost::vm::host::Host;
     use crate::modhost::api as native;
     fn addon_host(name: &str) -> Host {
-        let root = std::env::temp_dir().join(format!("eqoa_round7a_{name}_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("eqoa_scratch_{name}_{}", std::process::id()));
         let dir = root.join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.lua"), "-- round7a fixture").unwrap();
+        std::fs::write(dir.join("main.lua"), "-- fixture").unwrap();
         std::fs::write(
             dir.join("mod.json"),
-            r#"{"schemaVersion":1,"runtime":"lua","api":"eqoa/1","id":"fixture","entry":"main.lua"}"#,
+            r#"{"schema_version":1,"api":"eqoa/1","id":"fixture","entry":"main.lua"}"#,
         )
         .unwrap();
         Host::for_addon(&discover(&root).addons[0]).unwrap()
@@ -1213,20 +1211,44 @@ mod round7a_tests {
             #[test]
             fn $name() {
                 let host = addon_host(stringify!($name));
-                native::annotate_host(&host).unwrap();
                 host.lua.load($code).exec().unwrap();
             }
         };
     }
     check!(
-        round7a_game_font_refuses,
+        hidden_by_refuses_without_lease,
         r#"
-        local v,e = eqoa.fonts.game(); assert(v == nil and e.code == 'unsupported')
+        local v,e = eqoa.hud.hidden_by('health'); assert(v == nil and e.code == 'unavailable')
+    "#
+    );
+    check!(
+        game_font_is_not_a_name,
+        r#"
+        assert(eqoa.fonts.game == nil and eqoa.capabilities.get('eqoa.fonts.game').status == 'unknown')
+    "#
+    );
+    check!(
+        map_refusals,
+        r#"
+        for _,n in ipairs({'set_waypoint','clear_waypoint'}) do
+            local v,e = eqoa.map[n](); assert(v == nil)
+            assert(e.code == 'not_in_world')
+            assert(e.message ~= 'implementation pending')
+        end
+        for _,n in ipairs({'images','load_image'}) do
+            assert(eqoa.map[n] == nil and eqoa.capabilities.get('eqoa.map.' .. n).status == 'unknown', n)
+        end
+    "#
+    );
+    check!(
+        merchant_hint_supported,
+        r#"
+        assert(eqoa.capabilities.get('eqoa.items.MerchantState.button_hint').status == 'supported')
     "#
     );
 
     check!(
-        round7a_bit_descriptors_registered,
+        bit_descriptors_registered,
         r#"
         for _,n in ipairs({'tobit','bnot','band','bor','bxor','lshift','rshift','arshift'}) do
             assert(eqoa.capabilities.get('bit.'..n).status=='supported')
@@ -1234,7 +1256,7 @@ mod round7a_tests {
     "#
     );
     #[test]
-    fn round7a_stale_arity_name_removed() {
+    fn stale_arity_name_removed() {
         let host = addon_host("arity");
         host.lua
             .load("assert(eqoa.capabilities.get('eqoa.client.time').status=='unknown')")
@@ -1243,7 +1265,15 @@ mod round7a_tests {
         assert!(!include_str!("../api/mod.rs").contains("| \"eqoa.client.time\""));
     }
     #[test]
-    fn round7a_bit_unknown_diagnoses() {
+    fn item_header_matches_implemented_hint() {
+        let host = addon_host("header");
+        host.lua
+            .load("assert(type(eqoa.windows.format_hint)=='function')")
+            .exec()
+            .unwrap();
+    }
+    #[test]
+    fn bit_unknown_diagnoses() {
         let host = addon_host("bit_unknown");
         native::drain(&host.lua);
         host.lua
@@ -1260,6 +1290,69 @@ mod round7a_tests {
 }
 
 #[cfg(test)]
-mod round7a_more_tests {
+mod files_list_tests {
     use super::super::*;
+    #[test]
+    fn files_list_overlay_and_bounds() {
+        let root = std::env::temp_dir().join(format!(
+            "eqoa_scratch_files_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("resources")).unwrap();
+        std::fs::write(root.join("main.lua"), "-- fixture").unwrap();
+        std::fs::write(root.join("resources/a.txt"), "backing").unwrap();
+        std::fs::write(root.join("resources/b.txt"), "hidden").unwrap();
+        std::fs::create_dir_all(root.join("resources/nested")).unwrap();
+        std::fs::write(root.join("resources/nested/deep.txt"), "not immediate").unwrap();
+        std::fs::create_dir_all(root.join("sibling/resources")).unwrap();
+        std::fs::write(root.join("sibling/resources/secret.txt"), "other mod").unwrap();
+        crate::modhost::fixture::eqoa1(&root);
+        let addon = discovery::discover(&root).addons.remove(0);
+        let host = host::Host::for_addon(&addon).unwrap();
+        crate::modhost::native_tests::install_field_check(&host).unwrap();
+        let data = root.join("private");
+        file_io::install(&host, &addon, Some(data.clone())).unwrap();
+        host.lua
+            .load(
+                r#"
+            assert(eqoa.files.write('resources/a.txt','overlay'))
+            assert(eqoa.files.remove('resources/b.txt'))
+            assert(eqoa.files.write('own.txt','private'))
+            local t=eqoa.files.list('resources','*.txt')
+            assert(#t==1 and t[1].path=='resources/a.txt' and t[1].size==7 and t[1].kind=='file')
+            local all=eqoa.files.list('resources')
+            assert(#all==2 and all[1].path=='resources/a.txt' and all[2].path=='resources/nested')
+            assert(all[2].kind=='directory' and all[2].size==nil)
+            fields('files.FileEntry', all[1])
+            -- size: a directory has none
+            fields('files.FileEntry', all[2], 'size')
+            assert(#eqoa.files.list('resources','?.txt')==1)
+            assert(#eqoa.files.list('sibling/resources')==0)
+            local v,e=eqoa.files.list('resources','../*'); assert(v==nil and e.code=='invalid_argument')
+            local t=eqoa.files.list('', '*.txt')
+            assert(#t==1 and t[1].path=='own.txt')
+            for _,p in ipairs({'../','/','C:/','resources/../'}) do
+                local v,e=eqoa.files.list(p); assert(v==nil and e.code=='permission_denied')
+            end
+        "#,
+            )
+            .exec()
+            .unwrap();
+        std::fs::create_dir_all(data.join("files/data/cap")).unwrap();
+        for i in 0..1024 {
+            std::fs::write(data.join(format!("files/data/cap/f{i}")), "").unwrap();
+        }
+        // A separate callback gets the production instruction budget, rather
+        // than inheriting the setup/earlier assertion chunks' consumed budget.
+        host.run(&host.compile("local t=eqoa.files.list('cap'); assert(#t==1024); for i=2,#t do assert(t[i-1].path<t[i].path) end").unwrap()).unwrap();
+        std::fs::write(data.join("files/data/cap/overflow"), "").unwrap();
+        host.lua
+            .load("local v,e=eqoa.files.list('cap'); assert(v==nil and e.code=='quota')")
+            .exec()
+            .unwrap();
+    }
 }

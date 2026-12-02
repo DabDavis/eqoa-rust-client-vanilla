@@ -41,7 +41,6 @@ pub(crate) struct Bus {
     listen: RefCell<Option<std::collections::HashSet<String>>>,
     buttons: std::collections::BTreeMap<String,Function>,
     pub(in crate::modhost) active: bool,
-    pub once_mode: bool,
     pub initialized: bool,
     last_render: Option<Instant>,
     last_settings: Option<Instant>,
@@ -168,7 +167,6 @@ const EVENTS: &[&str] = &[
     "auction.changed",
     "raid.changed",
     "factions.changed",
-    "hud.piece_requested",
 ];
 fn install_event_fields(lua: &mlua::Lua) {
     for (name, fields) in [
@@ -209,7 +207,7 @@ fn install_event_fields(lua: &mlua::Lua) {
         ("cooldown.ended", "ability ability_id display_key lockout"),
         (
             "chat.message",
-            "seq time text color channel channel_code sender outgoing kind links",
+            "seq time text color channel sender kind links",
         ),
         ("chat.history_scroll", "active steps"),
         (
@@ -228,11 +226,11 @@ fn install_event_fields(lua: &mlua::Lua) {
         ),
         (
             "batch.progress",
-            "batch_id state ok completed total current_step code reason queued_tick completed_tick failed_step detail",
+            "batch_id state ok completed total current_step code reason queued_tick completed_tick failed_step",
         ),
         (
             "batch.result",
-            "batch_id state ok completed total current_step code reason queued_tick completed_tick failed_step detail",
+            "batch_id state ok completed total current_step code reason queued_tick completed_tick failed_step",
         ),
         ("events.dropped", "first_seq last_seq count streams"),
         ("windows.session", "owner phase ref kind origin opened_from revision reason data"),
@@ -258,51 +256,26 @@ fn install_event_fields(lua: &mlua::Lua) {
         ("auction.changed", "revision open"),
         ("raid.changed", "revision open"),
         ("factions.changed", "revision open"),
-        ("hud.piece_requested", "piece action"),
     ] {
         let payload = format!("eqoa.events.{name}.data");
         for field in fields.split_whitespace() {
-            let reason = crate::modhost::api::unprojected_field(&payload, field);
-            crate::modhost::api::describe(
-                lua,
-                &format!("{payload}.{field}"),
-                if reason.is_some() { "unsupported" } else { "supported" },
-                reason.is_none().then(|| event_round(name)),
-                reason.unwrap_or_default(),
-            );
+            crate::modhost::api::describe(lua, &format!("{payload}.{field}"));
         }
     }
     // The press as the game names it, the modifiers held written before the key
-    // ("ctrl+u"): what a key binding is matched by (round 7).
-    crate::modhost::api::describe(lua, "eqoa.events.input.key.data.combo", "supported", Some(7), "");
-    // Which modifiers were held at a press or a wheel step (added with the Bag Viewer's multi-select, round 8)
+    // ("ctrl+u"): what a key binding is matched by.
+    crate::modhost::api::describe(lua, "eqoa.events.input.key.data.combo");
+    // Which modifiers were held at a press or a wheel step
     for event in ["pointer.pressed", "pointer.wheel"] {
         for field in ["ctrl", "shift", "alt"] {
-            crate::modhost::api::describe(lua, &format!("eqoa.events.{event}.data.{field}"), "supported", Some(8), "");
+            crate::modhost::api::describe(lua, &format!("eqoa.events.{event}.data.{field}"));
         }
     }
     // Who closed a corpse window: only on `loot.changed` with cause `close` (after the 0.7.0 release)
-    crate::modhost::api::describe(lua, "eqoa.events.loot.changed.data.closed_by", "supported", Some(7), "");
+    crate::modhost::api::describe(lua, "eqoa.events.loot.changed.data.closed_by");
 }
 
-fn event_round(name: &str) -> u8 {
-    match name {
-        "player.stats_changed" => 3,
-        "map.changed" | "shared.changed" | "mod.command" | "guide.lost" | "pointer.pressed"
-        | "pointer.wheel" => 4,
-        "inventory.changed" | "bank.changed" | "loot.changed" | "merchant.changed" => 5,
-        "action.result" | "batch.progress" | "batch.result" | "quests.changed"
-        | "camera.changed" | "windows.changed" | "mastery.changed" => 6,
-        "buffs.changed" | "cast.started" | "cast.ended" | "quests.goals_changed" | "windows.session"
-        | "windows.key" | "confirm.closed" | "friends.changed" | "ignored.changed" | "guild.changed"
-        | "who.result" | "lfg.result" | "lfg.changed" | "trade.request" | "trade.changed" | "trade.accepted"
-        | "trade.closed" | "duel.changed" | "blacksmith.changed" | "merc.changed" | "dye.changed"
-        | "fishing.changed" | "craft.changed" | "mail.changed" | "auction.changed" | "raid.changed"
-        | "factions.changed" | "hud.piece_requested" => 8,
-        _ => 2,
-    }
-}
-pub(crate) fn install(host: &Host, once_mode: bool) -> Result<()> {
+pub(crate) fn install(host: &Host) -> Result<()> {
     let lua = &host.lua;
     let vm = NEXT_VM.with(|id| {
         let next = id.get();
@@ -317,7 +290,6 @@ pub(crate) fn install(host: &Host, once_mode: bool) -> Result<()> {
         listen: RefCell::new(None),
         buttons: Default::default(),
         active: true,
-        once_mode,
         initialized: false,
         last_render: None,
         last_settings: None,
@@ -343,9 +315,6 @@ pub(crate) fn install(host: &Host, once_mode: bool) -> Result<()> {
         crate::modhost::api::describe(
             lua,
             &format!("eqoa.events.{name}"),
-            "supported",
-            Some(event_round(name)),
-            "",
         );
     }
     install_event_fields(lua);
@@ -362,14 +331,6 @@ pub(crate) fn install(host: &Host, once_mode: bool) -> Result<()> {
                         &symbol,
                         crate::modhost::api::status(lua, &symbol).unwrap_or("unknown_symbol"),
                         "event source is not implemented",
-                    );
-                }
-                if name == "render" && !bus(lua).borrow().once_mode {
-                    return error(
-                        lua,
-                        "eqoa.events.on",
-                        "invalid_argument",
-                        "frame-mode entry is already the render callback; use entryMode once",
                     );
                 }
                 if bus(lua).borrow().subscriptions.len() >= 128 {
@@ -452,7 +413,7 @@ pub(crate) fn install(host: &Host, once_mode: bool) -> Result<()> {
     bind(
         lua,
         "combat",
-        "get_counters",
+        "counters",
         lua.create_function(|lua, ()| {
             let b = bus(lua);
             let b = b.borrow();
@@ -475,6 +436,7 @@ pub(crate) fn dispatch(host: &Host) -> Result<()> {
     crate::modhost::vm::async_json::poll(&host.lua)?;
     crate::modhost::vm::json_save::poll(&host.lua)?;
     crate::modhost::vm::player_files::poll(&host.lua)?;
+    crate::modhost::api::broker::poll(&host.lua)?;
     crate::modhost::api::core::flush_deferred();
     drop(polls);
     let _drain = crate::modhost::perf::section("dispatch.drain");
@@ -493,12 +455,12 @@ pub(crate) fn dispatch(host: &Host) -> Result<()> {
             let lost = std::mem::take(&mut b.lost);
             Some((b.first_lost.take().unwrap_or(0), b.last_lost, lost))
         };
-        let command_limit = 64usize.min(256usize.saturating_sub(b.delivered + usize::from(b.once_mode) + if gap.is_some() {2} else {0}));
+        let command_limit = 64usize.min(256usize.saturating_sub(b.delivered + 1 + if gap.is_some() {2} else {0}));
         let take = command_limit.min(b.commands.len());
         let boundary = b.boundary;
         let commands = b.commands.drain(..take).map(|(mut event,expiry)| {if expiry < boundary {event.expire_player();} event}).collect::<Vec<_>>();
         let limit = 256usize.saturating_sub(
-            b.delivered + usize::from(b.once_mode) + commands.len() + if gap.is_some() { 2 } else { 0 },
+            b.delivered + 1 + commands.len() + if gap.is_some() { 2 } else { 0 },
         );
         let n = b.pending.len().min(limit);
         let batch = b.pending.drain(..n).collect::<Vec<_>>();
@@ -535,7 +497,7 @@ pub(crate) fn dispatch(host: &Host) -> Result<()> {
     {let mut b=shared.borrow_mut();let boundary=b.boundary;for (event,expiry) in &mut b.commands {if *expiry <= boundary {event.expire_player();}}}
     let timer_budget = {
         let b = shared.borrow();
-        256usize.saturating_sub(b.delivered + usize::from(b.once_mode))
+        256usize.saturating_sub(b.delivered + 1)
     };
     let due = shared
         .borrow()
@@ -732,6 +694,20 @@ fn deliver_data(
     // One gesture scope per physical event across all subscribers of this VM.
     let _gesture = if matches!(e.name.as_str(), "render" | "settings.render") {
         Some(crate::modhost::ui::gesture::enter_render_scope(gesture_vm, &gesture_addon))
+    } else if e.name == "pointer.pressed"
+        && e.data["inside_window"] == true
+        && e.data["synthetic"] != true
+    {
+        let x = e.data["x"].as_f64().unwrap_or(f64::NAN);
+        let y = e.data["y"].as_f64().unwrap_or(f64::NAN);
+        crate::modhost::ui::pointer::point_in_vm_claim(gesture_vm, x, y).then(|| {
+            crate::modhost::ui::gesture::enter_gesture(
+                gesture_vm,
+                &gesture_addon,
+                crate::modhost::ui::gesture::GestureKind::PointerClaim,
+                true,
+            )
+        })
     } else if e.name == "input.key"
         && e.data["down"] == true
         && e.data["repeat"] != true
@@ -803,11 +779,27 @@ fn deliver_data(
                 b.subscriptions.retain(|s| s.token != t);
                 b.subs_changed();
             }
+            // Fix: a mod whose window code or key handling just failed has no working window; the
+            // controller and its held sessions are the game's again at once, not at some later disable
+            // Fix: and its claims go with them (as a disable does), so the next NPC dialog or offer shows in
+            // the game's own window at once, not hidden for a mod that can no longer show it
+            // The same for the Start key and Enter (every kind it holds), and the mod is told its client-opened
+            // windows closed (`failed`)
+            if matches!(e.name.as_str(), "render" | "windows.key" | "windows.session") {
+                let vm = shared.borrow().vm;
+                crate::modhost::api::window_takeover::release_vm(vm);
+                crate::modhost::api::window_sessions::end_vm_told(vm, "failed");
+            }
             // a window whose key handling or drawing just failed cannot act on Escape: its claim of Escape
             // ends, and the window before it holds Escape (or the game has it), never a window that cannot close
             if matches!(e.name.as_str(), "render" | "input.key") {
                 let vm = shared.borrow().vm;
                 crate::modhost::ui::input::escape_drop_vm(vm);
+            }
+            // An error that escapes a mod's drawing code fails the mod, as an error in its entry does: the manager
+            // retires it, and with it every claim it held (the game's hidden HUD parts come back).
+            if e.name == "render" {
+                return Err(err);
             }
         }
     }
@@ -877,16 +869,17 @@ pub(crate) fn initial(host: &Host) -> Result<()> {
 }
 pub(crate) fn render(host: &Host) -> Result<()> {
     let b = bus(&host.lua);
-    if !b.borrow().once_mode {
-        return Ok(());
-    }
     let now = Instant::now();
     let dt = b
         .borrow_mut()
         .last_render
         .replace(now)
         .map_or(0.0, |last| now.duration_since(last).as_secs_f64());
+    // the windows this mod begins while it draws are its own (`pointer_order`: a click on one gives its mod Escape)
+    let vm = b.borrow().vm;
+    crate::modhost::ui::pointer_order::begin_vm_draw();
     let drawn = deliver(&host.lua, &local("render", json!({"dt":dt})), None);
+    crate::modhost::ui::pointer_order::end_vm_draw(vm);
     drawn
 }
 pub(crate) fn clear(host: &Host) {
@@ -897,6 +890,17 @@ pub(crate) fn clear(host: &Host) {
         return;
     }
     crate::modhost::ui::input::native::release_vm(&host.lua);
+    let vm = bus(&host.lua).borrow().vm;
+    crate::modhost::api::map_views::release_vm(vm);
+    crate::modhost::api::map_terrain::release_vm(vm);
+    crate::modhost::api::guides::release_vm(vm);
+    crate::modhost::api::map_waypoint::release_vm(vm);
+    crate::modhost::ui::pointer::release_vm(vm);
+    crate::modhost::api::chat_out::cancel_vm(vm);
+    crate::modhost::api::broker::clear_vm(vm, "mod disabled or reloaded");
+    crate::modhost::api::window_takeover::release_vm(vm);
+    crate::modhost::api::window_conflict::clear_vm(vm);
+    crate::modhost::api::window_sessions::end_vm(vm);
     let b = bus(&host.lua);
     let mut b = b.borrow_mut();
     b.subscriptions.clear();
@@ -974,7 +978,27 @@ pub(crate) fn resource_from(
 pub(in crate::modhost) fn readonly_envelope(lua: &mlua::Lua, event: mlua::Table) -> Result<mlua::Table> {
     let name: String = event.get("name")?;
     let data: mlua::Table = event.get("data")?;
-    if matches!(
+    if name == "action.result" {
+        event.set(
+            "data",
+            crate::modhost::api::guard_lazy(
+                lua,
+                data,
+                "eqoa.actions.ActionResult",
+                crate::modhost::api::broker::ACTION_RESULT_KEYS,
+            )?,
+        )?;
+    } else if matches!(name.as_str(), "batch.progress" | "batch.result") {
+        event.set(
+            "data",
+            crate::modhost::api::guard_lazy(
+                lua,
+                data,
+                "eqoa.actions.BatchResult",
+                crate::modhost::api::broker::BATCH_RESULT_KEYS,
+            )?,
+        )?;
+    } else if matches!(
         name.as_str(),
         "timer" | "resource.ready" | "resource.failed"
     ) {
@@ -1017,9 +1041,8 @@ pub(crate) fn publish(event: &Event) {
                     && event.only_vm.is_none_or(|vm| vm == b.vm)
                     // a key typed into a mod's text editor goes to that mod, Escape to the window that holds it (`input.rs`)
                     && event.audience.as_ref().is_none_or(|a| a.contains(&b.vm))
-                    // the player's key for a piece goes to every mod that holds the piece hidden, and to no other
-                    && (event.name != "hud.piece_requested"
-                        || event.data["piece"].as_str().is_some_and(|piece| crate::modhost::ui::hud_claims::vm_holds(b.vm, piece)))
+                    // a click or wheel goes to the window in front under the pointer only (`pointer_api::covered`)
+                    && crate::modhost::ui::pointer::delivers(&event.name, &event.data, event.frame, b.vm)
                 {
                     enqueue(&mut b, event.clone(), None);
                 }
@@ -1137,7 +1160,7 @@ pub(crate) fn json_saved(lua: &mlua::Lua, request: u64, failure: Option<&str>) -
     data.set("kind", "json_saved")?;
     data.set("request", request)?;
     if let Some(message) = failure {
-        data.set("error",record(lua,"eqoa.Error",&json!({"code":"failed","message":message.chars().take(2048).collect::<String>(),"capability":"eqoa.files.save_json_async"}))?)?;
+        data.set("error",record(lua,"eqoa.Error",&json!({"code":"failed","message":message.chars().take(2048).collect::<String>(),"capability":"eqoa.files.save_json"}))?)?;
     }
     let mut event = local(
         if failure.is_some() {

@@ -51,6 +51,21 @@ pub struct MercPlay {
 }
 
 impl Play {
+    /// The items window opens (or not) with the next HUD frame.
+    pub(super) fn merc_items_open(&mut self, on: bool) {
+        self.merc.items_open = on;
+    }
+
+    /// The spell window opens (or not) with the next HUD frame.
+    pub(super) fn merc_book_open(&mut self, on: bool) {
+        self.merc.book_open = on;
+    }
+
+    /// The keys the mercenary windows hold, dropped.
+    pub(super) fn merc_keys_clear(&mut self) {
+        self.merc.keys.clear();
+    }
+
     /// `DoAction`'s part: Dismiss Mercenary asks the server to send the
     /// player's merc away (0x7E5C). True when the message was its.
     pub(super) fn merc_action(&mut self, id: u32) -> bool {
@@ -643,5 +658,22 @@ mod window_tests {
             press(&mut p, 132);
         }
         assert_eq!(p.mode, 0, "△ closed it");
+    }
+
+    /// The three accessors the windows' holder uses put the flags and keys where the game reads them.
+    #[test]
+    fn the_open_flags_and_keys_are_set_through_their_functions() {
+        let mut p = crate::play::liveplay::tests::play();
+        p.merc.keys.push((5, true));
+        p.merc_items_open(true);
+        assert!(p.merc.items_open && !p.merc.book_open, "items only");
+        p.merc_book_open(true);
+        assert!(p.merc.items_open && p.merc.book_open);
+        p.merc_items_open(false);
+        p.merc_book_open(false);
+        assert!(!p.merc.items_open && !p.merc.book_open);
+        assert_eq!(p.merc.keys.len(), 1, "the keys stay until asked");
+        p.merc_keys_clear();
+        assert!(p.merc.keys.is_empty());
     }
 }

@@ -1,8 +1,8 @@
 //! The rooted file contract of `sandbox.rs`, on every system the client builds for: every operation stays
 //! under the mod's root, and no link, `..` or swapped folder leads out of it. The link tests run where links
 //! can be made without a privilege (Linux, macOS); Windows keeps its own junction and handle checks.
-use crate::modhost::vm::discovery::{DiscoveredAddon, EntryMode};
-use crate::modhost::vm::sandbox::{lock_parents, lock_resource, read_bounded, Mounts};
+use crate::modhost::vm::discovery::DiscoveredAddon;
+use crate::modhost::vm::sandbox::{lock_parents, Mounts};
 use std::{fs, path::{Path, PathBuf}};
 
 fn scratch(name: &str) -> PathBuf {
@@ -32,7 +32,6 @@ fn mounts(root: &Path) -> Mounts {
         module_dirs: vec![scripts.clone()],
         resource_dirs: vec![scripts],
         api: Some("eqoa/1".into()),
-        entry_mode: EntryMode::Once,
         capabilities_declared: true,
         requested_capabilities: Vec::new(),
         extensions: Default::default(),

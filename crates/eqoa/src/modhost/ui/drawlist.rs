@@ -82,7 +82,7 @@ pub(super) fn install(lua: &mlua::Lua, imgui: &Table, frame: &Rc<RefCell<Frame>>
         for pair in index.pairs::<String, mlua::Value>() {
             let (name, value) = pair?;
             if value.is_function() {
-                crate::modhost::api::describe(lua, &format!("ImDrawList.{name}"), "supported", Some(2), "");
+                crate::modhost::api::describe(lua, &format!("eqoa.imgui.DrawList.{name}"));
             }
         }
     }
@@ -275,7 +275,7 @@ pub(super) fn methods<M: UserDataMethods<DrawList>>(m: &mut M) {
                 3 => {
                     let pos = point(match &vec[0] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddText arg 1 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddText arg 1 must be an eqoa.imgui.vec2")),
                     })?;
                     let col = match &vec[1] {
                         mlua::Value::Integer(i) => color(*i)?,
@@ -312,7 +312,7 @@ pub(super) fn methods<M: UserDataMethods<DrawList>>(m: &mut M) {
                     };
                     let pos = point(match &vec[2] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddText arg 3 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddText arg 3 must be an eqoa.imgui.vec2")),
                     })?;
                     let col = match &vec[3] {
                         mlua::Value::Integer(i) => color(*i)?,
@@ -373,11 +373,11 @@ pub(super) fn methods<M: UserDataMethods<DrawList>>(m: &mut M) {
                     let tex = texture_ref(vec[0].clone())?;
                     let p_min = point(match &vec[1] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be an eqoa.imgui.vec2")),
                     })?;
                     let p_max = point(match &vec[2] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be an eqoa.imgui.vec2")),
                     })?;
                     let uv_min = sys::ImVec2_c { x: 0.0, y: 0.0 };
                     let uv_max = sys::ImVec2_c { x: 1.0, y: 1.0 };
@@ -390,19 +390,19 @@ pub(super) fn methods<M: UserDataMethods<DrawList>>(m: &mut M) {
                     let tex = texture_ref(vec[0].clone())?;
                     let p_min = point(match &vec[1] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be an eqoa.imgui.vec2")),
                     })?;
                     let p_max = point(match &vec[2] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be an eqoa.imgui.vec2")),
                     })?;
                     let uv_min = point(match &vec[3] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 4 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 4 must be an eqoa.imgui.vec2")),
                     })?;
                     let uv_max = point(match &vec[4] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 5 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 5 must be an eqoa.imgui.vec2")),
                     })?;
                     let col = 0xFFFFFFFFu32;
                     d.emit(4, |p| unsafe {
@@ -413,19 +413,19 @@ pub(super) fn methods<M: UserDataMethods<DrawList>>(m: &mut M) {
                     let tex = texture_ref(vec[0].clone())?;
                     let p_min = point(match &vec[1] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 2 must be an eqoa.imgui.vec2")),
                     })?;
                     let p_max = point(match &vec[2] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 3 must be an eqoa.imgui.vec2")),
                     })?;
                     let uv_min = point(match &vec[3] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 4 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 4 must be an eqoa.imgui.vec2")),
                     })?;
                     let uv_max = point(match &vec[4] {
                         mlua::Value::UserData(ud) => ud.clone(),
-                        _ => return Err(mlua::Error::runtime("AddImage arg 5 must be ImVec2")),
+                        _ => return Err(mlua::Error::runtime("AddImage arg 5 must be an eqoa.imgui.vec2")),
                     })?;
                     let col = match &vec[5] {
                         mlua::Value::Integer(i) => color(*i)?,

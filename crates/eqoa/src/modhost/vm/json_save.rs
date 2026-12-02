@@ -105,7 +105,7 @@ impl Drop for Service {
             self.permit.store(false, Ordering::Release);
         }
         if !drained {
-            eprintln!("addon JSON save flush timed out after 2 s; pending commit cancelled");
+            eprintln!("mod JSON save flush timed out after 2 s; pending commit cancelled");
         }
         let mut writer = WRITER.lock().unwrap();
         if let Some(w) = writer.as_mut() {
@@ -119,7 +119,7 @@ impl Drop for Service {
                     let w = writer.take().unwrap();
                     let _ = w.join.join();
                 } else {
-                    eprintln!("addon JSON writer join timed out after 2 s");
+                    eprintln!("mod JSON writer join timed out after 2 s");
                 }
             }
         }
@@ -442,13 +442,13 @@ pub(crate) fn install(host: &Host) -> Result<()> {
     bind(
         &host.lua,
         "files",
-        "save_json_async",
+        "save_json",
         host.lua
             .create_function(|lua, (path, value): (String, Value)| {
                 let Some(m) = lua.app_data_ref::<Mounts>().map(|m| m.clone()) else {
                     return error(
                         lua,
-                        "eqoa.files.save_json_async",
+                        "eqoa.files.save_json",
                         "unavailable",
                         "file mounts unavailable",
                     );
@@ -461,7 +461,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                 {
                     return error(
                         lua,
-                        "eqoa.files.save_json_async",
+                        "eqoa.files.save_json",
                         "permission_denied",
                         "save requires a relative private path",
                     );
@@ -473,7 +473,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                     _ => {
                         return error(
                             lua,
-                            "eqoa.files.save_json_async",
+                            "eqoa.files.save_json",
                             "permission_denied",
                             "invalid private path",
                         );
@@ -482,7 +482,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                 let Some(root) = m.data else {
                     return error(
                         lua,
-                        "eqoa.files.save_json_async",
+                        "eqoa.files.save_json",
                         "unavailable",
                         "private storage unavailable",
                     );
@@ -498,7 +498,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                     {
                         return error(
                             lua,
-                            "eqoa.files.save_json_async",
+                            "eqoa.files.save_json",
                             "quota",
                             "one JSON save path at a time",
                         );
@@ -507,7 +507,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                 let value = match snapshot(value) {
                     Ok(v) => v,
                     Err(e) => {
-                        return error(lua, "eqoa.files.save_json_async", "invalid_argument", &e);
+                        return error(lua, "eqoa.files.save_json", "invalid_argument", &e);
                     }
                 };
                 let mut s = s.borrow_mut();
@@ -526,7 +526,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                         generation,
                         permit: s.permit.clone(),
                     }) {
-                        return error(lua, "eqoa.files.save_json_async", "quota", &e);
+                        return error(lua, "eqoa.files.save_json", "quota", &e);
                     }
                     let notify = !q.scheduled;
                     q.scheduled = true;
@@ -554,7 +554,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn round4_save_queue_coalesces_and_rejects_another_path() {
+    fn save_queue_coalesces_and_rejects_another_path() {
         let mut q = Queue::default();
         let job = |id, key: &str| Job {
             id,
@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(q.pending.as_ref().unwrap().id, 2);
     }
     #[test]
-    fn round4_json_encoder_caps_output_and_preserves_arrays_null() {
+    fn json_encoder_caps_output_and_preserves_arrays_null() {
         let lua = Lua::new();
         let h = Host::new().unwrap();
         let value = h

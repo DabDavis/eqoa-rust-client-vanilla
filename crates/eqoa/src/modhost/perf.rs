@@ -216,7 +216,7 @@ pub(crate) fn wrap_imgui(lua: &mlua::Lua, imgui: &mlua::Table) -> mlua::Result<(
     for (key, value) in pairs {
         if let mlua::Value::Function(f) = value {
             let name = match &key {
-                mlua::Value::String(s) => format!("ImGui.{}", s.to_string_lossy()),
+                mlua::Value::String(s) => format!("eqoa.imgui.{}", s.to_string_lossy()),
                 _ => continue,
             };
             let wrapped = lua.create_function(move |_, args: mlua::MultiValue| {
@@ -302,7 +302,7 @@ fn format_lines(s: &State) -> Vec<String> {
         })
         .collect();
     parts.push(format!("imgui {:.2}", ms(s.imgui, n)));
-    let mut lines = vec![format!("addons: {}", parts.join(", "))];
+    let mut lines = vec![format!("mods: {}", parts.join(", "))];
     if !s.sections.is_empty() {
         let mut shared: Vec<(&&str, &(u32, Duration))> = s.sections.iter().collect();
         shared.sort_by_key(|(_, (_, d))| std::cmp::Reverse(*d));
@@ -320,7 +320,7 @@ fn format_lines(s: &State) -> Vec<String> {
             .take(TOP_CALLS)
             .map(|(name, (count, d))| format!("{name} {:.1}x {:.3}", *count as f64 / n.max(1) as f64, ms(*d, n)))
             .collect();
-        lines.push(format!("addon-api: {id} {}", top.join(", ")));
+        lines.push(format!("mod-api: {id} {}", top.join(", ")));
     }
     lines
 }

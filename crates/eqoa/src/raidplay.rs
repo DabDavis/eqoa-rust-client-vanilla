@@ -13,6 +13,7 @@
 use super::Play;
 use crate::startmenu::LabelRow;
 use net::raid::{Choice, Command, RULE_FREE_FOR_ALL, RULE_MASTER_LOOTER, RULE_NEED_BEFORE_GREED, Roll, State};
+#[path = "modhost/play/held_raid.rs"] pub(super) mod held;
 
 /// The start menu's Raid entries' messages (`DoAction`'s ids: none of the
 /// game's), each a command's op in its second byte and an argument in its

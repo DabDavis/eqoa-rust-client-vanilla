@@ -680,6 +680,7 @@ impl Map {
             r.ui.anchor = Anchor::Right;
             r.ui.vertical = Vertical::Top;
             r.ui.shift = moved;
+            let framed = r.ui.quads.len();
             if crate::settings::minimap_scroll() {
                 draw_scroll(vui, &mut r, FRAME);
             } else {

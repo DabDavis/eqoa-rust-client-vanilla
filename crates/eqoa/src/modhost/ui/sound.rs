@@ -187,7 +187,7 @@ impl fmt::Display for SoundDiagnostic {
                     "MCI close on \"{alias}\" failed (attempt {attempts}): {error}"
                 )
             }
-            Self::InactiveAddon => write!(f, "addon is currently inactive/disabled"),
+            Self::InactiveAddon => write!(f, "mod is currently inactive/disabled"),
             Self::InvalidSoundId(id) => write!(f, "invalid or unowned sound handle: {id}"),
         }
     }
@@ -1509,7 +1509,6 @@ mod tests {
                 module_dirs: vec![],
                 resource_dirs: vec![script_root.clone()],
                 api: None,
-                entry_mode: Default::default(),
                 capabilities_declared: true,
                 requested_capabilities: vec![],
                 extensions: Default::default(),
@@ -1882,7 +1881,6 @@ mod tests {
                 module_dirs: vec![],
                 resource_dirs: vec![script_root.clone()],
                 api: None,
-                entry_mode: Default::default(),
                 capabilities_declared: true,
                 requested_capabilities: vec![],
                 extensions: Default::default(),
@@ -2116,7 +2114,6 @@ mod tests {
             module_dirs: vec![],
             resource_dirs: vec![dir],
             api: None,
-            entry_mode: Default::default(),
             capabilities_declared: true,
             requested_capabilities: vec![],
             extensions: Default::default(),

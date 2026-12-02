@@ -91,6 +91,10 @@ fn prepare(lua: &Lua, path: &str, value: &Json, depth: usize, plan: &mut Plan) -
             }
             Ok(true)
         }
+        Json::Object(fields) if fields.contains_key("$ref") => {
+            plan.refs.push(crate::modhost::api::state::make_ref(lua, value)?);
+            Ok(true)
+        }
         Json::Object(fields) => {
             let sig = crate::modhost::api::signature(path, true, fields.keys().map(String::as_str));
             let (missing, readonly) =

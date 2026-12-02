@@ -1,6 +1,5 @@
 //! Named, process-selected mod profiles. No account or credential input exists here.
 use crate::modhost::vm::discovery::DiscoveredAddon;
-use crate::modhost::vm::storage::Storage;
 use serde_json::{Value as Json, json};
 use std::{
     collections::BTreeMap,
@@ -114,6 +113,14 @@ fn device_name(name: &str) -> bool {
             .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
     })
 }
+/// Whether `path` is a profile or assignments file an earlier client wrote: its version key is `schemaVersion`.
+fn is_earlier_client_file(path: &Path) -> bool {
+    read_json(path)
+        .ok()
+        .flatten()
+        .is_some_and(|json| json.get("schemaVersion").is_some() && json.get("schema_version").is_none())
+}
+
 fn key_ok(key: &str) -> bool {
     key.len() == 64
         && key
@@ -160,14 +167,18 @@ impl Document {
         changed
     }
     fn json(&self) -> Json {
-        json!({"schemaVersion":self.schema,"enabled":self.enabled,"addons":self.addons,"layout":self.layout})
+        json!({"schema_version":self.schema,"enabled":self.enabled,"addons":self.addons,"layout":self.layout})
     }
     fn parse(json: Json) -> Result<Self, String> {
+        // a profile an earlier client wrote (its version key was `schemaVersion`) starts fresh; the next save replaces it
+        if json.get("schemaVersion").is_some() && json.get("schema_version").is_none() {
+            return Ok(Self::empty());
+        }
         let obj = json
             .as_object()
             .filter(|v| v.len() == 4)
             .ok_or("Invalid mod profile schema")?;
-        if obj.get("schemaVersion").and_then(Json::as_u64) != Some(1) {
+        if obj.get("schema_version").and_then(Json::as_u64) != Some(1) {
             return Err("Unsupported mod profile schema".into());
         }
         let mut doc = Self::empty();
@@ -178,7 +189,7 @@ impl Document {
             .ok_or("Invalid profile enabled list")?;
         for (key, value) in enabled {
             if !key_ok(key) {
-                return Err("Invalid profile addon key".into());
+                return Err("Invalid profile mod key".into());
             }
             doc.enabled.insert(
                 key.clone(),
@@ -193,9 +204,9 @@ impl Document {
         let lua = mlua::Lua::new();
         for (key, value) in addons {
             if !key_ok(key) || value.to_string().len() > 1024 * 1024 {
-                return Err("Invalid profile addon state".into());
+                return Err("Invalid profile mod state".into());
             }
-            crate::modhost::vm::profile::decode(&lua, value).map_err(|_| "Invalid profile addon Save state")?;
+            crate::modhost::vm::profile::decode(&lua, value).map_err(|_| "Invalid profile mod Save state")?;
             doc.addons.insert(key.clone(), value.clone());
         }
         doc.layout = obj
@@ -215,9 +226,13 @@ struct Bindings {
 }
 impl Bindings {
     fn parse(json: Json) -> Result<Self, String> {
+        // assignments an earlier client wrote (`schemaVersion`) start fresh
+        if json.get("schemaVersion").is_some() && json.get("schema_version").is_none() {
+            return Ok(Self::default());
+        }
         let obj = json
             .as_object()
-            .filter(|v| v.len() == 3 && v.get("schemaVersion").and_then(Json::as_u64) == Some(1))
+            .filter(|v| v.len() == 3 && v.get("schema_version").and_then(Json::as_u64) == Some(1))
             .ok_or("Invalid character profile assignments")?;
         let mut bindings = Self::default();
         for (field, out) in [
@@ -323,7 +338,7 @@ impl Store {
         // reads every other profile once, then checks each mod against that: said if it is slow
         let _probe = crate::modhost::probe::scope("profile checks (quota of every mod)");
         Document::parse(doc.json())?;
-        let addons = self.root()?.parent().ok_or("missing addon storage root")?;
+        let addons = self.root()?.parent().ok_or("missing mod storage root")?;
         if !doc.addons.is_empty() {
             let known = crate::modhost::vm::sandbox::profile_usage(addons, Some(path))?;
             for (key, value) in &doc.addons {
@@ -377,13 +392,13 @@ impl Store {
         self.read(name)?;
         fs::remove_file(path).map_err(|_| "Cannot delete mod profile".into())
     }
-    pub fn migrate(
-        &self,
-        legacy: &Storage,
-        addons: &[DiscoveredAddon],
-    ) -> Result<Document, String> {
+    /// The Default profile: read when it is there, else made once with `seed` (each mod's key and whether its manifest
+    /// starts it on), so a mod of the player's own starts as its manifest says. Nothing older is imported. The whole
+    /// check-and-create is serialized across clients by a lock file; the OS releases the lock even if the client exits.
+    pub fn ensure_default(&self, seed: &[(String, bool)]) -> Result<Document, String> {
         let path = self.path(DEFAULT)?;
-        if path.exists() {
+        // a Default an earlier client wrote (its version key was `schemaVersion`) is made again, as for a new install
+        if path.exists() && !is_earlier_client_file(&path) {
             return self.read(DEFAULT);
         }
         let root = self.root()?;
@@ -395,43 +410,27 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(root.join("migration.lock"))
-            .map_err(|_| "Cannot lock Default profile migration")?;
+            .map_err(|_| "Cannot lock Default profile creation")?;
         if lock.try_lock().is_err() {
             return self.read(DEFAULT).map_err(|_| {
-                "Default profile migration is busy; retry loading Default shortly".into()
+                "Default profile creation is busy; retry loading Default shortly".into()
             });
         }
-        // Another client may have finished migration and saved changes since
-        // our first check. Only the lock winner may create the missing Default.
-        if path.exists() {
+        // Another client may have created it and saved changes since our first check. Only the lock winner may create
+        // the missing Default.
+        if path.exists() && !is_earlier_client_file(&path) {
             return self.read(DEFAULT);
         }
-        if self.root()?.join(".migrated").exists() {
+        if !path.exists() && self.root()?.join(".created").exists() {
             return Err("Default is missing; restore it or save a new profile".into());
         }
         let mut doc = Document::empty();
-        let lua = mlua::Lua::new();
-        for addon in addons {
-            let key = Storage::key(addon)?;
-            doc.enabled.insert(
-                key.clone(),
-                legacy.enabled(&key)?.unwrap_or(addon.initially_enabled),
-            );
-            if let Some(value) = legacy.load_profile(&key, &lua)? {
-                doc.addons.insert(
-                    key,
-                    crate::modhost::vm::profile::encode(value)
-                        .map_err(|_| "Cannot migrate legacy addon settings")?,
-                );
-            }
-        }
-        let old_ini = self.root()?.parent().unwrap().join("imgui.ini");
-        if let Some(bytes) = read_bytes(&old_ini, MAX_LAYOUT)? {
-            doc.layout = String::from_utf8(bytes).map_err(|_| "Invalid legacy window layout")?;
+        for (key, on) in seed {
+            doc.enabled.insert(key.clone(), *on);
         }
         self.write(DEFAULT, &doc)?;
-        crate::modhost::vm::storage::atomic_replace(&self.root()?.join(".migrated"), b"1")
-            .map_err(|_| "Cannot mark profile migration complete")?;
+        crate::modhost::vm::storage::atomic_replace(&self.root()?.join(".created"), b"1")
+            .map_err(|_| "Cannot mark the Default profile as created")?;
         Ok(doc)
     }
     fn bindings(&self) -> Result<Bindings, String> {
@@ -477,7 +476,7 @@ impl Store {
     fn write_bindings(&self, bindings: &Bindings) -> Result<(), String> {
         write_json(
             &self.root()?.join("characters.json"),
-            &json!({"schemaVersion":1,"characters":bindings.characters,"classes":bindings.classes}),
+            &json!({"schema_version":1,"characters":bindings.characters,"classes":bindings.classes}),
         )
     }
     /// Seed roles exactly once. All creators share the same OS lock; a role
@@ -700,7 +699,7 @@ impl Store {
             .insert(id, profile.to_owned());
         write_json(
             &root.join("characters.json"),
-            &json!({"schemaVersion":1,"characters":bindings.characters,"classes":bindings.classes}),
+            &json!({"schema_version":1,"characters":bindings.characters,"classes":bindings.classes}),
         )
     }
 }
@@ -757,6 +756,7 @@ fn write_json(path: &Path, value: &Json) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modhost::vm::storage::Storage;
     use std::fs;
     struct Scratch(PathBuf);
     impl Scratch {
@@ -836,12 +836,34 @@ mod tests {
         // two other profiles hold 9 MiB each of one mod: that mod's next save is refused, a save without it is not
         let big = format!("{:064x}", 0);
         for name in ["Healer", "Melee"] {
-            let text = serde_json::json!({"schemaVersion": 1, "addons": {big.clone(): "x".repeat(9 * 1024 * 1024)}});
+            let text = serde_json::json!({"schema_version": 1, "addons": {big.clone(): "x".repeat(9 * 1024 * 1024)}});
             fs::write(store.path(name).unwrap(), serde_json::to_vec(&text).unwrap()).unwrap();
         }
         assert!(store.write("Tank", &doc).unwrap_err().contains("16 MiB"));
         doc.addons.remove(&big);
         store.write("Tank", &doc).unwrap();
+    }
+    /// Profiles and assignments an earlier client wrote (their version key was `schemaVersion`) start fresh: the Default
+    /// reads as an empty profile, the assignments as none. The controls: the same file with the new key and a wrong
+    /// version is refused, and a profile in the present shape is read as it is.
+    #[test]
+    fn mod_profiles_files_of_an_earlier_client_start_fresh() {
+        let scratch = Scratch::new();
+        let store = Store::new(Some(scratch.0.clone()));
+        let mut doc = Document::empty();
+        doc.layout = "[Window][Mine]
+Pos=1,2
+".into();
+        store.create("Tank", &doc).unwrap();
+        assert_eq!(store.read("Tank").unwrap(), doc, "a profile in the present shape is read as it is");
+        let path = store.path("Tank").unwrap();
+        fs::write(&path, br#"{"schemaVersion":1,"enabled":{},"addons":{},"layout":"old"}"#).unwrap();
+        assert_eq!(store.read("Tank").unwrap(), Document::empty(), "an earlier client's profile starts fresh");
+        fs::write(&path, br#"{"schema_version":2,"enabled":{},"addons":{},"layout":"x"}"#).unwrap();
+        assert!(store.read("Tank").is_err(), "control: a wrong version is refused");
+        let bindings = store.root().unwrap().join("characters.json");
+        fs::write(&bindings, br#"{"schemaVersion":1,"characters":{"s":{"c":"Tank"}},"classes":{}}"#).unwrap();
+        assert!(store.resolve(&character("s", "c", 1)).unwrap().1, "older assignments are not read: the Default, by fallback");
     }
     #[test]
     fn mod_profiles_corrupt_file_is_never_overwritten_or_deleted() {
@@ -851,7 +873,7 @@ mod tests {
         let path = store.path("Tank").unwrap();
         for bytes in [
             b"{broken".as_slice(),
-            br#"{"schemaVersion":999}"#.as_slice(),
+            br#"{"schema_version":999}"#.as_slice(),
         ] {
             fs::write(&path, bytes).unwrap();
             assert!(store.read("Tank").is_err());
@@ -862,14 +884,14 @@ mod tests {
         fs::write(&path, b"null").unwrap();
         assert!(
             store
-                .migrate(&Storage::new(Some(scratch.0.clone())), &[])
+                .ensure_default(&[])
                 .is_ok()
         );
         let default = store.path(DEFAULT).unwrap();
         fs::write(&default, b"broken").unwrap();
         assert!(
             store
-                .migrate(&Storage::new(Some(scratch.0.clone())), &[])
+                .ensure_default(&[])
                 .is_err()
         );
         assert_eq!(fs::read(default).unwrap(), b"broken");
@@ -963,41 +985,71 @@ mod tests {
         assert_eq!(store.resolve(&c).unwrap(), (DEFAULT.into(), true));
     }
     #[test]
-    fn mod_profiles_migrate_default_once_without_removing_legacy_files() {
+    fn mod_profiles_default_is_made_empty_once_and_older_files_are_not_imported() {
         let scratch = Scratch::new();
         let mods = scratch.0.join("mods");
         fs::create_dir_all(&mods).unwrap();
         fs::write(mods.join("example.lua"), "").unwrap();
         crate::modhost::fixture::eqoa1(&mods);
         let addon = crate::modhost::vm::discovery::discover(&mods).addons.remove(0);
-        let legacy = Storage::new(Some(scratch.0.clone()));
+        // files of the older per-mod storage and window layout are there, and stay where they are
+        let older = Storage::new(Some(scratch.0.clone()));
         let key = Storage::key(&addon).unwrap();
         let lua = mlua::Lua::new();
-        legacy
-            .save_profile(&key, lua.load("return {size=42}").eval().unwrap())
-            .unwrap();
-        legacy.set_enabled(&key, true).unwrap();
+        older.save_profile(&key, lua.load("return {size=42}").eval().unwrap()).unwrap();
+        older.set_enabled(&key, true).unwrap();
         let ini = scratch.0.join("addons/imgui.ini");
-        fs::write(&ini, "[Window][Orb]\nPos=10,20\n").unwrap();
+        fs::write(&ini, "[Window][Orb]
+Pos=10,20
+").unwrap();
         let store = Store::new(Some(scratch.0.clone()));
-        let doc = store.migrate(&legacy, &[addon.clone()]).unwrap();
-        assert_eq!(doc.enabled.get(&key), Some(&true));
-        assert_eq!(doc.layout, "[Window][Orb]\nPos=10,20\n");
-        assert_eq!(
-            doc.addons[&key],
-            crate::modhost::vm::profile::encode(lua.load("return {size=42}").eval().unwrap()).unwrap()
-        );
-        assert!(legacy.profile_path(&key).unwrap().is_file());
-        assert!(scratch.0.join("addons/state.json").is_file());
-        assert!(ini.is_file());
-        legacy.set_enabled(&key, false).unwrap();
-        assert_eq!(
-            store.migrate(&legacy, &[addon]).unwrap().enabled.get(&key),
-            Some(&true)
-        );
+        let doc = store.ensure_default(&[]).unwrap();
+        assert_eq!(doc, Document::empty(), "nothing is imported from the older files");
+        assert!(older.profile_path(&key).unwrap().is_file() && ini.is_file());
+        assert!(store.path(DEFAULT).unwrap().is_file(), "the Default is written");
+        // control: a saved Default is read back as it is, never made again
+        let mut saved = Document::empty();
+        saved.layout = "[Window][Mine]
+Pos=1,2
+".into();
+        store.write(DEFAULT, &saved).unwrap();
+        assert_eq!(store.ensure_default(&[]).unwrap(), saved);
+    }
+    /// A Default made the first time starts each mod as its manifest says (a mod of the player's own with `"enabled": true`
+    /// is on); a Default that exists is read as it is, whatever mods are found later.
+    #[test]
+    fn mod_profiles_a_new_default_starts_each_mod_as_its_manifest_says() {
+        let scratch = Scratch::new();
+        let store = Store::new(Some(scratch.0.clone()));
+        let (on, off, new) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let doc = store.ensure_default(&[(on.clone(), true), (off.clone(), false)]).unwrap();
+        assert_eq!(doc.enabled.get(&on), Some(&true));
+        assert_eq!(doc.enabled.get(&off), Some(&false));
+        // control: it is made once; another list afterwards changes nothing
+        let again = store.ensure_default(&[(new.clone(), true)]).unwrap();
+        assert_eq!(again, doc);
+        assert!(again.enabled.get(&new).is_none());
+    }
+    /// An upgrading player's Default (an earlier client's file) is made again exactly as a new install's: each discovered
+    /// mod starts as its manifest says. Control: a Default of this client's own version is read as it is.
+    #[test]
+    fn mod_profiles_an_earlier_clients_default_is_seeded_like_a_new_install() {
+        let scratch = Scratch::new();
+        let store = Store::new(Some(scratch.0.clone()));
+        let (on, off) = ("a".repeat(64), "b".repeat(64));
+        let seed = [(on.clone(), true), (off.clone(), false)];
+        fs::create_dir_all(store.path(DEFAULT).unwrap().parent().unwrap()).unwrap();
+        fs::write(store.path(DEFAULT).unwrap(), br#"{"schemaVersion":1,"enabled":{},"addons":{},"layout":"old"}"#).unwrap();
+        let doc = store.ensure_default(&seed).unwrap();
+        assert_eq!(doc.enabled.get(&on), Some(&true));
+        assert_eq!(doc.enabled.get(&off), Some(&false));
+        assert!(doc.layout.is_empty(), "nothing of the earlier file is kept");
+        // control: now it is this client's own file, and another seed changes nothing
+        let again = store.ensure_default(&[("c".repeat(64), true)]).unwrap();
+        assert_eq!(again, doc);
     }
     #[test]
-    fn mod_profiles_concurrent_migration_keeps_the_winners_saved_default() {
+    fn mod_profiles_concurrent_creation_keeps_the_winners_saved_default() {
         let scratch = Scratch::new();
         let first = Store::new(Some(scratch.0.clone()));
         let second = Store::new(Some(scratch.0.clone()));
@@ -1011,10 +1063,9 @@ mod tests {
             .open(first.root().unwrap().join("migration.lock"))
             .unwrap();
         lock.try_lock().unwrap();
-        let legacy = Storage::new(Some(scratch.0.clone()));
         assert!(
-            second.migrate(&legacy, &[]).is_err(),
-            "a second migration must wait for the winner"
+            second.ensure_default(&[]).is_err(),
+            "a second creation must wait for the winner"
         );
         assert!(!first.path(DEFAULT).unwrap().exists());
         let mut saved = Document::empty();
@@ -1022,7 +1073,7 @@ mod tests {
         first.write(DEFAULT, &saved).unwrap();
         let bytes = fs::read(first.path(DEFAULT).unwrap()).unwrap();
         drop(lock);
-        assert_eq!(second.migrate(&legacy, &[]).unwrap(), saved);
+        assert_eq!(second.ensure_default(&[]).unwrap(), saved);
         assert_eq!(fs::read(first.path(DEFAULT).unwrap()).unwrap(), bytes);
     }
     #[test]

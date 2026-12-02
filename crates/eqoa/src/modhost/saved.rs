@@ -6,27 +6,6 @@
 #![allow(dead_code)]
 use crate::settings::ClientOptions;
 
-/// A saved key that stands for one of the mods' toggles: `table` lists the keys a build knows (key, the mod's
-/// package, the toggle's id). An `on` or `off` value becomes that toggle's saved value unless one is already
-/// stored for it; anything else, or a key the table does not list, is left alone.
-pub(crate) fn toggle_key(table: &[(&str, &str, &str)], key: &str, value: &str) {
-    #[cfg(desktop)]
-    {
-        let on = match value {
-            "on" => true,
-            "off" => false,
-            _ => return,
-        };
-        if let Some((_, addon, id)) = table.iter().find(|(k, _, _)| *k == key) {
-            if crate::modhost::ui::toggles::load_persisted_toggle(addon, id).is_none() {
-                crate::modhost::ui::toggles::set_toggle(addon, id, on);
-            }
-        }
-    }
-    #[cfg(not(desktop))]
-    let _ = (table, key, value);
-}
-
 /// The host's keys for the saved file: none (see the top of the file).
 pub(crate) fn write(_c: &ClientOptions, _text: &mut String) {}
 
@@ -60,11 +39,5 @@ mod tests {
         assert!(text.is_empty());
         parse(&mut c, "anything", "on");
         assert!(migrate_defaults().is_none());
-        #[cfg(desktop)]
-        {
-            reset_test_client();
-            toggle_key(&[], "legacy_key", "off");
-            assert_eq!(crate::modhost::ui::toggles::load_persisted_toggle("legacy_pkg", "legacy_id"), None, "no table: left alone");
-        }
     }
 }

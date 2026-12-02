@@ -443,7 +443,7 @@ impl FontBank {
                             lua,
                             "eqoa.fonts.load",
                             "permission_denied",
-                            "native paths must be relative",
+                            "paths must be relative",
                         );
                     }
                     let size = size
@@ -699,19 +699,18 @@ mod tests {
 
     fn test_addon(root: &Path) -> DiscoveredAddon {
         let entry = root.join("main.lua");
-        fs::write(&entry, "-- test addon").unwrap();
+        fs::write(&entry, "-- test mod").unwrap();
         let res_dir = root.join("resources");
         fs::create_dir_all(&res_dir).unwrap();
         DiscoveredAddon {
             id: "test_addon".to_string(),
-            name: "Test Addon".to_string(),
+            name: "Test Mod".to_string(),
             entry,
             script_root: root.to_path_buf(),
             package_root: root.to_path_buf(),
             module_dirs: vec![root.to_path_buf()],
             resource_dirs: vec![res_dir],
             api: Some("eqoa/1".to_string()),
-            entry_mode: Default::default(),
             capabilities_declared: true,
             requested_capabilities: vec![],
             extensions: Default::default(),
@@ -887,9 +886,9 @@ mod tests {
             times20 = SERVICES.load_font("times.ttf", 20.0)
             times36 = SERVICES.load_font("times.ttf", 36.0)
             assert(times20 ~= nil and times36 ~= nil)
-            ImGui.PushFont(times20)
-            local w0, h0 = ImGui.CalcTextSize("Hello EQOA")
-            ImGui.PopFont()
+            eqoa.imgui.PushFont(times20)
+            local w0, h0 = eqoa.imgui.CalcTextSize("Hello EQOA")
+            eqoa.imgui.PopFont()
             _G.w0 = w0
             _G.h0 = h0
         "#,
@@ -909,13 +908,13 @@ mod tests {
         let script1 = host
             .compile(
                 r#"
-            ImGui.PushFont(times20)
-            local w20, h20 = ImGui.CalcTextSize("Hello EQOA")
-            ImGui.PopFont()
+            eqoa.imgui.PushFont(times20)
+            local w20, h20 = eqoa.imgui.CalcTextSize("Hello EQOA")
+            eqoa.imgui.PopFont()
 
-            ImGui.PushFont(times36)
-            local w36, h36 = ImGui.CalcTextSize("Hello EQOA")
-            ImGui.PopFont()
+            eqoa.imgui.PushFont(times36)
+            local w36, h36 = eqoa.imgui.CalcTextSize("Hello EQOA")
+            eqoa.imgui.PopFont()
 
             _G.w20 = w20
             _G.h20 = h20
@@ -968,7 +967,7 @@ mod tests {
             .compile(
                 r#"
             local font = SERVICES.load_font("missing.ttf", 20.0)
-            ImGui.PushFont(font)
+            eqoa.imgui.PushFont(font)
             error("controlled error mid-font")
         "#,
             )
@@ -981,8 +980,8 @@ mod tests {
             .compile(
                 r#"
             local font = SERVICES.load_font("missing.ttf", 20.0)
-            ImGui.PushFont(font)
-            ImGui.PopFont()
+            eqoa.imgui.PushFont(font)
+            eqoa.imgui.PopFont()
             _G.good = true
         "#,
             )
@@ -1041,7 +1040,7 @@ mod tests {
         let stale_script = host
             .compile(
                 r#"
-            ImGui.PushFont(font)
+            eqoa.imgui.PushFont(font)
         "#,
             )
             .unwrap();
@@ -1069,10 +1068,10 @@ mod tests {
         let script = host
             .compile(
                 r#"
-            assert(ImGui.Begin("ScaleTest"))
-            ImGui.SetWindowFontScale(1.5)
-            ImGui.Text("Scaled text")
-            ImGui.End()
+            assert(eqoa.imgui.Begin("ScaleTest"))
+            eqoa.imgui.SetWindowFontScale(1.5)
+            eqoa.imgui.Text("Scaled text")
+            eqoa.imgui.End()
         "#,
             )
             .unwrap();
@@ -1082,9 +1081,9 @@ mod tests {
         let bad = host
             .compile(
                 r#"
-            assert(ImGui.Begin("BadScale"))
-            ImGui.SetWindowFontScale(0.0)
-            ImGui.End()
+            assert(eqoa.imgui.Begin("BadScale"))
+            eqoa.imgui.SetWindowFontScale(0.0)
+            eqoa.imgui.End()
         "#,
             )
             .unwrap();

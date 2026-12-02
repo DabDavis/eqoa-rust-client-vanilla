@@ -127,7 +127,7 @@ fn names_of(rest: &Path) -> Result<Vec<OsString>, String> {
         match part {
             Component::Normal(name) => out.push(name.to_os_string()),
             Component::CurDir => {}
-            _ => return Err("invalid addon path".into()),
+            _ => return Err("invalid mod path".into()),
         }
     }
     Ok(out)
@@ -151,12 +151,12 @@ fn anchor(path: &Path, scope: Scope) -> Result<(Arc<Root>, Vec<OsString>), Strin
             } else {
                 path.strip_prefix(&root.canonical)
             }
-            .map_err(|_| "invalid addon path".to_string())?;
+            .map_err(|_| "invalid mod path".to_string())?;
             return Ok((root.clone(), names_of(rest)?));
         }
     }
     if scope == Scope::Mod {
-        return Err("addon path is outside every registered root".into());
+        return Err("mod path is outside every registered root".into());
     }
     // The host's own configuration files: anchored at their canonicalized parent folder.
     match (path.parent(), path.file_name()) {
@@ -165,7 +165,7 @@ fn anchor(path: &Path, scope: Scope) -> Result<(Arc<Root>, Vec<OsString>), Strin
             let root = Root { lexical: parent.to_path_buf(), canonical, fd: Mutex::new(None) };
             Ok((Arc::new(root), vec![name.to_os_string()]))
         }
-        _ => Err("invalid addon path".into()),
+        _ => Err("invalid mod path".into()),
     }
 }
 
@@ -192,7 +192,7 @@ pub(crate) enum Held {
 }
 
 fn cstring(name: &OsStr) -> Result<CString, String> {
-    CString::new(name.as_bytes()).map_err(|_| "invalid addon path".to_string())
+    CString::new(name.as_bytes()).map_err(|_| "invalid mod path".to_string())
 }
 
 fn last_errno() -> i32 {
@@ -241,7 +241,7 @@ fn open_dir_at(parent: RawFd, name: &OsStr, create: bool) -> Result<Option<Owned
         }
         let errno = last_errno();
         if link_refusal(errno) {
-            return Err("symlink or non-folder in addon path".into());
+            return Err("symlink or non-folder in mod path".into());
         }
         if errno != libc::ENOENT {
             return Err(io::Error::from_raw_os_error(errno).to_string());
@@ -331,7 +331,7 @@ fn open_leaf_raw(parent: RawFd, leaf: &OsStr, flags: libc::c_int, create_mode: l
         let errno = last_errno();
         let text = match errno {
             libc::ENOENT => "file not found".to_string(),
-            e if link_refusal(e) => "symlink in addon file path".to_string(),
+            e if link_refusal(e) => "symlink in mod file path".to_string(),
             e => io::Error::from_raw_os_error(e).to_string(),
         };
         return Err(OpenFailure { errno, text });
@@ -358,12 +358,12 @@ fn read_file_in(path: &Path, max: usize, scope: Scope) -> Result<Vec<u8>, String
     let (chain, leaf) = match descend_parent_in(path, false, scope)? {
         Held::Missing => return Err("file not found".into()),
         Held::At(chain, Some(leaf)) => (chain, leaf),
-        Held::At(..) => return Err("addon path names no file".into()),
+        Held::At(..) => return Err("mod path names no file".into()),
     };
     after_descent();
     let file = open_leaf(chain.parent(), &leaf, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("addon file is not a regular file".into());
+        return Err("mod file is not a regular file".into());
     }
     let mut bytes = Vec::new();
     (&file).take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -378,11 +378,11 @@ pub(crate) fn open_regular(path: &Path) -> Result<Vec<File>, String> {
     let (chain, leaf) = match descend_parent(path, false)? {
         Held::Missing => return Err("file not found".into()),
         Held::At(chain, Some(leaf)) => (chain, leaf),
-        Held::At(..) => return Err("addon path names no file".into()),
+        Held::At(..) => return Err("mod path names no file".into()),
     };
     let file = open_leaf(chain.parent(), &leaf, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("addon file is not a regular file".into());
+        return Err("mod file is not a regular file".into());
     }
     let mut files = chain.into_files();
     files.push(file);
@@ -456,7 +456,7 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     let (chain, leaf) = match descend_parent(path, false).map_err(io::Error::other)? {
         Held::Missing => return Err(io::Error::from(io::ErrorKind::NotFound)),
         Held::At(chain, Some(leaf)) => (chain, leaf),
-        Held::At(..) => return Err(io::Error::other("addon path names no file")),
+        Held::At(..) => return Err(io::Error::other("mod path names no file")),
     };
     after_descent();
     let name = cstring(&leaf).map_err(io::Error::other)?;
@@ -486,7 +486,7 @@ fn fstatat_nofollow(parent: RawFd, name: &CStr) -> io::Result<libc::stat> {
 fn stat_of(st: &libc::stat) -> Result<Stat, String> {
     let kind = st.st_mode & libc::S_IFMT;
     if kind == libc::S_IFLNK {
-        return Err("symlink in addon file path".into());
+        return Err("symlink in mod file path".into());
     }
     Ok(Stat { is_file: kind == libc::S_IFREG, is_dir: kind == libc::S_IFDIR, len: st.st_size as u64 })
 }
@@ -496,7 +496,7 @@ pub(crate) fn stat(path: &Path) -> Result<Stat, String> {
     let (chain, leaf) = match descend_parent(path, false)? {
         Held::Missing => return Err("file not found".into()),
         Held::At(chain, Some(leaf)) => (chain, leaf),
-        Held::At(..) => return Err("addon path names no file".into()),
+        Held::At(..) => return Err("mod path names no file".into()),
     };
     after_descent();
     let name = cstring(&leaf)?;
@@ -602,7 +602,7 @@ pub(crate) fn list_names(dir: &Path) -> Result<Vec<OsString>, String> {
         dir,
         |name, is_link| {
             if is_link {
-                return Err("symlink in addon file path".to_string());
+                return Err("symlink in mod file path".to_string());
             }
             names.push(name);
             Ok(())
@@ -620,7 +620,7 @@ pub(crate) fn links_below_root(path: &Path) -> Result<(), String> {
     for name in names {
         current.push(name);
         match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err("symlink in addon file path".into()),
+            Ok(meta) if meta.file_type().is_symlink() => return Err("symlink in mod file path".into()),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => break,
             Err(e) => return Err(e.to_string()),

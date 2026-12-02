@@ -99,12 +99,8 @@ pub(crate) fn class_default_button_label(character: Option<&Character>) -> Strin
 impl Manager {
     pub fn enable_profiles(&mut self, config: Option<PathBuf>) {
         let store = Store::new(config);
-        let addons = self
-            .entries
-            .iter()
-            .map(|e| e.metadata.clone())
-            .collect::<Vec<_>>();
-        let (data, writable) = match store.migrate(&self.storage, &addons).and_then(|data| {
+        let seed: Vec<(String, bool)> = self.entries.iter().map(|e| (e.key.clone(), e.metadata.initially_enabled)).collect();
+        let (data, writable) = match store.ensure_default(&seed).and_then(|data| {
             store.seed_roles()?;
             Ok(data)
         }) {
@@ -191,6 +187,7 @@ impl Manager {
             }
         };
         // a new session: the message about two mods and one window may come again
+        crate::modhost::api::window_conflict::changed();
         let mut entries = std::mem::take(&mut self.entries);
         for entry in &mut entries {
             self.disable(entry, false, false, Disposition::Retain);
@@ -201,9 +198,9 @@ impl Manager {
         Self::log_profile(
             s,
             if saved {
-                "logout saved; addon frames paused"
+                "logout saved; mod frames paused"
             } else {
-                "logout save failed; addon frames paused"
+                "logout save failed; mod frames paused"
             },
         );
         s.character = None;
@@ -241,11 +238,11 @@ impl Manager {
             }
             if let Some(i) = entry.instance.as_ref().filter(|i| i.initialized) {
                 let value = Self::invoke(i, 2, Value::Nil, false)
-                    .map_err(|_| "An addon Save callback failed; profile was not saved")?;
+                    .map_err(|_| "A mod Save callback failed; profile was not saved")?;
                 data.addons.insert(
                     entry.key.clone(),
                     crate::modhost::vm::profile::encode(value).map_err(
-                        |_| "An addon returned invalid Save data; profile was not saved",
+                        |_| "A mod returned invalid Save data; profile was not saved",
                     )?,
                 );
             }
@@ -373,6 +370,7 @@ impl Manager {
         data: Document,
         context: &mut Context,
     ) {
+        crate::modhost::api::window_conflict::changed();
         let mut entries = std::mem::take(&mut self.entries);
         for entry in &mut entries {
             self.disable(entry, false, false, Disposition::Retire);
@@ -386,7 +384,7 @@ impl Manager {
                     self.diagnostic(
                         Some(&entry.metadata.id),
                         "profiles",
-                        "An addon cleanup callback failed during profile switch".into(),
+                        "A mod cleanup callback failed during profile switch".into(),
                     );
                 }
             }

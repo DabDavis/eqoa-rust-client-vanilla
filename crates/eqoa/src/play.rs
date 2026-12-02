@@ -55,6 +55,9 @@ pub use mercplay::{ENTRY as MERC_ENTRY, MSG_DISMISS_MERC};
 #[cfg(desktop)]
 #[path = "modhost/play.rs"]
 mod modplay;
+#[cfg(not(desktop))]
+#[path = "modhost/play_off.rs"]
+mod modplay;
 
 use crate::walker::{Placing, Spawn, Walker};
 use esf::Library;

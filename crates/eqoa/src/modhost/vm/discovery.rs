@@ -6,13 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum EntryMode {
-    #[default]
-    Frame,
-    Once,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiscoveredAddon {
     pub id: String,
@@ -23,7 +16,6 @@ pub(crate) struct DiscoveredAddon {
     pub module_dirs: Vec<PathBuf>,
     pub resource_dirs: Vec<PathBuf>,
     pub api: Option<String>,
-    pub entry_mode: EntryMode,
     pub capabilities_declared: bool,
     pub requested_capabilities: Vec<String>,
     pub extensions: Extensions,
@@ -35,12 +27,17 @@ pub(crate) struct DiscoveredAddon {
 /// and actions to act with, adds its own predicate to these lists (the host alone has none), and a manifest that
 /// asks for what no predicate answers is refused when it is discovered, instead of enabling and failing later.
 /// The game's windows a manifest may replace (asking for it needs the `eqoa.windows.takeover` capability):
-const WINDOW_KINDS: &[fn(&str) -> bool] = &[];
+const WINDOW_KINDS: &[fn(&str) -> bool] = &[crate::modhost::api::window_kinds::is_window];
 /// The pieces of the HUD a manifest may replace:
-const HUD_KINDS: &[fn(&str) -> bool] = &[];
+const HUD_KINDS: &[fn(&str) -> bool] = &[crate::modhost::ui::hud_claims::is_hud_disclosure];
 /// The capabilities a layer brings, beside the names the host's API registers (`api::registers`):
 const ACTORS: &[fn(&str) -> bool] = &[
+    crate::modhost::api::broker::honours,
+    crate::modhost::api::window_takeover::honours,
+    crate::modhost::api::map_views::honours,
+    crate::modhost::api::windows::honours,
     crate::modhost::api::media::honours,
+    crate::modhost::build_slots::honours,
 ];
 
 /// Whether `capability` is one this build brings: not a name of the API's namespace (`eqoa.`), a name the API
@@ -176,7 +173,7 @@ pub(crate) struct Discovery {
 
 /// What the player is told about a script or folder that is not a mod (no `mod.json`): shown beside the mods.
 pub(crate) const LEGACY_STYLE_REASON: &str =
-    "Made for legacy (no mod.json). This client runs eqoa/1 mods only.";
+    "Not a mod: it has no mod.json. This client runs eqoa/1 mods only.";
 
 fn is_support_or_hidden(name: &str) -> bool {
     name.starts_with('.')
@@ -270,7 +267,7 @@ pub(crate) fn discover(root: &Path) -> Discovery {
             ctx.add_diagnostic(
                 root.to_path_buf(),
                 format!(
-                    "Addon root directory does not exist or is unreadable: {}",
+                    "Mod root directory does not exist or is unreadable: {}",
                     root.display()
                 ),
             );
@@ -284,7 +281,7 @@ pub(crate) fn discover(root: &Path) -> Discovery {
     if !canonical_root.is_dir() {
         ctx.add_diagnostic(
             canonical_root,
-            format!("Addon root path is not a directory: {}", root.display()),
+            format!("Mod root path is not a directory: {}", root.display()),
         );
         return Discovery {
             addons: Vec::new(),
@@ -305,7 +302,6 @@ pub(crate) fn discover(root: &Path) -> Discovery {
             if !is_support_or_hidden(&name)
                 && folder.join("scripts").is_dir()
                 && !folder.join("mod.json").is_file()
-                && !folder.join("manifest.json").is_file()
             {
                 ctx.add_diagnostic(folder, LEGACY_STYLE_REASON);
             }
@@ -328,7 +324,7 @@ pub(crate) fn discover(root: &Path) -> Discovery {
                 ctx.diagnostics.push(DiscoveryDiagnostic {
                     path: addon.entry.clone(),
                     message: format!(
-                        "Duplicate addon ID '{}' (case-insensitive collision for '{}')",
+                        "Duplicate mod ID '{}' (case-insensitive collision for '{}')",
                         addon.id, key
                     ),
                 });
@@ -450,11 +446,7 @@ fn discover_script_root(script_root: &Path, canonical_root: &Path, ctx: &mut Dis
             continue;
         }
 
-        let manifest_path = if canonical_pkg.join("manifest.json").is_file() {
-            canonical_pkg.join("manifest.json")
-        } else {
-            canonical_pkg.join("mod.json")
-        };
+        let manifest_path = canonical_pkg.join("mod.json");
         if manifest_path.is_file() {
             // Layout 4: Native package manifest
             parse_native_manifest(
@@ -507,45 +499,40 @@ fn parse_native_manifest(
         }
     };
 
-    // Check companion manifest: has command and NO runtime
-    if raw.get("command").is_some() && raw.get("runtime").is_none() {
-        // Companion manifest (e.g. parser). Skip cleanly without error.
+    // Another tool's manifest (a `command` and no `entry`): skip cleanly without error.
+    if raw.get("command").is_some() && raw.get("entry").is_none() {
         return;
     }
 
-    // Check schemaVersion: must be integer 1
-    match raw.get("schemaVersion") {
+    // Keys an earlier manifest used: refused with what to do, not read as if they were still there.
+    for (old, advice) in [
+        ("schemaVersion", "it is now 'schema_version'"),
+        ("runtime", "remove it: every mod is Lua"),
+        ("entryMode", "remove it: a mod's entry runs once, and the mod draws and listens through events"),
+    ] {
+        if raw.get(old).is_some() {
+            ctx.add_diagnostic(
+                manifest_path.to_path_buf(),
+                format!("Manifest key '{old}' is no longer used; {advice}"),
+            );
+            return;
+        }
+    }
+
+    // Check schema_version: must be integer 1
+    match raw.get("schema_version") {
         Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => {}
         Some(v) => {
             ctx.add_diagnostic(
                 manifest_path.to_path_buf(),
-                format!("Unsupported schemaVersion: {v}; expected 1"),
+                format!("Unsupported schema_version: {v}; expected 1"),
             );
             return;
         }
         None => {
             ctx.add_diagnostic(
                 manifest_path.to_path_buf(),
-                "Manifest missing required 'schemaVersion' (expected 1)",
-            );
-            return;
-        }
-    }
-
-    // Check runtime: must be "lua"
-    match raw.get("runtime") {
-        Some(serde_json::Value::String(r)) if r == "lua" => {}
-        Some(r) => {
-            ctx.add_diagnostic(
-                manifest_path.to_path_buf(),
-                format!("Unsupported manifest runtime: {r}; expected 'lua'"),
-            );
-            return;
-        }
-        None => {
-            ctx.add_diagnostic(
-                manifest_path.to_path_buf(),
-                "Manifest missing required 'runtime' field (expected 'lua')",
+                "Manifest missing required 'schema_version' (expected 1)",
             );
             return;
         }
@@ -569,19 +556,6 @@ fn parse_native_manifest(
             return;
         }
     }
-
-    let entry_mode = match raw.get("entryMode") {
-        None => EntryMode::Frame,
-        Some(serde_json::Value::String(mode)) if mode == "frame" => EntryMode::Frame,
-        Some(serde_json::Value::String(mode)) if mode == "once" => EntryMode::Once,
-        Some(value) => {
-            ctx.add_diagnostic(
-                manifest_path.to_path_buf(),
-                format!("Invalid manifest entryMode: {value}; expected 'frame' or 'once'"),
-            );
-            return;
-        }
-    };
 
     // Check id: nonempty ASCII letters, digits, _, ., -
     let id = match raw.get("id") {
@@ -798,7 +772,6 @@ fn parse_native_manifest(
         module_dirs: deduplicate_dirs(module_dirs),
         resource_dirs: deduplicate_dirs(resource_dirs),
         api: Some("eqoa/1".to_string()),
-        entry_mode,
         capabilities_declared,
         requested_capabilities,
         extensions,
@@ -862,7 +835,7 @@ mod tests {
         fs::write(root.join("real").join("main.lua"), "-- native").unwrap();
         fs::write(
             root.join("real").join("mod.json"),
-            r#"{"schemaVersion":1,"runtime":"lua","api":"eqoa/1","id":"real","entry":"main.lua"}"#,
+            r#"{"schema_version":1,"api":"eqoa/1","id":"real","entry":"main.lua"}"#,
         )
         .unwrap();
 
@@ -879,7 +852,7 @@ mod tests {
         assert_eq!(listed, ["Tree", "inity", "loose.lua", "mainy", "named"]);
         assert_eq!(
             LEGACY_STYLE_REASON,
-            "Made for legacy (no mod.json). This client runs eqoa/1 mods only."
+            "Not a mod: it has no mod.json. This client runs eqoa/1 mods only."
         );
         assert!(
             !disc.diagnostics.iter().any(|d| {
@@ -891,15 +864,91 @@ mod tests {
         );
     }
 
-
+    /// A manifest asks for what a build's layers may not bring: a window to replace, an action, the window
+    /// takeover, the waypoint. With no layer behind them each is refused; with this build's lists the same asks
+    /// are honoured (the control), and a name no layer knows stays refused either way.
+    #[test]
+    fn a_manifest_that_asks_for_what_the_build_cannot_honour_is_refused() {
+        let caps = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none: &[fn(&str) -> bool] = &[];
+        let nothing_registered = |_: &str| false;
+        let all_registered = crate::modhost::api::registers;
+        for ask in ["eqoa.actions.chat", "eqoa.actions.*", "eqoa.windows.takeover", "eqoa.map.waypoint", "eqoa.windows.session", "eqoa.windows.focus", "eqoa.imgui"] {
+            assert_eq!(unhonoured_capability(&caps(&[ask]), none, &nothing_registered), Some(ask), "{ask}: no layer, refused");
+            assert_eq!(unhonoured_capability(&caps(&[ask]), ACTORS, &all_registered), None, "control: {ask} is honoured by this build");
+        }
+        // a name of the API with no layer behind it is refused too (the cut's case: the table has no such row), and
+        // honoured where the API registers it
+        for ask in ["eqoa.hud.hide", "eqoa.map.view", "eqoa.windows.get", "eqoa.player.get"] {
+            assert_eq!(unhonoured_capability(&caps(&[ask]), ACTORS, &nothing_registered), Some(ask), "{ask}: not registered, refused");
+            assert_eq!(unhonoured_capability(&caps(&[ask]), ACTORS, &all_registered), None, "control: {ask} is registered");
+        }
+        assert!(crate::modhost::api::registers("eqoa.player.get") && !crate::modhost::api::registers("eqoa.player.nope"));
+        // a capability outside the API's namespace is never refused
+        assert_eq!(unhonoured_capability(&caps(&["hud", "combat", "large_data"]), none, &nothing_registered), None);
+        assert!(!replace_honoured("bank", &[none]) && !replace_honoured("hud.target", &[none]));
+        assert!(replace_honoured("bank", &[WINDOW_KINDS, HUD_KINDS]) && replace_honoured("hud.target", &[WINDOW_KINDS, HUD_KINDS]), "control");
+        assert!(!replace_honoured("no_such_window", &[WINDOW_KINDS, HUD_KINDS]), "an unknown window is refused with the layers too");
+        // the real discovery: a mod that asks for an action is listed (this build brings the actions)
+        let temp = TempDir::new("honoured_caps");
+        let pkg = temp.path().join("acts");
+        fs::create_dir(&pkg).unwrap();
+        fs::write(pkg.join("main.lua"), "-- fixture").unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1, "api": "eqoa/1", "id": "acts", "entry": "main.lua",
+            "capabilities": ["eqoa.actions.chat"]
+        });
+        fs::write(pkg.join("mod.json"), manifest.to_string()).unwrap();
+        let found = discover(temp.path());
+        assert_eq!(found.addons.len(), 1, "{:?}", found.diagnostics);
+    }
 
     #[test]
-    fn round4b_manifest_rejects_invalid_shares_commands_and_permissions() {
+    fn manifest_declares_full_takeover_for_the_named_window_only() {
+        let temp = TempDir::new("r7c_replaces");
+        let pkg = temp.path().join("replacement");
+        fs::create_dir(&pkg).unwrap();
+        fs::write(pkg.join("main.lua"), "-- fixture").unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1, "api": "eqoa/1",
+            "id": "replacement", "entry": "main.lua",
+            "capabilities": ["eqoa.windows.takeover"],
+            "replaces": ["bank", "bank", "hud.target"]
+        });
+        fs::write(pkg.join("mod.json"), manifest.to_string()).unwrap();
+        crate::modhost::fixture::eqoa1(&temp.path());
+        let discovered = discover(temp.path());
+        assert!(discovered.diagnostics.is_empty());
+        let addon = &discovered.addons[0];
+        assert_eq!(addon.extensions.replaces, ["bank", "hud.target"]);
+        let host = crate::modhost::vm::host::Host::for_addon(addon).unwrap();
+        host.execute(
+            r#"
+            assert(eqoa.windows.takeover('bank', {scope='all'}))
+            local ok, err = eqoa.windows.takeover('merchant', {scope='all'})
+            assert(ok == nil and err.code == 'not_declared' and not eqoa.windows.taken('merchant'))
+            assert(eqoa.windows.release('bank'))
+        "#,
+        )
+        .unwrap();
+        for invalid in [serde_json::json!("bank"), serde_json::json!(["../bank"])] {
+            let mut bad = manifest.clone();
+            bad["replaces"] = invalid;
+            fs::write(pkg.join("mod.json"), bad.to_string()).unwrap();
+            crate::modhost::fixture::eqoa1(&temp.path());
+            let discovered = discover(temp.path());
+            assert!(discovered.addons.is_empty());
+            assert!(discovered.diagnostics[0].message.contains("replaces"));
+        }
+    }
+
+    #[test]
+    fn manifest_rejects_invalid_shares_commands_and_permissions() {
         let temp = TempDir::new("r4b_manifest");
         let pkg = temp.path().join("journal");
         fs::create_dir_all(&pkg).unwrap();
         fs::write(pkg.join("main.lua"), "-- fixture").unwrap();
-        let base = serde_json::json!({"schemaVersion":1,"runtime":"lua","api":"eqoa/1",
+        let base = serde_json::json!({"schema_version":1,"api":"eqoa/1",
             "id":"journal","entry":"main.lua","shares":["data/journal.json"],
             "commands":["import_journal"],"permissions":["import","export"]});
         fs::write(pkg.join("mod.json"), base.to_string()).unwrap();
@@ -948,11 +997,10 @@ mod tests {
         fs::write(
             native_dir.join("mod.json"),
             r#"{
-                "schemaVersion": 1,
-                "runtime": "lua",
+                "schema_version": 1,
                 "api": "eqoa/1",
                 "id": "native_one",
-                "name": "Native One Addon",
+                "name": "Native One Mod",
                 "entry": "entry.lua",
                 "capabilities": ["hud", "combat"],
                 "enabled": true
@@ -983,7 +1031,7 @@ mod tests {
         assert_eq!(disc.addons.len(), 1);
         let addon = &disc.addons[0];
         assert_eq!(addon.id, "native_one");
-        assert_eq!(addon.name, "Native One Addon");
+        assert_eq!(addon.name, "Native One Mod");
         assert_eq!(addon.api.as_deref(), Some("eqoa/1"));
         assert_eq!(addon.requested_capabilities, vec!["hud", "combat"]);
         assert!(addon.initially_enabled);
@@ -1004,7 +1052,7 @@ mod tests {
         fs::create_dir_all(&bad_schema).unwrap();
         fs::write(
             bad_schema.join("mod.json"),
-            r#"{"schemaVersion": 2, "runtime": "lua", "api": "eqoa/1", "id": "bad2", "entry": "e.lua"}"#,
+            r#"{"schema_version": 2, "api": "eqoa/1", "id": "bad2", "entry": "e.lua"}"#,
         )
         .unwrap();
 
@@ -1013,7 +1061,7 @@ mod tests {
         fs::create_dir_all(&bad_path).unwrap();
         fs::write(
             bad_path.join("mod.json"),
-            r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": "bad3", "entry": "../outside.lua"}"#,
+            r#"{"schema_version": 1, "api": "eqoa/1", "id": "bad3", "entry": "../outside.lua"}"#,
         )
         .unwrap();
 
@@ -1039,7 +1087,7 @@ mod tests {
             fs::write(pkg.join("main.lua"), "-- mod").unwrap();
             fs::write(
                 pkg.join("mod.json"),
-                serde_json::json!({"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": id, "name": id, "entry": "main.lua"})
+                serde_json::json!({"schema_version": 1, "api": "eqoa/1", "id": id, "name": id, "entry": "main.lua"})
                     .to_string(),
             )
             .unwrap();
@@ -1161,44 +1209,44 @@ mod tests {
         // 1. Invalid schema_version string
         let p1 = root.join("bad_schema_str");
         fs::create_dir_all(&p1).unwrap();
-        fs::write(p1.join("mod.json"), r#"{"schemaVersion": "1", "runtime": "lua", "api": "eqoa/1", "id": "p1", "entry": "e.lua"}"#).unwrap();
+        fs::write(p1.join("mod.json"), r#"{"schema_version": "1", "api": "eqoa/1", "id": "p1", "entry": "e.lua"}"#).unwrap();
 
-        // 2. Invalid runtime type (number)
-        let p2 = root.join("bad_runtime_type");
+        // 2. The old key for the schema version
+        let p2 = root.join("old_schema_key");
         fs::create_dir_all(&p2).unwrap();
-        fs::write(p2.join("mod.json"), r#"{"schemaVersion": 1, "runtime": 123, "api": "eqoa/1", "id": "p2", "entry": "e.lua"}"#).unwrap();
+        fs::write(p2.join("mod.json"), r#"{"schemaVersion": 1, "api": "eqoa/1", "id": "p2", "entry": "e.lua"}"#).unwrap();
 
-        // 3. Unknown runtime string ("python" with schemaVersion 1)
-        let p3 = root.join("unknown_runtime");
+        // 3. The old `runtime` key
+        let p3 = root.join("old_runtime_key");
         fs::create_dir_all(&p3).unwrap();
-        fs::write(p3.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "python", "api": "eqoa/1", "id": "p3", "entry": "e.lua"}"#).unwrap();
+        fs::write(p3.join("mod.json"), r#"{"schema_version": 1, "runtime": "lua", "api": "eqoa/1", "id": "p3", "entry": "e.lua"}"#).unwrap();
 
         // 4. Invalid API string
         let p4 = root.join("bad_api");
         fs::create_dir_all(&p4).unwrap();
-        fs::write(p4.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/2", "id": "p4", "entry": "e.lua"}"#).unwrap();
+        fs::write(p4.join("mod.json"), r#"{"schema_version": 1, "api": "eqoa/2", "id": "p4", "entry": "e.lua"}"#).unwrap();
 
         // 5. Invalid capabilities (non-string element)
         let p5 = root.join("bad_caps");
         fs::create_dir_all(&p5).unwrap();
         fs::write(p5.join("entry.lua"), "-- e").unwrap();
-        fs::write(p5.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": "p5", "entry": "entry.lua", "capabilities": [123]}"#).unwrap();
+        fs::write(p5.join("mod.json"), r#"{"schema_version": 1, "api": "eqoa/1", "id": "p5", "entry": "entry.lua", "capabilities": [123]}"#).unwrap();
 
         // 6. Invalid native ID characters (spaces not allowed in native manifest ID)
         let p6 = root.join("bad_id");
         fs::create_dir_all(&p6).unwrap();
         fs::write(p6.join("entry.lua"), "-- e").unwrap();
-        fs::write(p6.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": "bad id with spaces", "entry": "entry.lua"}"#).unwrap();
+        fs::write(p6.join("mod.json"), r#"{"schema_version": 1, "api": "eqoa/1", "id": "bad id with spaces", "entry": "entry.lua"}"#).unwrap();
 
         // 7. Windows drive path entry
         let p7 = root.join("bad_drive_path");
         fs::create_dir_all(&p7).unwrap();
-        fs::write(p7.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": "p7", "entry": "C:\\bad.lua"}"#).unwrap();
+        fs::write(p7.join("mod.json"), r#"{"schema_version": 1, "api": "eqoa/1", "id": "p7", "entry": "C:\\bad.lua"}"#).unwrap();
 
         // 8. UNC path entry
         let p8 = root.join("bad_unc_path");
         fs::create_dir_all(&p8).unwrap();
-        fs::write(p8.join("mod.json"), r#"{"schemaVersion": 1, "runtime": "lua", "api": "eqoa/1", "id": "p8", "entry": "\\\\server\\bad.lua"}"#).unwrap();
+        fs::write(p8.join("mod.json"), r#"{"schema_version": 1, "api": "eqoa/1", "id": "p8", "entry": "\\\\server\\bad.lua"}"#).unwrap();
 
         // Valid neighbor survives
         fs::write(root.join("survivor.lua"), "-- survivor").unwrap();
@@ -1246,61 +1294,44 @@ mod tests {
     /// without those keys (with `schema_version`) loads. A `manifest.json` is not a manifest at all: the folder is a
     /// script folder with no `mod.json`, listed as not a mod.
     #[test]
-    fn review_fix_m2_discovery_rejects_invalid_entry_modes_and_records_once() {
-        let temp = TempDir::new("entry_mode");
+    fn a_manifest_with_an_old_key_is_refused_saying_what_to_do_and_manifest_json_is_not_read() {
+        let temp = TempDir::new("old_manifest_keys");
         let pkg = temp.path().join("example");
         fs::create_dir_all(&pkg).unwrap();
         fs::write(pkg.join("main.lua"), "-- entry").unwrap();
-        let base = serde_json::json!({"schemaVersion":1,"runtime":"lua","api":"eqoa/1","id":"example","entry":"main.lua"});
-        for bad in [
-            serde_json::json!("Once"),
-            serde_json::json!(123),
-            serde_json::Value::Null,
+        let base = serde_json::json!({"schema_version":1,"api":"eqoa/1","id":"example","entry":"main.lua"});
+        for (key, value, says) in [
+            ("schemaVersion", serde_json::json!(1), "it is now 'schema_version'"),
+            ("runtime", serde_json::json!("lua"), "every mod is Lua"),
+            ("entryMode", serde_json::json!("once"), "a mod's entry runs once"),
+            ("entryMode", serde_json::json!("frame"), "a mod's entry runs once"),
         ] {
             let mut manifest = base.clone();
-            manifest["entryMode"] = bad;
+            manifest[key] = value;
+            if key == "schemaVersion" {
+                manifest.as_object_mut().unwrap().remove("schema_version");
+            }
             fs::write(pkg.join("mod.json"), manifest.to_string()).unwrap();
             crate::modhost::fixture::eqoa1(&temp.path());
             let found = discover(temp.path());
+            assert!(found.addons.is_empty(), "{key}: an old key rejects the package");
             assert!(
-                found.addons.is_empty(),
-                "invalid entryMode must reject the package"
-            );
-            assert!(
-                found
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.message.contains("entryMode"))
+                found.diagnostics.iter().any(|d| d.message.contains(&format!("'{key}'")) && d.message.contains(says)),
+                "{key}: the diagnostic names the key and what to do: {:?}",
+                found.diagnostics
             );
         }
-        let mut manifest = base.clone();
-        manifest["entryMode"] = serde_json::json!("once");
-        fs::write(pkg.join("mod.json"), manifest.to_string()).unwrap();
+        // control: the manifest in its present shape loads, with no diagnostic
+        fs::write(pkg.join("mod.json"), base.to_string()).unwrap();
         crate::modhost::fixture::eqoa1(&temp.path());
         let found = discover(temp.path());
         assert_eq!(found.addons.len(), 1);
-        fs::write(pkg.join("mod.json"), base.to_string()).unwrap();
-        let host = crate::modhost::vm::host::Host::for_addon(&found.addons[0]).unwrap();
-        assert!(
-            host.once_mode(),
-            "execution uses validated discovery metadata, not a second disk read"
-        );
-        crate::modhost::fixture::eqoa1(&temp.path());
+        assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+        // a `manifest.json` is no manifest: the folder is listed as not a mod
+        fs::remove_file(pkg.join("mod.json")).unwrap();
+        fs::write(pkg.join("manifest.json"), base.to_string()).unwrap();
         let found = discover(temp.path());
-        assert!(
-            !crate::modhost::vm::host::Host::for_addon(&found.addons[0])
-                .unwrap()
-                .once_mode()
-        );
-        fs::write(temp.path().join("loose.lua"), "-- loose").unwrap();
-        fs::write(temp.path().join("mod.json"), manifest.to_string()).unwrap();
-        crate::modhost::fixture::eqoa1(&temp.path());
-        let found = discover(temp.path());
-        let loose = found.addons.iter().find(|a| a.id == "loose").unwrap();
-        assert!(
-            !crate::modhost::vm::host::Host::for_addon(loose)
-                .unwrap()
-                .once_mode()
-        );
+        assert!(found.addons.is_empty(), "manifest.json is not read");
+        assert!(found.diagnostics.iter().any(|d| d.message == LEGACY_STYLE_REASON), "{:?}", found.diagnostics);
     }
 }
