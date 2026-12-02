@@ -668,12 +668,20 @@ impl State {
 pub struct Tops(HashMap<u32, Option<(f32, f32)>>);
 
 impl Tops {
-    /// The prop `id`'s (length, top) at scale 1, if the library has it.
+    /// The prop `id`'s (length, top) at scale 1, if the library has it, or
+    /// the decorations' assets (`decorlights::pet_asset_model`). None is kept
+    /// only for a model the library has: the assets' may still be on their
+    /// way (read off the frame), and are asked again until they come.
     pub fn of(&mut self, lib: &esf::Library, id: u32) -> Option<(f32, f32)> {
-        *self.0.entry(id).or_insert_with(|| {
-            let m = lib.lookup(id as i32).and_then(|r| lib.build_model(r)).or_else(|| crate::decorlights::pet_asset_model(id))?;
-            bounds(&m.pos)
-        })
+        if let Some(&kept) = self.0.get(&id) {
+            return kept;
+        }
+        let found = lib.lookup(id as i32);
+        let b = found.and_then(|r| lib.build_model(r)).or_else(|| crate::decorlights::pet_asset_model(id)).and_then(|m| bounds(&m.pos));
+        if b.is_some() || found.is_some() {
+            self.0.insert(id, b);
+        }
+        b
     }
 }
 
