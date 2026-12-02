@@ -81,6 +81,9 @@ pub enum Out {
     Done(i32, i32),
     /// 0x006A, 0x006B or 0x006C for the server
     Send(Vec<u8>),
+    /// the editor's Put on Spell Bar (`macrogems`, the client's own): the
+    /// choice's name and line, held for a spell bar's slot
+    Bar(Vec<u16>, Vec<u16>),
     /// a key the menus pass up to the game window (down, or let go)
     Key(i32, bool),
 }
@@ -132,6 +135,29 @@ fn command_number(s: &[u16]) -> Option<i32> {
         i += 1;
     }
     (i > start).then_some(if neg { n.wrapping_neg() } else { n })
+}
+
+/// A `|n` line's command (`COMMANDS`, as a tap on its choice runs it): the
+/// message for `DoAction` and its argument; none for a line that names none.
+pub fn command(line: &[u16]) -> Option<(u32, i32)> {
+    if line.first() != Some(&(b'|' as u16)) {
+        return None;
+    }
+    command_number(line).and_then(|n| COMMANDS.get(usize::try_from(n).ok()?)).copied()
+}
+
+/// A choice's name as a macro gem shows it (`macrogems`): its menu's (the
+/// label, its words filled in), else its command's word, else the line.
+fn gem_name(vui: &Vui, label: &[u16], line: &[u16]) -> Vec<u16> {
+    let words = |n: i32| Some(word(vui, n));
+    let shown = vi::textset::expand(Some(label), 256, &words).unwrap_or_default();
+    if shown.iter().any(|&c| c != b' ' as u16) {
+        return shown;
+    }
+    match command(line).and(command_number(line)) {
+        Some(n) => COMMAND_WORDS.get(n as usize).map_or_else(|| line.to_vec(), |&w| word(vui, w)),
+        None => line.to_vec(),
+    }
 }
 
 /// `strcpy16(dst, bytes, s)` into a fixed field: at most `chars - 1`.
@@ -352,7 +378,13 @@ enum EditorUp {
     Done,
     /// 260
     Cancel,
+    /// Put on Spell Bar (the client's own): Done's, then the line held for a
+    /// slot (`macrogems`)
+    Bar,
 }
+
+/// Put on Spell Bar's row (`macrogems`, the client's own), under Done.
+const BAR_ROW_TEXT: &str = "Put on Spell Bar";
 
 /// `VIWndMenu4Edit`: a menu over the choice (the name; the line, or with a
 /// branch "back to a line"; "make it a branch" above depth 3; Done), the
@@ -441,6 +473,12 @@ impl Menu4Edit {
         } else {
             2
         }
+    }
+
+    /// Put on Spell Bar's row (the client's own), under Done: a line's, not a
+    /// branch's.
+    fn bar_row(&self) -> Option<i32> {
+        (!self.has_sub).then(|| self.last_row() + 1)
     }
 
     /// The edit box with `text`, at (32, 190), given the keys (its focus
@@ -540,7 +578,7 @@ impl Menu4Edit {
                     cues.push(11);
                 }
                 20 | 139 => {
-                    self.sel = self.last_row().min(self.sel + 1);
+                    self.sel = self.bar_row().unwrap_or(self.last_row()).min(self.sel + 1);
                     cues.push(11);
                 }
                 13 | 134 => {
@@ -580,6 +618,8 @@ impl Menu4Edit {
             self.text.clear();
         } else if self.sel == self.last_row() {
             return EditorUp::Done;
+        } else if Some(self.sel) == self.bar_row() && !self.text.is_empty() {
+            return EditorUp::Bar;
         }
         EditorUp::None
     }
@@ -676,8 +716,10 @@ impl Menu4Edit {
                 }
             }
         } else {
+            // a row more than the game's: Put on Spell Bar under Done
+            // (`macrogems`, the client's own), dim with no line to put
             let deep = self.depth < 3;
-            self.window.init(vui, r, self.center, 220, if deep { 8 } else { 7 }, 0);
+            self.window.init(vui, r, self.center, 220, if deep { 9 } else { 8 }, 0);
             self.window.open(false);
             if self.window.draw(vui, r) {
                 let w = self.window.size[0];
@@ -689,8 +731,13 @@ impl Menu4Edit {
                 }
                 let (done, last) = if deep { (5, 3) } else { (4, 2) };
                 self.window.text_box(vui, r, &word(vui, 280), 20, done, w - 40, 1, row(self, last), 8);
-                self.window.text_box(vui, r, &hint, 20, if deep { 7 } else { 6 }, w - 40, 1, c0, 0);
-                for k in 0..=last {
+                let mut bar = row(self, last + 1);
+                if self.text.is_empty() {
+                    bar[3] *= 0.4;
+                }
+                self.window.text_box(vui, r, &wide(BAR_ROW_TEXT), 20, done + 1, w - 40, 1, bar, 8);
+                self.window.text_box(vui, r, &hint, 20, if deep { 8 } else { 7 }, w - 40, 1, c0, 0);
+                for k in 0..=last + 1 {
                     self.hits.push(rows_rect(&self.window, vui, r, 20, 2 + k, w - 40, 1), k);
                 }
             }
@@ -802,7 +849,7 @@ impl Menu4Edit {
             };
         }
         match hit {
-            0..=3 => to(self.sel, hit),
+            0..=4 => to(self.sel, hit),
             _ => Vec::new(),
         }
     }
@@ -1236,6 +1283,15 @@ impl QuickChat {
                 match up {
                     EditorUp::Done => menu_at(root, d).editor_done(sets, ctx),
                     EditorUp::Cancel => menu_at(root, d).closed_editor(),
+                    // the edit kept as Done keeps it, then the line held for
+                    // a slot and the menus closed (258 without a command)
+                    EditorUp::Bar => {
+                        let m = menu_at(root, d);
+                        let Some((name, line)) = m.editor.as_ref().map(|e| (gem_name(ctx.vui, &e.title, &e.text), e.text.clone())) else { return };
+                        m.editor_done(sets, ctx);
+                        ctx.outs.push(Out::Bar(name, line));
+                        ctx.outs.push(Out::Done(-1, 0));
+                    }
                     EditorUp::None => {}
                 }
             }
@@ -1531,6 +1587,60 @@ mod tests {
         t.outs.clear();
         t.tap(key::DOWN);
         assert_eq!(t.outs, vec![Out::Done(0x0603_0000, 0)]);
+    }
+
+    /// Put on Spell Bar (`macrogems`, the client's own), the row under Done:
+    /// the choice kept as Done keeps it (0x006C), its name and line held for
+    /// a slot, and the menus closed; the last row (a branch has none), and
+    /// with no line nothing.
+    #[test]
+    fn put_on_spell_bar_holds_the_line_and_closes() {
+        let mut q = chat();
+        q.open();
+        let mut t = Run::new(q);
+        t.frame(&[(key::RIGHT, true)]);
+        for _ in 0..16 {
+            t.frame(&[]);
+        }
+        t.frame(&[(key::RIGHT, false)]);
+        assert_eq!(t.q.active(), Some(Active::Editor(0)));
+        for _ in 0..6 {
+            t.tap(key::DOWN);
+        }
+        assert_eq!(t.q.root.editor.as_ref().unwrap().sel, 4, "the last row");
+        t.tap(key::CROSS);
+        let rec = Record { slot: 2, text: w("Hello %1!"), label: w("Hello") };
+        assert_eq!(sent(&t.outs), vec![send_006c(0, &rec)]);
+        assert!(t.outs.contains(&Out::Bar(w("Hello"), w("Hello %1!"))), "{:?}", t.outs);
+        assert!(t.outs.contains(&Out::Done(-1, 0)));
+        assert!(!t.q.visible(), "closed");
+
+        // an empty choice: the row is there, and does nothing
+        let mut q = chat();
+        q.open();
+        let mut t = Run::new(q);
+        t.frame(&[(key::DOWN, true)]);
+        for _ in 0..16 {
+            t.frame(&[]);
+        }
+        t.frame(&[(key::DOWN, false)]);
+        for _ in 0..4 {
+            t.tap(key::DOWN);
+        }
+        t.tap(key::CROSS);
+        assert!(t.outs.iter().all(|o| !matches!(o, Out::Bar(..) | Out::Send(_))), "{:?}", t.outs);
+        assert_eq!(t.q.active(), Some(Active::Editor(0)));
+    }
+
+    /// A `|n` line's command, as a tap runs it; none for a text or a number
+    /// past the 34.
+    #[test]
+    fn a_lines_command() {
+        assert_eq!(command(&w("|31")), Some((0x0B0E_0007, 0)));
+        assert_eq!(command(&w("| 11")), Some((0x0B03_0003, 1)));
+        assert_eq!(command(&w("|99")), None);
+        assert_eq!(command(&w("31")), None);
+        assert_eq!(command(&w("")), None);
     }
 
     /// A line made a branch gets an empty set (0x006C, 0x006A for the new

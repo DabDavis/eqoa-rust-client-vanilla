@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Quick chat on your spell bars
+
+- **Put any quick chat line on a spell bar** and use it like a spell: with its key, a click, or ○ on a controller. Good for emotes, /follow and the things you say often.
+- To add one, open the quick chat (**Z**, or **L2** on a controller) and hold the line's direction to edit it. Choose **Put on Spell Bar** (under **Done**). Then click an empty slot on your spell bars or press that slot's key. On a controller, select the slot with the d-pad and press **○**. **Escape** or **△** cancels.
+- A macro gem shows as a blue gem with the line's name on it. On a computer, hold it down for two seconds to pick it up, like a spell gem. Then click another slot to move it, or right-click away from the bars to take it off. Putting the same line on its slot again also takes it off.
+- Macro gems only go on empty slots. If you memorize a spell onto a macro gem's slot, the spell takes it.
+- Type **/macrogem** to list your macro gems, or **/macrogem clear 3** to take gem 3 off. Macro gems are saved for each character on this computer. The server doesn't keep them, so another computer won't show them.
+
 ## 2026-12-02 · Sort your bank
 
 - With **Inventory Style** set to **Bags** (**Options → Extended → UI → Inventory**), the bank's **Items** page has a new **Sort** button under **Filter**. Click it, or press **○** on a controller, to go through **Bank Order**, **A-Z**, **Z-A** and **Type**. The bank remembers your choice.

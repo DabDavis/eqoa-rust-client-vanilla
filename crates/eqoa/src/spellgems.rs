@@ -13,6 +13,9 @@ const REPLY_MS: u32 = 3000;
 #[derive(Clone, Copy)]
 enum Left {
     Hold { slot: i64, id: i64, since: u32 },
+    /// a macro gem (`macrogems`) held down: a click runs it, two seconds
+    /// pick it up
+    Macro { slot: i64, since: u32 },
     Background([f32; 2]),
     Taken,
 }
@@ -97,10 +100,22 @@ impl Play {
             } else {
                 Left::Background(at)
             }
+        } else if self.macro_gems.held.is_some() {
+            // a macro gem held (`macrogems`): put on the slot pressed
+            match slot {
+                Some(slot) => {
+                    self.place_macro(slot);
+                    Left::Taken
+                }
+                None => Left::Background(at),
+            }
         } else {
             let Some(slot) = slot else { return false };
-            let Some(id) = self.gem_in_slot(slot).map(|a| a.id) else { return false };
-            Left::Hold { slot, id, since: now }
+            match self.gem_in_slot(slot).map(|a| a.id) {
+                Some(id) => Left::Hold { slot, id, since: now },
+                None if self.macro_gems.get(slot).is_some() => Left::Macro { slot, since: now },
+                None => return false,
+            }
         };
         self.pc_gems.left = Some(left);
         self.pc_gems.cursor = Some(at);
@@ -116,12 +131,15 @@ impl Play {
         self.gem_pointer(Some(at), size);
         self.spell_gem_frame(now);
         match self.pc_gems.left.take() {
-            Some(Left::Hold { .. }) => {
+            Some(Left::Hold { .. } | Left::Macro { .. }) => {
                 self.point(Click::Target(at[0] as f64, at[1] as f64), size, false);
             }
             Some(Left::Background(pressed)) if self.spell_gems_active() => {
                 if let Some(view) = view && self.empty_gem_space(pressed, size, view) {
-                    self.return_gem();
+                    // a macro gem held: back to its slot, or let go
+                    if !self.macro_let_go(true) {
+                        self.return_gem();
+                    }
                 }
             }
             _ => {}
@@ -132,7 +150,7 @@ impl Play {
     pub(super) fn gem_pointer(&mut self, at: Option<[f32; 2]>, size: (u32, u32)) {
         self.pc_gems.cursor = at;
         let moved = match self.pc_gems.left {
-            Some(Left::Hold { slot, .. }) => at.and_then(|p| self.pc_gem_at(p, size)) != Some(slot),
+            Some(Left::Hold { slot, .. } | Left::Macro { slot, .. }) => at.and_then(|p| self.pc_gem_at(p, size)) != Some(slot),
             Some(Left::Background([x, y])) => at.is_none_or(|[px, py]|
                 f64::from(px - x).hypot(f64::from(py - y)) > crate::mouse::SLOP),
             _ => false,
@@ -155,6 +173,14 @@ impl Play {
     }
 
     pub fn spell_gem_right(&mut self, at: (f64, f64), size: (u32, u32), view: glam::Mat4) -> bool {
+        // a macro gem held (`macrogems`): a right click off the bars takes it
+        // off (one from the quick chat let go)
+        if self.macro_gems.held.is_some() && self.spell_gems_active() {
+            if self.empty_gem_space([at.0 as f32, at.1 as f32], size, view) {
+                self.macro_let_go(false);
+            }
+            return true;
+        }
         if self.pc_gems.carried.is_none() || !self.spell_gems_active() {
             return false;
         }
@@ -257,6 +283,14 @@ impl Play {
                 self.pc_gems.carried = Some(Carried::new(id, slot));
             }
         }
+        if let Some(Left::Macro { slot, since }) = self.pc_gems.left {
+            if !self.spell_gems_active() || self.macro_gems.get(slot).is_none() {
+                self.pc_gems.left = Some(Left::Taken);
+            } else if now.wrapping_sub(since) >= PICKUP_MS {
+                self.pc_gems.left = Some(Left::Taken);
+                self.pick_up_macro(slot);
+            }
+        }
     }
 
     fn finish_gem(&mut self, destination: Option<i64>) {
@@ -321,6 +355,15 @@ impl Play {
     }
 
     pub(super) fn draw_cursor_gem(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
+        // a macro gem held (`macrogems`): by the pointer, as a carried gem
+        if let Some(held) = self.macro_gems.held.as_ref() {
+            let Some(at) = self.pc_gems.cursor.filter(|_| self.spell_gems_active()) else { return };
+            let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+            (r.ui.anchor, r.ui.vertical) = (Anchor::Middle, Vertical::Middle);
+            crate::hudmenu::draw_cursor_macro(r, &held.gem.name, frame_from_window(size, at), Beyond::of(size).screen());
+            (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+            return;
+        }
         if self.gem_returning() || self.pc_gems.change.is_some_and(|c| matches!(c.after, After::Removed { destination: None })) {
             return;
         }
@@ -628,5 +671,46 @@ mod tests {
         assert_eq!(play.gem_in_slot(39).map(|a| a.id), Some(30));
         assert_eq!(play.carried_gem(), Some(20));
         assert!(!play.gem_returning());
+    }
+
+    /// A macro gem (`macrogems`) on a computer's bar: a click runs it (its
+    /// line said); held two seconds it is picked up, a click on another slot
+    /// puts it there, a spell's slot refuses it, and a right click off the
+    /// bars takes it off. The server hears only the line said.
+    #[test]
+    fn a_macro_gem_runs_on_a_click_and_held_moves_or_comes_off() {
+        let mut play = fixture();
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        play.hold_macro(w("Hi"), w("hello there"));
+        play.bar_slot_key(0, 1);
+        assert_eq!(play.macro_gems.get(1).map(|g| g.title()), Some("Hi".to_string()));
+        let start = play.session.now();
+        let (spell, one, two) = (pointer(167.0, 433.0), pointer(201.0, 433.0), pointer(235.0, 433.0));
+        packets(&mut play);
+        assert!(play.spell_gem_press(one, SIZE, start));
+        assert!(play.spell_gem_release(one, SIZE, start + 100, None));
+        assert!(!packets(&mut play).is_empty(), "the line said");
+
+        assert!(play.spell_gem_press(one, SIZE, start + 1000));
+        play.spell_gem_frame(start + 2999);
+        assert!(play.macro_gems.held.is_none());
+        play.spell_gem_frame(start + 3000);
+        assert_eq!(play.macro_gems.held.as_ref().map(|h| h.from), Some(Some(1)));
+        assert!(play.spell_gem_release(one, SIZE, start + 3100, None));
+        assert!(play.macro_gems.held.is_some(), "still held after letting go");
+        assert!(play.spell_gem_press(spell, SIZE, start + 3500));
+        assert!(play.spell_gem_release(spell, SIZE, start + 3600, None));
+        assert!(play.macro_gems.held.is_some(), "a spell's slot refuses it");
+        assert_eq!(play.gem_in_slot(0).map(|a| a.id), Some(10));
+        assert!(play.spell_gem_press(two, SIZE, start + 4000));
+        assert!(play.spell_gem_release(two, SIZE, start + 4100, None));
+        assert_eq!((play.macro_gems.get(1), play.macro_gems.get(2).map(|g| g.title())), (None, Some("Hi".to_string())));
+
+        assert!(play.spell_gem_press(two, SIZE, start + 5000));
+        play.spell_gem_frame(start + 7000);
+        assert!(play.spell_gem_release(two, SIZE, start + 7100, None));
+        assert!(play.spell_gem_right((640.0, 360.0), SIZE, glam::Mat4::IDENTITY));
+        assert!(play.macro_gems.held.is_none() && play.macro_gems.on.is_empty(), "taken off");
+        assert!(packets(&mut play).is_empty(), "nothing sent for moving it");
     }
 }
