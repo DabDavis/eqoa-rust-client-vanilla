@@ -154,6 +154,14 @@ fn has(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
+/// Whether a "form of" ability is an illusion's form (no kind for auto-cast);
+/// one whose words name only a change kept up, no look, is a buff (Heirloom
+/// petition 3841: the monk's Form of the Master, "Increase STR/DEX/STA/AGI by
+/// 300, Increase AC by 1500, 30min", could not be made auto).
+fn an_illusions_form(a: &Ability, d: &str) -> bool {
+    d.contains("form of") && (!names_a_change(a) || has(d, &["illusion", "appearance", "look like", "turns you", "transform"]))
+}
+
 /// Whether the words name a size change ("Grow", "growth"), which is no
 /// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
 /// the kerran's Claw, "the harder as it grows", could not be made auto).
@@ -180,7 +188,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && d.contains("gaining units of blood") {
         return Some(Kind::Attack);
     }
-    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "form of", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) {
+    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -925,6 +933,16 @@ mod tests {
     /// Heirloom petition 3824: the kerran's Claw ("rakes its foe with its
     /// claws, the harder as it grows") is an Attack, not a size change; a
     /// Grow or a growth still has no kind.
+    /// Heirloom petition 3841: the monk's Form of the Master names only stats
+    /// kept up, so it is a Buff; a form that is an illusion still has no kind.
+    #[test]
+    fn a_form_that_is_only_stats_is_a_buff() {
+        let master = "Increase STR/DEX/STA/AGI by 300, Increase AC by 1500, 30min";
+        assert_eq!(guess(&ab(1, 0, "Form of the Master", master, 0)), Some(Kind::Buff));
+        assert_eq!(guess(&ab(1, 0, "Form of the Wolf", "Illusion: Wolf. Increase run speed", 0)), None);
+        assert_eq!(guess(&ab(1, 0, "Form of the Bear", "You take the form of a bear", 0)), None);
+    }
+
     #[test]
     fn a_claw_that_grows_is_an_attack() {
         let claw = "CM: The kerran rakes its foe with its claws, the harder as it grows and the quicker its hands. Modified by DEX.";
