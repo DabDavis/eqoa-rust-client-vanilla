@@ -986,7 +986,7 @@ pub(crate) fn defer(bytes: usize, apply: impl FnOnce(&mut Core) + 'static) {
 }
 
 /// Pending deltas discarded inside the core never became events, so they have no event numbers:
-/// `events.dropped` gives the count and the stream, and no `first_seq`/`last_seq` (round 7H).
+/// `events.dropped` gives the count and the stream, and no `first_seq`/`last_seq`.
 fn source_loss(c: &mut Core, count: u64, stream: &str) {
     if count == 0 {
         return;

@@ -1043,7 +1043,7 @@ impl Manager {
         let (allowed, update) = match self.disclosures.get(&addon.id) {
             Some(old) if old.allows(&new) => return requested,
             // A bundled package exactly as a release of this client shipped it carries that release's own
-            // grants: re-adopted silently, the player's choice kept (fix round 3 item 5).
+            // grants: re-adopted silently, the player's choice kept.
             Some(_)
                 if crate::modhost::build_slots::is_shipped(
                     &addon.id,
@@ -1054,7 +1054,7 @@ impl Manager {
             {
                 (true, Some(new))
             }
-            // The player's off stays off: its new labels show, with nothing to accept (fix round 3 item 4a).
+            // The player's off stays off: its new labels show, with nothing to accept.
             _ if !requested => return false,
             Some(old) => {
                 let mut blocked = old.clone();
@@ -2477,6 +2477,4 @@ mod tests {
             "failed migration must appear in manager diagnostics: {fail_diags:?}"
         );
     }
-
-
 }

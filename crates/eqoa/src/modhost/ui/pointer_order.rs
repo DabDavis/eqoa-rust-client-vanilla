@@ -135,7 +135,7 @@ fn bring_to_front(id: u32) {
 // ---- which mod a window is: a click on any mod window gives that mod Escape -------------------------------
 //
 // A mod draws its windows inside its own `render` (`native_events::render`), so a top-level window that first becomes active
-// this frame while a mod draws is that mod's. A click on a real ImGui window (a mod's `ImGui.Begin` window with no
+// this frame while a mod draws is that mod's. A click on a real ImGui window (a mod's `eqoa.imgui.Begin` window with no
 // `claim_pointer`, such as Social's, or a third-party mod's plain window) then finds its mod here, as a click on a claimed
 // window finds it through its claim.
 

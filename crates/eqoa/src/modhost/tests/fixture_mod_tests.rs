@@ -2,7 +2,7 @@
 // it does not give yet.
 
 /// The mod: it draws a window each frame, saves a setting, writes a file in its own folder and tries one outside it,
-/// and asks what it may know of the game (this client has no game API yet: the answer is `unknown`).
+/// and asks what it may know of the game (the answer is `supported`).
 const FIXTURE_MOD: &str = r#"
     frames = 0
     results = {}
@@ -30,7 +30,7 @@ fn results(lua: &Lua) -> Table {
 
 /// The mod is found, enabled and run; its window is drawn every frame; a setting it saves is read back by a fresh VM (a new
 /// manager on the same settings folder); a file in its own folder is written and one outside it is refused; the game API
-/// is absent (`eqoa.player.get` is `unknown`); disabled, it draws no more. Skipped, loudly, without a graphics adapter.
+/// is there (`eqoa.player.get` is `supported`); disabled, it draws no more. Skipped, loudly, without a graphics adapter.
 #[test]
 fn a_fixture_mod_runs_draws_saves_and_is_kept_to_its_own_folder() {
     let Some(mut gpu) = Gpu::new() else {
@@ -70,8 +70,8 @@ fn a_fixture_mod_runs_draws_saves_and_is_kept_to_its_own_folder() {
     assert_eq!(results(&lua(&again, "fixture_mod")).get::<i32>("previous_runs").unwrap(), 1, "the saved setting is read back");
 }
 
-/// A manifest that asks for what this client cannot give is refused when it is found, with a line that says so; the control is
-/// the plain mod beside them, which is found.
+/// A manifest that asks to replace a game window without the takeover capability gets a diagnostic of its own when it is found;
+/// the controls are the plain mod and the two that ask with their capability, which get none.
 #[test]
 fn a_mod_that_asks_for_a_replaced_window_or_an_action_is_refused_and_a_plain_one_is_found() {
     let scripts = Scratch::new();

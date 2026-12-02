@@ -26,5 +26,5 @@ fn option_test_host(id: &str) -> Host {
     .unwrap()
 }
 
-#[path = "round7e_key_tests.rs"]
-mod round7e_key_tests;
+#[path = "key_routing_tests.rs"]
+mod key_routing_tests;

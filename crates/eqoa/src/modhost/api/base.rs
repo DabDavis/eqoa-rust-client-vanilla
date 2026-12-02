@@ -274,7 +274,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
             };
             let addon = crate::modhost::api::session(lua).borrow().addon.clone();
             let ok = crate::modhost::controls::register(&addon, &id, &default_key, &label);
-            // A second bind of the same id replaces the first: one callback per press (round 7H).
+            // A second bind of the same id replaces the first: one callback per press.
             let binds: mlua::Table = match lua.named_registry_value::<Value>("eqoa_input_binds")? {
                 Value::Table(t) => t,
                 _ => {
@@ -314,7 +314,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
                             let bound =
                                 crate::modhost::controls::get_key(&addon_for_cb, &id_for_cb);
                             // One press does one thing: a key the game, a macro or
-                            // a winning mod has is not this binding's (round 7).
+                            // a winning mod has is not this binding's.
                             if bound.is_some_and(|bound| {
                                 !bound.is_empty() && key.eq_ignore_ascii_case(&bound)
                             }) && crate::modhost::controls::fires(&addon_for_cb, &id_for_cb, &key)

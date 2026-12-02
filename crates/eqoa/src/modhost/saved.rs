@@ -1,8 +1,7 @@
 //! What the mod host keeps in the player's saved settings, apart from the build's own keys. It has the four
 //! functions the saved settings call on their outside child (`extra`): `write`, `parse`, `migrate_defaults` and
 //! `reset_test_client`. The host has no setting of its own in the client's file: a mod's toggle is saved with the
-//! mod (`ui::toggles`), so `write` and `parse` have nothing of the host's to add and `toggle_key` is the one way a
-//! build's older keys reach the toggles. A build with keys of its own attaches this file one level lower and calls
+//! mod (`ui::toggles`), so `write` and `parse` have nothing of the host's to add. A build with keys of its own attaches this file one level lower and calls
 //! these from its own `write`, `parse`, `migrate_defaults` and `reset_test_client`.
 #![allow(dead_code)]
 use crate::settings::ClientOptions;
@@ -53,7 +52,7 @@ pub(crate) fn reset_test_client() {
 mod tests {
     use super::*;
 
-    /// The host adds nothing of its own to the saved file and migrates nothing. With no table, `toggle_key` leaves the toggles alone (the build's tests cover the table that lists a key).
+    /// The host adds nothing of its own to the saved file and migrates nothing.
     #[test]
     fn the_host_keeps_no_key_of_its_own_in_the_saved_file() {
         let (mut c, mut text) = (ClientOptions::default(), String::new());

@@ -21,10 +21,26 @@ pub(crate) struct Slots {
     pub before_start: fn(),
     /// The build's version for the support table.
     pub client_version: fn() -> String,
+    /// Names of the build's own that it adds to the mods' API, called at the end of `api::install` with the host
+    /// whose Lua state has the whole API in place. Every name it describes is noted as the build's (`api::build_names`):
+    /// the support table and the frozen record the host publishes leave them out.
+    pub extra_api: fn(&crate::modhost::vm::host::Host) -> mlua::Result<()>,
+    /// Whether a manifest's capability is one of the names `extra_api` adds (`eqoa.<module>.<name>`).
+    pub honours: fn(&str) -> bool,
+    /// The rows the build's options page has for the mods it ships: (mod, setting, label, row id, default). Rows
+    /// run from `MOD_OPTION_BASE` up; none of the host's own mods has one.
+    pub toggles: &'static [BundledToggle],
+    /// The build's report of its mods for the local scene runner, told how to find a shipped mod's Lua state by its id.
+    pub scene_report: fn(&dyn Fn(&str) -> Option<mlua::Lua>),
+    /// Other names the build answers to for the HUD's right-hand side being up (`hud.visible`), besides the host's `plain_play`.
+    pub hud_right_side_names: &'static [&'static str],
     /// The file the build's player notes are kept in, beside `Cargo.toml`'s workspace.
     #[cfg(test)]
     pub update_notes: &'static str,
 }
+
+/// A row of the build's options page for one of its mods: (mod, setting, label, row id, default).
+pub(crate) type BundledToggle = (&'static str, &'static str, &'static str, i32, bool);
 
 fn none_shipped(_: &str, _: &Path, _: &Path, _: &Path) -> bool {
     false
@@ -44,6 +60,16 @@ fn no_migration(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn no_extra_api(_: &crate::modhost::vm::host::Host) -> mlua::Result<()> {
+    Ok(())
+}
+
+fn honours_nothing(_: &str) -> bool {
+    false
+}
+
+fn no_scene_report(_: &dyn Fn(&str) -> Option<mlua::Lua>) {}
+
 fn package_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
@@ -55,6 +81,11 @@ pub(crate) const NEUTRAL: Slots = Slots {
     before_start: nothing,
     migrate_config: no_migration,
     client_version: package_version,
+    extra_api: no_extra_api,
+    honours: honours_nothing,
+    toggles: &[],
+    scene_report: no_scene_report,
+    hud_right_side_names: &[],
     #[cfg(test)]
     update_notes: "UPDATE-NOTES.md",
 };
@@ -115,6 +146,31 @@ pub(crate) fn before_start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let run = read(|s| s.before_start);
     ONCE.call_once(run);
+}
+
+/// The build's own API names, installed on `host` (see `Slots::extra_api`).
+pub(crate) fn extra_api(host: &crate::modhost::vm::host::Host) -> mlua::Result<()> {
+    read(|s| s.extra_api)(host)
+}
+
+/// Whether the build's `extra_api` adds the capability `capability`.
+pub(crate) fn honours(capability: &str) -> bool {
+    read(|s| (s.honours)(capability))
+}
+
+/// The build's rows of the options page for its mods (none by default).
+pub(crate) fn toggles() -> &'static [BundledToggle] {
+    read(|s| s.toggles)
+}
+
+/// The build's report of its mods for the scene runner; `lua_of` finds a shipped mod's Lua state by its id.
+pub(crate) fn scene_report(lua_of: &dyn Fn(&str) -> Option<mlua::Lua>) {
+    read(|s| s.scene_report)(lua_of)
+}
+
+/// The build's other names for the HUD's right-hand side (none by default).
+pub(crate) fn hud_right_side_names() -> &'static [&'static str] {
+    read(|s| s.hud_right_side_names)
 }
 
 pub(crate) fn client_version() -> String {

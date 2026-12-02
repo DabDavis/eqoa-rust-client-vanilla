@@ -249,8 +249,9 @@ pub(crate) fn declared_refusal(path: &str) -> Option<(&'static str, &'static str
     DECLARED_REFUSALS.with(|d| d.borrow().get(path).map(|(code, shape)| (*code, shape.name())))
 }
 
-/// Installs a refusal and its capability from the same declaration. A service
-/// installer can later replace the member and mark that real binding supported.
+/// Installs a callable refusal for a name this host cannot serve (a platform without the backend, or before its
+/// service binds): the name is not a capability, so `eqoa.capabilities` answers `unknown` for it. A service
+/// installer can later replace the member and describe the real binding.
 pub(crate) fn refuse_member(
     lua: &Lua,
     table: &Table,

@@ -3,7 +3,7 @@
 //! Contract: caller config/addons; schema-1 enabled registry; bounded plain JSON
 //! profiles via profile::{encode,decode}. Identity uses SHA-256 over a folder-independent
 //! domain (v2) hashing length-delimited relative entry/package paths (relative to mods root)
-//! and opaque ID. Legacy v1 digest is retained for transparent migration.
+//! and opaque ID.
 //! Raw IDs never become filenames.
 //! Reads use take(1 MiB + 1). Replacement uses create_new same-directory temps,
 //! flush/sync then rename, never deleting the destination first. A failed rename
@@ -106,7 +106,7 @@ pub(in crate::modhost) struct Disclosure {
     replaces: Vec<String>,
     permissions: Vec<String>,
     pub(in crate::modhost) blocked: bool,
-    /// The package's enabled-flag key in `state.json`, so staleness is judged per package (fix round 4
+    /// The package's enabled-flag key in `state.json`, so staleness is judged per package (fix
     /// item 2); none in records an earlier build of this branch wrote.
     key: Option<String>,
 }
