@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Auto-cast for the kerran's Claw
+
+- **The kerran's Claw can be set to auto-cast** again like any other attack: right-click its row on a quick bar (long press on a touch screen). Its description says it hits harder "as it grows", and the client read that as a size spell, which can't be made auto.
+
 ## 2026-12-01 · Resize damage and healing numbers
 
 - **You can now make the floating damage and healing numbers bigger or smaller**: go to **Extended > UI > Interface Size**. There are four sliders: **Damage Dealt %**, **Damage Taken %**, **Healing Done %** and **Healing Taken %**. Each goes from **50% to 200%**, starts at **100%** (the size they are now), and changes the next number you see.

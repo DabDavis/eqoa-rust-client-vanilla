@@ -154,6 +154,13 @@ fn has(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
+/// Whether the words name a size change ("Grow", "growth"), which is no
+/// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
+/// the kerran's Claw, "the harder as it grows", could not be made auto).
+fn grows_size(s: &str) -> bool {
+    s.match_indices("grow").any(|(i, _)| !s[i + 4..].starts_with('s'))
+}
+
 /// The kind an ability's scope (0 self, 1 a target, 2 the group, 3 the pet)
 /// and its words make it, or none where the client cannot tell when it
 /// would be wanted (a gate, an illusion, invisibility, an item made, a
@@ -173,7 +180,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && d.contains("gaining units of blood") {
         return Some(Kind::Attack);
     }
-    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "form of", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "grow", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) {
+    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "form of", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -200,7 +207,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "strike", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
     // a buff's own words go first: "increases the target's armor", "Defensive
     // Proc" (a proc names damage it does when the player is struck); never in
     // a harm's own words: a "debuff" is no buff, "Increase 30% based on DEX"
@@ -913,6 +920,17 @@ mod tests {
 
     fn auto(on: &[(i64, Kind)]) -> AutoCast {
         AutoCast { on: on.iter().copied().collect(), ..Default::default() }
+    }
+
+    /// Heirloom petition 3824: the kerran's Claw ("rakes its foe with its
+    /// claws, the harder as it grows") is an Attack, not a size change; a
+    /// Grow or a growth still has no kind.
+    #[test]
+    fn a_claw_that_grows_is_an_attack() {
+        let claw = "CM: The kerran rakes its foe with its claws, the harder as it grows and the quicker its hands. Modified by DEX.";
+        assert_eq!(guess(&ab(1, 0, "Claw", claw, 1)), Some(Kind::Attack));
+        assert_eq!(guess(&ab(1, 0, "Grow", "Increases the target's size", 1)), None);
+        assert_eq!(guess(&ab(1, 0, "Shaman's Growth", "Makes the target larger", 1)), None);
     }
 
     #[test]
