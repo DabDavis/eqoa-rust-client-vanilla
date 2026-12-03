@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Auto-cast heals your group
+
+- **Clerics, druids and shamans: a heal set to auto-cast now heals your group too.** It goes to whoever is lowest below half health: you, a group member, or your mercenary. It skips anyone out of the heal's range, and anyone who already has that heal over time on them.
+- A group heal set to auto-cast fires when anyone in your group drops below half health, not only you.
+- Don't want this? Turn off **Options → Extended → Combat → Auto-Cast Group Heals**, and your auto heals go back to healing only you. Other classes' auto heals still heal only themselves.
+
 ## 2026-12-03 · Undead nukes count as attacks
 
 - **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.

@@ -1355,6 +1355,8 @@ impl WndOptions {
                     // game frame
                     78 => c.auto_cast = !c.auto_cast,
                     79 => c.auto_target = !c.auto_target,
+                    // Auto-Cast Group Heals (petition 3915): the next auto heal
+                    AUTO_HEAL_GROUP => c.auto_heal_group = !c.auto_heal_group,
                     // Weapon Swap Back (work board 1581): a weapon set's next
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
@@ -2337,6 +2339,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
     (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
     (crate::numsize::ITEMS[3], crate::numsize::LABELS[3]),
+    (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2422,6 +2425,10 @@ pub(crate) const AUTO_LOOT: i32 = 270;
 /// Attack With Abilities' item (Heirloom petition 3015), with Combat's rows;
 /// off with Auto-Cast, as Auto Loot.
 pub(crate) const ATTACK_ABILITIES: i32 = 271;
+/// Auto-Cast Group Heals' item (Heirloom petition 3915), under Auto-Cast on
+/// Combat's page (a long page since); off with Auto-Cast. 380, not the next
+/// free, as Debuff Icons' 260.
+pub(crate) const AUTO_HEAL_GROUP: i32 = 380;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -2652,7 +2659,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, group: Group::Ui },
     Category { name: "Chat", items: &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY], note: Note::Links, group: Group::Ui },
     Category { name: "General", items: &[29, 38, 84, SHARED_SHORTCUTS, AUTO_SAVE, AUTO_LOOT], note: Note::Shortcuts, group: Group::Other },
-    Category { name: "Combat", items: &[78, 79, PETS_PASS, WEAPON_SWAP_BACK, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
+    Category { name: "Combat", items: &[78, AUTO_HEAL_GROUP, 79, PETS_PASS, WEAPON_SWAP_BACK, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
     Category { name: "Camera", items: &[15, 17, 18, AD_KEYS], note: Note::None, group: Group::Other },
     Category { name: "Size & Look", items: &[59, 60, 61, 62], note: Note::Reads, group: Group::Touch },
     Category { name: "Sound", items: SOUND, note: Note::Output, group: Group::Other },
@@ -2707,7 +2714,7 @@ fn category(i: usize) -> Category {
         (false, "Chat") => &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS],
         (false, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT],
         // Mouseover Casting is the mouse's (petition 2960)
-        (false, "Combat") => &[78, 79, PETS_PASS, WEAPON_SWAP_BACK, ATTACK_ABILITIES],
+        (false, "Combat") => &[78, AUTO_HEAL_GROUP, 79, PETS_PASS, WEAPON_SWAP_BACK, ATTACK_ABILITIES],
         (true, "Chat") => &[73, 89, CHAT_TEXT_SIZE, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
         (true, "HUD") => &[22, 30, 40, 58, 83],
         (true, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, UTILITY_LAYOUT, SPELL_BAR_SIZE],
@@ -2966,6 +2973,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         UTILITY_LAYOUT => wide(c.utility_layout.name()),
         78 => on_off(c.auto_cast),
         79 => on_off(c.auto_target),
+        AUTO_HEAL_GROUP => on_off(c.auto_heal_group),
         WEAPON_SWAP_BACK => on_off(c.weapon_swap_back),
         AUTO_LOOT => on_off(c.auto_loot),
         ATTACK_ABILITIES => on_off(c.attack_abilities),
@@ -4498,6 +4506,15 @@ mod tests {
         assert_eq!((settings::auto_cast(), cues.last()), (false, Some(&11)), "off");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::auto_cast(), "and back");
+        // Auto-Cast Group Heals On by default (petition 3915), two values
+        goto!(AUTO_HEAL_GROUP);
+        assert_eq!(w.item, AUTO_HEAL_GROUP, "Auto-Cast Group Heals");
+        assert!(settings::auto_heal_group(), "on by default");
+        assert_eq!(value_text(&vui, AUTO_HEAL_GROUP), Some(wide(vui.words.get(551, vui.language))));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::auto_heal_group(), cues.last()), (false, Some(&11)), "off");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(settings::auto_heal_group(), "and back");
         goto!(79);
         assert_eq!(w.item, 79, "Auto Target");
         assert!(!settings::auto_target(), "off by default");
@@ -4918,7 +4935,7 @@ mod tests {
             of(2),
             vec![
                 ("General", vec!["Update Notices", "Loading Screens", "Loading Tips", "Same Shortcuts", "Auto Save Options", "Auto Loot"]),
-                ("Combat", vec!["Auto-Cast", "Auto Target", "Pets Pass Through", "Weapon Swap Back", "Attack With Abilities"]),
+                ("Combat", vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto Target", "Pets Pass Through", "Weapon Swap Back", "Attack With Abilities"]),
                 ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "A/D Keys"]),
                 ("Sound", vec!["Master Volume", "Output Device"]),
                 ("Movement", vec!["Strafe Speed", "Coach Talk on Arrival"]),
@@ -5414,13 +5431,13 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, 79, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");
         }
         let off_text = Some(wide(vui.words.get(552, vui.language)));
-        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT] {
+        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT] {
             for k in path_to(&w, item) {
                 w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
                 w.draw(&vui, &mut NullRaster, &o, &mut ups);

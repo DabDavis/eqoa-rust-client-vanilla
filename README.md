@@ -719,7 +719,12 @@ or a browser (each described where it lives below):
   in a fight (the attack held, or a hit given or taken in the last 10 s) at a living
   creature targeted within the ability's range; a buff when its effect (by name, channel
   0x43) is not on the player, or, once its length has been seen, 6 s before its end; a
-  summoning with no pet; a heal below half health. The kind is guessed from the
+  summoning with no pet; a heal below half health. Auto-Cast Group Heals (Heirloom petition
+  3915; on by default, a cleric's, a druid's or a shaman's alone): a heal cast at a target
+  goes to the lowest of the player, its group (a merc in the group is one) and its own mercs
+  below half health, in its range and without its effect on them (Group Effects), as a press
+  at them would; a group heal fires for any of them; every other class's heals stay its
+  own. The kind is guessed from the
   ability's scope and words and named with `/autocast <slot or name> attack|buff|pet|heal|off`.
   As the server's mercs choose: a heal, the pet, out of a fight the buffs, the attacks; one
   at a time, 1.5 s apart, never in a cast, dead, invisible, with a window up or short of
@@ -730,7 +735,7 @@ or a browser (each described where it lives below):
   Each is what a press sends, so the server sees ordinary casts and targets and nothing
   new goes on the wire (any server, a PS2's too). The auto slots are kept per character
   (`autocast.opt`, by the ability's id); Extended > Combat: Auto-Cast (on: no slot is auto
-  until marked) and Auto Target.
+  until marked), Auto-Cast Group Heals and Auto Target.
 - **Weapon Swap Back** (a GM's of 2026-11-16, "I have 2 swords equipped / I hit button to
   switch to bow, I now have bow / I go and hit the same button again, and now its those same 2
   swords"; work board 1581; `gear::use_message`): with Extended > Other > Combat > Weapon Swap
