@@ -595,6 +595,11 @@ pub struct ClassMastery {
 }
 
 impl ClassMastery {
+    /// The column shown (0 owned, 1 available), the category, the lit and top rows of that column's list, and the ids it shows.
+    pub fn read_state(&self) -> (i32, i32, i32, i32, &[i32]) {
+        let (list, shown) = if self.column == 0 { (&self.owned, &self.shown[0]) } else { (&self.available, &self.shown[1]) };
+        (self.column, self.category, list.sel, list.top, shown)
+    }
     /// A pointer at frame point `p` (`pointer`), to the window with the
     /// keys: in the list (not while a request is answered) the category's
     /// halves are left and right, a skill is selected (`MOVED`) and the

@@ -9,6 +9,7 @@
 use super::Play;
 use crate::blacksmith::{Blacksmith, SmithOut};
 use crate::cs::{CsClient, Inbox, InboxUp, Request, RequestUp};
+#[path = "modhost/play/held_support.rs"] pub(in crate::play) mod held;
 
 pub struct SupportWindows {
     /// `VIClient::m_p33950`

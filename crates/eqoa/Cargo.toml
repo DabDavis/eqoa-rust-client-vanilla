@@ -61,6 +61,10 @@ memmap2 = "0.9.11"
 # (libdbus, opened at run time) or else zenity. Nothing more is linked. (On
 # Android the activity's picker, `android`.)
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+mlua = { version = "=0.12.2", default-features = false, features = ["lua51", "vendored"] }
+dear-imgui-rs = { version = "=0.18.0", default-features = false, features = ["build-from-source"] }
+dear-imgui-wgpu = { version = "=0.18.0", default-features = false, features = ["wgpu-30"] }
+dear-imgui-winit = { version = "=0.18.0", default-features = false }
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 # The clipboard for the edit boxes (`clipboard`): X11, Wayland's data-control
 # where the compositor has it, Windows' and a Mac's own. A page uses the
@@ -96,7 +100,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "hid"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_XboxController", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_XboxController", "Win32_UI_WindowsAndMessaging"] }
 
 # The browser build (`web/build.sh`): the page hands over the player's disc
 # image and the login; sockets go through a WebSocket relay; wgpu falls back

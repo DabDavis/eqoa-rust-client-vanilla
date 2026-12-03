@@ -9,6 +9,7 @@ use crate::loot::{AutoLoot, Loot, LootOut};
 use crate::merchant::{Merchant, MerchantOut, Shop};
 use crate::trade::{Trade, TradeMsg, TradeOut, TradeState};
 use net::dump::ItemList;
+#[path = "modhost/play/held_npcw.rs"] pub(in crate::play) mod held;
 
 /// The three windows and what they read.
 #[derive(Default)]
@@ -29,6 +30,13 @@ pub struct NpcWindows {
     trade_start: bool,
     trade_ask: bool,
     keys: Vec<(i32, bool)>,
+}
+
+impl NpcWindows {
+    /// The merchant window's mode, its menu's lit option and its list's lit row.
+    pub fn merchant_state(&self) -> (i32, i32, i32) { self.merchant.read_state() }
+    /// The corpse window's two lists: the inventory's and the loot's.
+    pub fn loot_lists(&self) -> (&crate::wndlist::WndList, &crate::wndlist::WndList) { self.loot.read_list() }
 }
 
 /// The modes these windows own.
@@ -167,6 +175,7 @@ impl Play {
                 } else {
                     self.session.send_opcode(0x0016);
                 }
+                if self.mode == 1 && super::modplay::window_taken(self, 1) { self.npcw.loot_open = false; self.mode = 0; }
             }
             0x0016 => {
                 // LootClose, and the corpse forgotten
@@ -205,6 +214,7 @@ impl Play {
                     self.mode = 10;
                     self.npcw.shop.pending = false;
                 }
+                if self.mode == 10 && super::modplay::window_taken(self, 10) { self.npcw.merchant_open = false; self.mode = 0; }
             }
             0x00D7 => {
                 // Msg00D7: the pending flags cleared
@@ -497,6 +507,7 @@ impl Play {
             }
         }
         self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
+        super::modplay::npcw_requests(self, &mut loot_out, &mut merch_out);
         for o in loot_out {
             eprintln!("play: loot request {o:?}");
             match o {
@@ -889,5 +900,15 @@ mod tests {
         assert!(p.npcw_opcode(0x0085, &[4]));
         assert!(p.npcw_opcode(0x0085, &[]));
         assert_eq!(p.chat.len(), lines, "nothing said");
+    }
+
+    /// The merchant window's state read through `merchant_state` is the window's own mode, lit option and lit row.
+    #[test]
+    fn the_merchant_state_is_the_windows_mode_option_and_row() {
+        let mut p = play();
+        assert_eq!(p.npcw.merchant_state(), p.npcw.merchant.read_state());
+        p.npcw.merchant.mode = 2;
+        assert_eq!(p.npcw.merchant_state().0, 2, "its mode");
+        assert_eq!(p.npcw.merchant_state(), p.npcw.merchant.read_state());
     }
 }

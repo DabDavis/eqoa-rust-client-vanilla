@@ -45,6 +45,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod audio;
+mod modhost;
 mod era;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -101,6 +102,7 @@ mod gear;
 mod gram;
 mod mailattach;
 mod hideui;
+mod hooks;
 mod feet;
 mod jump;
 mod livewords;
@@ -482,6 +484,7 @@ fn volumes(file: &str) -> Result<()> {
 }
 
 fn run(args: &[String]) -> Result<()> {
+    if let Some(r) = modhost::tools::run(args) { return r; }
     // a server's own worlds are built off the player's disc (`serverworlds`)
     #[cfg(not(target_arch = "wasm32"))]
     serverworlds::install();

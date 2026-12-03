@@ -687,7 +687,7 @@ pub fn shot_with(
                 // the wheel over the minimap: its zoom, as the window's (`mini_wheel`)
                 let at = [mouse.cursor.0 as f32, mouse.cursor.1 as f32];
                 if let (Some(n), Some(p)) = (step.strip_prefix("wheel ").and_then(|n| n.trim().parse::<f32>().ok()), play.as_mut())
-                    && p.map.mini_contains(at)
+                    && crate::hideui::shows(crate::hideui::Part::Minimap) && p.map.mini_contains(at)
                 {
                     p.map.mini_wheel(n);
                     eprintln!("mouse {step}: the minimap's zoom, {} units a frame pixel", p.map.mini.scale);
@@ -2487,6 +2487,9 @@ struct App {
     /// The instance the window's device was made on, for a new device in
     /// place of a lost one (`recover`); none in a page (`web::remake`).
     instance: Option<wgpu::Instance>,
+    /// A layer drawn over the finished frame, offered each window event first
+    /// (`hooks::Overlay`); none unless a build attaches one.
+    overlay: Option<Box<dyn crate::hooks::Overlay>>,
     /// Where the sky's models start in `Gfx::models`.
     sky_at: Option<usize>,
     /// A world change under way: the world's file, the arrival, and its
@@ -2732,6 +2735,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         body_at: 0,
         body_model: None,
         instance: None,
+        overlay: None,
         sky_at: None,
         entering: None,
         swapping: None,
@@ -3435,6 +3439,7 @@ impl App {
         // a macro set up: the pad is there from then on, controller or none
         connected |= self.macro_run.connects();
         let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
+        crate::modhost::pad(&mut report, connected, true);
         let keys = self.console.poll(report, connected, motors, dead);
         #[cfg(not(target_arch = "wasm32"))]
         let keys = self.offer_pad(keys);
@@ -4042,6 +4047,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
+        self.overlay = crate::modhost::overlay();
         self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, instance: self.instance.clone() });
         // before the world there is nothing to load: the pregame draws
         if self.host.is_some() {
@@ -4224,6 +4230,7 @@ impl App {
         }
         g.window.request_redraw();
         self.gfx = Some(g);
+        if let Some(o) = &mut self.overlay { o.device_remade(); }
         self.textures_drawn = crate::texpack::generation();
         self.retexture();
         // said on the page with the loss's reason, before `recovered` lets it go
@@ -4271,6 +4278,7 @@ impl App {
             report.merge(&self.touch.report());
             connected = true;
         }
+        crate::modhost::pad(&mut report, connected, false);
         let keys = self.console.poll(report, connected, motors, false);
         #[cfg(not(target_arch = "wasm32"))]
         let keys = self.offer_pad(keys);
@@ -4384,7 +4392,8 @@ impl App {
             _ => g.renderer.draw_text(&g.device, &mut enc, &f.color, &f.depth, f.size),
         }
         g.renderer.scale.resolve(&mut enc, &target);
-        g.queue.submit([enc.finish()]);
+        let over = self.overlay.as_mut().and_then(|o| o.frame(crate::hooks::OverlayFrame { window: Some(&g.window), device: &g.device, queue: &g.queue, format: g.config.format, size: (g.config.width, g.config.height), target: &target, depth: &g.depth, ui: None, view_proj: None, play: None, walker: None, server: None }));
+        g.queue.submit(std::iter::once(enc.finish()).chain(over));
         shoot(&mut self.shots, g, now, &host.pre.describe());
         match frame {
             Some(f) => g.queue.present(f),
@@ -5626,6 +5635,27 @@ impl App {
     }
 }
 
+impl App {
+    /// A window event offered to the overlay's layer before the game has it:
+    /// true when the layer took it. Where the pointer is shut (`pointer_shut`)
+    /// the layer sees only a release, to let go of what it held.
+    fn overlay_event(&mut self, event: &WindowEvent) -> bool {
+        if self.overlay.is_none() || self.gfx.is_none() { return false; }
+        let shut = self.pointer_shut(event);
+        let release = matches!(event, WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released)
+            || matches!(event, WindowEvent::MouseInput { state: ElementState::Released, .. });
+        if shut && !release { return true; }
+        let (Some(o), Some(g)) = (self.overlay.as_mut(), self.gfx.as_ref()) else { return shut };
+        let took = o.event(&g.window, event, self.play.as_mut());
+        if shut || !took { return shut; }
+        if let WindowEvent::CursorMoved { position, .. } = event {
+            self.cursor = (position.x, position.y);
+            self.mouse.moved(position.x, position.y);
+        }
+        true
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         // macOS: Settings… (⌘,) in the app menu winit made (`macos`), once
@@ -5824,6 +5854,7 @@ impl ApplicationHandler for App {
     /// teardown of the graphics, the sound and the controllers, so a
     /// program stuck in that holds no other window's controller.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.overlay = None;
         self.winplace.flush(true);
         #[cfg(not(target_arch = "wasm32"))]
         crate::multibox::leave();
@@ -5831,6 +5862,7 @@ impl ApplicationHandler for App {
 
     /// The mouse's own motion: the look while it holds the pointer.
     fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
+        if matches!(event, winit::event::DeviceEvent::MouseMotion { .. }) && self.overlay.as_ref().is_some_and(|o| o.holds_mouse()) { return; }
         self.stall.enter(Instant::now());
         let what = if let winit::event::DeviceEvent::MouseMotion { delta } = event {
             // none in an [OG] account's world (`pointer_shut`)
@@ -5853,6 +5885,7 @@ impl ApplicationHandler for App {
     /// Each window event, its time the client's own when it draws no frame
     /// (`stall`).
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.overlay_event(&event) { return; }
         let what = crate::stall::event_name(&event);
         self.stall.enter(Instant::now());
         self.handle_window_event(el, id, event);
@@ -6477,7 +6510,7 @@ impl App {
                     }
                     if down && button == MouseButton::Left && self.mouse.idle()
                         && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                        && p.spell_gem_press(at, (g.config.width, g.config.height), p.session.now())
+                        && p.hud_menus.shown() && p.spell_gem_press(at, (g.config.width, g.config.height), p.session.now())
                     {
                         return;
                     }
@@ -6594,7 +6627,7 @@ impl App {
                 }
                 if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
                     p.map.wheel(steps, Some(at));
-                } else if let Some(p) = self.play.as_mut().filter(|p| p.map.mini_contains(at)) {
+                } else if let Some(p) = self.play.as_mut().filter(|p| crate::hideui::shows(crate::hideui::Part::Minimap) && p.map.mini_contains(at)) {
                     // over the minimap: its zoom, not the camera's
                     p.map.mini_wheel(steps);
                 } else if let Some(h) = self.host.as_mut().filter(|_| self.walker.is_none()) {
@@ -7370,6 +7403,7 @@ impl App {
                 if let (Some(p), Some(w)) = (self.play.as_mut(), self.walker.as_mut()) {
                     p.indoor_probe(w, self.frame_s);
                 }
+                let over = self.overlay.as_mut().and_then(|o| o.frame(crate::hooks::OverlayFrame { window: Some(&g.window), device: &g.device, queue: &g.queue, format: g.config.format, size: (g.config.width, g.config.height), target: &frame.as_ref().map(|f| &f.texture).or(g.offscreen.as_ref())?.create_view(&Default::default()), depth: &g.depth, ui: g.renderer.ui.as_mut(), view_proj: Some(view.view_proj), play: self.play.as_ref(), walker: self.walker.as_ref(), server: self.booted.as_ref().and_then(|s| s.server.as_deref()) }));
                 if let (Some(p), Some(w)) = (&mut self.play, &self.walker) {
                     // Hide UI (`hideui`): a window up or the update's question
                     // shows it all again; the loading screen is never hidden
@@ -7521,7 +7555,7 @@ impl App {
                 let play = self.play.as_ref();
                 g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {
                     if let Some(p) = play {
-                        p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
+                        crate::modhost::draw_minimap(&p.map, &g.device, enc, &f.color, &f.depth, window, f.size, g.config.format);
                     }
                 });
                 // the map up, over the whole frame (laid out on the window
@@ -7531,7 +7565,7 @@ impl App {
                 }
                 g.renderer.scale.resolve(&mut enc, &target);
                 mark(&mut self.perf, 11);
-                let sent = g.queue.submit([enc.finish()]);
+                let sent = g.queue.submit(std::iter::once(enc.finish()).chain(over));
                 if !self.shots.is_empty() {
                     let what = self.play.as_ref().map_or_else(|| "viewer".to_string(), |p| format!("play as {}", p.player.name));
                     shoot(&mut self.shots, g, self.clock.elapsed().as_millis() as i64, &what);
@@ -7762,3 +7796,7 @@ mod apple_shadow_tests {
         assert!(!shadows_refused(render::wgpu::Backend::Gl, "apple"), "a page's WebGL2");
     }
 }
+
+#[cfg(test)]
+#[path = "overlay_test.rs"]
+mod overlay_test;

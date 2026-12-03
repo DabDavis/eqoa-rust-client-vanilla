@@ -39,6 +39,17 @@ pub fn owns(mode: i32) -> bool {
 }
 
 impl Play {
+    /// `Splash`'s `FindWater` owed to the next frame: the player's actor, the walk's place and its angles.
+    pub(super) fn fish_water_set(&mut self, water: Option<(i32, Vect3<Ee>, Vect3<Ee>)>) {
+        self.fish.water = water;
+    }
+
+    /// Whether that water is still owed.
+    #[cfg(test)]
+    pub(super) fn fish_water_owed(&self) -> bool {
+        self.fish.water.is_some()
+    }
+
     /// A key for the fishing window, handled with the next HUD frame.
     pub fn fishing_key(&mut self, key: i32, down: bool) {
         self.fish.keys.push((key, down));
@@ -84,7 +95,7 @@ impl Play {
     /// window's focus (`UpdateMode`); from any other window the session is
     /// cancelled.
     fn open_fishing(&mut self) {
-        if self.mode == 0 {
+        if self.mode == 0 && !super::modplay::fishing_start_blocked(self) {
             self.mode = 36;
             let mut cues = Vec::new();
             self.fish.wnd.focus(&mut cues);
@@ -257,6 +268,7 @@ impl Play {
     /// `Splash`'s `FindWater` owed; the emitter's births while the window
     /// plays it; its particles drawn with the spell effects'.
     pub(super) fn fishing_frame(&mut self, walker: &mut Walker, lib: &Library, game_ms: i64) {
+        super::modplay::fishing_hidden_frame(self, walker);
         if let Some((actor, pos, hpr)) = self.fish.water.take() {
             let at = crate::fishing::find_water(&mut walker.scene, actor, pos, hpr);
             if !self.fish.splash_tried {
@@ -450,5 +462,17 @@ mod tests {
             p.fish.wnd.blur();
         }
         assert!(!p.fish.wnd.chat_on);
+    }
+
+    /// The water owed to the next frame is set through its function and told owed until the frame takes it.
+    #[test]
+    fn the_water_owed_is_set_and_told_through_its_functions() {
+        let mut p = play();
+        assert!(!p.fish_water_owed());
+        p.fish_water_set(Some((3, Vect3::default(), Vect3::default())));
+        assert!(p.fish_water_owed());
+        assert_eq!(p.fish.water.as_ref().map(|w| w.0), Some(3));
+        p.fish_water_set(None);
+        assert!(!p.fish_water_owed());
     }
 }

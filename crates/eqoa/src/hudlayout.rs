@@ -741,6 +741,45 @@ pub struct Mark {
     before_scale: HudScale,
 }
 
+/// Whether the HUD's `piece` is drawn: not when every part in it is held
+/// back. A piece with no part of its own is always drawn. The group's piece
+/// is the group's bars or the raid's list: the one that drew it asks
+/// (`end_shown`), so it answers true here.
+pub fn piece_shows(piece: Piece) -> bool {
+    use crate::hideui::Part;
+    let held = |part: Part| !crate::hideui::shows(part);
+    let all = |parts: &[Part]| parts.iter().all(|&p| held(p));
+    !match piece {
+        Piece::Player => all(&[Part::Compass, Part::Health, Part::Power, Part::Exp, Part::ExpSecond]),
+        Piece::Group | Piece::Faction | Piece::Settings | Piece::TargetInfo | Piece::RaidPrompts | Piece::Stats | Piece::Focus => false,
+        Piece::Pet => held(Part::Pet),
+        // the target's bar draws with the one for its target
+        Piece::Target | Piece::TargetOfTarget => held(Part::Target),
+        Piece::Minimap => held(Part::Minimap),
+        Piece::Quests => held(Part::Quests),
+        Piece::Meter => held(Part::Meter),
+        Piece::Effects => held(Part::Effects),
+        Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 => held(Part::Chat),
+        Piece::Breath => held(Part::Breath),
+        Piece::QuickMenus => held(Part::AbilityBar) || (held(Part::SpellBars) && held(Part::UtilityBars)),
+        Piece::SpellBars => held(Part::AbilityBar) || held(Part::SpellBars),
+        Piece::UtilityBars | Piece::EquipmentBar => held(Part::AbilityBar) || held(Part::UtilityBars),
+    }
+}
+
+/// The quads of a held piece, from index `from`, emptied where they stand.
+/// The list keeps its length: `Ui::end`'s indices for the wide and tall
+/// windows are into it.
+pub fn blank(ui: &mut Ui, from: usize) {
+    let from = from.min(ui.quads.len());
+    for q in &mut ui.quads[from..] {
+        q.pos = [[0.0; 2]; 4];
+        q.color = [0.0; 4];
+        q.blend = 3;
+        q.clip = Some([0, 0, 0, 0]);
+    }
+}
+
 /// `piece` is drawn next on `ui`, moved where the player put it.
 pub fn begin(ui: &mut Ui, piece: Piece) -> Mark {
     let b = Beyond { side: ui.side(), top: ui.top() };
@@ -755,9 +794,20 @@ pub fn begin(ui: &mut Ui, piece: Piece) -> Mark {
 pub fn end(ui: &mut Ui, m: Mark) {
     ui.shift = m.before;
     ui.hud_scale = m.before_scale;
+    if !piece_shows(m.piece) { blank(ui, m.from); return; }
     if let Some(r) = covered(&ui.quads[m.from.min(ui.quads.len())..]) {
         note(m.piece, r, m.shift);
     }
+}
+
+/// `end` for a piece that is two things, the group's bars or the raid's list
+/// (`Piece::Group`): `shown` says whether what was drawn is held back
+/// (`hideui::shows`), and then it is blanked and not noted.
+pub fn end_shown(ui: &mut Ui, m: Mark, shown: bool) {
+    if shown { return end(ui, m); }
+    ui.shift = m.before;
+    ui.hud_scale = m.before_scale;
+    blank(ui, m.from);
 }
 
 /// The piece `m` drawn so far noted as `end` notes it, and the mark for what
@@ -768,6 +818,7 @@ pub fn end(ui: &mut Ui, m: Mark) {
 /// edge - Shifts when you select a spell that would show its name off the
 /// screen"). End the mark it gives with `end`.
 pub fn seal(ui: &mut Ui, m: Mark) -> Mark {
+    if !piece_shows(m.piece) { blank(ui, m.from); return Mark { from: m.from, ..m }; }
     if let Some(r) = covered(&ui.quads[m.from.min(ui.quads.len())..]) {
         note(m.piece, r, m.shift);
     }

@@ -7,6 +7,7 @@
 
 use super::Play;
 use crate::bank::{Bank, BankOut, View};
+#[path = "modhost/play/held_bank.rs"] pub(in crate::play) mod held;
 
 /// `VIBankControl`'s waiting state and the window.
 pub struct BankPlay {
@@ -43,6 +44,11 @@ impl BankPlay {
             }
         }
     }
+}
+
+impl BankPlay {
+    /// The player's inventory list and the bank's list.
+    pub fn read_lists(&self) -> (&crate::wndlist::WndList, &crate::wndlist::WndList) { self.wnd.read_lists() }
 }
 
 impl Default for BankPlay {
@@ -118,6 +124,7 @@ impl Play {
                     self.mode = 11;
                     self.bank.state = 0;
                 }
+                if self.mode == 11 && super::modplay::window_taken(self, 11) { self.bank.open = false; self.mode = 0; }
             }
             0x1253 => {
                 // the bank's tunar
@@ -152,7 +159,7 @@ impl Play {
             0x1206 => {
                 // Recv1206: the auction's replies (IsAuctionMode: the search, mode 39)
                 let now = self.session.now() as i64;
-                let (state, notes) = self.bank.auction.recv(&mut self.dump.bank, data, self.mode == 39, now);
+                let (state, notes) = self.bank.auction.recv(&mut self.dump.bank, data, self.mode == 39 || super::modplay::auction_reading(), now);
                 if let Some(st) = state {
                     self.bank.state = st;
                 }
@@ -206,6 +213,7 @@ impl Play {
             self.run_auction_search(vui, r);
             return;
         }
+        if self.mode != 11 && super::modplay::bank_taken_tick(self, vui) { return; }
         if self.mode != 11 {
             self.bank.keys.clear();
             return;
@@ -239,6 +247,7 @@ impl Play {
             b.wnd.draw(vui, r, &info, &view, &icon, &can_use, now, &mut cues);
         }
         self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
+        super::modplay::bank_requests(self, &mut out);
         for o in out {
             match o {
                 BankOut::Close => self.bank_close(),

@@ -52,6 +52,13 @@ mod spellgems;
 mod macroplay;
 pub use mercplay::{ENTRY as MERC_ENTRY, MSG_DISMISS_MERC};
 
+#[cfg(desktop)]
+#[path = "modhost/play.rs"]
+mod modplay;
+#[cfg(not(desktop))]
+#[path = "modhost/play_off.rs"]
+mod modplay;
+
 use crate::walker::{Placing, Spawn, Walker};
 use esf::Library;
 use net::entity::{Entities, MAX_SLOTS, RETAIL_SLOTS};
@@ -240,6 +247,7 @@ fn mark_size(w: f32) -> f32 {
 impl Drop for Play {
     fn drop(&mut self) {
         crate::settings::qol::set_off(0);
+        modplay::dropped(self);
     }
 }
 
@@ -418,6 +426,8 @@ pub struct Play {
     pub rumbles: Vec<(u8, u8, i32)>,
     /// The stat channel (0x42).
     pub stats: net::dump::Stats,
+    /// What is told what the game does, as it does it (`hooks::Observer`).
+    pub(crate) observers: Vec<Box<dyn crate::hooks::Observer>>,
     /// The active effects (state channel 0x43), `VIWndInfluence`'s icons.
     pub effects: net::dump::Effects,
     /// The floating damage numbers (`m_p4FD28`).
@@ -3980,7 +3990,12 @@ impl Play {
         crate::racelabel::clear();
         // Msg000D reads `m_speed` out of the dump
         let speed = dump.speed;
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), observers: Vec::new(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None };
+        #[cfg(desktop)]
+        p.observers.push(modplay::observer());
+        crate::hideui::hold(p.observers.iter().fold(crate::hideui::Parts::NONE, |a, o| a | o.held(&p)));
+        #[cfg(desktop)]
+        { p.map.overlay = Some(crate::modhost::map_overlay()); }
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -4088,6 +4103,11 @@ impl Play {
 
     pub fn frame(&mut self, walker: &mut Walker, lib: &Library, mut g: Gpu, game_ms: i64, game_frame: bool, mut sound: Option<&mut crate::sound::Sound>) -> Option<u32> {
         self.take_modules(sound.as_deref_mut());
+        modplay::begin_iteration(self, game_frame);
+        modplay::apply_camera(self, walker);
+        for o in &self.observers {
+            o.frame(self, walker, lib, game_frame);
+        }
         self.drawn = self.drawn.wrapping_add(1);
         let now = self.session.now();
         // the loading screen's gears, turning by the clock (`SetTime(now)`)
@@ -4161,6 +4181,9 @@ impl Play {
         }
         for e in events {
             self.event_no += 1;
+            for o in &self.observers {
+                o.event(self, &e);
+            }
             match e {
                 // a chat line's links, for the line the next event carries
                 // (`add_chat`; `itemlink`)
@@ -4377,6 +4400,7 @@ impl Play {
                 }
                 Event::Opcode { op: 0x007C, data } => self.quests.recv_add(&data),
                 // VIClientPart3834C::Recv1102
+                Event::Opcode { op: 0x1102, data } if modplay::craft_reply(self, &data) => {}
                 Event::Opcode { op: 0x1102, data } => {
                     let modes = crate::craft::Modes { recipe: self.mode == 6, experiment: self.mode == 37 };
                     let words = self.words.clone().unwrap_or_default();
@@ -4863,6 +4887,10 @@ impl Play {
                 }
                 _ => {}
             }
+            modplay::divert_event(self);
+            for o in &self.observers {
+                o.handled(self);
+            }
         }
         self.agree_entity_view();
         self.agree_raid_roster();
@@ -4886,7 +4914,7 @@ impl Play {
         // Stat Window: a server that sends its offence and defence figures
         // told whether the window is open (closed, or the stat caps the
         // game's, they are forgotten: `statwnd`)
-        self.session.agree_stat_figures(crate::settings::stat_window());
+        self.session.agree_stat_figures(crate::settings::stat_window() || modplay::stat_figures_wanted());
         // Quest Markers: the server told what its row says (off, none drawn)
         self.session.agree_head_marks(crate::settings::head_marks());
         self.agree_number_tags();
@@ -5647,6 +5675,7 @@ impl Play {
         let tris = self.rings.frame(lib, walker, aim, me, valid, self.cam_inside, self.mode == 38, view_proj, step);
         // Hide UI (`hideui`): the rings go on easing, none drawn
         let tris = if crate::hideui::hidden() { Vec::new() } else { tris };
+        let tris = if !crate::hideui::shows(crate::hideui::Part::Rings) { Vec::new() } else { tris };
         r.set_overlay(device, queue, view_proj, &tris, &render::library_textures(lib));
     }
 
@@ -5668,6 +5697,7 @@ impl Play {
         if self.loading.up() {
             return out;
         }
+        if !crate::hideui::shows(crate::hideui::Part::Plates) { return out; }
         for (slot, e) in self.entities.slots.iter().enumerate() {
             let (Some(e), Some(Some(p))) = (e, self.puppets.get(slot)) else { continue };
             let (Some(c), Some(at)) = (&e.creature, p.name_at) else { continue };
@@ -5766,6 +5796,7 @@ impl Play {
         if self.roll_key(key, down) {
             return;
         }
+        modplay::chat_history_key(key, down);
         let took = self.wnd_chat.as_mut().is_some_and(|c| {
             let pane = c.history_mut();
             if down { pane.key_down(key) } else { pane.key_up(key) }
@@ -6709,11 +6740,11 @@ impl Play {
         use crate::hudlayout::{Beyond, Piece, local_point};
         let b = Beyond::of(size);
         // on a buff (`buffwnd`, petition 1809): taken off, as a right click
-        if self.buff_hold(local_point(Piece::Effects, f, b)) {
+        if crate::hideui::shows(crate::hideui::Part::Effects) && self.buff_hold(local_point(Piece::Effects, f, b)) {
             return true;
         }
         let piece = if self.hud_menus.stacked { Piece::SpellBars } else { Piece::QuickMenus };
-        self.auto_point(local_point(piece, f, b))
+        self.hud_menus.shown() && self.auto_point(local_point(piece, f, b))
     }
 
     /// Long presses are wanted in play (`hud_hold`): auto-cast on, or the
@@ -6750,7 +6781,7 @@ impl Play {
         // the buff window (`buffwnd`, petition 1809): a left click on a buff
         // selects it or lets it go, a right click takes it off (a left click
         // off it lets go and is still the world's)
-        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.buff_point(local(Piece::Effects), matches!(c, Click::Right(..)), finger) {
+        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && crate::hideui::shows(crate::hideui::Part::Effects) && self.buff_point(local(Piece::Effects), matches!(c, Click::Right(..)), finger) {
             return true;
         }
         // the Stat Window (`statwnd`): a click on its X closes it, anywhere
@@ -6790,7 +6821,7 @@ impl Play {
             // compass and the quick menus up at its top, the chat box down at
             // its bottom (each answers in its own place)
             let bars_at = local(if self.hud_menus.stacked { Piece::SpellBars } else { Piece::QuickMenus });
-            if crate::binds::pc_shortcuts() && let Some((menu, n)) = self.hud_menus.stacked_at(bars_at) {
+            if crate::binds::pc_shortcuts() && self.hud_menus.shown() && let Some((menu, n)) = self.hud_menus.stacked_at(bars_at) {
                 let native = crate::hudmenu::BAR_MENUS.iter().position(|&m| m == menu);
                 let bar = if menu >= crate::hudmenu::MENUS { Some(crate::hudmenu::PC_ACTION_BAR + menu - crate::hudmenu::MENUS) }
                     else { native.filter(|_| n < 5) };
@@ -6803,17 +6834,17 @@ impl Play {
             // a right click on a bar's ability: its auto turned (`autocast`);
             // anywhere else, the world's as ever
             if matches!(c, Click::Right(..)) {
-                return self.auto_point(bars_at);
+                return self.hud_menus.shown() && self.auto_point(bars_at);
             }
             // the compass opens the map, with the Map on (the touch screen's
             // way to it)
-            if crate::settings::map() && crate::map::on_compass(local(Piece::Player)) && self.hud.is_some() {
+            if crate::settings::map() && crate::hideui::shows(crate::hideui::Part::Compass) && crate::map::on_compass(local(Piece::Player)) && self.hud.is_some() {
                 self.map.show();
                 return true;
             }
             // the stacked bars (ticket 1913) where they were put, a piece of
             // their own (petition 5229)
-            if let Some(k) = self.hud_menus.point(bars_at) {
+            if self.hud_menus.shown() && let Some(k) = self.hud_menus.point(bars_at) {
                 // the pad key it stands for in S2's record, let go at once
                 self.note_hud_key(k, true);
                 self.hud_key(k);
@@ -6822,20 +6853,20 @@ impl Play {
             }
             // the Utility Bars (2026-11-18) where they were put, a piece of
             // their own, at the side Utility Bar Layout draws them at
-            if crate::binds::pc_shortcuts() && let Some(k) = self.hud_menus.point_equipment(local(Piece::EquipmentBar)) {
+            if crate::binds::pc_shortcuts() && crate::hideui::shows(crate::hideui::Part::UtilityBars) && let Some(k) = self.hud_menus.point_equipment(local(Piece::EquipmentBar)) {
                 self.note_hud_key(k, true);
                 self.hud_key(k);
                 self.note_hud_key(k, false);
                 return true;
             }
-            if let Some(k) = self.hud_menus.point_utility(local(Piece::UtilityBars)) {
+            if crate::hideui::shows(crate::hideui::Part::UtilityBars) && let Some(k) = self.hud_menus.point_utility(local(Piece::UtilityBars)) {
                 self.note_hud_key(k, true);
                 self.hud_key(k);
                 self.note_hud_key(k, false);
                 return true;
             }
             // the chat box: the chat line, as R3 opens it
-            if self.wnd_chat.as_ref().is_some_and(|w| w.contains(local(Piece::Chat))
+            if crate::hideui::shows(crate::hideui::Part::Chat) && self.wnd_chat.as_ref().is_some_and(|w| w.contains(local(Piece::Chat))
                 || (crate::settings::pc_mode() && (1..=crate::chat::TABS).any(|t| w.pane(t).is_some_and(|p| p.contains(local(Self::chat_piece(t))))))) {
                 self.open_chat_line();
                 return true;
@@ -6858,6 +6889,7 @@ impl Play {
                 }
                 // the minimap: the map opened, as the compass opens it
                 Some(crate::hud::Pick::Minimap) => {
+                    if !crate::hideui::shows(crate::hideui::Part::Minimap) { return false; }
                     self.map.show();
                     return true;
                 }
@@ -6930,6 +6962,7 @@ impl Play {
     /// its lines in play or in its history, and so none of the mouse's gesture;
     /// anywhere else any selection clears, and the press goes on as ever.
     pub fn chat_press(&mut self, at: (f64, f64), size: (u32, u32), left: bool) -> bool {
+        if !crate::hideui::shows(crate::hideui::Part::Chat) { return false; } // held back, its panes too
         let lines = ((self.mode == 0 && !self.search.open) || self.mode == 33) && !crate::hideui::hidden();
         let scrolling = self.mode == 33;
         let frame = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
@@ -7101,6 +7134,7 @@ impl Play {
         if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.mobwnd.wheel(f, lines) {
             return true;
         }
+        if !crate::hideui::shows(crate::hideui::Part::Chat) { return false; } // held back, its panes too
         let held = self.mode == 33;
         let now = self.session.now();
         self.wnd_chat.as_mut().is_some_and(|c| {
@@ -7370,6 +7404,7 @@ impl Play {
         let now = self.session.now();
         let Some(e) = self.entities.slots.iter().flatten().find(|e| e.id == self.target) else { return };
         if e.p18 & 2 != 0 {
+            crate::modhost::loot_requested(self.target);
             let mut w = net::stream::Writer::op(0x0015);
             w.u32(self.target);
             self.session.send(&w.data);
@@ -7593,6 +7628,9 @@ impl Play {
         self.spells = None;
         self.rings.art_changed();
         self.loading.art_changed();
+        for o in &self.observers {
+            o.art_changed();
+        }
         self.add_chat(crate::era::line(era).to_string(), [1.0; 4]);
     }
 
@@ -7653,6 +7691,9 @@ impl Play {
     /// until the box, which measures with the font, takes it), and for the
     /// plain log shown when there is no HUD.
     fn add_chat(&mut self, text: String, color: [f32; 4]) {
+        for o in &self.observers {
+            o.text(&text, color, self.speaker_of(&text, color));
+        }
         if std::env::var_os("EQOA_CHAT_LOG").is_some() {
             eprintln!("chat: {text}");
         }
@@ -8856,6 +8897,7 @@ impl Play {
                 // OpenTrainer: mode 12
                 0x0302_0000 => {
                     self.trainer_open = true;
+                    modplay::trainer_from_host_clear();
                     self.mode = 12;
                 }
                 // VIClientPart3834C::Use: the recipe book of a skill (its
@@ -8935,6 +8977,9 @@ impl Play {
         if Some(attacker) == me {
             let delay = self.attack.kind().map_or(3500, |k| if vi::swing::swing_effect(k) == 0 { 3500 } else { vi::swing::swing_delay(k) });
             self.attack.own_hit(self.session.now(), delay as u32);
+        }
+        for o in &self.observers {
+            o.hit(self, attacker, amount, defender, rgb, net::session::number_tag(rest, tags));
         }
         if self.options.no_damage != 0 {
             return;
@@ -9066,7 +9111,7 @@ impl Play {
                     self.show_dialog_b(&vi::ui::wide(&text), false);
                 }
                 // ShowNode < 0: the node cleared
-                Some(crate::classmastery::PartUp::Node) if !self.cm_wnd.show_node(vui, r, &self.cm, self.mode == 40) => self.cm.node = None,
+                Some(crate::classmastery::PartUp::Node) if !self.cm_wnd.show_node(vui, r, &self.cm, self.mode == 40) && !modplay::mastery_node_kept(self) => self.cm.node = None,
                 // Recv05, Recv06: `m_owner->SetSpeed(m_speed)`
                 Some(crate::classmastery::PartUp::Speed(v)) => self.set_speed(v),
                 _ => {}
@@ -9177,6 +9222,7 @@ impl Play {
                 // 260: CloseTrainer, back to the start menu
                 crate::trainer::TrainUp::Close => {
                     self.mode = 0;
+                    if modplay::take_trainer_from_host() { continue; }
                     self.open_start_menu(false);
                 }
                 crate::trainer::TrainUp::Train(points) => {
@@ -11574,7 +11620,10 @@ impl Play {
     /// the damage numbers under it, placed through this frame's view.
     pub fn hud(&mut self, ui: &mut render::ui::Ui, walker: &Walker, time_ms: i64, view_proj: glam::Mat4, size: (u32, u32), step: bool) {
         // the loading screen up or down since the quads kept: made again now
-        if step || self.loading.kept != self.loading.up() {
+        let stale = modplay::hud_stale(self);
+        let held = crate::hideui::hold(self.observers.iter().fold(crate::hideui::Parts::NONE, |a, o| a | o.held(self)));
+        let held = held || stale;
+        if step || self.loading.kept != self.loading.up() || held {
             self.loading.kept = self.loading.up();
             self.draw_hud(ui, walker, time_ms, view_proj, size);
             ui.keep();
@@ -11583,6 +11632,7 @@ impl Play {
         }
         if !self.loading.up() {
             let under = self.damage.place(view_proj, size, |id| self.drawn_at(id));
+            let under = if !crate::hideui::shows(crate::hideui::Part::Damage) { Vec::new() } else { under };
             ui.quads.splice(0..0, under);
         }
     }
@@ -11808,8 +11858,8 @@ impl Play {
                 // the client's own buff window where the server sends its set
                 // (`buffwnd`, petition 1761), else the game's strip
                 if self.buff_window_on() {
-                    self.draw_buffs(vui, &mut r);
-                } else {
+                    if crate::hideui::shows(crate::hideui::Part::Effects) { self.draw_buffs(vui, &mut r); }
+                } else if crate::hideui::shows(crate::hideui::Part::Effects) {
                     crate::influence::draw(vui, &mut r, &self.effects);
                 }
                 crate::hudlayout::end(r.ui, m);
@@ -11819,7 +11869,7 @@ impl Play {
             // the Stat Window (`statwnd`, petition 2925), where the effects
             // are shown
             self.stat_panel = None;
-            if crate::settings::stat_window() && crate::influence::shown(self.mode) {
+            if crate::settings::stat_window() && crate::hideui::shows(crate::hideui::Part::StatWindow) && crate::influence::shown(self.mode) {
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Stats);
                 let mut facts = crate::statwnd::facts(&self.stats.stat, &self.stats.base);
                 facts.figures = self.session.stat_figures;
@@ -11882,9 +11932,14 @@ impl Play {
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Chat);
                 let first = r.ui.quads.len();
+                modplay::chat_hidden_step(c, dt, self.mode);
                 {
                     let mut t = crate::ui::TextScale::new(&mut r, text_scale);
-                    c.draw(vui, &mut t, now, dt);
+                    if crate::hideui::shows(crate::hideui::Part::Chat) {
+                        c.draw(vui, &mut t, now, dt);
+                    } else {
+                        c.draw(vui, &mut crate::chat::Unseen, now, dt);
+                    }
                     c.draw_selection(&mut t);
                     c.draw_pane_control(vui, &mut t, pc);
                 }
@@ -12114,16 +12169,17 @@ impl Play {
                     let pc = crate::binds::pc_shortcuts();
                     let lift = crate::hudmenu::HudMenus::utility_height(bars, utility);
                     let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::SpellBars);
-                    if pc {
+                    let shown = self.hud_menus.shown();
+                    if shown && pc {
                         self.hud_menus.draw_pc_bars(vui, &mut r, 440, 150, bars, crate::settings::pc_action_rows() as usize);
-                    } else {
+                    } else if shown {
                         self.hud_menus.draw_stacked(vui, &mut r, top - lift, left, bars, crate::settings::spell_bar_layout());
                     }
                     // the name not counted in the piece: against the screen's
                     // edge it moves, the bars do not (petition 2547)
                     let screen = crate::hudlayout::screen_x(r.ui, &m);
                     let m = crate::hudlayout::seal(r.ui, m);
-                    self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name);
+                    if shown { self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name); }
                     if pc { self.hud_menus.draw_hover_name(vui, &mut r, Some(screen), &name); }
                     if let Some(t) = &held_text { self.hud_menus.draw_held(vui, &mut r, t, Some(screen)); }
                     crate::hudlayout::end(r.ui, m);
@@ -12137,11 +12193,12 @@ impl Play {
                         crate::hudmenu::UtilityLayout::Below if pc => [469, 270],
                         crate::hudmenu::UtilityLayout::Below => [left, top],
                     };
+                    let shown = crate::hideui::shows(crate::hideui::Part::UtilityBars);
                     let utility_bars = if pc { crate::hudmenu::Bars { gear: false, ..bars } } else { bars };
-                    self.hud_menus.draw_utility(vui, &mut r, utility_bars, utility, at);
+                    if shown { self.hud_menus.draw_utility(vui, &mut r, utility_bars, utility, at); }
                     let screen = crate::hudlayout::screen_x(r.ui, &m);
                     let m = crate::hudlayout::seal(r.ui, m);
-                    self.hud_menus.draw_name(vui, &mut r, now as i64, true, Some(screen), &name);
+                    if shown { self.hud_menus.draw_name(vui, &mut r, now as i64, true, Some(screen), &name); }
                     // the cell under the mouse named (petitions 2926, 2928)
                     self.hud_menus.draw_utility_hover_name(vui, &mut r, Some(screen), &name);
                     crate::hudlayout::end(r.ui, m);
@@ -12161,7 +12218,7 @@ impl Play {
                 } else {
                     self.hud_menus.hide_utility();
                     let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::QuickMenus);
-                    self.hud_menus.draw(vui, &mut r, now as i64, &name);
+                    if self.hud_menus.shown() { self.hud_menus.draw(vui, &mut r, now as i64, &name); }
                     // a macro gem held: the banner not counted in the piece,
                     // kept on the screen
                     let screen = crate::hudlayout::screen_x(r.ui, &m);
@@ -12374,7 +12431,7 @@ impl Play {
     /// Default, and to stop when every one is (`numcolor::wanted`); also
     /// while Mercenary Numbers is off, whose numbers the tags tell.
     fn agree_number_tags(&mut self) {
-        let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden();
+        let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden() || modplay::number_tags_wanted();
         self.session.agree_number_tags(want);
         self.options_wnd.mercs = self.session.mercs.is_some();
     }
@@ -12607,6 +12664,7 @@ impl Play {
         let pt = (at[0] as f64, at[1] as f64);
         // the chat box, in play or in its history, as `chat_press` has it
         let lines = ((self.mode == 0 && !self.search.open) || self.mode == 33) && !crate::hideui::hidden();
+        let lines = lines && crate::hideui::shows(crate::hideui::Part::Chat);
         if lines && !self.links.covers(f) {
             let now = self.session.now();
             if let Some(c) = self.wnd_chat.as_mut() {
@@ -12748,6 +12806,7 @@ impl Play {
     /// The wheel's `lines` over the DPS meter (`Hud::meter_wheel`): true when
     /// it took it.
     pub fn meter_wheel(&mut self, at: (f64, f64), size: (u32, u32), lines: f32) -> bool {
+        if !crate::hideui::shows(crate::hideui::Part::Meter) { return false; }
         let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
         let first = self.meter.first;
         match self.hud.as_ref().filter(|_| self.mode == 0).and_then(|h| h.2.meter_wheel(f, lines, first)) {
@@ -17898,3 +17957,9 @@ mod stacked_pad_tests {
 #[cfg(test)]
 #[path = "offline_hud_test.rs"]
 mod offline_hud_test;
+#[cfg(test)]
+#[path = "hooks_test.rs"]
+mod hooks_test;
+#[cfg(test)]
+#[path = "hideui_test.rs"]
+mod hideui_test;
