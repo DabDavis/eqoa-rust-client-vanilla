@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Shorter minimap tooltips
+
+- **Hovering a mark on the minimap now shows one short line**: a quest giver's name and the levels of their quests (for example "Jeweler Trailwynd (levels 1-60)"), an XP camp's name and levels, a coach's town, or a friendly NPC's name. The big box with the whole quest offer no longer covers the game.
+- The full details are still on the big map (**M**): hover the same mark there to see every quest, its text and its rewards.
+
 ## 2026-12-02 · Chat text size
 
 - **Make the chat text bigger or smaller.** **Options → Extended → UI → Chat** has a new **Chat Text Size** row. Each press of left or right changes it by one, from 14 to 32. The game's size is 21.

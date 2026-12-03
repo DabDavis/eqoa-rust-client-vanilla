@@ -193,7 +193,8 @@ fn own_marks(made: &Option<(i32, Vec<Mark>)>, world: i32, on: bool) -> &[Mark] {
 }
 
 /// The map's markers of world `world` (`markers::of_world`: its coaches and
-/// XP camps) as the minimap's marks, each with its card for a tooltip.
+/// XP camps) as the minimap's marks, each with its one line for a tooltip
+/// (`markers::Marker::line`; the full card is the map's).
 pub fn map_marks(world: i32) -> Vec<Mark> {
     super::markers::of_world(world)
         .map(|m| {
@@ -201,7 +202,7 @@ pub fn map_marks(world: i32) -> Vec<Mark> {
                 super::markers::Marker::Camp(_) => MarkKind::Camp,
                 super::markers::Marker::Coach(_) => MarkKind::Coach,
             };
-            Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false }
+            Mark { kind, world: m.world(), at: m.at(), tip: (m.line(), TIP_TITLE), ability: false }
         })
         .collect()
 }
@@ -237,32 +238,32 @@ impl MarkKind {
 }
 
 /// A mark on the minimap: its kind, its world (`gWorldInfo`'s index: only
-/// the world played in shows its marks), its place (x, z) and its tooltip's
-/// lines in their colours, shown while the mouse's pointer is over it (a
-/// line wider than the tooltip goes on over the next, `wrap`).
+/// the world played in shows its marks), its place (x, z) and its tooltip,
+/// shown while the mouse's pointer is over it: one line in its colour, the
+/// name and its levels (jibrish 2026-12-03: "it should only display name, and
+/// maybe level, 1 line, nothing more. Expanded tool tips should be reserved
+/// for the full map").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub kind: MarkKind,
     pub world: i32,
     pub at: [f32; 2],
-    pub tip: Vec<(String, [f32; 4])>,
+    pub tip: (String, [f32; 4]),
     /// a quest's mark of an ability quest (petition 2285): its glyph drawn
     /// green (`quests::ABILITY`) in place of the gold
     pub ability: bool,
 }
 
 impl Mark {
-    /// A mark whose tooltip is `text`, its lines apart by '\n': the first
-    /// in a title's colour (`TIP_TITLE`), the rest in `TIP_TEXT`.
+    /// A mark whose tooltip is the line `text`, in a title's colour
+    /// (`TIP_TITLE`).
     pub fn text(kind: MarkKind, world: i32, at: [f32; 2], text: &str) -> Mark {
-        let tip = text.lines().enumerate().map(|(i, l)| (l.to_string(), if i == 0 { TIP_TITLE } else { TIP_TEXT })).collect();
-        Mark { kind, world, at, tip, ability: false }
+        Mark { kind, world, at, tip: (text.to_string(), TIP_TITLE), ability: false }
     }
 }
 
-/// A tooltip's title and its other lines, as the map's cards have them.
+/// A tooltip's line, as the map's cards have their titles.
 pub const TIP_TITLE: [f32; 4] = [1.0, 0.86, 0.45, 1.0];
-pub const TIP_TEXT: [f32; 4] = [0.95, 0.93, 0.86, 1.0];
 
 /// What the minimap is given each frame besides what the map keeps.
 #[derive(Clone, Debug, Default)]
@@ -274,11 +275,10 @@ pub struct MiniView {
     /// marks of every kind (`Mark`): the XP camps and coach stops, the
     /// quests' (`Play::mini_view` gathers them)
     pub marks: Vec<Mark>,
-    /// the friendly NPCs' dots' names and roles (an empty line for none),
-    /// (x, z) first: the tooltip under the mouse's pointer where no mark is
-    /// (Heirloom petition 3093: "mouse-over a friendly NPC square ... shows
-    /// its name")
-    pub names: Vec<([f32; 2], String, String)>,
+    /// the friendly NPCs' dots' names, (x, z) first: the tooltip under the
+    /// mouse's pointer where no mark is (Heirloom petition 3093: "mouse-over
+    /// a friendly NPC square ... shows its name")
+    pub names: Vec<([f32; 2], String)>,
 }
 
 /// A quest's mark's gold.
@@ -382,11 +382,6 @@ fn badge(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32; 2]) {
     }
 }
 
-/// A tooltip's most lines and its widest, frame pixels (a line wider goes
-/// on over the next).
-const TIP_LINES: usize = 14;
-const TIP_WIDTH: i32 = 260;
-
 /// `line` cut at its spaces into lines no wider than `most` (by `width`): a
 /// word wider than that alone on its line.
 fn wrap(line: &str, most: i32, width: impl Fn(&[u16]) -> i32) -> Vec<Vec<u16>> {
@@ -429,15 +424,15 @@ fn place_marks<'a>(marks: &[&'a Mark], world: i32, to_px: &dyn Fn([f32; 2]) -> [
 }
 
 /// The friendly NPC whose square is nearest window pixel `c`, within `reach`
-/// of it: its place on the minimap (window pixels by `to_px`), name and role.
-fn npc_under<'a>(names: &'a [([f32; 2], String, String)], to_px: &impl Fn([f32; 2]) -> [f32; 2], c: [f32; 2], reach: f32) -> Option<([f32; 2], &'a String, &'a String)> {
+/// of it: its place on the minimap (window pixels by `to_px`) and name.
+fn npc_under<'a>(names: &'a [([f32; 2], String)], to_px: &impl Fn([f32; 2]) -> [f32; 2], c: [f32; 2], reach: f32) -> Option<([f32; 2], &'a String)> {
     names
         .iter()
-        .map(|(at, n, r)| (to_px(*at), n, r))
-        .map(|(q, n, r)| ((q[0] - c[0]).hypot(q[1] - c[1]), q, n, r))
+        .map(|(at, n)| (to_px(*at), n))
+        .map(|(q, n)| ((q[0] - c[0]).hypot(q[1] - c[1]), q, n))
         .filter(|(d, ..)| *d <= reach)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, q, n, r)| (q, n, r))
+        .map(|(_, q, n)| (q, n))
 }
 
 /// The mark whose tooltip shows with the mouse's pointer at window pixel
@@ -733,27 +728,20 @@ impl Map {
         let b = pixels.point([outer[2], outer[3]]);
         let outer = [a[0], a[1], b[0], b[1]];
         let reach = (MARK_REACH * px_line).max(half) + px_line;
-        // a mark's card, else the name of the friendly NPC whose square is
+        // a mark's line, else the name of the friendly NPC whose square is
         // under the pointer
-        let named: Option<([f32; 2], Mark)> = self.mini.cursor.filter(|_| !hide).and_then(|c| npc_under(&mv.names, &to_px, pixels.inverse(c), dot * 2.0 + dot_o + px_line)).map(|(q, n, r)| {
-            let text = if r.is_empty() { n.clone() } else { format!("{n}\n{r}") };
-            (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], &text))
-        });
+        let named: Option<([f32; 2], Mark)> = self.mini.cursor.filter(|_| !hide).and_then(|c| npc_under(&mv.names, &to_px, pixels.inverse(c), dot * 2.0 + dot_o + px_line)).map(|(q, n)| (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], n)));
         let hovered = self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach)).or_else(|| named.as_ref().map(|(q, m)| (*q, m)));
         if let (Some(vui), Some((q, m))) = (cx.vui, hovered) {
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
-            let lines: Vec<(Vec<u16>, [f32; 4])> = m
-                .tip
-                .iter()
-                .flat_map(|(l, c)| wrap(l, TIP_WIDTH, |s| vui.string_width(&r, s)).into_iter().map(move |l| (l, *c)))
-                .take(TIP_LINES)
-                .collect();
-            if !lines.is_empty() {
-                // the map's card, closer set: it is over the game
+            let (text, color) = (vi::ui::wide(m.tip.0.trim()), m.tip.1);
+            if !text.is_empty() {
+                // one line, unwrapped (the full card is the map's), closer
+                // set than the map's: it is over the game
                 let line = vui.font_height(&r) - 1;
-                let (pad, wide) = (6.0, lines.iter().map(|(l, _)| vui.string_width(&r, l)).max().unwrap_or(0) as f32);
-                let (w, hgt) = (wide + pad * 2.0, lines.len() as f32 * line as f32 + pad * 2.0);
+                let pad = 4.0;
+                let (w, hgt) = (vui.string_width(&r, &text) as f32 + pad * 2.0, line as f32 + pad * 2.0);
                 // left of the frame, level with the mark, below the name
                 // plate (the HUD's pass, after this one, would cover it), in
                 // the window
@@ -766,9 +754,7 @@ impl Map {
                 plain(r.ui, white, corners([x - 1.0, y - 1.0, x + w + 1.0, y + hgt + 1.0]), OUTLINE, None);
                 plain(r.ui, white, corners([x, y, x + w, y + hgt]), CARD_BACK, None);
                 vui.stretch_blit_ex(&mut r, 61, [x.round() as i32, y.round() as i32], [w.round() as i32, hgt.round() as i32], 3, 0.75);
-                for (k, (l, c)) in lines.iter().enumerate() {
-                    vui.draw_string_ex(&mut r, l, (x + pad).round() as i32, (y + pad).round() as i32 + k as i32 * line, *c, true);
-                }
+                vui.draw_string_ex(&mut r, &text, (x + pad).round() as i32, (y + pad).round() as i32, color, true);
                 for q in &mut r.ui.quads[from..] {
                     q.clip = Some(render::ui::WHOLE);
                 }
@@ -958,7 +944,7 @@ mod tests {
     /// on the pictures and a step on them, which stay where they lie.
     #[test]
     fn the_quests_steps_point_the_way_from_the_rim() {
-        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: Vec::new(), ability: false };
+        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: (String::new(), TIP_TITLE), ability: false };
         let marks = [
             mark(MarkKind::QuestStep, 0, [1000.0, 0.0]),
             mark(MarkKind::QuestOffer, 0, [-1000.0, 0.0]),
@@ -984,7 +970,8 @@ mod tests {
     }
 
     /// The map's camps and coaches come in as marks of their kinds, a
-    /// world's only, each with its card (the title first); none with Map
+    /// world's only, each with one line (a camp's name and levels, a
+    /// coach's title; the card is the map's); none with Map
     /// Markers off, nor for another world than the one they were made for.
     #[test]
     fn the_maps_camps_and_coaches_are_its_marks() {
@@ -993,8 +980,9 @@ mod tests {
         let coaches = marks.iter().filter(|m| m.kind == MarkKind::Coach).count();
         assert_eq!(camps, super::super::markers::of_world(0).filter(|m| matches!(m, super::super::markers::Marker::Camp(_))).count());
         assert!(camps > 0 && coaches > 0, "Tunaria has both: {camps} camps, {coaches} coaches");
-        assert!(marks.iter().all(|m| m.world == 0 && !m.tip.is_empty() && m.tip[0].1 == super::super::markers::TITLE));
-        let freeport = marks.iter().find(|m| m.kind == MarkKind::Coach && m.tip.iter().any(|(l, _)| l.contains("Ronks"))).expect("Coachman Ronks's coach");
+        assert!(marks.iter().all(|m| m.world == 0 && !m.tip.0.is_empty() && !m.tip.0.contains('\n') && m.tip.1 == TIP_TITLE));
+        assert!(marks.iter().filter(|m| m.kind == MarkKind::Camp).all(|m| m.tip.0.contains("(level")), "a camp's levels");
+        let freeport = marks.iter().find(|m| m.kind == MarkKind::Coach && m.tip.0 == "Coach: Freeport").expect("Coachman Ronks's coach");
         assert!((freeport.at[0] - 25274.0).abs() < 100.0 && (freeport.at[1] - 15719.0).abs() < 100.0, "{:?}", freeport.at);
         let made = Some((0, marks));
         assert!(!own_marks(&made, 0, true).is_empty());
@@ -1003,15 +991,15 @@ mod tests {
         assert!(own_marks(&None, 0, true).is_empty());
     }
 
-    /// A friendly NPC's square under the pointer gives its name and role (Heirloom
+    /// A friendly NPC's square under the pointer gives its name (Heirloom
     /// petition 3093): the nearest within the reach; none past it (the control).
     #[test]
     fn an_npcs_square_under_the_pointer_names_it() {
-        let names = vec![([10.0, 0.0], "Banker Lars".to_string(), "Banker".to_string()), ([14.0, 0.0], "Merchant Perry".to_string(), "Merchant".to_string())];
+        let names = vec![([10.0, 0.0], "Banker Lars".to_string()), ([14.0, 0.0], "Merchant Perry".to_string())];
         let to_px = |q: [f32; 2]| [q[0] * 2.0, q[1] * 2.0];
-        let got = npc_under(&names, &to_px, [21.0, 1.0], 4.0).map(|(q, n, r)| (q, n.clone(), r.clone()));
-        assert_eq!(got, Some(([20.0, 0.0], "Banker Lars".to_string(), "Banker".to_string())));
-        assert_eq!(npc_under(&names, &to_px, [27.0, 0.0], 4.0).map(|(_, n, _)| n.as_str()), Some("Merchant Perry"), "the nearest");
+        let got = npc_under(&names, &to_px, [21.0, 1.0], 4.0).map(|(q, n)| (q, n.clone()));
+        assert_eq!(got, Some(([20.0, 0.0], "Banker Lars".to_string())));
+        assert_eq!(npc_under(&names, &to_px, [27.0, 0.0], 4.0).map(|(_, n)| n.as_str()), Some("Merchant Perry"), "the nearest");
         assert!(npc_under(&names, &to_px, [60.0, 0.0], 4.0).is_none(), "none past the reach");
     }
 
@@ -1038,9 +1026,9 @@ mod tests {
     /// away from both.
     #[test]
     fn the_tooltip_is_the_topmost_marks_under_the_pointer() {
-        let camp = Mark::text(MarkKind::Camp, 0, [0.0; 2], "Orc camp\nLevels 10-14");
+        let camp = Mark::text(MarkKind::Camp, 0, [0.0; 2], "Orc camp (levels 10-14)");
         let quest = Mark::text(MarkKind::QuestOffer, 0, [0.0; 2], "A quest");
-        assert_eq!(camp.tip, [("Orc camp".to_string(), TIP_TITLE), ("Levels 10-14".to_string(), TIP_TEXT)], "the title's colour, then the text's");
+        assert_eq!(camp.tip, ("Orc camp (levels 10-14)".to_string(), TIP_TITLE), "one line, the title's colour");
         let placed = [([50.0, 50.0], &camp), ([52.0, 50.0], &quest)];
         assert_eq!(mark_under(&placed, [51.0, 51.0], 4.0).map(|(_, m)| m.kind), Some(MarkKind::QuestOffer));
         assert_eq!(mark_under(&placed[..1], [51.0, 51.0], 4.0).map(|(_, m)| m.kind), Some(MarkKind::Camp));

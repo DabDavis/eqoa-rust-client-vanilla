@@ -45,13 +45,6 @@ pub enum Role {
     QuestGivers = 6,
 }
 
-impl Role {
-    /// Its line under the name in the minimap's tooltip.
-    pub fn label(self) -> &'static str {
-        ["Spell Merchant", "Smith", "Merchant", "Banker", "Trainer", "Coachman", "Quest Giver"][self as usize]
-    }
-}
-
 /// The Extended items of the rows (300 on, not the next free: sibling lanes
 /// take those), then Spell Merchants Shown's.
 pub const ITEMS: [i32; ROLES] = [300, 301, 302, 303, 304, 305, 306];
@@ -66,14 +59,6 @@ pub fn row_of_item(item: i32) -> Option<usize> {
 /// NPCs' tan: Purple, Orange, Yellow, Cyan, Pink, Light Blue, White
 /// (`numcolor::PALETTE`'s places, from 1).
 pub const DEFAULTS: [Choice; ROLES] = [6, 3, 2, 9, 5, 8, 1];
-
-/// The class names, for the tooltip's "Spell Merchant (Wizard)".
-const CLASSES: [&str; 15] = ["Warrior", "Ranger", "Paladin", "Shadowknight", "Monk", "Bard", "Rogue", "Druid", "Shaman", "Cleric", "Magician", "Necromancer", "Enchanter", "Wizard", "Alchemist"];
-
-/// A class's name, none for 255 or past the list.
-pub fn class_name(class: u8) -> Option<&'static str> {
-    CLASSES.get(class as usize).copied()
-}
 
 /// The words a smith's name starts with.
 const SMITHS: [&str; 9] = ["Smithy", "Smith", "Blacksmith", "Armorer", "Armourer", "Weaponsmith", "Shieldsmith", "Bowyer", "Fletcher"];
@@ -200,6 +185,5 @@ mod tests {
         assert_eq!(rgba(Role::Bankers, &[0; ROLES]), None, "Default: the name's colour");
         assert_eq!(ITEMS.map(row_of_item), core::array::from_fn(Some));
         assert_eq!(row_of_item(SPELLS_SHOWN_ITEM), None);
-        assert_eq!((class_name(13), class_name(255)), (Some("Wizard"), None));
     }
 }
