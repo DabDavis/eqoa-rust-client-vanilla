@@ -299,7 +299,8 @@ or a browser (each described where it lives below):
   `eqoa mapshot` with `EQOA_MINIMAP=1` draws the minimap alone.
   **Inside** (petition 1494, as FrontiersForge's minimap: `map::indoor`): under a
   ceiling (the collision world probed over the player and four points round it,
-  a change held half a second) it shows the floors round the player instead of the
+  in held half a second; out only once the middle too has open sky, held five
+  seconds, so a dungeon's ruins open in patches keep it) it shows the floors round the player instead of the
   roof or the hill over them, the zones drawn by the game's renderer from straight
   above with the eye just under the ceiling (the near plane cuts the rest away),
   floors lower down fading to the dark, at a zoom of its own (the wheel's there);
