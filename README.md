@@ -726,11 +726,14 @@ or a browser (each described where it lives below):
   power; a buff whose effect never shows (or a summoning with no pet after) is tried later
   and later and taken off auto after three. Auto Target (off by default, `/autotarget`):
   with no target or a dead one, the nearest creature that hit the player lately, else its
-  pet or group, is targeted (0x0010), never a player, a pet or one that hit none of them.
+  pet or group, is targeted (0x0010), never a player, a pet or one that hit none of them;
+  with Auto Target Swap (Heirloom petition 3921, off by default) a friendly target (a merc,
+  a group member, a friendly NPC, the player) is left too, for the nearest creature that
+  hit the player itself (one on the pet or the group alone leaves a healer on its friend).
   Each is what a press sends, so the server sees ordinary casts and targets and nothing
   new goes on the wire (any server, a PS2's too). The auto slots are kept per character
   (`autocast.opt`, by the ability's id); Extended > Combat: Auto-Cast (on: no slot is auto
-  until marked) and Auto Target.
+  until marked), Auto Target and Auto Target Swap.
 - **Weapon Swap Back** (a GM's of 2026-11-16, "I have 2 swords equipped / I hit button to
   switch to bow, I now have bow / I go and hit the same button again, and now its those same 2
   swords"; work board 1581; `gear::use_message`): with Extended > Other > Combat > Weapon Swap

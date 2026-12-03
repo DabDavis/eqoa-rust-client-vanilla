@@ -122,9 +122,12 @@ impl Play {
         let self_e = me.and_then(|me| self.entities.slots.iter().flatten().find(|e| e.id == me));
         let dead = self.is_dead() || self_e.and_then(|e| e.creature.as_ref()).is_some_and(|c| c.state == 14);
         let invisible = self_e.and_then(|e| e.creature.as_ref()).is_some_and(|c| c.flags262 & 1 != 0);
-        // auto targeting: none, or a dead one, and a creature fighting the side
+        // auto targeting: none, or a dead one, and a creature fighting the side;
+        // with Auto Target Swap (petition 3921) a friendly one too, for a
+        // creature fighting the player itself
         if crate::settings::auto_target() && !dead && !self.window_up() {
             let gone = self.target == u32::MAX || !self.auto_alive(self.target);
+            let friend = !gone && crate::settings::auto_target_swap() && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
             let seen: Vec<Seen> = self
                 .entities
                 .slots
@@ -133,7 +136,8 @@ impl Play {
                 .filter(|e| Some(e.id) != me && e.id != self.pet_id)
                 .map(|e| Seen { id: e.id, npc: self.auto_hostile(e), alive: self.auto_alive(e.id), distance: at.distance(glam::Vec3::from(e.actor_pos)) })
                 .collect();
-            if let Some(id) = self.autocast.pick_target(ms, gone, &seen) {
+            let pick = if friend { self.autocast.swap_target(ms, &seen) } else { self.autocast.pick_target(ms, gone, &seen) };
+            if let Some(id) = pick {
                 eprintln!("autotarget: {id:#x} ({})", self.entities.slots.iter().flatten().find(|e| e.id == id).and_then(|e| e.creature.as_ref()).map_or("", |c| c.name.as_str()));
                 self.target = id;
                 self.target_info = None;
@@ -499,6 +503,60 @@ mod tests {
         assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "the attacker");
         p.auto_frame_at(glam::Vec3::ZERO);
         assert!(targets(&mut p, &sent).is_empty(), "held while it lives");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    /// Auto Target Swap's rig (petition 3921): Auto Target on, Swap `swap`,
+    /// a creature 0x300 8 off, the player's merc 0x400 2 off and targeted.
+    fn swap_rig(swap: bool) -> (Play, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
+        crate::settings::set_client(crate::settings::ClientOptions { auto_target: true, auto_target_swap: swap, ..Default::default() });
+        let (mut p, sent) = rig(&[]);
+        p.entities.slots[5] = Some(creature(0x300, 0, [8.0, 0.0, 0.0]));
+        p.entities.slots[6] = Some(creature(0x400, 3, [2.0, 0.0, 0.0]));
+        p.target = 0x400;
+        (p, sent)
+    }
+
+    /// Petition 3921: with Auto Target Swap on, a merc targeted (a friend) is
+    /// left for the creature hitting the player. The control: Swap off (the
+    /// default) keeps the merc.
+    #[test]
+    fn auto_target_swap_leaves_a_friend_for_the_players_attacker() {
+        let (mut p, sent) = swap_rig(false);
+        p.auto_hit(0x300, 0x100);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(targets(&mut p, &sent).is_empty() && p.target == 0x400, "control: Swap off, the merc kept");
+        drop(p);
+        let (mut p, sent) = swap_rig(true);
+        p.auto_hit(0x300, 0x100);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "the merc left for the attacker");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    /// Petition 3921: a creature that hit only the group leaves the friend
+    /// targeted (a healer on its tank), and a foe targeted is never left.
+    #[test]
+    fn auto_target_swap_keeps_a_foe_and_ignores_the_groups_attackers() {
+        let (mut p, sent) = swap_rig(true);
+        p.group.in_group = true;
+        p.group.members = vec![crate::group::Member { id: 0x500, name: "Mate".into(), active: true, ..Default::default() }];
+        p.auto_hit(0x300, 0x500);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(targets(&mut p, &sent).is_empty() && p.target == 0x400, "it hit only the group: the merc kept");
+        // a foe targeted stays, though another hits the player
+        p.entities.slots[7] = Some(creature(0x301, 0, [1.0, 0.0, 0.0]));
+        p.target = 0x301;
+        p.auto_hit(0x300, 0x100);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(targets(&mut p, &sent).is_empty() && p.target == 0x301, "a foe kept");
+        // a merchant (npc_flags 1) is a friend: left
+        let mut shop = creature(0x401, 0, [3.0, 0.0, 0.0]);
+        shop.creature.as_mut().unwrap().npc_flags = 1;
+        p.entities.slots[8] = Some(shop);
+        p.target = 0x401;
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "the merchant left");
         crate::settings::set_client(crate::settings::ClientOptions::default());
     }
 

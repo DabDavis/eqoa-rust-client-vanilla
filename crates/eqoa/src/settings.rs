@@ -1273,6 +1273,12 @@ pub struct ClientOptions {
     /// target or a dead one, the nearest creature fighting the player (else
     /// its pet or group) targeted. Off by default.
     pub auto_target: bool,
+    /// Auto Target Swap (Heirloom petition 3921, Abe: "Auto-target doesn't
+    /// swap to hostile attacking me if I was currently targetting merc"; the
+    /// server owner's call of 2026-12-03): with Auto Target on, a friendly
+    /// target (a merc, a group member, a friendly NPC) is left for the nearest
+    /// creature hitting the player. Off by default: a healer keeps its friend.
+    pub auto_target_swap: bool,
     /// Mouseover Casting (Heirloom petition 2960): in the PC interface, a heal,
     /// buff or friend's utility spell (petition 3350) cast at a target goes to the friend under the mouse (the
     /// player's pet, group or their mercs) without targeting it: Mouseover
@@ -1935,6 +1941,7 @@ impl Default for ClientOptions {
             item_links: true,
             auto_cast: true,
             auto_target: false,
+            auto_target_swap: false,
             mouseover_cast: MouseoverCast::Off,
             inventory_bags: false,
             bag_sort: crate::bags::Sort::Pack,
@@ -2229,6 +2236,10 @@ impl ClientOptions {
         }
         if self.auto_target {
             s.push_str("auto_target=on\n");
+        }
+        // Auto Target Swap only when on
+        if self.auto_target_swap {
+            s.push_str("auto_target_swap=on\n");
         }
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
@@ -2645,6 +2656,8 @@ impl ClientOptions {
                 ("compare_gear", "off") => c.compare_gear = CompareGear::Off,
                 ("auto_target", "on") => c.auto_target = true,
                 ("auto_target", "off") => c.auto_target = false,
+                ("auto_target_swap", "on") => c.auto_target_swap = true,
+                ("auto_target_swap", "off") => c.auto_target_swap = false,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
                 ("auto_loot", "on") => c.auto_loot = true,
@@ -3247,7 +3260,7 @@ pub mod qol {
             83 | crate::options::BUFF_TIMERS => BUFF_WINDOW,
             crate::options::STAT_WINDOW => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
-            78 | 79 | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
+            78 | 79 | crate::options::AUTO_TARGET_SWAP | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
             22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
             _ => return None,
         })
@@ -3309,6 +3322,7 @@ pub mod qol {
         }
         if off(AUTO_CAST) {
             (c.auto_cast, c.auto_target, c.mouseover_cast, c.auto_loot, c.attack_abilities) = (false, false, super::MouseoverCast::Off, false, false);
+            c.auto_target_swap = false;
             (c.coach_talk, c.strafe_match) = (false, false);
         }
         if off(ITEM_LINKS) {
@@ -3359,6 +3373,7 @@ pub mod qol {
         }
         if off(AUTO_CAST) {
             (v.auto_cast, v.auto_target, v.mouseover_cast, v.auto_loot, v.attack_abilities) = (kept.auto_cast, kept.auto_target, kept.mouseover_cast, kept.auto_loot, kept.attack_abilities);
+            v.auto_target_swap = kept.auto_target_swap;
             (v.coach_talk, v.strafe_match) = (kept.coach_talk, kept.strafe_match);
         }
         if off(ITEM_LINKS) {
@@ -3833,6 +3848,12 @@ pub fn auto_cast() -> bool {
 /// Auto Target (`autocast`).
 pub fn auto_target() -> bool {
     client().auto_target
+}
+
+/// Auto Target Swap (Heirloom petition 3921), off where the server turns
+/// auto-cast off (`qol::AUTO_CAST`).
+pub fn auto_target_swap() -> bool {
+    client().auto_target_swap
 }
 
 /// Weapon Swap Back (work board 1581).
@@ -5414,7 +5435,7 @@ mod tests {
         assert!(!(c.map || c.minimap || map() || minimap()), "the map, off by default");
         assert!(c.map_markers, "its markers the player's, with it");
         assert!(!(c.quest_helper || c.quest_markers || c.quest_tracker || c.head_marks || quest_helper() || quest_markers() || quest_tracker()), "the quest helper");
-        assert!(!(c.target_level || c.dps_meter || c.power_bars || c.health_numbers || health_numbers() || c.buff_window || c.buff_timers || buff_timers() || c.stat_window || stat_window() || c.item_icons || item_icons() || c.spell_cooldowns || spell_cooldowns() || c.pet_effects || c.group_effects || c.npc_debuffs != DebuffIcons::Off || npc_debuffs() || c.auto_cast || c.auto_target || c.mouseover_cast != MouseoverCast::Off || c.auto_loot || auto_loot() || c.attack_abilities || attack_abilities()), "the rest");
+        assert!(!(c.target_level || c.dps_meter || c.power_bars || c.health_numbers || health_numbers() || c.buff_window || c.buff_timers || buff_timers() || c.stat_window || stat_window() || c.item_icons || item_icons() || c.spell_cooldowns || spell_cooldowns() || c.pet_effects || c.group_effects || c.npc_debuffs != DebuffIcons::Off || npc_debuffs() || c.auto_cast || c.auto_target || c.auto_target_swap || c.mouseover_cast != MouseoverCast::Off || c.auto_loot || auto_loot() || c.attack_abilities || attack_abilities()), "the rest");
         assert_eq!(c.number_colors, [0; crate::numcolor::ROWS], "every number the game's colour");
         assert!(!c.item_links && (c.ability_bars, c.stacked_bars, c.spell_bar_layout, c.utility_layout) == (ABILITY_BARS_GAME, false, crate::hudmenu::Layout::Stacked, crate::hudmenu::UtilityLayout::UpperLeft), "item links off by default, the game's two bars");
         let d = ClientOptions::default();
@@ -5944,6 +5965,20 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
         assert!(!ClientOptions::from_text("weapon_swap_back=off").weapon_swap_back);
         assert!(!ClientOptions::from_text("weapon_swap_back=maybe").weapon_swap_back, "the default");
+    }
+
+    /// Auto Target Swap (petition 3921): off by default, written only when
+    /// on, read back, an unknown value left at the default.
+    #[test]
+    fn auto_target_swap_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.auto_target_swap, "off by default");
+        assert!(!d.to_text().contains("auto_target_swap"));
+        let c = ClientOptions { auto_target_swap: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_target_swap=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("auto_target_swap=maybe").auto_target_swap, "the default");
     }
 
     /// Attack With Abilities (petition 3015): off by default, written only

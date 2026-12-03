@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Auto target can leave a friendly target
+
+- **New: Options → Extended → Combat → Auto Target Swap** (off unless you turn it on). With Auto Target on, it moves your target off a friendly one, such as your mercenary, a group member or a merchant, when a creature attacks you. It targets the nearest creature that is hitting you.
+- A creature that is hitting only your group or your pet doesn't pull your target away, so a healer stays on the friend they are healing. A creature you have targeted is never swapped.
+
 ## 2026-12-03 · Undead nukes count as attacks
 
 - **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.
