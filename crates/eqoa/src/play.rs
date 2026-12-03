@@ -11496,7 +11496,7 @@ impl Play {
             })
             .collect();
         let target = self.actor_pos(self.target).filter(|_| Some(self.target) != me).map(|p| [p[0], p[2]]);
-        crate::map::mini::MiniView { dots, target, marks: self.mini_marks(), names }
+        crate::map::mini::MiniView { dots, target, marks: self.mini_marks(), names, sizing_tip: self.hud_moving() }
     }
 
     /// The marks on the minimap (`map::mini::Mark`: a kind, a world, a place

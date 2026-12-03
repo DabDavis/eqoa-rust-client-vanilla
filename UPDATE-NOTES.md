@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Size the minimap's tooltip
+
+- **The minimap's tooltip shows the full card again**: a quest giver's quests, what they say and their rewards, a camp's levels and drops, a coach's routes. Today's one-line tooltip is gone.
+- **Make the tooltip bigger or smaller.** Turn on Move HUD (**/hud**, or **Options → Extended → HUD Layout**). A sample **Map Tooltip** card shows beside the minimap. Drag one of its corners to resize it, from 50% to 200%. The whole box scales, text included.
+- The tooltip still opens beside the minimap, level with the mark under your pointer, so it can't be moved. Its size is saved with your HUD layout, and **Reset** puts it back to 100%.
+
 ## 2026-12-02 · Chat text size
 
 - **Make the chat text bigger or smaller.** **Options → Extended → UI → Chat** has a new **Chat Text Size** row. Each press of left or right changes it by one, from 14 to 32. The game's size is 21.

@@ -279,7 +279,34 @@ pub struct MiniView {
     /// (Heirloom petition 3093: "mouse-over a friendly NPC square ... shows
     /// its name")
     pub names: Vec<([f32; 2], String, String)>,
+    /// Move HUD is on (`Play::hud_moving`): with no mark under the pointer a
+    /// sample card shows where the tooltip goes, for its corners to size it
+    /// (`hudlayout::Piece::MapTooltip`)
+    pub sizing_tip: bool,
 }
+
+thread_local! {
+    /// Where the minimap's tooltip was drawn last (frame pixels), for the
+    /// HUD's frame to note it (`tip_drawn`).
+    static TIP_DRAWN: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the minimap's tooltip (or Move HUD's sample of it) was drawn in its
+/// last frame, frame pixels: none while it is not shown. The HUD notes it as
+/// `hudlayout::Piece::MapTooltip`, so Move HUD outlines it with its grips.
+pub fn tip_drawn() -> Option<[f32; 4]> {
+    TIP_DRAWN.with(|t| t.get())
+}
+
+/// The tooltip's size (`hudlayout::Piece::MapTooltip`'s, 50 to 200%): the
+/// whole card, its text and its box, scaled about its corner by the minimap.
+fn tip_scale() -> f32 {
+    f32::from(crate::hudlayout::piece_scale_percent(crate::hudlayout::Piece::MapTooltip)) / 100.0
+}
+
+/// Move HUD's sample of the tooltip, sized as a card is. Move HUD names the
+/// piece over it ("Map Tooltip"), so the card has no title of its own.
+const TIP_SAMPLE: &str = "The card of a mark under the pointer shows here.\nDrag a corner to make it bigger or smaller.";
 
 /// A quest's mark's gold.
 const QUEST: [f32; 4] = [1.0, 0.82, 0.12, 1.0];
@@ -485,6 +512,7 @@ impl Map {
     /// nothing composed, its tiles no longer kept for it.
     pub fn mini_off(&mut self) {
         self.mini.up = false;
+        TIP_DRAWN.with(|t| t.set(None));
         self.mini.wanted.clear();
     }
 
@@ -494,6 +522,7 @@ impl Map {
     /// mapped is not the player's (a teleport's first frames).
     pub fn mini_frame(&mut self, cx: &Context, mv: &MiniView) {
         self.mini.up = false;
+        TIP_DRAWN.with(|t| t.set(None));
         if self.mini.map_marks.as_ref().is_none_or(|(world, _)| *world != cx.world) {
             self.mini.map_marks = Some((cx.world, map_marks(cx.world)));
         }
@@ -740,6 +769,11 @@ impl Map {
             (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], &text))
         });
         let hovered = self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach)).or_else(|| named.as_ref().map(|(q, m)| (*q, m)));
+        // while Move HUD is on, with none under the pointer, a sample card
+        // level with the minimap's middle, to size (`tip_scale`)
+        let sample = Mark::text(MarkKind::Camp, cx.world, [0.0; 2], TIP_SAMPLE);
+        let middle = pixels.inverse([0.0, (outer[1] + outer[3]) / 2.0]);
+        let hovered = hovered.or_else(|| mv.sizing_tip.then_some((middle, &sample)));
         if let (Some(vui), Some((q, m))) = (cx.vui, hovered) {
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
@@ -754,24 +788,31 @@ impl Map {
                 let line = vui.font_height(&r) - 1;
                 let (pad, wide) = (6.0, lines.iter().map(|(l, _)| vui.string_width(&r, l)).max().unwrap_or(0) as f32);
                 let (w, hgt) = (wide + pad * 2.0, lines.len() as f32 * line as f32 + pad * 2.0);
-                // left of the frame, level with the mark, below the name
-                // plate (the HUD's pass, after this one, would cover it), in
-                // the window
+                // at the player's size (`tip_scale`), left of the frame,
+                // level with the mark, below the name plate (the HUD's pass,
+                // after this one, would cover it), in the window
+                let k = tip_scale();
+                let (ws, hs) = (w * k, hgt * k);
                 let (corner, at) = (f([0.0, 0.0]), f([outer[0], pixels.point(q)[1]]));
                 let plate = crate::hudlayout::frame_point(crate::hudlayout::Piece::QuickMenus, [0.0, PLATE[3] as f32], crate::hudlayout::Beyond::of(size))[1] + 1.0;
                 let (bottom, right) = (f([0.0, size.1 as f32])[1], f([size.0 as f32, 0.0])[0]);
-                let x = tip_x([at[0], f([outer[2], 0.0])[0]], w, [corner[0] + 1.0, right - 1.0]);
-                let y = (at[1] - hgt / 2.0).min(bottom - hgt - 1.0).max(plate);
+                let x = tip_x([at[0], f([outer[2], 0.0])[0]], ws, [corner[0] + 1.0, right - 1.0]);
+                let y = (at[1] - hs / 2.0).min(bottom - hs - 1.0).max(plate);
                 let from = r.ui.quads.len();
                 plain(r.ui, white, corners([x - 1.0, y - 1.0, x + w + 1.0, y + hgt + 1.0]), OUTLINE, None);
                 plain(r.ui, white, corners([x, y, x + w, y + hgt]), CARD_BACK, None);
                 vui.stretch_blit_ex(&mut r, 61, [x.round() as i32, y.round() as i32], [w.round() as i32, hgt.round() as i32], 3, 0.75);
-                for (k, (l, c)) in lines.iter().enumerate() {
-                    vui.draw_string_ex(&mut r, l, (x + pad).round() as i32, (y + pad).round() as i32 + k as i32 * line, *c, true);
+                for (n, (l, c)) in lines.iter().enumerate() {
+                    vui.draw_string_ex(&mut r, l, (x + pad).round() as i32, (y + pad).round() as i32 + n as i32 * line, *c, true);
                 }
+                // laid out at the card's own size from its corner, then
+                // scaled about it: the box, its border and its text together
+                let grow = render::ui::HudScale { origin: [x.round(), y.round()], factor: k };
                 for q in &mut r.ui.quads[from..] {
+                    grow.quad(q);
                     q.clip = Some(render::ui::WHOLE);
                 }
+                TIP_DRAWN.with(|t| t.set(Some([x - 1.0, y - 1.0, x + ws + 1.0, y + hs + 1.0])));
             }
         }
         self.mini.wanted = wanted;
