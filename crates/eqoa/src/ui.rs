@@ -151,6 +151,118 @@ impl Raster for Cut<'_> {
     }
 }
 
+/// A raster whose text is drawn `scale` times the font's size (the client's
+/// own: Chat Text Size, `settings::chat_text_scale`): its font's height, each
+/// string's width and the strings drawn all scaled, so a window laid out
+/// through it (its rows, its wrapping, its hit rows) grows and shrinks with
+/// its text. The rest passes on as it is; at 1 it is the raster beneath,
+/// exactly.
+pub struct TextScale<'a> {
+    r: &'a mut dyn Layout,
+    scale: f32,
+}
+
+impl<'a> TextScale<'a> {
+    pub fn new(r: &'a mut dyn Layout, scale: f32) -> Self {
+        TextScale { r, scale }
+    }
+
+    fn plain(&self) -> bool {
+        self.scale == 1.0
+    }
+
+    /// A string `w` wide at the font's own size, `scale` times it (-1, the
+    /// font lacking it, as it is).
+    pub fn width_at(w: i32, scale: f32) -> i32 {
+        if scale == 1.0 || w < 0 { w } else { (w as f32 * scale).ceil() as i32 }
+    }
+}
+
+impl Layout for TextScale<'_> {
+    fn side(&self) -> i32 {
+        self.r.side()
+    }
+    fn anchor(&mut self, a: Anchor) {
+        self.r.anchor(a);
+    }
+    fn mark_split(&mut self) {
+        self.r.mark_split();
+    }
+    fn solid(&mut self, mode: i32, color: [f32; 4], corners: [[f32; 2]; 4]) {
+        self.r.solid(mode, color, corners);
+    }
+    fn textured(&mut self, id: u32, mode: i32, color: [f32; 4], corners: [[f32; 2]; 4], uv: [[f32; 2]; 4]) {
+        self.r.textured(id, mode, color, corners, uv);
+    }
+    fn fill_blended(&mut self, color: [f32; 4], corners: [[i32; 2]; 4]) {
+        self.r.fill_blended(color, corners);
+    }
+    fn beyond(&mut self, id: u32, mode: i32, corners: [[f32; 2]; 4], texels: [[f32; 2]; 4]) {
+        self.r.beyond(id, mode, corners, texels);
+    }
+}
+
+impl Raster for TextScale<'_> {
+    fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
+    fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
+        self.r.blit(id, flags, at, a, b, mode, alpha);
+    }
+    fn stretch_blit(&mut self, id: u32, flags: u32, at: [i32; 2], size: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
+        self.r.stretch_blit(id, flags, at, size, a, b, mode, alpha);
+    }
+    fn fill_fan(&mut self, color: [f32; 4], corners: [[i32; 2]; 4]) {
+        self.r.fill_fan(color, corners);
+    }
+    fn blit_full(&mut self, id: u32, flags: u32, at: [i32; 2], mode: i32, alpha: f32) {
+        self.r.blit_full(id, flags, at, mode, alpha);
+    }
+    fn draw_string(&mut self, at: [i32; 2], color: [f32; 4], s: &[u16]) {
+        if self.plain() {
+            self.r.draw_string(at, color, s);
+        } else {
+            self.r.draw_string_scaled([at[0] as f32, at[1] as f32], color, s, self.scale);
+        }
+    }
+    fn draw_centered_string(&mut self, at: [i32; 2], color: [f32; 4], s: &[u16], mode: u32) {
+        if self.plain() {
+            return self.r.draw_centered_string(at, color, s, mode);
+        }
+        // `UiRaster`'s centring, on the scaled width and height
+        let w = self.string_width(s);
+        if w < 0 {
+            return;
+        }
+        let h = self.point_size();
+        let at = match mode {
+            1 => [at[0], at[1] - (h >> 1)],
+            2 => [at[0] - (w >> 1), at[1]],
+            0 | 3 => [at[0] - (w >> 1), at[1] - (h >> 1)],
+            _ => return,
+        };
+        self.draw_string(at, color, s);
+    }
+    fn draw_string_scaled(&mut self, at: [f32; 2], color: [f32; 4], s: &[u16], scale: f32) {
+        self.r.draw_string_scaled(at, color, s, scale * self.scale);
+    }
+    fn string_width(&self, s: &[u16]) -> i32 {
+        Self::width_at(self.r.string_width(s), self.scale)
+    }
+    fn point_size(&self) -> i32 {
+        let h = self.r.point_size();
+        if self.plain() { h } else { (h as f32 * self.scale).round() as i32 }
+    }
+    fn viewport(&self) -> [i32; 4] {
+        self.r.viewport()
+    }
+    fn set_viewport(&mut self, v: [i32; 4]) {
+        self.r.set_viewport(v);
+    }
+    fn has(&self, id: u32) -> bool {
+        self.r.has(id)
+    }
+}
+
 /// Whether the layer takes surface `id` out of the library's file `f`
 /// (`UiAssets::add_surfaces_of`): any of a disc's own file, and of a 2002 file
 /// standing in for another only one the library's view answers with it.
@@ -609,6 +721,72 @@ pub(crate) mod tests {
             [0, 0, 639, 447]
         }
         fn set_viewport(&mut self, _: [i32; 4]) {}
+    }
+
+    /// A raster's text at Chat Text Size (`TextScale`): at 1 every call the
+    /// raster beneath's own; at another scale the font's height and each
+    /// string's width scaled (a part pixel a whole one more), a string drawn
+    /// through the raster's scaled text, a centred one about its scaled size,
+    /// and the rest passed on as it is.
+    #[test]
+    fn a_text_scaled_raster_scales_only_its_text() {
+        #[derive(Default)]
+        struct Text(Vec<(&'static str, [f32; 2], f32)>);
+        impl Layout for Text {}
+        impl Raster for Text {
+            fn blit(&mut self, _: u32, _: u32, at: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {
+                self.0.push(("blit", [at[0] as f32, at[1] as f32], 1.0));
+            }
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+            fn draw_string(&mut self, at: [i32; 2], _: [f32; 4], _: &[u16]) {
+                self.0.push(("string", [at[0] as f32, at[1] as f32], 1.0));
+            }
+            fn draw_centered_string(&mut self, at: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {
+                self.0.push(("centred", [at[0] as f32, at[1] as f32], 1.0));
+            }
+            fn draw_string_scaled(&mut self, at: [f32; 2], _: [f32; 4], _: &[u16], scale: f32) {
+                self.0.push(("scaled", at, scale));
+            }
+            fn string_width(&self, s: &[u16]) -> i32 {
+                if s.is_empty() { -1 } else { s.len() as i32 * 7 }
+            }
+            fn point_size(&self) -> i32 {
+                21
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 639, 447]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+        let abc = wide("abc");
+        let mut t = Text::default();
+        {
+            let mut s = TextScale::new(&mut t, 1.0);
+            assert_eq!((s.point_size(), s.string_width(&abc)), (21, 21));
+            s.draw_string([10, 20], [1.0; 4], &abc);
+            s.draw_centered_string([10, 20], [1.0; 4], &abc, 0);
+        }
+        assert_eq!(t.0, vec![("string", [10.0, 20.0], 1.0), ("centred", [10.0, 20.0], 1.0)]);
+        t.0.clear();
+        {
+            let mut s = TextScale::new(&mut t, 28.0 / 21.0);
+            assert_eq!(s.point_size(), 28);
+            assert_eq!(s.string_width(&abc), 28);
+            assert_eq!(s.string_width(&wide("ab")), 19, "18.67, a whole pixel");
+            assert_eq!(s.string_width(&[]), -1, "a string the font lacks");
+            s.draw_string([10, 20], [1.0; 4], &abc);
+            // mode 0: about its 28 wide and 28 high
+            s.draw_centered_string([100, 50], [1.0; 4], &abc, 0);
+            s.draw_string_scaled([5.0, 6.0], [1.0; 4], &abc, 0.5);
+            s.blit(1, 0, [3, 4], [0, 0], [8, 8], 0, 1.0);
+        }
+        let k = 28.0 / 21.0;
+        assert_eq!(
+            t.0,
+            vec![("scaled", [10.0, 20.0], k), ("scaled", [86.0, 36.0], k), ("scaled", [5.0, 6.0], 0.5 * k), ("blit", [3.0, 4.0], 1.0)]
+        );
     }
 
     /// The same calls on `r`: the bottom rail's bar on line 313 (atlas 40's

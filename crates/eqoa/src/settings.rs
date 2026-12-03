@@ -1366,6 +1366,11 @@ pub struct ClientOptions {
     pub controller_nameplate_scale: u8,
     pub chat_width: u8,
     pub chat_rows: u8,
+    /// Chat Text Size (the client's own): the chat windows' text height in
+    /// frame pixels, `CHAT_TEXT_MIN` to `CHAT_TEXT_MAX` a step of one,
+    /// `CHAT_TEXT_GAME` (the game's font as it is) by default. One size for
+    /// every chat window, Main and the detached tabs, in both interfaces.
+    pub chat_text_size: u8,
     /// Hotkey Label Size % (Heirloom petition 2945: "The hotkey label for the
     /// spells/spellbar are quite large compared to the icons. Could the
     /// size/scale be an option"): the most of the font the PC bars' key names
@@ -1950,6 +1955,7 @@ impl Default for ClientOptions {
             controller_nameplate_scale: 100,
             chat_width: 100,
             chat_rows: 5,
+            chat_text_size: CHAT_TEXT_GAME,
             hotkey_label_scale: 100,
             chat_opacity: 75,
             chat_fade_seconds: 0,
@@ -2272,7 +2278,7 @@ impl ClientOptions {
         for (key, value, default) in [
             ("hud_scale", self.hud_scale, 100), ("nameplate_scale", self.nameplate_scale, 100), ("controller_hud_scale", self.controller_hud_scale, 100), ("controller_nameplate_scale", self.controller_nameplate_scale, 100),
             ("chat_width", self.chat_width, 100), ("chat_rows", self.chat_rows, 5), ("chat_opacity", self.chat_opacity, 75),
-            ("hotkey_label_scale", self.hotkey_label_scale, 100),
+            ("hotkey_label_scale", self.hotkey_label_scale, 100), ("chat_text_size", self.chat_text_size, CHAT_TEXT_GAME),
         ] {
             if value != default {
                 s.push_str(&format!("{key}={value}\n"));
@@ -2665,7 +2671,7 @@ impl ClientOptions {
                 ("chat_wake_any_tab", "off") => c.chat_wake_any_tab = false,
                 ("inline_chat", "on") => c.inline_chat = true,
                 ("inline_chat", "off") => c.inline_chat = false,
-                (key @ ("hud_scale" | "nameplate_scale" | "controller_hud_scale" | "controller_nameplate_scale" | "chat_width" | "chat_rows" | "chat_opacity" | "hotkey_label_scale"), v) => {
+                (key @ ("hud_scale" | "nameplate_scale" | "controller_hud_scale" | "controller_nameplate_scale" | "chat_width" | "chat_rows" | "chat_opacity" | "hotkey_label_scale" | "chat_text_size"), v) => {
                     let (field, range) = match key {
                         "hud_scale" => (&mut c.hud_scale, HUD_SCALE_MIN..=HUD_SCALE_MAX),
                         "controller_hud_scale" => (&mut c.controller_hud_scale, HUD_SCALE_MIN..=HUD_SCALE_MAX),
@@ -2674,6 +2680,7 @@ impl ClientOptions {
                         "chat_width" => (&mut c.chat_width, 50..=125),
                         "chat_rows" => (&mut c.chat_rows, 3..=12),
                         "hotkey_label_scale" => (&mut c.hotkey_label_scale, HOTKEY_LABEL_MIN..=100),
+                        "chat_text_size" => (&mut c.chat_text_size, CHAT_TEXT_MIN..=CHAT_TEXT_MAX),
                         _ => (&mut c.chat_opacity, 0..=100),
                     };
                     if let Some(n) = v.parse::<u8>().ok().filter(|n| range.contains(n)) {
@@ -3695,6 +3702,23 @@ pub const HOTKEY_LABEL_MIN: u8 = 40;
 
 /// Hotkey Label Size %: the most of the font the PC bars' key names are drawn
 /// at (`hudmenu::shortcut_label` fits them to their slot's top half).
+/// Chat Text Size's least, the game's and most (`ClientOptions::chat_text_size`):
+/// the game's is ArialUI's own height, every chat row 4 less (17).
+pub const CHAT_TEXT_MIN: u8 = 14;
+pub const CHAT_TEXT_GAME: u8 = 21;
+pub const CHAT_TEXT_MAX: u8 = 32;
+
+/// The chat windows' text height (Chat Text Size), in frame pixels.
+pub fn chat_text_size() -> u8 {
+    client().chat_text_size.clamp(CHAT_TEXT_MIN, CHAT_TEXT_MAX)
+}
+
+/// Chat Text Size over the game's: what the chat's text is scaled by
+/// (`ui::TextScale`), 1 at the game's.
+pub fn chat_text_scale() -> f32 {
+    f32::from(chat_text_size()) / f32::from(CHAT_TEXT_GAME)
+}
+
 pub fn hotkey_label_scale() -> f32 {
     f32::from(client().hotkey_label_scale.clamp(HOTKEY_LABEL_MIN, 100)) / 100.0
 }
@@ -5645,6 +5669,25 @@ mod tests {
     /// Spell Cooldowns (petition 2946): on by default and not written, off
     /// written and read back. Hotkey Label Size % (petition 2945): 100 by
     /// default and not written, another kept, out of 40..=100 the default.
+    /// Chat Text Size: the game's 21 by default and not written, another in
+    /// 14..=32 kept, one outside the default; the same in both interfaces.
+    #[test]
+    fn chat_text_size_is_kept() {
+        let d = ClientOptions::default();
+        assert_eq!(d.chat_text_size, CHAT_TEXT_GAME);
+        assert!(!d.to_text().contains("chat_text_size"));
+        for n in [CHAT_TEXT_MIN, 22, CHAT_TEXT_MAX] {
+            let c = ClientOptions { chat_text_size: n, ..d };
+            assert!(c.to_text().contains(&format!("chat_text_size={n}\n")));
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+            assert_eq!(ClientOptions { pc_mode: false, ..c }.display_ui().chat_text_size, n, "the Controller's too");
+            assert_eq!(ClientOptions { pc_mode: true, ..c }.display_ui().chat_text_size, n);
+        }
+        for bad in ["13", "33", "0", "big"] {
+            assert_eq!(ClientOptions::from_text(&format!("chat_text_size={bad}\n")).chat_text_size, CHAT_TEXT_GAME, "{bad}");
+        }
+    }
+
     #[test]
     fn spell_cooldowns_and_hotkey_label_size_are_kept() {
         let d = ClientOptions::default();
