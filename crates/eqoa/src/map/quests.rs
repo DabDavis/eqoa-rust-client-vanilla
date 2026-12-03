@@ -118,14 +118,30 @@ pub fn card(m: &QuestMark) -> Vec<(String, [f32; 4])> {
     out
 }
 
+/// Mark `m`'s one line on the minimap's tooltip (the card is the map's): the
+/// NPC and its quests' levels, lowest to highest (none where no quest names
+/// any).
+pub fn mini_line(m: &QuestMark) -> String {
+    let levels = m.quests.iter().map(|q| q.levels).filter(|&l| l != (0, 0));
+    match levels.fold(None, |acc: Option<(u8, u8)>, (a, b)| Some(acc.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))))) {
+        None => m.npc.clone(),
+        Some((a, b)) if a == b => format!("{} (level {a})", m.npc),
+        Some((a, b)) => format!("{} (levels {a}-{b})", m.npc),
+    }
+}
+
 /// The marks as the minimap's (`mini::Mark`): a quest to take a gold "!"
 /// (`QuestOffer`), a step to do a "?" (`QuestStep`), an ability quest's
-/// green, each with its card for a tooltip.
+/// green, each with its one line for a tooltip (`mini_line`), green for an
+/// ability quest's.
 pub fn mini_marks(marks: &[QuestMark]) -> Vec<super::mini::Mark> {
-    use super::mini::{Mark, MarkKind};
+    use super::mini::{Mark, MarkKind, TIP_TITLE};
     marks
         .iter()
-        .map(|m| Mark { kind: if m.kind == 1 { MarkKind::QuestOffer } else { MarkKind::QuestStep }, world: m.world as i32, at: [m.x, m.z], tip: card(m), ability: m.ability() })
+        .map(|m| {
+            let color = if m.ability() { ABILITY } else { TIP_TITLE };
+            Mark { kind: if m.kind == 1 { MarkKind::QuestOffer } else { MarkKind::QuestStep }, world: m.world as i32, at: [m.x, m.z], tip: (mini_line(m), color), ability: m.ability() }
+        })
         .collect()
 }
 
@@ -189,15 +205,16 @@ mod tests {
     }
 
     /// On the minimap a giver's mark is a quest to take, a step's and a
-    /// hunt's a step to do, each at its place in its world with its card;
-    /// the control: no marks, none there.
+    /// hunt's a step to do, each at its place in its world with one line
+    /// for a tooltip (jibrish 2026-12-03: name and level, the card the
+    /// map's); the control: no marks, none there.
     #[test]
     fn the_minimap_has_the_marks() {
         use super::super::mini::MarkKind;
         let got = mini_marks(&[mark(1, 0, 10.0, 20.0), mark(2, 3, 30.0, 40.0), mark(3, 0, 50.0, 60.0)]);
         let kinds: Vec<(MarkKind, i32, [f32; 2])> = got.iter().map(|m| (m.kind, m.world, m.at)).collect();
         assert_eq!(kinds, [(MarkKind::QuestOffer, 0, [10.0, 20.0]), (MarkKind::QuestStep, 3, [30.0, 40.0]), (MarkKind::QuestStep, 0, [50.0, 60.0])]);
-        assert_eq!(got[0].tip, card(&mark(1, 0, 10.0, 20.0)), "its card for a tooltip");
+        assert_eq!(got[0].tip, ("Malsis (levels 1-10)".to_string(), super::super::mini::TIP_TITLE), "one line for a tooltip");
         assert!(mini_marks(&[]).is_empty());
     }
 
@@ -237,5 +254,25 @@ mod tests {
         assert_eq!(lines[4], (format!("Kick (level 5){ABILITY_TAG}"), ABILITY));
         let mini = mini_marks(&[m, mark(2, 0, 1.0, 1.0)]);
         assert_eq!(mini.iter().map(|k| k.ability).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(mini.iter().map(|k| k.tip.1).collect::<Vec<_>>(), [ABILITY, super::super::mini::TIP_TITLE], "its line green");
+    }
+
+    /// The minimap's line names the NPC and its quests' levels, lowest to
+    /// highest (the screenshot of 2026-12-03: a jeweler's whole offer was
+    /// the tooltip); one level alone as "level"; the control: a mark whose
+    /// quests name no levels is the NPC alone.
+    #[test]
+    fn the_minimaps_line_is_the_npc_and_levels() {
+        let mut m = mark(1, 0, 0.0, 0.0);
+        m.npc = "Jeweler Trailwynd".into();
+        m.quests[0].levels = (1, 60);
+        assert_eq!(mini_line(&m), "Jeweler Trailwynd (levels 1-60)");
+        m.quests.push(MarkQuest { name: "Rings".into(), levels: (65, 70), line: "Every ring begins with a metal.".into(), detail: String::new(), ability: false });
+        m.quests.push(MarkQuest { name: "Unlevelled".into(), levels: (0, 0), line: String::new(), detail: String::new(), ability: false });
+        assert_eq!(mini_line(&m), "Jeweler Trailwynd (levels 1-70)", "every quest's, a (0, 0) not one");
+        m.quests = vec![MarkQuest { name: "Kellina's ring".into(), levels: (4, 4), line: "Find my ring.".into(), detail: String::new(), ability: false }];
+        assert_eq!(mini_line(&m), "Jeweler Trailwynd (level 4)");
+        m.quests[0].levels = (0, 0);
+        assert_eq!(mini_line(&m), "Jeweler Trailwynd", "the control: no levels named");
     }
 }
