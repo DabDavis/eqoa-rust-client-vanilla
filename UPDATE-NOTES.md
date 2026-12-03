@@ -5,10 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-03 · Shorter minimap tooltips
+## 2026-12-03 · Size the minimap's tooltip
 
-- **Hovering a mark on the minimap now shows one short line**: a quest giver's name and the levels of their quests (for example "Jeweler Trailwynd (levels 1-60)"), an XP camp's name and levels, a coach's town, or a friendly NPC's name. The big box with the whole quest offer no longer covers the game.
-- The full details are still on the big map (**M**): hover the same mark there to see every quest, its text and its rewards.
+- **The minimap's tooltip shows the full card again**: a quest giver's quests, what they say and their rewards, a camp's levels and drops, a coach's routes. Today's one-line tooltip is gone.
+- **Make the tooltip bigger or smaller.** Turn on Move HUD (**/hud**, or **Options → Extended → HUD Layout**). A sample **Map Tooltip** card shows beside the minimap. Drag one of its corners to resize it, from 50% to 200%. The whole box scales, text included.
+- The tooltip still opens beside the minimap, level with the mark under your pointer, so it can't be moved. Its size is saved with your HUD layout, and **Reset** puts it back to 100%.
 
 ## 2026-12-02 · Chat text size
 

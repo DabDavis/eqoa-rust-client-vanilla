@@ -85,14 +85,19 @@ pub enum Piece {
     Stats,
     /// The focus target's window (`focus`), above the target box.
     Focus,
+    /// The card under the pointer on the minimap (`map::mini`): sized here
+    /// only (`size_only`), it keeps its place beside the minimap, level with
+    /// the mark (the owner, 2026-12-03: "give players a way to adjust the
+    /// total boxes size with the old text, when they /hud").
+    MapTooltip,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 24] = [
+pub const PIECES: [Piece; 25] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
     Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
-    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus,
+    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
 ];
 const N: usize = PIECES.len();
 
@@ -179,6 +184,7 @@ impl Piece {
             Piece::RaidPrompts => "raidprompts",
             Piece::Stats => "stats",
             Piece::Focus => "focus",
+            Piece::MapTooltip => "maptip",
         }
     }
 
@@ -209,6 +215,7 @@ impl Piece {
             Piece::RaidPrompts => "Raid Prompts",
             Piece::Stats => "Stat Window",
             Piece::Focus => "Focus Target",
+            Piece::MapTooltip => "Map Tooltip",
         }
     }
 
@@ -222,7 +229,7 @@ impl Piece {
             Piece::TargetInfo => (Edge::End, Edge::Middle),
             Piece::RaidPrompts => (Edge::Middle, Edge::Middle),
             Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar => (Edge::End, Edge::End),
-            Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
+            Piece::Minimap | Piece::MapTooltip | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
                 crate::hudmenu::UtilityLayout::UpperLeft => (Edge::Start, Edge::Start),
@@ -493,10 +500,18 @@ pub fn unlocked() -> bool {
     with(|s| s.unlocked)
 }
 
-/// Every PC piece can be resized. In Controller mode, the minimap and the
-/// Target of Target bar can be resized. Each interface keeps its own layout.
+/// Every PC piece can be resized. In Controller mode, the minimap, its
+/// tooltip and the Target of Target bar can be resized. Each interface keeps
+/// its own layout.
 fn sizable(pc: bool, piece: Piece) -> bool {
-    pc || matches!(piece, Piece::Minimap | Piece::TargetOfTarget)
+    pc || matches!(piece, Piece::Minimap | Piece::MapTooltip | Piece::TargetOfTarget)
+}
+
+/// A piece that is sized while the HUD moves but never moved, pinned or
+/// placed: where it goes is its own (the minimap's tooltip, beside the
+/// minimap and level with the mark under the pointer).
+pub fn size_only(piece: Piece) -> bool {
+    piece == Piece::MapTooltip
 }
 
 /// An individual piece's size relative to the player's global HUD scale
@@ -915,7 +930,7 @@ pub fn press(p: [f32; 2], b: Beyond) -> Press {
             return Press::Piece(piece);
         }
         let Some(piece) = piece_at_in(s, p) else { return Press::None };
-        if s.layout.pinned[piece.index()] { return Press::Piece(piece); }
+        if s.layout.pinned[piece.index()] || size_only(piece) { return Press::Piece(piece); }
         let shift = drawn_shift(s, piece, b);
         s.drag = Some(Drag { piece, from: p, shift, kind: DragKind::Move });
         Press::Piece(piece)
@@ -977,7 +992,7 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
                     origin + (rect[j] - d.shift[a] - origin) * ratio
                 });
                 s.natural[i] = Some(natural);
-                if next == percent { s.layout.set(d.piece, place); return; }
+                if next == percent || size_only(d.piece) { s.layout.set(d.piece, place); return; }
                 let want = std::array::from_fn(|a| {
                     let fixed = if direction[a] > 0.0 { a } else { a + 2 };
                     rect[fixed] - natural[fixed]
@@ -1338,7 +1353,7 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
         }
         words(ui, x, at[1] + 2.0, piece.label(), WORDS);
         // Draw corner grips for pieces that can be resized in this interface.
-        let resizable = if pc {
+        let resizable = if pc && !size_only(piece) {
             let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
             let w = width(ui, label) + 8.0;
             let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
@@ -1349,7 +1364,7 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
             buttons.push((rect, Button::Pin(piece)));
             !pins[piece.index()]
         } else {
-            sizable(false, piece)
+            sizable(pc, piece)
         };
         if resizable {
             for grip in grips(piece, at, b) {
@@ -1436,6 +1451,11 @@ mod tests {
             drag_to([start[0] + 25.0 * grip.direction[0], start[1] + 16.0 * grip.direction[1]], WIDE);
             assert!(release());
             assert_eq!(piece_scale_percent(piece), 125, "{piece:?}");
+            // a size-only piece is placed by what draws it (the minimap's
+            // tooltip beside the minimap), not kept at its far corner here
+            if size_only(piece) {
+                continue;
+            }
             let after = frame_point(piece, fixed, WIDE);
             assert!((far[0] - after[0]).abs() <= 0.51 && (far[1] - after[1]).abs() <= 0.51, "{piece:?}: {far:?} -> {after:?}");
         }
@@ -1485,6 +1505,46 @@ mod tests {
         assert_eq!(piece_scale_percent(piece), 100);
         crate::settings::set_ui_mode(false).unwrap();
         assert_eq!(piece_scale_percent(piece), 125);
+        reset();
+        assert_eq!(piece_scale_percent(piece), 100, "Reset HUD puts it back");
+        testing_reset();
+    }
+
+    /// The minimap's tooltip (the owner, 2026-12-03) is sized from its corner
+    /// while the HUD moves, in either interface, and kept; a press on its
+    /// body takes it but never moves it, and a resize gives it no place (it
+    /// goes beside the minimap, level with the mark). The controls: the PC
+    /// has no Pin for it, Reset HUD puts its size back.
+    #[test]
+    fn the_map_tooltip_is_sized_but_never_moved() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        set_unlocked(true);
+        let piece = Piece::MapTooltip;
+        assert!(sizable(false, piece) && sizable(true, piece) && size_only(piece));
+        assert!(!size_only(Piece::Minimap), "the minimap still moves");
+        let rect = [380.0, 100.0, 470.0, 160.0];
+        frame_begin();
+        note(piece, rect, [0.0; 2]);
+        frame_end();
+        // its body: taken, not dragged
+        assert_eq!(press([420.0, 130.0], WIDE), Press::Piece(piece));
+        drag_to([300.0, 200.0], WIDE);
+        assert!(release());
+        assert_eq!(layout().get(piece), None, "never moved");
+        // its corner: sized
+        let grip = grips(piece, rect, WIDE)[0];
+        with(|s| s.scale_grips = vec![grip]);
+        let start = [(grip.rect[0] + grip.rect[2]) * 0.5, (grip.rect[1] + grip.rect[3]) * 0.5];
+        assert_eq!(press(start, WIDE), Press::Piece(piece));
+        drag_to([start[0] + 45.0 * grip.direction[0], start[1] + 30.0 * grip.direction[1]], WIDE);
+        assert!(release());
+        assert_eq!(piece_scale_percent(piece), 150);
+        assert_eq!(layout().get(piece), None, "sized, still no place");
+        assert!(layout().to_text().contains("size maptip 150
+"));
+        assert_eq!(Layout::from_text(&layout().to_text()), layout(), "read back");
         reset();
         assert_eq!(piece_scale_percent(piece), 100, "Reset HUD puts it back");
         testing_reset();

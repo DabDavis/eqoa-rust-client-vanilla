@@ -824,6 +824,15 @@ fn number_rgb(patch: bool, rest: &[u8], tags: bool, choices: &[crate::numcolor::
     crate::numcolor::rgb(net::session::number_tag(rest, tags), choices)
 }
 
+/// A friendly NPC's role as the minimap's tooltip says it under its name:
+/// "Spell Merchant (Wizard)" with the class the server named, else the role.
+fn mini_role_line(r: crate::minimapcolor::Role, spell_class: Option<u8>) -> String {
+    match (r, spell_class.and_then(crate::minimapcolor::class_name)) {
+        (crate::minimapcolor::Role::Spells, Some(class)) => format!("{} ({class})", r.label()),
+        _ => r.label().to_string(),
+    }
+}
+
 /// A coachman's name, as go-eqoa-server's `IsCoachman` reads it.
 fn is_coachman(name: &str) -> bool {
     name.starts_with("Coachman ") || name.starts_with("Coachwoman ")
@@ -11455,8 +11464,8 @@ impl Play {
     /// A friendly NPC's square is its role's colour (Minimap Colors, Heirloom
     /// petition 3092: `minimapcolor::role`, from its name, its flags, the
     /// server's spell merchants and its quest mark), Default its name's; and
-    /// its name is the minimap's tooltip under the mouse's pointer (petition
-    /// 3093; one line, its role the square's colour says).
+    /// its name and role are the minimap's tooltip under the mouse's pointer
+    /// (petition 3093).
     fn mini_view(&self) -> crate::map::mini::MiniView {
         let me = self.self_id32();
         let group: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
@@ -11481,13 +11490,13 @@ impl Play {
                 };
                 let role = crate::minimapcolor::role(&npc, mine);
                 if c.npc_flags & 0x80 != 0 && c.p256 < 2 && !c.name.is_empty() {
-                    names.push((at, c.name.clone()));
+                    names.push((at, c.name.clone(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
                 }
                 Some((at, role.and_then(|r| crate::minimapcolor::rgba(r, &colors)).unwrap_or_else(|| self.name_color(c))))
             })
             .collect();
         let target = self.actor_pos(self.target).filter(|_| Some(self.target) != me).map(|p| [p[0], p[2]]);
-        crate::map::mini::MiniView { dots, target, marks: self.mini_marks(), names }
+        crate::map::mini::MiniView { dots, target, marks: self.mini_marks(), names, sizing_tip: self.hud_moving() }
     }
 
     /// The marks on the minimap (`map::mini::Mark`: a kind, a world, a place
@@ -16427,7 +16436,7 @@ mod commands {
 
     /// Minimap Colors (Heirloom petitions 3092, 3093): a friendly NPC's square
     /// is its role's colour, a spell merchant known from the server's list,
-    /// Default its name's; its name goes with it for the tooltip; a
+    /// Default its name's; its name and role go with it for the tooltip; a
     /// creature's is its name's colour and nameless.
     #[test]
     fn minimap_squares_by_role_and_named() {
@@ -16444,7 +16453,7 @@ mod commands {
         assert_eq!(colour(10.0), rgba("purple"), "a spell merchant the server named: Spell Merchants' purple");
         assert_eq!(colour(20.0), rgba("cyan"), "a banker: Bankers' cyan");
         assert_eq!(colour(30.0), NAME_COLORS[0], "a creature: its name's colour");
-        assert_eq!(mv.names, vec![([10.0, 0.0], "Merchant Timmerin".to_string()), ([20.0, 0.0], "Banker Lars".to_string())]);
+        assert_eq!(mv.names, vec![([10.0, 0.0], "Merchant Timmerin".to_string(), "Spell Merchant (Wizard)".to_string()), ([20.0, 0.0], "Banker Lars".to_string(), "Banker".to_string())]);
         // the control: unnamed by the server, a merchant; Default, the name's colour
         p.session.spell_merchants.clear();
         let mut c = crate::settings::client();

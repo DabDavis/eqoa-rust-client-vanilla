@@ -172,24 +172,6 @@ impl Marker {
         }
     }
 
-    /// Its one line on the minimap's tooltip (the card is the map's): a
-    /// camp's name and levels, a coach's title.
-    pub fn line(self) -> String {
-        match self {
-            Marker::Camp(i) => {
-                let c = &CAMPS[i];
-                match c.levels {
-                    (lo, hi) if lo == hi => format!("{} (level {lo})", c.name),
-                    (lo, hi) => format!("{} (levels {lo}-{hi})", c.name),
-                }
-            }
-            Marker::Coach(i) => {
-                let c = &COACHES[i];
-                if c.town.is_empty() { c.coachman.to_string() } else { format!("Coach: {}", c.town) }
-            }
-        }
-    }
-
     /// The card: its lines and their colours, the title first (wrapped when
     /// drawn, `wrap`).
     pub fn card(self) -> Vec<(String, [f32; 4])> {
