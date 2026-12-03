@@ -73,6 +73,11 @@ impl Play {
     fn auto_send(&mut self, id: i64, target: u32, kind: Kind) {
         let Some(slot) = self.abilities.get(&id).map(|a| a.slot) else { return };
         eprintln!("autocast: {} {:?} slot {slot} at {target:#x}", kind.word(), self.abilities.get(&id).map_or("", |a| a.name.as_str()));
+        // Attack With Abilities (petition 3015) as a press has it: an attack
+        // ability at the hostile target starts the auto-attack once the
+        // server's lockout for it comes (Heirloom 3918: auto-cast Disrupt
+        // Death never started it)
+        self.attack.ability_sent = self.abilities.get(&id).filter(|a| crate::settings::attack_abilities() && !self.auto_attack && target == self.target && super::starts_attack(a) && self.hostile(target)).map(|_| (id, target, self.session.now())).or(self.attack.ability_sent);
         let mut w = net::stream::Writer::op(0x0032);
         w.u32(self.ability_token).u8(slot as u8).u32(target);
         if crate::s2::get().use_skill_record {

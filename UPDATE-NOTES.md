@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Auto-cast starts your auto-attack
+
+- **An attack ability set to auto-cast now starts your auto-attack**, the same as pressing it yourself, when Attack With Abilities is on (Extended > Other > Combat). Before, an auto-cast Disrupt Death, nuke or strike left your auto-attack off.
+
 ## 2026-12-03 · Size the minimap's tooltip
 
 - **The minimap's tooltip shows the full card again**: a quest giver's quests, what they say and their rewards, a camp's levels and drops, a coach's routes. Today's one-line tooltip is gone.
