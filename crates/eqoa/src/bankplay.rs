@@ -97,6 +97,12 @@ impl Play {
     /// A pointer at frame point `f` on the bank (its pages and the auction's
     /// sell form) or the auction search (`pointer`), as their keys go: what
     /// is under it selected, and the keys to press.
+    /// The pointer over the bank's window (frame points), or gone: its
+    /// item under it described and compared (`Bank::hover`, petition 3903).
+    pub(super) fn bank_hover(&mut self, f: Option<[f32; 2]>) {
+        self.bank.wnd.hover(f);
+    }
+
     pub fn bank_point(&mut self, f: [f32; 2]) -> Vec<i32> {
         match self.mode {
             11 => self.bank.wnd.point(f),
@@ -231,6 +237,7 @@ impl Play {
             let icon = |it: &net::dump::NetItem| crate::inventory::item_icon(it, flags) as i32;
             let can_use = |it: &net::dump::NetItem| crate::inventory::can_use(it, class, race, level);
             let b = &mut self.bank;
+            b.wnd.set_player(class, race, level);
             for (k, down) in std::mem::take(&mut b.keys) {
                 // the requests a key makes count at once (IsIdle)
                 let v = View { idle: b.state == 0 && !out.iter().any(|o| matches!(o, BankOut::Move(..) | BankOut::MoveMoney(..))), ..view };

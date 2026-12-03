@@ -238,6 +238,11 @@ struct BankItem {
     filter: crate::bags::Filter,
     shown: [Vec<usize>; 2],
     grid_hits: Hits,
+    /// the pointer over the page (frame points; petition 3903): the item
+    /// under it described and compared in place of the selection's
+    pointer: Option<[f32; 2]>,
+    /// the player's class, race and level (Compare Gear's)
+    player: (i64, i64, i64),
 }
 
 impl Default for BankItem {
@@ -260,6 +265,8 @@ impl Default for BankItem {
             filter: crate::bags::Filter::All,
             shown: Default::default(),
             grid_hits: Hits::default(),
+            pointer: None,
+            player: (0, 0, 0),
         }
     }
 }
@@ -268,6 +275,10 @@ impl Default for BankItem {
 /// left and the bank's at the right, where the lists are, two cells across
 /// and seven rows shown, clear of the text between them.
 pub const GRIDS: [crate::bags::Grid; 2] = [crate::bags::Grid { origin: [24, 60], cols: 2, rows: 7 }, crate::bags::Grid { origin: [460, 60], cols: 2, rows: 7 }];
+/// Where Compare Gear's panel goes at Bags (petition 3903): the foot of the
+/// framed panel between the grids, over the text's last rows (frame points:
+/// left, top, right, bottom).
+pub const COMPARE_ROOM: [i32; 4] = [200, 52, 440, 268];
 /// The Filter button under the text (frame points).
 pub const FILTER_BUTTON: [i32; 4] = [212, 276, 428, 297];
 /// The Sort button under the Filter's (petition 3843), frame points.
@@ -678,6 +689,20 @@ impl Bank {
         list.items.get(row as usize).filter(|r| r.flags != 0).map(|_| (side.min(1) as u8, row))
     }
 
+    /// The pointer over the window (frame points), or gone: at Bags the item
+    /// under it is described and compared with what is worn in place of the
+    /// selection's (Heirloom petition 3903: "it wasn't clear if mousing over an
+    /// item in the bank reliably brought up the comparison"), as the item
+    /// menu's grid does (`itemmenu::hover`).
+    pub fn hover(&mut self, p: Option<[f32; 2]>) {
+        self.item.pointer = p;
+    }
+
+    /// The player's class, race and level this frame (Compare Gear's).
+    pub fn set_player(&mut self, class: i64, race: i64, level: i64) {
+        self.item.player = (class, race, level);
+    }
+
     /// A pointer at frame point `p`, to the page with the keys: a row of
     /// the bank's menu or the money menu chosen at once; on the item page a
     /// row of the active list selected, or its selection moved (Enter), and
@@ -952,11 +977,29 @@ impl Bank {
             it.grids[s].show_in(g, cells[s]);
         }
         it.shown = orders;
-        // the selected item's text (`UpdateText`'s, the side in use)
-        it.text.clear();
-        if let Some(&k) = it.shown[it.side].get(it.grids[it.side].sel.max(0) as usize) {
-            it.text = if it.side == 0 { info.inv_item(k as i32, 0) } else { v.bank.items.get(k).map_or_else(String::new, |x| info.bank_item(x)) };
+        // the cell under the pointer (last frame's hits; petition 3903), each
+        // grid's hover, and the item shown: it, else the selection
+        let hovered = it.pointer.and_then(|p| it.grid_hits.at(p)).filter(|&c| c >= 0).map(|c| ((c >= BANK_CELLS) as usize, c % BANK_CELLS)).filter(|&(s, c)| c < cells[s]);
+        for (s, g) in it.grids.iter_mut().enumerate() {
+            g.hover = hovered.filter(|h| h.0 == s).map(|h| h.1);
         }
+        let (side, cell) = hovered.unwrap_or((it.side, it.grids[it.side].sel));
+        let shown = it.shown[side].get(cell.max(0) as usize).copied();
+        // its text (`UpdateText`'s)
+        it.text.clear();
+        if let Some(k) = shown {
+            it.text = if side == 0 { info.inv_item(k as i32, 0) } else { v.bank.items.get(k).map_or_else(String::new, |x| info.bank_item(x)) };
+        }
+        // Compare Gear (`compare`, petition 3903): the gear shown beside what
+        // wearing it would take off, a bank's item as if it were in the pack
+        let (class, race, level) = it.player;
+        let compared = shown.filter(|_| crate::settings::compare_gear(true)).and_then(|k| {
+            if side == 0 {
+                crate::compare::compare(v.inv, k, class, race, level).map(|c| (c, None))
+            } else {
+                v.bank.items.get(k).and_then(|x| crate::compare::compare_other(v.inv, x, class, race, level)).map(|(c, l)| (c, Some(l)))
+            }
+        });
         let fp = FrameParam { tl: (44, 0), top: (45, 0), tr: (46, 0), right: (52, 0), br: (50, 0), bottom: (49, 0), bl: (48, 0), left: (47, 0) };
         vui.blit_fill_frame(r, [196, 48], [248, 222], &fp, 35, 0, 1.0, true);
         vui.blit_studded_horz(r, [196, 37], 37, 38, 248, 2, 0, 1.0, 0);
@@ -964,7 +1007,10 @@ impl Bank {
         vui.blit_horz(r, [16, 322], 60, 608, 0, 1.0, 0);
         it.window.init(vui, r, [320, 160], 228, 12, 1);
         let text = wide(&it.text);
-        it.window.text_box(vui, r, &text, 0, 0, 218, 11, [0.0, 0.0, 0.0, 1.0], 2);
+        // the comparison takes the panel's foot: the text the rows over it
+        let compare_h = compared.as_ref().map(|(c, _)| crate::compare::height(c).min(COMPARE_ROOM[3] - COMPARE_ROOM[1]));
+        let rows = compare_h.map_or(11, |h| ((COMPARE_ROOM[3] - h - 52) / 18).clamp(2, 11));
+        it.window.text_box(vui, r, &text, 0, 0, 218, rows, [0.0, 0.0, 0.0, 1.0], 2);
         let (gold, dim, white) = ([0.95, 0.82, 0.45, 1.0], [0.7, 0.62, 0.42, 1.0], [1.0; 4]);
         let pulse = 0.55 + 0.45 * ((now % 1000) as f32 / 1000.0 * std::f32::consts::TAU).cos();
         it.grid_hits.clear();
@@ -984,6 +1030,10 @@ impl Bank {
                 })
                 .collect();
             crate::bags::draw_grid(vui, r, g, &it.grids[s], &shown, pulse, s == it.side, if s == 1 { BANK_CELLS } else { 0 }, &mut it.grid_hits);
+        }
+        if let (Some((c, with)), Some(h)) = (&compared, compare_h) {
+            let at = [COMPARE_ROOM[0], COMPARE_ROOM[3] - h];
+            crate::compare::draw_w(vui, r, c, with.as_ref().unwrap_or(v.inv), at, COMPARE_ROOM[2] - COMPARE_ROOM[0], 1.0);
         }
         // the Filter button, □ before its words on the Controller interface,
         // and the Sort button under it, ○ before its (petition 3843)
@@ -1315,6 +1365,106 @@ mod tests {
         assert_eq!(b.point([475.0 + 57.0, 37.0 + 22.0]), vec![key::RIGHT], "the bank's list row, as ever");
         assert_eq!(b.item_at([16.0 + 57.0, 37.0 + 22.0]), Some((0, 0)), "the inventory's first row");
     }
+    /// A raster that keeps the strings drawn and the washes filled.
+    #[derive(Default)]
+    struct TextRaster {
+        strings: Vec<String>,
+        fills: Vec<[f32; 4]>,
+        alphas: Vec<f32>,
+    }
+
+    impl Raster for TextRaster {
+        fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, a: f32) {
+            self.alphas.push(a);
+        }
+        fn has(&self, _: u32) -> bool {
+            true
+        }
+        fn fill_fan(&mut self, c: [f32; 4], _: [[i32; 2]; 4]) {
+            self.fills.push(c);
+        }
+        fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+        fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], s: &[u16]) {
+            self.strings.push(String::from_utf16_lossy(s));
+        }
+        fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], s: &[u16], _: u32) {
+            self.strings.push(String::from_utf16_lossy(s));
+        }
+        fn string_width(&self, s: &[u16]) -> i32 {
+            s.len() as i32 * 8
+        }
+        fn point_size(&self) -> i32 {
+            16
+        }
+        fn viewport(&self) -> [i32; 4] {
+            [0, 0, 640, 448]
+        }
+        fn set_viewport(&mut self, _: [i32; 4]) {}
+    }
+
+    /// Heirloom petition 3903: at Bags the bank's item under the pointer is
+    /// the one described and compared with what is worn (as the item
+    /// menu's grid does), the inventory's too; off the cells the
+    /// selection's again. Gear the player cannot wear is darkened in the
+    /// grids. The controls: Compare Gear Off draws no comparison; a cell of
+    /// gear the player can wear is not darkened.
+    #[test]
+    fn the_banks_gear_under_the_pointer_is_compared_and_unusable_gear_darkened() {
+        crate::settings::testing::reset(false);
+        crate::settings::set_client(crate::settings::ClientOptions { inventory_bags: true, ..crate::settings::client() });
+        let vui = vui();
+        let mut inv = list(&[1, 1]);
+        inv.items[0].item = Item { name: "Old Helm".into(), wear_slot: 1, class_mask: -1, race_mask: -1, stats: vec![net::dump::ItemStat { id: 1, value: 2 }], ..Default::default() };
+        inv.items[0].equip_slot = 0;
+        let mut bank = list(&[1, 1]);
+        bank.items[0].item = Item { name: "Iron Helm".into(), wear_slot: 1, class_mask: -1, race_mask: -1, stats: vec![net::dump::ItemStat { id: 1, value: 7 }], ..Default::default() };
+        bank.items[1].item = Item { name: "Elf Robe".into(), wear_slot: 3, class_mask: 0, race_mask: -1, ..Default::default() };
+        let base = [0; 29];
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
+        let icon = |it: &NetItem| it.inv_index as i32;
+        let can_use = |it: &NetItem| crate::inventory::can_use(it, 0, 0, 1);
+        let (mut cues, mut out) = (Vec::new(), Vec::new());
+        let mut b = Bank::default();
+        b.set_player(0, 0, 1);
+        let null = NullRaster;
+        b.open(&vui, &null, false);
+        b.key(&vui, &null, &v, crate::pointer::key::DOWN, true, 0, &mut cues, &mut out);
+        b.key(&vui, &null, &v, crate::pointer::key::CROSS, true, 0, &mut cues, &mut out);
+        assert_eq!(b.page, Page::Items);
+        let mut r = TextRaster::default();
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert!(!r.strings.iter().any(|s| s.starts_with("Replaces")), "the selection: the inventory's worn helm, nothing to compare");
+        let dark = |r: &TextRaster| r.fills.iter().filter(|c| **c == crate::bags::UNUSABLE_FRAME).count();
+        assert_eq!(dark(&r), 4, "the robe alone framed, its frame's four sides (the helms can be worn)");
+        assert_eq!(r.alphas.iter().filter(|&&a| a == crate::bags::UNUSABLE_ALPHA).count(), 1, "and its icon darkened");
+        // the pointer over the bank's helm: it is described and compared
+        b.hover(Some(crate::pointer::testing::mid(GRIDS[1].cell_rect(0, 0).unwrap())));
+        let mut r = TextRaster::default();
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert!(b.item.text.contains("Iron Helm"), "{}", b.item.text);
+        assert!(r.strings.iter().any(|s| s == "Replaces Old Helm"), "{:?}", r.strings);
+        assert!(r.strings.iter().any(|s| s == "+5"), "the difference: {:?}", r.strings);
+        assert_eq!((b.item.side, b.item.grids[1].hover), (0, Some(0)), "the side in use stays; the cell lit");
+        // the robe the class cannot wear: compared, and said so
+        b.hover(Some(crate::pointer::testing::mid(GRIDS[1].cell_rect(1, 0).unwrap())));
+        let mut r = TextRaster::default();
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert!(r.strings.iter().any(|s| s == "You cannot wear this"), "{:?}", r.strings);
+        // the control: Compare Gear Off
+        crate::settings::set_client(crate::settings::ClientOptions { compare_gear: crate::settings::CompareGear::Off, ..crate::settings::client() });
+        b.hover(Some(crate::pointer::testing::mid(GRIDS[1].cell_rect(0, 0).unwrap())));
+        let mut r = TextRaster::default();
+        b.draw(&vui, &mut r, &info, &v, &icon, &can_use, 0, &mut cues);
+        assert!(b.item.text.contains("Iron Helm") && !r.strings.iter().any(|s| s.starts_with("Replaces")), "described, not compared");
+        // off the cells: the selection's text again
+        b.hover(Some([320.0, 400.0]));
+        b.draw(&vui, &mut TextRaster::default(), &info, &v, &icon, &can_use, 0, &mut cues);
+        assert!(!b.item.text.contains("Iron Helm"), "{}", b.item.text);
+        crate::settings::testing::reset(false);
+    }
+
     /// The bank's pages (petition 3297): on the item page R1 and L1 turn
     /// the page ("/bank next", "/bank prev"), the bank's grid from its top
     /// again; at Bags the Page buttons under the bank's grid press them; at

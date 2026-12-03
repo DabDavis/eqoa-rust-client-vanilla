@@ -7006,6 +7006,10 @@ impl Play {
         let items_at = at.filter(|_| self.mode == 13 && self.items.visible && !self.map.open)
             .and_then(|at| self.pc_windows.input(self.pc_window().map(|(id, _)| id), render::ui::frame_from_window(size, at)));
         self.items.hover(items_at);
+        // the bank's item under the mouse described and compared (petition 3903)
+        let bank_at = at.filter(|_| self.mode == 11 && !self.map.open)
+            .and_then(|at| self.pc_windows.input(self.pc_window().map(|(id, _)| id), render::ui::frame_from_window(size, at)));
+        self.bank_hover(bank_at);
         // the buff window's names under the mouse (`buffwnd`, petition 2924)
         self.buff_hover(at.map(|at| crate::hudlayout::local_point(crate::hudlayout::Piece::Effects, render::ui::frame_from_window(size, at), crate::hudlayout::Beyond::of(size))));
         // a group member's tiny icon under the mouse named (petition 2962),

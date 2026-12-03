@@ -494,7 +494,8 @@ or a browser (each described where it lives below):
   > Inventory's Inventory Style: Retail List (the game's four tabs, the default) or Bags, the item menu's pack
   as a grid of the items' own ITEMICON.ESF banners at two thirds (five across, eight rows shown, the pack's
   room in cells, a stack's count on its icon, worn items framed in gold with a W, what the class cannot wear
-  washed red), laid out by Bag Sort (Pack Order, Slot, Type, Name: □ or its button). A cell's ✕ opens the
+  darkened and framed red: Heirloom petition 3903; the red wash it had, an opaque fill under 0.5 alpha,
+  never drew), laid out by Bag Sort (Pack Order, Slot, Type, Name: □ or its button). A cell's ✕ opens the
   popup its tab's row opens in the list, the same built menu (`bags::tab_of`), so every action goes out as
   the list sends it; Move carries the item to the cell ✕ lets it go on (`SwapItems`, Pack Order). The PC
   interface frames it as the list (`pcwindows`, Inventory); the mouse selects, uses, scrolls (the wheel)
@@ -511,7 +512,11 @@ or a browser (each described where it lives below):
   cells across and seven rows each where the lists are, the item's text between them. □ or the Filter
   button shows All, Equipment, Gems, Crafting or Consumables on both sides (the client's own reading of the
   records: worn, the game's Use, a server's craft mark or a gem's name). The d-pad crosses from one side to
-  the other at the edge; ✕ sends the list's own 0x1254 by the item's place. Retail List keeps the game's lists.
+  the other at the edge; ✕ sends the list's own 0x1254 by the item's place. With the mouse the item under
+  the pointer on either side is the one described and, with Compare Gear on, compared with what wearing it
+  would take off (Heirloom petition 3903: a bank's item as if it were in the pack, `compare::compare_other`),
+  the panel at the foot of the text between the grids (`bank::COMPARE_ROOM`). Retail List keeps the game's
+  lists.
 - **The bank's pages** (Heirloom petition 3297; `bank.rs`, `bank::page_line`): with go-eqoa-server's account bank
   (`world.account_bank`) the bank list a client holds is a page of the account's bank, turned by the server's
   own "/bank next" and "/bank prev". On the bank's item page L1 and R1 (Page Up and Page Down) send those lines
