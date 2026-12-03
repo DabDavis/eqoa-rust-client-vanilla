@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Undead nukes count as attacks
+
+- **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.
+- **An ability you set to auto-cast as an attack** (**/autocast <name> attack**) now always starts your auto-attack when it fires, whatever its text says.
+
 ## 2026-12-03 · Auto-cast starts your auto-attack
 
 - **An attack ability set to auto-cast now starts your auto-attack**, the same as pressing it yourself, when Attack With Abilities is on (Extended > Other > Combat). Before, an auto-cast Disrupt Death, nuke or strike left your auto-attack off.

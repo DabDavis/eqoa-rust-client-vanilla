@@ -215,7 +215,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
     // a buff's own words go first: "increases the target's armor", "Defensive
     // Proc" (a proc names damage it does when the player is struck); never in
     // a harm's own words: a "debuff" is no buff, "Increase 30% based on DEX"
@@ -941,6 +941,17 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Form of the Master", master, 0)), Some(Kind::Buff));
         assert_eq!(guess(&ab(1, 0, "Form of the Wolf", "Illusion: Wolf. Increase run speed", 0)), None);
         assert_eq!(guess(&ab(1, 0, "Form of the Bear", "You take the form of a bear", 0)), None);
+    }
+
+    /// Heirloom petition 3930: the cleric's and necromancer's undead nukes
+    /// ("Magical energy assaults undead creatures") named no harm, so they had
+    /// no kind and never started the auto-attack.
+    #[test]
+    fn an_undead_nuke_is_an_attack() {
+        let d = "Magical energy assaults undead creatures. Modified by WIS.";
+        assert_eq!(guess(&ab(1, 0, "Torment Death", d, 1)), Some(Kind::Attack));
+        assert_eq!(guess(&ab(1, 0, "Disrupt Death", d, 1)), Some(Kind::Attack));
+        assert!(crate::play::starts_attack(&ab(1, 0, "Torment Death", d, 1)));
     }
 
     #[test]
