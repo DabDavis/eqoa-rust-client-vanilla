@@ -918,6 +918,8 @@ pub struct WndChat {
     pub opacity: u8,
     pub typing: bool,
     row_height: i32,
+    /// Chat Text Size the rows were last wrapped at (`set_text_size`).
+    text_size: u8,
     /// The chat tabs (the module's doc).
     tabs: Tabs,
     /// Detached tabs own their original history and their own interaction state.
@@ -956,7 +958,7 @@ impl WndChat {
     /// `Init`: the window is 462 wide and lines wrap at its width less 45.
     pub fn new() -> Self {
         let size = ChatSize::ORIGINAL;
-        WndChat { mode: 0, height: 0, target: 0, lines: 0, text: ChatText::new(size.wrap_width()), window: Window::default(), scroll: 0, top: 0, bottom: 0, history_held: false, held: 0, repeat: 0.0, cues: Vec::new(), shown: Vec::new(), sel: None, drag: None, bar: None, bar_grip: None, told: None, wheel: 0.0, following: false, arrived: 0, down_gap: f32::INFINITY, link_hits: Vec::new(), show_links: true, walk: None, name_hits: Vec::new(), click_names: false, pointer: None, always: false, size, opacity: 75, typing: false, row_height: 17, tabs: Tabs::default(), panes: std::array::from_fn(|_| None), pane_title: None, control_hit: None, last_activity: None, hovered: false, wake_on_message: false, wake_any_tab: false, pc_tabs: false }
+        WndChat { mode: 0, height: 0, target: 0, lines: 0, text: ChatText::new(size.wrap_width()), window: Window::default(), scroll: 0, top: 0, bottom: 0, history_held: false, held: 0, repeat: 0.0, cues: Vec::new(), shown: Vec::new(), sel: None, drag: None, bar: None, bar_grip: None, told: None, wheel: 0.0, following: false, arrived: 0, down_gap: f32::INFINITY, link_hits: Vec::new(), show_links: true, walk: None, name_hits: Vec::new(), click_names: false, pointer: None, always: false, size, opacity: 75, typing: false, row_height: 17, text_size: crate::settings::CHAT_TEXT_GAME, tabs: Tabs::default(), panes: std::array::from_fn(|_| None), pane_title: None, control_hit: None, last_activity: None, hovered: false, wake_on_message: false, wake_any_tab: false, pc_tabs: false }
     }
 
     /// A pointer action or active interaction restores this pane without
@@ -1008,6 +1010,22 @@ impl WndChat {
         }
         if !changed { return; }
         self.size = size;
+        self.sel = None;
+        self.drag = None;
+        self.told = None;
+        self.set_scroll(self.scroll);
+    }
+
+    /// Chat Text Size (`settings::chat_text_size`): a new size wraps every
+    /// line kept again, the box's and its parked tabs', with `measure` (the
+    /// raster's widths at that size, `ui::TextScale`), as a new width does.
+    pub fn set_text_size(&mut self, size: u8, measure: impl Fn(&[u16]) -> i32) {
+        if self.text_size == size { return; }
+        self.text_size = size;
+        let width = self.size.wrap_width();
+        for ring in std::iter::once(&mut self.text).chain(self.tabs.parked.iter_mut().flatten()) {
+            ring.rewrap(width, &measure);
+        }
         self.sel = None;
         self.drag = None;
         self.told = None;
@@ -2327,6 +2345,61 @@ mod tests {
         let input = c.input_rect(&vui(), &Rows);
         assert!(c.shown.iter().all(|r| r.bottom <= input[1]));
         assert!(input[3] <= 448 && input[0] >= 0);
+    }
+
+    /// Chat Text Size (`set_text_size` with `ui::TextScale`): a larger size
+    /// wraps the history again into more rows, the box's and a parked tab's,
+    /// each row taller and the box with them, a row's hit band and the typed
+    /// line's place on the taller rows; the game's size back gives the game's
+    /// rows. The same size again wraps nothing.
+    #[test]
+    fn chat_text_size_rewraps_and_grows_the_rows() {
+        use crate::ui::TextScale;
+        let mut c = WndChat::new();
+        let mut routes = [0; KINDS];
+        routes[Kind::Tells.index()] = 1;
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        let say = "Ann says, 'a long line of chat that runs well past the width of the box, and on a little more'";
+        let tell = "Bob tells you, 'another long line, for the tab that is not shown now, and a little more'";
+        c.add_line(say, [1.0; 4], 0, width, &[]);
+        c.add_line(tell, [1.0; 4], 0, width, &[]);
+        c.always = true;
+        let (v, mut r) = (vui(), Rows);
+        let draw = |c: &mut WndChat, r: &mut Rows, scale: f32| {
+            for _ in 0..30 {
+                c.draw(&v, &mut TextScale::new(&mut *r, scale), 0, 0.1);
+            }
+        };
+        draw(&mut c, &mut r, 1.0);
+        let (game_rows, game_row, game_height) = (c.text.count(), c.row_height, c.window.size[1]);
+        assert_eq!(game_row, 17);
+        let game_parked = c.tabs.parked[1].as_ref().unwrap().count();
+
+        let scale = 28.0 / 21.0;
+        let big = |s: &[u16]| TextScale::width_at(width(s), scale);
+        c.set_text_size(28, big);
+        draw(&mut c, &mut r, scale);
+        assert!(c.text.count() > game_rows, "{} rows at 28, {game_rows} at 21", c.text.count());
+        assert_eq!(c.row_height, 24, "Chat Text Size less 4");
+        assert!(c.window.size[1] > game_height);
+        let shown = &c.shown[0];
+        assert_eq!(shown.bottom - shown.top, 24, "a row's hit band");
+        assert!(c.tabs.parked[1].as_ref().unwrap().count() > game_parked, "the parked tab's too");
+        c.typing = true;
+        draw(&mut c, &mut r, scale);
+        let input = c.input_rect(&v, &TextScale::new(&mut r, scale));
+        assert_eq!(input[3] - input[1], 24);
+        assert!(c.shown.iter().all(|s| s.bottom <= input[1]), "the typed line under the rows");
+        c.typing = false;
+
+        let at_28 = c.text.count();
+        c.set_text_size(28, width);
+        assert_eq!(c.text.count(), at_28, "the same size: nothing wrapped again");
+        c.set_text_size(crate::settings::CHAT_TEXT_GAME, width);
+        draw(&mut c, &mut r, 1.0);
+        assert_eq!((c.text.count(), c.row_height, c.window.size[1]), (game_rows, game_row, game_height));
+        assert!(c.show_tab(1));
+        assert_eq!(c.text.count(), game_parked);
     }
 
     #[test]

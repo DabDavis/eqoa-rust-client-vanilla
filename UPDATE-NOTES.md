@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-02 · Chat text size
+
+- **Make the chat text bigger or smaller.** **Options → Extended → UI → Chat** has a new **Chat Text Size** row. Each press of left or right changes it by one, from 14 to 32. The game's size is 21.
+- It changes every chat window at once: the main chat box and any tabs you have pulled out into their own windows, and the line you type in. The rows grow or shrink with the text, so long lines wrap to fit, and Chat Rows still decides how many lines show.
+- It works with a controller and on a computer, and it is saved with your other options.
+
 ## 2026-12-02 · Quick chat on your spell bars
 
 - **Put any quick chat line on a spell bar** and use it like a spell: with its key, a click, or ○ on a controller. Good for emotes, /follow and the things you say often.

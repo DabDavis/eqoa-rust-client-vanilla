@@ -1294,6 +1294,10 @@ impl WndOptions {
                     HOTKEY_LABEL => slide(&mut c.hotkey_label_scale, crate::settings::HOTKEY_LABEL_MIN, 100, 5),
                     CHAT_OPACITY => slide(&mut c.chat_opacity, 0, 100, 5),
                     CHAT_FADE_DELAY => slide(&mut c.chat_fade_seconds, 0, 120, 1),
+                    // Chat Text Size (the client's own): every chat window's
+                    // text a pixel taller or shorter a press, from the next
+                    // frame (`ui::TextScale`)
+                    CHAT_TEXT_SIZE => slide(&mut c.chat_text_size, crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX, 1),
                     // Wake on New Chat: Off, Active Tab, Any Tab (petition 2953)
                     CHAT_WAKE_ON_MESSAGE => {
                         let at = if !c.chat_wake_on_message { 0 } else if c.chat_wake_any_tab { 2 } else { 1 };
@@ -2083,6 +2087,7 @@ impl WndOptions {
             Note::Links => match self.item {
                 73 => self.links_note.clone(),
                 CHAT_FADE_DELAY => Some("Off: no fade; otherwise fades after inactivity".to_string()),
+                CHAT_TEXT_SIZE => Some(format!("The game's size is {}", crate::settings::CHAT_TEXT_GAME)),
                 CHAT_WAKE_ON_MESSAGE => Some(if crate::settings::client().chat_wake_any_tab { "A line for any tab wakes the chat" } else { "A line for the tab shown wakes its pane" }.to_string()),
                 _ => None,
             },
@@ -2285,6 +2290,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (CHAT_FADE_DELAY, "Chat Fade Delay"),
     (SPELL_BAR_SIZE, "Spell Bar Size %"),
     (CHAT_WAKE_ON_MESSAGE, "Wake on New Chat"),
+    (CHAT_TEXT_SIZE, "Chat Text Size"),
     (AD_KEYS, "A/D Keys"),
     (BUFF_TIMERS, "Buff Timers"),
     (STAT_WINDOW, "Stat Window"),
@@ -2512,6 +2518,9 @@ const INLINE_CHAT: i32 = 245;
 const CHAT_FADE_DELAY: i32 = 246;
 pub(crate) const SPELL_BAR_SIZE: i32 = 247;
 const CHAT_WAKE_ON_MESSAGE: i32 = 248;
+/// Chat Text Size's item (`settings::ClientOptions::chat_text_size`), with
+/// Chat's rows in both interfaces.
+const CHAT_TEXT_SIZE: i32 = 249;
 /// A/D Keys' item (petition 2909). 250, as Interface Size's 240s.
 const AD_KEYS: i32 = 250;
 /// HUD Extras' rows (petitions 2924-2928): Buff Timers (the Buff Window's
@@ -2641,7 +2650,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Number Colors", items: &crate::numcolor::NUMBER_ITEMS, note: Note::None, group: Group::Ui },
     Category { name: "Merc Colors", items: &crate::numcolor::MERC_ITEMS, note: Note::None, group: Group::Ui },
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, group: Group::Ui },
-    Category { name: "Chat", items: &[73, 89, R2_CHANNELS, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY], note: Note::Links, group: Group::Ui },
+    Category { name: "Chat", items: &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY], note: Note::Links, group: Group::Ui },
     Category { name: "General", items: &[29, 38, 84, SHARED_SHORTCUTS, AUTO_SAVE, AUTO_LOOT], note: Note::Shortcuts, group: Group::Other },
     Category { name: "Combat", items: &[78, 79, PETS_PASS, WEAPON_SWAP_BACK, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
     Category { name: "Camera", items: &[15, 17, 18, AD_KEYS], note: Note::None, group: Group::Other },
@@ -2695,11 +2704,11 @@ fn category(i: usize) -> Category {
         // the Controller's: HUD Scale and Nameplate Size (petitions 2912,
         // 2908) and the numbers' sizes (3807), the chat's sizes the PC's
         (false, "Interface Size") => &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373],
-        (false, "Chat") => &[73, 89, R2_CHANNELS],
+        (false, "Chat") => &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS],
         (false, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT],
         // Mouseover Casting is the mouse's (petition 2960)
         (false, "Combat") => &[78, 79, PETS_PASS, WEAPON_SWAP_BACK, ATTACK_ABILITIES],
-        (true, "Chat") => &[73, 89, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
+        (true, "Chat") => &[73, 89, CHAT_TEXT_SIZE, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
         (true, "HUD") => &[22, 30, 40, 58, 83],
         (true, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, UTILITY_LAYOUT, SPELL_BAR_SIZE],
         _ => cat.items,
@@ -3083,6 +3092,10 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
         CHAT_ROWS => (at(c.chat_rows as f32, 3.0, 12.0), Some(c.chat_rows as u16)),
         HOTKEY_LABEL => (at(c.hotkey_label_scale as f32, crate::settings::HOTKEY_LABEL_MIN as f32, 100.0), Some(c.hotkey_label_scale as u16)),
         CHAT_OPACITY => (c.chat_opacity as f32 / 100.0, Some(c.chat_opacity as u16)),
+        CHAT_TEXT_SIZE => {
+            let v = c.chat_text_size.clamp(crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX);
+            (at(v as f32, crate::settings::CHAT_TEXT_MIN as f32, crate::settings::CHAT_TEXT_MAX as f32), Some(v as u16))
+        }
         36 => share_slider(c.flora),
         37 => share_slider(c.environment),
         WEATHER => share_slider(c.weather),
@@ -3157,7 +3170,8 @@ mod tests {
         // HUD Layout is a long page since Save and Load HUD Layout came to it
         // (petition 3266): it takes the menu's place, as Chat Tabs does
         assert!(category(hud).items.len() <= MENU_MOST);
-        assert!(category(chat).items.len() <= STANDARD_PAGE_ITEMS);
+        // Chat is a long page too since Chat Text Size came to it
+        assert!(category(chat).items.len() <= MENU_MOST);
         let vui = vui();
         let mut options = GameOptions::default();
         let mut window = WndOptions::default();
@@ -3189,6 +3203,40 @@ mod tests {
         window.change(&mut options, 1, &mut cues, &mut ups);
         window.key(&vui, &mut NullRaster, &mut options, key::TRIANGLE, 0, &mut cues, &mut ups);
         assert_eq!(scale(), 155, "Save makes the edited layout the next Cancel baseline");
+
+        // Chat Text Size: a step of one each press, the game's 21 to 32 and
+        // down to 14, sound 9 past either end, Cancel puts it back, Save keeps it
+        window.open(&vui, &NullRaster, &options);
+        window.item = CHAT_TEXT_SIZE;
+        assert_eq!(settings::client().chat_text_size, settings::CHAT_TEXT_GAME);
+        assert_eq!(slider_at(CHAT_TEXT_SIZE).unwrap().1, Some(21));
+        for expected in 22..=settings::CHAT_TEXT_MAX {
+            window.change(&mut options, 1, &mut cues, &mut ups);
+            assert_eq!(settings::client().chat_text_size, expected);
+        }
+        cues.clear();
+        window.change(&mut options, 1, &mut cues, &mut ups);
+        assert_eq!((settings::client().chat_text_size, cues.as_slice()), (settings::CHAT_TEXT_MAX, &[9][..]), "the top's end");
+        assert_eq!(slider_at(CHAT_TEXT_SIZE).unwrap(), (1.0, Some(32)));
+        for expected in (settings::CHAT_TEXT_MIN..settings::CHAT_TEXT_MAX).rev() {
+            window.change(&mut options, -1, &mut cues, &mut ups);
+            assert_eq!(settings::client().chat_text_size, expected);
+        }
+        cues.clear();
+        window.change(&mut options, -1, &mut cues, &mut ups);
+        assert_eq!((settings::client().chat_text_size, cues.as_slice()), (settings::CHAT_TEXT_MIN, &[9][..]), "the bottom's end");
+        window.key(&vui, &mut NullRaster, &mut options, key::TRIANGLE, 0, &mut cues, &mut ups);
+        assert_eq!(settings::client().chat_text_size, settings::CHAT_TEXT_GAME, "Cancel restores the text size");
+        window.open(&vui, &NullRaster, &options);
+        window.item = CHAT_TEXT_SIZE;
+        window.change(&mut options, 1, &mut cues, &mut ups);
+        window.change(&mut options, 1, &mut cues, &mut ups);
+        window.save_count = 1;
+        window.draw(&vui, &mut NullRaster, &mut options, &mut ups);
+        let saved = String::from_utf8(testing::kept("client.opt").expect("Save Changes wrote client options")).unwrap();
+        assert!(saved.contains("chat_text_size=23
+"), "text size persisted: {saved}");
+        assert_eq!(settings::chat_text_scale(), 23.0 / 21.0);
 
         window.open(&vui, &NullRaster, &options);
         window.item = CHAT_FADE_DELAY;
@@ -4856,7 +4904,7 @@ mod tests {
                 ("Number Colors", [&n[..6], &n[8..]].concat()),
                 ("Merc Colors", n[6..8].to_vec()),
                 ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
-                ("Chat", vec!["Item Links", "Chat Always Shown", "R2 Channel Switch"]),
+                ("Chat", vec!["Item Links", "Chat Always Shown", "Chat Text Size", "R2 Channel Switch"]),
                 ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System"]),
                 ("Interface Size", ["HUD Scale %", "Nameplate Size %"].into_iter().chain(crate::numsize::LABELS).collect()),
                 ("HUD Extras", vec!["Buff Timers", "Stat Window", "Item Slot Icons", "Spell Cooldowns", "Target of Target"]),

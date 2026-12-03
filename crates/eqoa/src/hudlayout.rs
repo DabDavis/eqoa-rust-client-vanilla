@@ -643,7 +643,9 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
     let spell_height = (29.0 * (c.pc_action_rows.clamp(1, 4) as f32 + 1.0) + 8.0) * spell;
     let main_y = if chat_width + 10.0 > side_room { -spell_height } else { -4.0 };
     let left = -width + chat_width - 25.0 * chat + 8.0;
-    let pane_height = (c.chat_rows as f32 * 17.0 + 76.0) * chat;
+    // a chat row: Chat Text Size less 4 (17 at the game's)
+    let row = f32::from(c.chat_text_size.clamp(crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX)) - 4.0;
+    let pane_height = (c.chat_rows as f32 * row + 76.0) * chat;
     let gear_lift = if 171.0 * factor(Piece::EquipmentBar) + 8.0 > side_room { (spell_height - 40.0 * k).max(0.0) } else { 0.0 };
     let right_y = -122.0 * k - gear_lift;
     Some(match piece {
@@ -662,7 +664,7 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
         Piece::Chat => [left, main_y],
         Piece::Chat1 => {
             let [pane_width, rows] = c.chat_pane_sizes[0].unwrap_or([c.chat_width, c.chat_rows]);
-            let height = (rows as f32 * 17.0 + 76.0) * factor(piece);
+            let height = (rows as f32 * row + 76.0) * factor(piece);
             // Main chat rises above four spell bars at 4:3. When that leaves
             // too little space below the player frame, use the other column.
             if SCREEN_H + 2.0 * b.top + main_y - pane_height - height < 90.0 * k {
@@ -672,7 +674,7 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
             [left + dx, main_y - pane_height]
         }
         Piece::Chat2 => [-8.0, right_y],
-        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * 17.0 + 76.0) * factor(Piece::Chat2)],
+        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(Piece::Chat2)],
         Piece::EquipmentBar => [-8.0, 94.0 * factor(piece) - gear_lift],
         Piece::UtilityBars if c.utility_layout == crate::hudmenu::UtilityLayout::Below => [-8.0, 94.0 * factor(piece) - gear_lift],
         _ => return None,
@@ -1328,7 +1330,9 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
             let grip = [at[0], at[1], right, at[1] + TEXT_H + 5.0];
             fill(ui, grip, BUTTON);
             words(ui, x, at[1] + 2.0, "Resize", [1.0; 4]);
-            let row = (ui.fonts[font].height as f32 - 4.0).max(1.0) * crate::hudlayout::scale(piece, b).factor;
+            // a row of the pane's, at Chat Text Size (`ui::TextScale`)
+            let h = (ui.fonts[font].height as f32 * crate::settings::chat_text_scale()).round();
+            let row = (h - 4.0).max(1.0) * crate::hudlayout::scale(piece, b).factor;
             chat_grips.push((piece, grip, row));
             x = right + 3.0;
         }

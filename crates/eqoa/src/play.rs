@@ -11859,7 +11859,13 @@ impl Play {
                     let percent = crate::hudlayout::piece_scale_percent(Self::chat_piece(tab));
                     crate::chat::ChatSize::from_dimensions(&opts, screen_width * 100.0 / f32::from(percent), crate::settings::chat_pane_size(tab))
                 };
-                c.resize(pane_size(0), |s| vi::ui::Raster::string_width(&r, s));
+                // Chat Text Size (the client's own): every chat window's text,
+                // wrapped and laid out at it (`ui::TextScale`)
+                let text_size = crate::settings::chat_text_size();
+                let text_scale = crate::settings::chat_text_scale();
+                let measure = |r: &crate::ui::UiRaster, s: &[u16]| crate::ui::TextScale::width_at(vi::ui::Raster::string_width(r, s), text_scale);
+                c.set_text_size(text_size, |s| measure(&r, s));
+                c.resize(pane_size(0), |s| measure(&r, s));
                 c.opacity = opts.chat_opacity;
                 c.typing = self.mode == 2 && self.edit.inline_chat;
                 c.set_tabs(opts.chat_tabs, opts.chat_tab_names);
@@ -11871,14 +11877,17 @@ impl Play {
                 }
                 for (text, color, at, links, name) in self.chat_pending.drain(..) {
                     let rr = &r;
-                    c.add_line_named(&text, color, at, |s| vi::ui::Raster::string_width(rr, s), &links, name);
+                    c.add_line_named(&text, color, at, |s| measure(rr, s), &links, name);
                 }
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Chat);
                 let first = r.ui.quads.len();
-                c.draw(vui, &mut r, now, dt);
-                c.draw_selection(&mut r);
-                c.draw_pane_control(vui, &mut r, pc);
+                {
+                    let mut t = crate::ui::TextScale::new(&mut r, text_scale);
+                    c.draw(vui, &mut t, now, dt);
+                    c.draw_selection(&mut t);
+                    c.draw_pane_control(vui, &mut t, pc);
+                }
                 let alpha = c.fade_alpha(now, opts.chat_fade_seconds, pc, arranging || composing);
                 crate::chat::fade_quads(&mut r.ui.quads[first..], alpha);
                 crate::hudlayout::end(r.ui, m);
@@ -11889,12 +11898,16 @@ impl Play {
                         pane.show_links = crate::settings::item_links();
                         pane.click_names = crate::settings::pc_mode();
                         pane.opacity = opts.chat_opacity;
-                        pane.resize(pane_size(t), |s| vi::ui::Raster::string_width(&r, s));
+                        pane.set_text_size(text_size, |s| measure(&r, s));
+                        pane.resize(pane_size(t), |s| measure(&r, s));
                         let m = crate::hudlayout::begin(r.ui, Self::chat_piece(t));
                         let first = r.ui.quads.len();
-                        pane.draw(vui, &mut r, now, dt);
-                        pane.draw_selection(&mut r);
-                        pane.draw_pane_control(vui, &mut r, true);
+                        {
+                            let mut ts = crate::ui::TextScale::new(&mut r, text_scale);
+                            pane.draw(vui, &mut ts, now, dt);
+                            pane.draw_selection(&mut ts);
+                            pane.draw_pane_control(vui, &mut ts, true);
+                        }
                         let alpha = pane.fade_alpha(now, opts.chat_fade_seconds, pc, arranging);
                         crate::chat::fade_quads(&mut r.ui.quads[first..], alpha);
                         crate::hudlayout::end(r.ui, m);
@@ -11951,12 +11964,14 @@ impl Play {
             if self.mode == 2 {
                 let mut cues = Vec::new();
                 if self.edit.inline_chat && let Some(chat) = &self.wnd_chat {
-                    let rect = chat.input_rect(vui, &r);
+                    // the typed line at Chat Text Size, as the box's rows are
+                    let text_scale = crate::settings::chat_text_scale();
+                    let rect = chat.input_rect(vui, &crate::ui::TextScale::new(&mut r, text_scale));
                     let label = self.inline_label();
                     r.ui.anchor = Anchor::Right;
                     r.ui.vertical = Vertical::Bottom;
                     let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Chat);
-                    self.edit.draw_inline(vui, &mut r, rect, label, now as i64);
+                    self.edit.draw_inline(vui, &mut crate::ui::TextScale::new(&mut r, text_scale), rect, label, now as i64);
                     crate::hudlayout::end(r.ui, m);
                     r.ui.anchor = Anchor::Middle;
                     r.ui.vertical = Vertical::Middle;
@@ -12089,7 +12104,8 @@ impl Play {
                     r.ui.anchor = Anchor::Right;
                     r.ui.vertical = Vertical::Bottom;
                     let chat_size = self.wnd_chat.as_ref().map_or(crate::chat::ChatSize::ORIGINAL, |c| c.size);
-                    let [left, top] = chat_size.full_top_left(vui, &r);
+                    // above the box as tall as Chat Text Size makes it
+                    let [left, top] = chat_size.full_top_left(vui, &crate::ui::TextScale::new(&mut r, crate::settings::chat_text_scale()));
                     // the Utility Bars (2026-11-18): the item quick slots and
                     // the weapon sets the carousel held, a piece of their own,
                     // at the upper left or on the chat box under the spell
