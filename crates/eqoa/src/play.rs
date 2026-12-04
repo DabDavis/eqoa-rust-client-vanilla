@@ -6761,7 +6761,10 @@ impl Play {
         // a creature's details window (`mobwnd`): a click on it is its, on its
         // X it closes
         if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.mobwnd.covers(f) {
-            if self.mobwnd.point(f) {
+            // its "Page 1/2" foot's arrows turn its pages (`pages`)
+            if self.mobwnd.page_click(f) {
+                self.cues.push(crate::sound::Cue::Ui(11));
+            } else if self.mobwnd.point(f) {
                 self.cues.push(crate::sound::Cue::Ui(8));
             }
             return true;
@@ -6774,7 +6777,10 @@ impl Play {
         // the item links' windows (`itemlink`): a click on one is theirs, on
         // its X it closes
         if matches!(c, Click::Target(..) | Click::Interact(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
-            if self.links.point(f) {
+            // a long description's "Page 1/2" foot turns its pages
+            if self.links.page_click(f) {
+                self.cues.push(crate::sound::Cue::Ui(11));
+            } else if self.links.point(f) {
                 self.cues.push(crate::sound::Cue::Ui(8));
             }
             return true;
