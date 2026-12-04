@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · The minimap keeps the dungeon view
+
+- **The minimap no longer flips to the surface map in dungeons open to the sky in places**, such as the ruins just inside Guk. Once it shows the dungeon's floors, it keeps them until you have been out under open sky for about 5 seconds (it was 2).
+
 ## 2026-12-03 · Undead nukes count as attacks
 
 - **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.

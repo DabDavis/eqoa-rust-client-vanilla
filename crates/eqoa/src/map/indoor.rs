@@ -55,7 +55,11 @@ pub const HOLD: f32 = 0.5;
 /// misses, or over 250 up, the five-probe answer went in and out as the
 /// player stepped, and the minimap flipped between the floors under the
 /// ceiling and the map's pictures (each its own zoom) every half second.
-pub const HOLD_OUT: f32 = 2.0;
+/// Heirloom petition 3910 (Guk, world 14): the ruins west of the gate are
+/// open to the sky in patches between roofed stretches, and 2 s of a gap
+/// took the minimap out at each one; it holds 5 s, so running through such
+/// ruins keeps the floors (the server owner's call, 2026-12-03).
+pub const HOLD_OUT: f32 = 5.0;
 /// How far under the player floors are drawn, fading out toward it.
 pub const BELOW: f32 = 90.0;
 /// The picture's pixels across.
@@ -345,7 +349,7 @@ mod tests {
         assert!(d.inside());
         step(&mut d, None, 0.4);
         assert!(d.inside(), "not held long enough yet");
-        step(&mut d, None, 1.7);
+        step(&mut d, None, 4.7);
         assert!(!d.inside(), "out once it held HOLD_OUT");
         assert!(d.picture().is_none());
     }
@@ -376,10 +380,45 @@ mod tests {
         step(&mut d, Some(200.0), Some(200.0), 0.1);
         assert!(d.inside(), "the roof again: the hold let go");
         step(&mut d, None, None, 0.1);
-        step(&mut d, None, None, 1.5);
-        assert!(d.inside(), "open sky under 2 s: still inside");
+        step(&mut d, None, None, 4.5);
+        assert!(d.inside(), "open sky under 5 s: still inside");
         step(&mut d, None, None, 0.6);
         assert!(!d.inside(), "open sky held");
+    }
+
+    /// Petition 3910 (Guk's ruins): open sky in patches, each a few seconds
+    /// long between roofed stretches (the probes every half second), keeps
+    /// the floors: every gap under `HOLD_OUT` lets go of the hold when the
+    /// roof comes back. The control: the same run under the old 2 s hold
+    /// would have gone out at the first 3 s gap; 5 s of sky goes out.
+    #[test]
+    fn ruins_open_in_patches_keep_the_floors() {
+        let mut d = Indoor::default();
+        let step = |d: &mut Indoor, found: Option<f32>, dt: f32| {
+            d.clock += dt;
+            d.take_with(found, found);
+        };
+        for _ in 0..3 {
+            step(&mut d, Some(40.0), 0.5);
+        }
+        assert!(d.inside());
+        let mut longest = 0.0f32;
+        for gap in [3.0f32, 4.5, 2.0, 4.0] {
+            let mut open = 0.0;
+            while open < gap {
+                step(&mut d, None, 0.5);
+                open += 0.5;
+                assert!(d.inside(), "a {gap} s gap: still the floors");
+            }
+            longest = longest.max(open);
+            step(&mut d, Some(40.0), 0.5);
+            step(&mut d, Some(40.0), 0.5);
+        }
+        assert!(longest > 2.0, "the control: a gap the old hold would have taken out");
+        for _ in 0..11 {
+            step(&mut d, None, 0.5);
+        }
+        assert!(!d.inside(), "out under 5 s of sky");
     }
 
     /// The cut is `MARGIN` under the ceiling, but under a low one never into
