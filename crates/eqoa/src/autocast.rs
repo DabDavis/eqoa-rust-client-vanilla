@@ -258,7 +258,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
     // a buff's own words go first: "increases the target's armor", "Defensive
     // Proc" (a proc names damage it does when the player is struck); never in
     // a harm's own words: a "debuff" is no buff, "Increase 30% based on DEX"
@@ -267,7 +267,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // was guessed a buff, cast at its caster, refused and switched off)
     let w = not_lasting_words(&d);
     let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround"]);
-    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "resisted by", "target, decrease", "strike", "injur"])) {
+    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1051,6 +1051,24 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Torment Death", d, 1)), Some(Kind::Attack));
         assert_eq!(guess(&ab(1, 0, "Disrupt Death", d, 1)), Some(Kind::Attack));
         assert!(crate::play::starts_attack(&ab(1, 0, "Torment Death", d, 1)));
+    }
+
+    /// Heirloom petition 3991: the shadow knight's curses and taps ("This
+    /// curse can cause your enemy great pain", "syphons your enemy's hit
+    /// points", "A dark curse that diminishes your enemy's spirit") named no
+    /// harm the guess knew ("siphon" only as spelled so), so Pain Touch had no
+    /// kind while its CM, Pain Touch + ("An arcane strike"), was an Attack. A
+    /// cure of a curse stays a cure.
+    #[test]
+    fn a_curse_or_a_syphon_is_an_attack() {
+        let g = |name: &str, desc: &str| guess(&ab(1, 0, name, desc, 1));
+        assert_eq!(g("Pain Touch", "This curse can cause your enemy great pain. Modified by STR."), Some(Kind::Attack));
+        assert_eq!(g("Death's Embrace", "This curse can cause your enemy great pain."), Some(Kind::Attack));
+        assert_eq!(g("Tap Strength", "This syphons your enemy's strength. Modified by STR."), Some(Kind::Attack));
+        assert_eq!(g("Bloodleech", "Allows you to syphon your enemy's hit points."), Some(Kind::Attack));
+        assert_eq!(g("Harm Touch", "A dark curse that diminishes your enemy's spirit. Modified by INT."), Some(Kind::Attack));
+        assert_eq!(g("Pain Touch +", "CM: An arcane strike at the target. Modified by STR. Resisted by AR."), Some(Kind::Attack));
+        assert_eq!(g("Remove Curse", "Removes a curse from the target."), None);
     }
 
     #[test]

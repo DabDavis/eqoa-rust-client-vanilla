@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · Auto-cast knows curses and taps
+
+- **Shadow knight curses and taps now count as attacks for auto-cast**: Pain Touch, Deadly Grasp, Death's Embrace, Harm Touch, Tap Strength and the Blood- taps. Before, only their Combat Mastery versions (such as Pain Touch +) did.
+
 ## 2026-12-04 · Place your touch controls
 
 - On Android or a mobile browser, turn on **Options > Extended > Touch Controls > Layout > Move Touch Pad**, then return to the game.
