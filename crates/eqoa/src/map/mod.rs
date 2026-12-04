@@ -363,6 +363,14 @@ pub struct Map {
     player_at: Option<[f32; 2]>,
     town: Option<usize>,
     town_back: Option<View>,
+    /// the camp level filter (Heirloom petition 3889, `markers::fits`): a
+    /// creature level, the camps whose levels hold it lit and the rest faded;
+    /// and whether the map asked Play's edit box for one (`take_level_ask`)
+    pub camp_level: Option<u8>,
+    level_ask: bool,
+    /// while the edit box asks the level: whether the map followed the
+    /// player, for its return (`resume`)
+    pub level_follow: Option<bool>,
 }
 
 /// O on a keyboard while the map is up (`keyboard`): the group's waypoint at
@@ -376,6 +384,13 @@ pub const KEY_PLACE_ROW: i32 = 0x7E32_0000;
 /// M on a keyboard while the map is up: on the town's map (Town Map First)
 /// the world's view, else the map closed (as △).
 pub const KEY_M: i32 = 0x7E31_0003;
+/// L on a keyboard and the Level button (Heirloom petition 3889): a
+/// creature level asked in the edit box, the camps for it lit
+/// (`Map::camp_level`). No pad key has it (every one is the map's): the
+/// button, or `/camplevel`.
+pub const KEY_LEVEL: i32 = 0x7E31_0004;
+/// The highest level the filter takes.
+pub const LEVEL_MAX: u8 = 75;
 
 impl Map {
     /// Opens the map on the player's area (the view it was last left at, or
@@ -520,6 +535,7 @@ impl Map {
             }
             key::SQUARE => self.square_key(down),
             KEY_GROUP if down => self.group_square(),
+            KEY_LEVEL if down => self.level_ask = true,
             key::CIRCLE if down => self.toggle_markers(),
             key::R3 if down => self.toggle_quests(),
             key::SELECT if down => self.toggle_towns(),
@@ -1114,6 +1130,11 @@ impl Map {
     /// its name (`play::mapsuggest`).
     pub fn take_suggest(&mut self) -> Option<community::Spot> {
         self.community.take_spot()
+    }
+
+    /// Whether the map asked for a camp level (`KEY_LEVEL`), once.
+    pub fn take_level_ask(&mut self) -> bool {
+        std::mem::take(&mut self.level_ask)
     }
 
     /// Whether the map follows the player.
@@ -1934,6 +1955,10 @@ impl Map {
             travel: self.travel,
             places: place_rows,
             town: self.town.is_some(),
+            filter: self.camp_level.map(|n| {
+                let here = markers::of_world(w.index).filter(|&m| markers::fits(m, n)).count();
+                format!("Camps for level {n}: {here} on this map lit ({}Level to change)", if cx.keyboard { "L or " } else { "" })
+            }),
         };
         let fallback;
         let vui = match cx.vui {
@@ -1973,8 +1998,9 @@ impl Map {
                 }
             }
             markers::draw_routes(ui, white, &pieces, half * k, shade * k);
+            let level = self.camp_level;
             let shown: Vec<(markers::Marker, [f32; 2])> = markers::of_world(w.index)
-                .filter(|m| m.shown_at(v.scale))
+                .filter(|&m| m.shown_at(v.scale) || level.is_some_and(|n| markers::fits(m, n)))
                 .map(|m| (m, v.to_window(size, m.at())))
                 .filter(|(_, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
                 .map(|(m, p)| (m, f(p)))
@@ -1986,7 +2012,7 @@ impl Map {
                 }
             }
             let camps: Vec<(markers::Marker, [f32; 2])> = shown.iter().copied().filter(|(m, _)| matches!(m, markers::Marker::Camp(_))).collect();
-            markers::draw_badges(ui, &l.assets, vui, white, font, &camps, v.scale);
+            markers::draw_badges(ui, &l.assets, vui, white, font, &camps, v.scale, level);
             // the community's pins (`community`) over the camps
             let pins: Vec<(community::Kind, [f32; 2])> = self
                 .community
@@ -2258,6 +2284,8 @@ pub fn keyboard(name: &str) -> Option<(i32, Hold)> {
         "n" => (key::L3, Hold::Once),
         // P: the list of places (`places`)
         "p" => (KEY_PLACES, Hold::Once),
+        // L: the camp level filter (petition 3889)
+        "l" => (KEY_LEVEL, Hold::Once),
         "+" | "=" | "pageup" => (key::R1, Hold::Step),
         "-" | "_" | "pagedown" => (key::L1, Hold::Step),
         "up" | "w" => (key::UP, Hold::Held),

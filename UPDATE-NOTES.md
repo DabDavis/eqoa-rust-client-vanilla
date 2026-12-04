@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Find camps for your level on the map
+
+- **The full map has a new Level button** (or press **L** with the map open). Type a creature level, such as 44, and press Enter. Every XP camp with creatures of that level lights up in gold with its name, even zoomed out, and the other camps fade. A line under the map's title says how many camps are lit.
+- Press Level again to change the level. Clear the box and press Enter to turn the filter off.
+- On a controller, type **/camplevel 44** in chat to set it, or **/camplevel** on its own to clear it.
+
 ## 2026-12-03 · Undead nukes count as attacks
 
 - **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.

@@ -311,6 +311,13 @@ or a browser (each described where it lives below):
   a town is shown in place of the player's, read off the disc into the map's own
   library and drawn and cached as the player's is; "Where I am", Center or the map
   closed brings the player's back.
+- **The map's camp level filter** (Heirloom petition 3889, `play::mapsuggest`,
+  `map::markers::fits`): Level (L, the button) asks a creature level in the edit
+  box (`/camplevel <level>` too, a pad's way; empty clears); the camps whose
+  levels hold it are ringed in gold, named and shown at any zoom, the rest faded,
+  and a line under the title says how many are lit. The camps' levels are the
+  client's own (`markers_data`): nothing is asked of a server, and the community's
+  pins, which carry no levels, are left as they are.
 - **Options > Interface > Profanity Filter** (petition 1490, a GM's): On,
   as the game is at every login, or Off; told to a server that asks for it
   (go-eqoa-server's 0x7E60), whose filter it is; on any other server nothing is

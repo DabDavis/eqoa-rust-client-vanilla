@@ -7502,6 +7502,8 @@ impl Play {
             // auto-cast and auto targeting (`autocast`), the client's own
             "/autocast" | "/ac" => self.autocast_command(&rest),
             "/at" => self.autotarget_command(&rest),
+            // the map's camp level filter (petition 3889), the client's own
+            "/camplevel" => self.camp_level_command(&rest),
             // macro gems (`macrogems`), the client's own
             "/macrogem" | "/mg" => self.macrogem_command(&rest),
             // the HUD's layout (`hudlayout`), the client's own
@@ -11266,6 +11268,7 @@ impl Play {
         // name (`mapsuggest`); the group's waypoint asked, said to the group,
         // and kept while its sender is in the group (`groupmark`)
         self.take_map_suggest();
+        self.take_map_level();
         self.take_map_group_waypoint();
         self.keep_group_waypoint();
         // a GM's travel by the map (Ctrl+click), while the server offers it

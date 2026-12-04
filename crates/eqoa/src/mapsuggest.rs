@@ -5,6 +5,17 @@
 //! community's list for a GM's approval and the map comes back where it was,
 //! saying what the list answered. Escape at either step sends nothing; a name
 //! of fewer than two letters is refused here, as the list would refuse it.
+//!
+//! And the map's camp level filter (Heirloom petition 3889, Mightyeagle: "hit
+//! a filter xp camp button or something, enter in a mob level like 44, all
+//! camps highlighted in some way on full map that have 44 in the mob level
+//! range"): the map's Level button (L on a keyboard) puts the map away for the
+//! edit box, which asks a creature level; the map comes back with the camps
+//! whose levels hold it lit (`Map::camp_level`, `map::markers::fits`). An
+//! empty Enter clears it, Escape keeps what was set. `/camplevel <level>`
+//! sets it without the map (a pad's way: every pad key is the map's), and
+//! `/camplevel` alone clears it. The camps' levels are the client's own
+//! (`map::markers_data`): nothing is asked of a server.
 
 use super::Play;
 use crate::map::community::{self, Draft};
@@ -13,6 +24,26 @@ use crate::map::community::{self, Draft};
 /// box's width, and a longer one ran off it).
 const NAME_TITLE: &str = "Name a marker for everyone's map";
 const NOTE_TITLE: &str = "A note on it, or none: Enter sends it";
+/// The camp level filter's edit box: its purpose, length and title.
+pub const LEVEL_PURPOSE: u32 = 0x7E30_0003;
+const LEVEL_TITLE: &str = "Creature level: its camps lit (empty clears)";
+
+/// A typed camp level: a whole number 1 to `map::LEVEL_MAX`; none for an
+/// empty line (the filter cleared), `Err` for anything else.
+pub fn camp_level(text: &str) -> Result<Option<u8>, ()> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    match t.parse::<u8>() {
+        Ok(n) if (1..=crate::map::LEVEL_MAX).contains(&n) => Ok(Some(n)),
+        _ => Err(()),
+    }
+}
+
+/// What the chat box says of a level the filter cannot take.
+const NOT_A_LEVEL: &str = "Camp level: type a creature level from 1 to 75, or nothing to clear it.";
+
 /// What the map says of a name too short to send.
 const TOO_SHORT: &str = "A marker needs a name of 2 to 40 letters: nothing was sent.";
 
@@ -32,9 +63,56 @@ impl Play {
         self.edit.title = crate::ui::wide(NAME_TITLE);
     }
 
+    /// The map's Level button (or L), if pressed: the map put away, the edit
+    /// box up for a creature level, the level set already typed in it.
+    pub(super) fn take_map_level(&mut self) {
+        if !self.map.take_level_ask() {
+            return;
+        }
+        let follow = self.map.following();
+        self.map.close();
+        self.map.level_follow = Some(follow);
+        self.open_edit(LEVEL_PURPOSE, 3, -1, false);
+        if let Some(n) = self.map.camp_level {
+            self.edit.set_text(&crate::ui::wide(&n.to_string()));
+        }
+        self.edit.title = crate::ui::wide(LEVEL_TITLE);
+    }
+
+    /// `/camplevel <level>`: the map's camp level filter set (none: cleared),
+    /// said in the chat box.
+    pub(super) fn camp_level_command(&mut self, arg: &str) {
+        let line = match camp_level(arg) {
+            Ok(Some(n)) => {
+                self.map.camp_level = Some(n);
+                format!("Camp level {n}: the map lights the camps whose creatures are level {n}.")
+            }
+            Ok(None) => {
+                self.map.camp_level = None;
+                "Camp level filter off.".to_string()
+            }
+            Err(()) => NOT_A_LEVEL.to_string(),
+        };
+        self.add_chat(line, [1.0; 4]);
+    }
+
     /// The edit box went down for a suggestion's name or note (`done`: Done
     /// with its text, else cancelled): true when it was one of theirs.
     pub(super) fn map_edit_done(&mut self, purpose: u32, done: bool) -> bool {
+        if purpose == LEVEL_PURPOSE {
+            let text = String::from_utf16_lossy(&std::mem::take(&mut self.edit.text));
+            self.edit.title.clear();
+            self.mode = 0;
+            if done {
+                match camp_level(&text) {
+                    Ok(n) => self.map.camp_level = n,
+                    Err(()) => self.add_chat(NOT_A_LEVEL.to_string(), [1.0; 4]),
+                }
+            }
+            let follow = self.map.level_follow.take().unwrap_or(true);
+            self.map.resume(follow);
+            return true;
+        }
         if purpose != community::NAME_PURPOSE && purpose != community::NOTE_PURPOSE {
             return false;
         }
@@ -106,6 +184,47 @@ mod tests {
 
     fn suggestions(asked: &std::sync::Mutex<Vec<Request>>) -> Vec<Request> {
         asked.lock().unwrap().iter().filter(|r| r.method == "POST").cloned().collect()
+    }
+
+    /// Petition 3889: the map's Level (L) puts the map away for the edit box,
+    /// which asks a creature level; Enter sets the filter and the map comes
+    /// back as it was. The level set is typed in the box when it opens again;
+    /// a word is refused (the filter kept, said in the chat box), an empty
+    /// Enter clears it, Escape keeps it. `/camplevel` sets and clears it too.
+    #[test]
+    fn the_camp_level_is_asked_through_the_edit_box() {
+        crate::settings::testing::reset(false);
+        let mut p = play("http://127.0.0.1:9/");
+        p.map.follow_for_test(false);
+        p.take_map_level();
+        assert_eq!(p.mode, 0, "the control: nothing asked, nothing opened");
+        assert!(p.map.key(crate::map::KEY_LEVEL, true));
+        p.take_map_level();
+        assert_eq!((p.mode, p.edit.purpose, p.map.open), (2, LEVEL_PURPOSE, false), "the edit box up, the map down");
+        assert_eq!(String::from_utf16_lossy(&p.edit.title), LEVEL_TITLE);
+        type_in(&mut p, "44", true);
+        assert_eq!((p.mode, p.map.camp_level), (0, Some(44)));
+        assert!(p.map.open && !p.map.following(), "the map back where it was");
+        p.map.keyboard_key("l", true, false);
+        p.take_map_level();
+        assert_eq!(String::from_utf16_lossy(&p.edit.text), "44", "L: the level set, in the box");
+        type_in(&mut p, "forty", true);
+        assert_eq!(p.map.camp_level, Some(44), "a word: kept");
+        assert!(p.map.key(crate::map::KEY_LEVEL, true));
+        p.take_map_level();
+        type_in(&mut p, "12", false);
+        assert_eq!(p.map.camp_level, Some(44), "Escape: kept");
+        assert!(p.map.key(crate::map::KEY_LEVEL, true));
+        p.take_map_level();
+        type_in(&mut p, "", true);
+        assert_eq!(p.map.camp_level, None, "empty: cleared");
+        p.camp_level_command("30");
+        assert_eq!(p.map.camp_level, Some(30));
+        p.camp_level_command("0");
+        assert_eq!(p.map.camp_level, Some(30), "out of range: kept");
+        p.camp_level_command("");
+        assert_eq!(p.map.camp_level, None);
+        assert_eq!((camp_level("75"), camp_level("76"), camp_level("-3")), (Ok(Some(75)), Err(()), Err(())));
     }
 
     /// N on the map (L3) with a waypoint set: the map goes down for the

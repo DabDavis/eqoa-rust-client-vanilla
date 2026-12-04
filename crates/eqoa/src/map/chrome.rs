@@ -12,12 +12,13 @@ use vi::ui::{Raster, Vui, wide};
 
 /// The buttons, right to left from the top right corner: their words and
 /// the pad's keys they press (Suggest, L3's: a community marker, `community`).
-pub const BUTTONS: [(&str, i32); 6] = [("Close", key::TRIANGLE), ("+", key::R1), ("-", key::L1), ("Center", key::CROSS), ("Suggest", key::L3), ("Places", super::KEY_PLACES)];
+/// Level: the camp level filter (petition 3889, `Map::camp_level`).
+pub const BUTTONS: [(&str, i32); 7] = [("Close", key::TRIANGLE), ("+", key::R1), ("-", key::L1), ("Center", key::CROSS), ("Suggest", key::L3), ("Places", super::KEY_PLACES), ("Level", super::KEY_LEVEL)];
 
 /// The legend for the pad: the inline glyphs (△ 65, ✕ 66, □ 67, ○ 68, L1
 /// 185, R1 187, L3 214) and what each does.
 const PAD_LEGEND: [(i32, &str); 11] = [(65, "Close"), (66, "Center"), (67, "Waypoint"), (68, "Markers"), (189, "Towns"), (190, "Places"), (214, "Suggest"), (185, ""), (187, "Zoom"), (-1, "Sticks, drag, pinch: pan and zoom"), (-1, "Tap: waypoint")];
-const KEY_LEGEND: [&str; 9] = ["M Close", "Space Center", "+ - or wheel Zoom", "Arrows, WASD or drag Pan", "Click or Q Waypoint", "X Markers", "T Towns", "P Places", "N Suggest"];
+const KEY_LEGEND: [&str; 10] = ["M Close", "Space Center", "+ - or wheel Zoom", "Arrows, WASD or drag Pan", "Click or Q Waypoint", "X Markers", "T Towns", "P Places", "N Suggest", "L Camp level"];
 /// The legend while the list of places is up (`places`), in place of the
 /// map's: how it is moved through, taken from and closed.
 const PAD_LEGEND_PLACES: [(i32, &str); 3] = [(-1, "Up, down: a place"), (66, "Show it"), (65, "Close the list")];
@@ -73,6 +74,9 @@ pub struct Chrome {
     /// opened on the player's town (Town Map First, `Map::show`): M (✕ on a
     /// pad) is the world's view, said in the legend
     pub town: bool,
+    /// the camp level filter's line under the title, while one is set
+    /// (petition 3889), in the lit camps' gold
+    pub filter: Option<String>,
 }
 
 /// The list of places as the chrome draws it: each row's words and whether
@@ -207,7 +211,7 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
     vui.draw_string_ex(r, &s, tl[0] + m + 6, y + 3, NAME, true);
     let mut y = y;
     let lines = [c.progress.map(|(done, of)| format!("Drawing the map: {done} of {of} areas")), c.pointer.clone()].into_iter().flatten().map(|w| (w, NAME));
-    for (words, color) in lines.chain(c.notice.clone().map(|n| (n, NOTICE))) {
+    for (words, color) in lines.chain(c.filter.clone().map(|n| (n, super::markers::LIT))).chain(c.notice.clone().map(|n| (n, NOTICE))) {
         let s = wide(&words);
         let tw = r.string_width(&s).max(0);
         y += line + 4;
@@ -372,7 +376,7 @@ mod tests {
     }
 
     fn chrome(keyboard: bool) -> Chrome {
-        Chrome { corners: [[-106.0, 0.0], [746.0, 448.0]], title: "Tunaria: Freeport (North)".into(), names: Vec::new(), keyboard, progress: Some((3, 175)), quests: None, pointer: None, notice: None, group: false, travel: false, places: None, town: false }
+        Chrome { corners: [[-106.0, 0.0], [746.0, 448.0]], title: "Tunaria: Freeport (North)".into(), names: Vec::new(), keyboard, progress: Some((3, 175)), quests: None, pointer: None, notice: None, group: false, travel: false, places: None, town: false, filter: None }
     }
 
     /// The chrome's footprint covers its title (top left), its buttons (top
