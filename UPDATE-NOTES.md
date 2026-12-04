@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · The map names Tunaria's dark corner
+
+- **The dark block in the bottom left of Tunaria's full map is now labelled "Frontiers".** That corner is where the Dead Hills lie. They have a map of their own (press **Places** on the full map to see it), so Tunaria's map leaves the corner dark. The other dark edges are open sea and stay unlabelled.
+
 ## 2026-12-03 · Find camps for your level on the map
 
 - **The full map has a new Level button** (or press **L** with the map open). Type a creature level, such as 44, and press Enter. Every XP camp with creatures of that level lights up in gold with its name, even zoomed out, and the other camps fade. A line under the map's title says how many camps are lit.

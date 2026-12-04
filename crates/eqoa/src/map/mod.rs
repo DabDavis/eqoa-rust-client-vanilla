@@ -85,6 +85,8 @@
 //! a pad, the Quests button) shows or hides them, as Extended's Quest Markers
 //! does.
 
+// the names of a world's dark corners (`beyond`: Tunaria's south-west, "Frontiers")
+pub mod beyond;
 pub mod build;
 pub mod cells;
 pub mod chrome;
@@ -1910,6 +1912,21 @@ impl Map {
                 names.push((f(mid), n));
             }
         }
+        // the dark corners to name (`beyond`), in frame units, placed clear of the chrome once it is laid out
+        let corners: Vec<(Vec<[f32; 4]>, &str)> = beyond::of_world(w.index)
+            .map(|a| {
+                let pieces = a
+                    .rects
+                    .iter()
+                    .map(|&r| {
+                        let r = rect_of(r);
+                        let (p, q) = (f([r[0], r[1]]), f([r[2], r[3]]));
+                        [p[0], p[1], q[0], q[1]]
+                    })
+                    .collect();
+                (pieces, a.name)
+            })
+            .collect();
         // the waypoint's distance under its diamond, while the player is in its world
         let waypoint = self.waypoints.get(&w.index).copied();
         if let (Some(at), Some((p, _)), true) = (waypoint, cx.player, cx.world == w.index) {
@@ -1977,6 +1994,18 @@ impl Map {
                 let r = [at[0] - half, at[1] - h / 2.0, at[0] + half, at[1] + h / 2.0];
                 if !panels.iter().any(|q| r[0] < q[2] && q[0] < r[2] && r[1] < q[3] && q[1] < r[3]) {
                     c.names.push((at, n));
+                }
+            }
+        }
+        // the dark corners' names in the middle of what is shown of them, clear of the chrome (`beyond`)
+        if !corners.is_empty() {
+            let panels = chrome::footprint(&l.assets.raster(ui), vui, &c);
+            let h = font.map_or(16.0, |f| f.0);
+            let window = [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]];
+            for (pieces, n) in corners {
+                let tw = font.map_or(0, |(_, fo)| ui.fonts[fo].string_width(&vi::ui::wide(n))) as f32;
+                if let Some(at) = pieces.into_iter().find_map(|block| beyond::place(block, window, tw, h, &panels)) {
+                    c.names.push((at, n.to_string()));
                 }
             }
         }
