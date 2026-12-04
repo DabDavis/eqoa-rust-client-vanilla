@@ -85,27 +85,29 @@ pub struct Wnd {
     top: i32,
     lines: i32,
     rows: i32,
+    /// where its "Page 1/2" foot was drawn last (`pages`), and the wheel's
+    /// (or a drag's) part of a page gathered
+    foot: crate::pages::Foot,
+    wheel: f32,
 }
 
 impl Wnd {
-    /// The description moved `by` rows (kept within it). Whether it moved.
-    fn scroll(&mut self, by: i32) -> bool {
-        let top = (self.top + by).clamp(0, (self.lines - self.rows).max(0));
-        std::mem::replace(&mut self.top, top) != top
-    }
-
     /// □: a page further down, back to the top from the end. Whether there
     /// is more than a page.
     fn page(&mut self) -> bool {
         if self.lines <= self.rows {
             return false;
         }
-        if self.top >= self.lines - self.rows {
-            self.top = 0;
-        } else {
-            self.scroll(self.rows.max(1));
-        }
+        self.top = crate::pages::next_wrapping(self.top, self.lines, self.rows);
         true
+    }
+
+    /// The wheel's (or a drag's) `lines`, up positive: a page a notch.
+    fn wheel(&mut self, lines: f32) {
+        let by = crate::pages::wheel(&mut self.wheel, lines);
+        if by != 0 && self.lines > self.rows {
+            self.top = crate::pages::turn(self.top, self.lines, self.rows, by);
+        }
     }
 }
 
@@ -136,7 +138,7 @@ impl Links {
         };
         let slot = (0..WINDOWS).find(|slot| self.windows.iter().all(|w| w.slot != *slot)).unwrap();
         self.frames[slot].clear();
-        self.windows.push(Wnd { id, slot, name: name.to_string(), item, gone, rect: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0 });
+        self.windows.push(Wnd { id, slot, name: name.to_string(), item, gone, rect: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0, foot: Default::default(), wheel: 0.0 });
         known.is_none().then_some(id)
     }
 
@@ -161,17 +163,34 @@ impl Links {
         self.windows.last_mut().is_some_and(Wnd::page)
     }
 
-    /// The wheel's `lines` (up positive) over the window at frame point `p`:
-    /// its description scrolled a row a line. Whether one was there.
+    /// The wheel's `lines` (up positive) over the window at frame point `p`,
+    /// or a finger's drag over it: its description a page a notch (`pages`).
+    /// Whether one was there.
     pub fn wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
         let pc = crate::settings::pc_mode();
         let frames = &self.frames;
         let Some(w) = self.windows.iter_mut().rev().find(|w| if pc { frames[w.slot].covers(Self::key(w.slot), p) } else { inside(w.rect, p) }) else { return false };
-        let by = -(lines.round() as i32);
-        if by != 0 {
-            w.scroll(by);
-        }
+        w.wheel(lines);
         true
+    }
+
+    /// A click or a tap at frame point `p` on a window's "Page 1/2" foot:
+    /// its left arrow a page back, its right one on, the middle on and round
+    /// to the first (`pages`). Whether it was on one.
+    pub fn page_click(&mut self, p: [f32; 2]) -> bool {
+        let pc = crate::settings::pc_mode();
+        for w in self.windows.iter_mut().rev() {
+            let local = if pc {
+                let frame = &self.frames[w.slot];
+                if !frame.covers(Self::key(w.slot), p) { continue; }
+                frame.input(Some(Self::key(w.slot)), p)
+            } else if inside(w.rect, p) { Some(p) } else { continue };
+            let Some(local) = local else { return false };
+            let Some(top) = w.foot.click(local, w.top, w.lines, w.rows).filter(|_| w.lines > w.rows) else { return false };
+            w.top = top;
+            return true;
+        }
+        false
     }
 
     pub fn is_open(&self) -> bool {
@@ -323,8 +342,8 @@ impl Links {
             let name_rows = Window::default().count_lines(vui, r, &name, name_w).clamp(1, NAME_ROWS);
             let head = (name_top + name_rows * step + 4).max(32);
             let room_rows = ((BOTTOM - TOP - head - 8) / step).clamp(1, ROWS_MOST);
-            // past the room, the rest a scroll away (`top`, petition 2961),
-            // a row kept for "□ More" (the controller's; the wheel's too)
+            // past the room, the rest a page away (`top`, petition 2961),
+            // a row kept for the "Page 1/2" foot (`pages`)
             let lines = Window::default().count_lines(vui, r, &text, ww - 20).max(1);
             let more = lines > room_rows;
             let rows = if more { (room_rows - 1).max(1) } else { lines };
@@ -343,11 +362,14 @@ impl Links {
             w.x_hit = [xx - 6, at[1], at[0] + ww, at[1] + 24];
             // the lines under the head
             rows_at(vui, r, at, ww, at[1] + head + step / 2, rows).text_box(vui, r, &text, 10, 0, ww - 20, rows, white, ((w.top as u32) << 24) | 3);
-            if more {
-                let last = (w.top + rows).min(lines);
-                let hint = if native_x { format!("|s More  {last}/{lines}") } else { format!("Wheel for more  {last}/{lines}") };
-                rows_at(vui, r, at, ww, at[1] + head + rows * step + step / 2, 1).text_box(vui, r, &wide(&hint), 10, 0, ww - 20, 1, [0.85, 0.85, 0.85, 1.0], 3);
-            }
+            // the foot: □'s glyph where the controller's □ turns the page
+            // (the console interface)
+            w.foot = if more {
+                let (page, pages) = (crate::pages::at(w.top, lines, rows), crate::pages::count(lines, rows));
+                crate::pages::draw(vui, r, at, ww, at[1] + head + rows * step + step / 2, step, page, pages, native_x)
+            } else {
+                Default::default()
+            };
     }
 }
 
@@ -378,8 +400,8 @@ mod tests {
     }
 
     /// A description longer than its window (petition 2961): □ pages it down
-    /// and back to the top after its end, the wheel a row a line, kept
-    /// within it. The control: one that fits does not move.
+    /// and back to the top after its end, the wheel a page a notch (jibrish
+    /// 12-04), kept within it. The control: one that fits does not move.
     #[test]
     fn a_long_description_pages_and_scrolls() {
         let mut l = Links::default();
@@ -392,12 +414,16 @@ mod tests {
         assert_eq!(l.windows[0].top, 18, "the last page ends at the last row");
         assert!(l.page_newest());
         assert_eq!(l.windows[0].top, 0, "the top again");
+        assert!(l.wheel([50.0, 50.0], -1.0));
+        assert_eq!(l.windows[0].top, 12, "a notch down, a page on");
         assert!(l.wheel([50.0, 50.0], -3.0));
-        assert_eq!(l.windows[0].top, 3, "down three rows");
+        assert_eq!(l.windows[0].top, 18, "a page at most a call");
+        assert!(l.wheel([50.0, 50.0], -1.0));
+        assert_eq!(l.windows[0].top, 18, "not past the last page");
         assert!(l.wheel([50.0, 50.0], 10.0));
-        assert_eq!(l.windows[0].top, 0, "not past the top");
+        assert_eq!(l.windows[0].top, 12, "back a page");
         assert!(!l.wheel([500.0, 50.0], -3.0), "off the window");
-        (l.windows[0].lines, l.windows[0].rows) = (5, 5);
+        (l.windows[0].lines, l.windows[0].rows, l.windows[0].top) = (5, 5, 0);
         assert!(!l.page_newest(), "the control: it fits");
         assert_eq!(l.windows[0].top, 0);
     }
@@ -474,5 +500,41 @@ mod tests {
         let tall = l.windows[0].rect;
         l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
         assert!(tall[3] <= BOTTOM && tall[3] > l.windows[0].rect[3], "{tall:?}");
+    }
+
+    /// A long description's foot (jibrish 12-04, "Page 1/2"): drawn in the
+    /// window's last row; a click or tap on its right arrow a page on, its
+    /// left one back, its middle on and round to the first. The control: a
+    /// short one has no foot, and a click there is nothing.
+    #[test]
+    fn the_page_foot_turns_on_a_click() {
+        let (v, mut r) = (vui(), NullRaster);
+        let mut l = Links::default();
+        l.open(1, "Robe");
+        l.record(1, Some(item("Robe")));
+        let long = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("
+");
+        l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1);
+        let (w, rect) = (&l.windows[0], l.windows[0].rect);
+        let foot = w.foot.rect;
+        assert!(foot[0] == rect[0] && foot[2] == rect[2] && foot[1] > rect[1] && foot[3] <= rect[3] + 4, "{foot:?} in {rect:?}");
+        assert!(w.lines > w.rows && crate::pages::count(w.lines, w.rows) >= 2);
+        let y = (foot[1] + foot[3]) as f32 / 2.0;
+        let (left, mid, right) = (foot[0] as f32 + 4.0, (foot[0] + foot[2]) as f32 / 2.0, foot[2] as f32 - 4.0);
+        assert!(l.covers([right, y]));
+        assert!(l.page_click([right, y]));
+        assert_eq!(l.windows[0].top, l.windows[0].rows, "the second page");
+        assert!(l.page_click([left, y]));
+        assert_eq!(l.windows[0].top, 0, "back to the first");
+        assert!(!l.page_click([left, y]) || l.windows[0].top == 0, "none before the first");
+        let pages = crate::pages::count(l.windows[0].lines, l.windows[0].rows);
+        for _ in 0..pages {
+            l.page_click([mid, y]);
+        }
+        assert_eq!(l.windows[0].top, 0, "the middle goes round");
+        assert!(!l.page_click([mid, (rect[1] + 10) as f32]), "the head is not the foot");
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
+        assert_eq!(l.windows[0].foot, crate::pages::Foot::default(), "the control: no foot");
+        assert!(!l.page_click([mid, y]));
     }
 }

@@ -147,6 +147,7 @@ mod inventory;
 mod hidelook;
 mod itemlink;
 mod mobwnd;
+mod pages;
 mod itemmenu;
 mod bags;
 mod compare;

@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · Long item text is in pages
+
+- **An item window with more text than fits now says "Page 1/2" at the bottom**, with an arrow on each side. Before, it said "Wheel for more 11/14", which was easy to miss.
+- **Click or tap the right arrow for the next page, the left arrow to go back.** Clicking the words "Page 1/2" also goes to the next page, and back to the first after the last.
+- The mouse wheel turns a page a notch. On a phone or tablet, drag up or down over the text. On a controller, **□** still turns the page, and its button shows beside "Page".
+- A creature's details window (right-click a creature) uses the same pages.
+
 ## 2026-12-04 · The map names Tunaria's dark corner
 
 - **The dark block in the bottom left of Tunaria's full map is now labelled "Frontiers".** That corner is where the Dead Hills lie. They have a map of their own (press **Places** on the full map to see it), so Tunaria's map leaves the corner dark. The other dark edges are open sea and stay unlabelled.

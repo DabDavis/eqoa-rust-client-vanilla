@@ -11,8 +11,9 @@
 //!   item links' windows keep to; the name in yellow and its X, then its level,
 //!   class and con, its hit points, and what its corpse can hold with each
 //!   item's chance a kill, as the server read it off its loot model: the words
-//!   (every kill, common, uncommon, rare) and the percent. Long, the wheel
-//!   scrolls it; Escape or △ closes it (before the item links' windows).
+//!   (every kill, common, uncommon, rare) and the percent. Long, it is in
+//!   pages, "Page 1/2" at its foot (`pages`: its arrows, the wheel or a drag
+//!   turn them); Escape or △ closes it (before the item links' windows).
 
 use net::mobdetails::{Answer, Details, Row, Source, Status};
 use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
@@ -40,6 +41,10 @@ pub struct Wnd {
     top: i32,
     lines: i32,
     rows: i32,
+    /// where its "Page 1/2" foot was drawn last, and the wheel's part of a
+    /// page gathered (`pages`)
+    foot: crate::pages::Foot,
+    wheel: f32,
 }
 
 /// The creature details' window, none open or one.
@@ -160,6 +165,16 @@ impl MobWnd {
         self.wnd.as_ref().is_some_and(|w| inside(w.rect, p))
     }
 
+    /// A click or a tap at frame point `p` on the "Page 1/2" foot: its left
+    /// arrow a page back, its right one on, the middle on and round to the
+    /// first (`pages`). Whether it was on it.
+    pub fn page_click(&mut self, p: [f32; 2]) -> bool {
+        let Some(w) = self.wnd.as_mut().filter(|w| inside(w.rect, p) && w.lines > w.rows) else { return false };
+        let Some(top) = w.foot.click(p, w.top, w.lines, w.rows) else { return false };
+        w.top = top;
+        true
+    }
+
     /// A click at frame point `p`: on the X it closes (true); anywhere else on
     /// the window nothing.
     pub fn point(&mut self, p: [f32; 2]) -> bool {
@@ -170,12 +185,14 @@ impl MobWnd {
         false
     }
 
-    /// The wheel's `lines` (up positive) over the window: its text scrolled a
-    /// row a line. Whether it was over it.
+    /// The wheel's `lines` (up positive) over the window, or a finger's drag
+    /// over it: its text a page a notch (`pages`). Whether it was over it.
     pub fn wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
         let Some(w) = self.wnd.as_mut().filter(|w| inside(w.rect, p)) else { return false };
-        let by = -(lines.round() as i32);
-        w.top = (w.top + by).clamp(0, (w.lines - w.rows).max(0));
+        let by = crate::pages::wheel(&mut w.wheel, lines);
+        if by != 0 && w.lines > w.rows {
+            w.top = crate::pages::turn(w.top, w.lines, w.rows, by);
+        }
         true
     }
 
@@ -221,11 +238,12 @@ impl MobWnd {
         vui.draw_string_ex(r, &wide("x"), xx, at[1] + 5, white, true);
         w.x_hit = [xx - 6, at[1], at[0] + W, at[1] + 24];
         rows_at(vui, r, at, W, at[1] + head + step / 2, rows).text_box(vui, r, &text, 10, 0, W - 20, rows, white, ((w.top as u32) << 24) | 3);
-        if more {
-            let last = (w.top + rows).min(lines);
-            let hint = format!("Wheel for more  {last}/{lines}");
-            rows_at(vui, r, at, W, at[1] + head + rows * step + step / 2, 1).text_box(vui, r, &wide(&hint), 10, 0, W - 20, 1, [0.85, 0.85, 0.85, 1.0], 3);
-        }
+        w.foot = if more {
+            let (page, pages) = (crate::pages::at(w.top, lines, rows), crate::pages::count(lines, rows));
+            crate::pages::draw(vui, r, at, W, at[1] + head + rows * step + step / 2, step, page, pages, false)
+        } else {
+            Default::default()
+        };
     }
 }
 
@@ -296,7 +314,8 @@ mod tests {
 
     /// Open on a creature, "..." until the answer about it; an answer about
     /// another is dropped. Drawn in the band, its X closes it, a click elsewhere
-    /// on it is its own and nothing; the wheel scrolls a long text within it.
+    /// on it is its own and nothing; a long text is in pages, the wheel and
+    /// its foot's arrows turning them.
     /// The control: before a frame drew it nothing is there.
     #[test]
     fn the_window_opens_answers_and_closes() {
@@ -317,7 +336,15 @@ mod tests {
         let mid = [(rect[0] + rect[2]) as f32 / 2.0, (rect[1] + rect[3]) as f32 / 2.0];
         assert!(m.covers(mid) && !m.point(mid), "the window, not its X");
         assert!(m.wheel(mid, -3.0));
-        assert_eq!(m.wnd.as_ref().unwrap().top, 3, "scrolled three rows");
+        let w = m.wnd.as_ref().unwrap();
+        assert_eq!(w.top, w.rows, "a notch: the second page");
+        let foot = w.foot.rect;
+        let y = (foot[1] + foot[3]) as f32 / 2.0;
+        assert!(m.covers([foot[0] as f32 + 4.0, y]) && m.page_click([foot[0] as f32 + 4.0, y]));
+        assert_eq!(m.wnd.as_ref().unwrap().top, 0, "its left arrow: back to the first");
+        assert!(m.page_click([foot[2] as f32 - 4.0, y]));
+        assert_eq!(m.wnd.as_ref().unwrap().top, m.wnd.as_ref().unwrap().rows, "its right arrow: on");
+        assert!(!m.page_click(mid), "the text is not the foot");
         assert!(!m.wheel([600.0, 400.0], -3.0), "off the window");
         let x = m.wnd.as_ref().unwrap().x_hit;
         assert!(m.point([(x[0] + x[2]) as f32 / 2.0, (x[1] + x[3]) as f32 / 2.0]));
