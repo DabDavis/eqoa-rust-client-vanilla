@@ -267,7 +267,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // was guessed a buff, cast at its caster, refused and switched off)
     let w = not_lasting_words(&d);
     let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround"]);
-    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur"])) {
+    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1069,6 +1069,18 @@ mod tests {
         assert_eq!(g("Harm Touch", "A dark curse that diminishes your enemy's spirit. Modified by INT."), Some(Kind::Attack));
         assert_eq!(g("Pain Touch +", "CM: An arcane strike at the target. Modified by STR. Resisted by AR."), Some(Kind::Attack));
         assert_eq!(g("Remove Curse", "Removes a curse from the target."), None);
+    }
+
+    /// Heirloom petition 4002: Malice ("A debuff that lowers your enemy's
+    /// strength, agility, stamina, and armor class") read as a buff: "armor"
+    /// is a lasting word, and nothing in its harm held against it. A debuff,
+    /// or a change to "your enemy", is an Attack.
+    #[test]
+    fn a_debuff_of_the_enemy_is_an_attack() {
+        let g = |name: &str, desc: &str| guess(&ab(1, 0, name, desc, 1));
+        assert_eq!(g("Malice", "A debuff that lowers your enemy's strength, agility, stamina, and armor class."), Some(Kind::Attack));
+        assert_eq!(g("Scream of Pain", "Allows you to siphon your enemy's armor. Modified by INT."), Some(Kind::Attack));
+        assert_eq!(g("Alesthenies' Mercy", "CM: A buff that increases the target's armor."), Some(Kind::Buff));
     }
 
     #[test]

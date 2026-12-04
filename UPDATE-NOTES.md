@@ -9,6 +9,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - Texture pack files and cache entries load in the background. Creatures can appear with the game's own textures while their replacements upload over several frames. When a pack changes, nearby zones update one at a time using their existing geometry. Bug reports include texture pack settings and can show whether a freeze happened while updating creatures or textures.
 
+## 2026-12-04 · Auto-cast knows debuffs
+
+- **Debuffs such as the shadow knight's Malice now count as attacks for auto-cast**, not buffs.
+
 ## 2026-12-04 · Crash reports keep the first error
 
 - When the game hits two errors at once, the crash report now keeps both instead of only the second, so we can see what actually went wrong.
