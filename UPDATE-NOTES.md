@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · The bank compares gear on hover
+
+- **The bank's Bags view now compares gear when you point at it.** Point the mouse at an item on either side and its description shows, with the comparison against what you're wearing under it, the same as in your inventory's Bags. Before, the bank only described the item you had clicked, and never compared it.
+- **Gear you can't wear is now darkened and framed in red**, in the bank's Bags view and in your inventory's Bags view, so the items that matter to you stand out. The red tint it was meant to have never showed.
+
 ## 2026-12-03 · Auto target can leave a friendly target
 
 - **New: Options → Extended → Combat → Auto Target Swap** (off unless you turn it on). With Auto Target on, it moves your target off a friendly one, such as your mercenary, a group member or a merchant, when a creature attacks you. It targets the nearest creature that is hitting you.

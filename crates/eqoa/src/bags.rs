@@ -355,6 +355,14 @@ pub struct Cell {
     pub carried: bool,
 }
 
+/// How a cell of gear the player cannot wear is drawn (petition 3903): its
+/// icon at this alpha over the grid's dark backing (darkened, as a carried
+/// item is faded), in a red frame. The UI's solid fill is opaque under an
+/// alpha test (`fill_fan`: the old red wash at 0.3 never showed), so the
+/// darkening is the icon's own blend.
+pub const UNUSABLE_ALPHA: f32 = 0.35;
+pub const UNUSABLE_FRAME: [f32; 4] = [0.85, 0.12, 0.08, 1.0];
+
 /// The grid: the backdrop, each cell shown (an icon or an empty slot, a
 /// stack's count at its bottom right, a worn item's gold frame, a red wash
 /// on what cannot be worn), the selection's pulsing frame (cyan while an
@@ -409,9 +417,13 @@ pub fn draw_grid(vui: &Vui, r: &mut dyn Raster, grid: &Grid, bag: &Bag, cells: &
                 rect(r, [0.0, 0.0, 0.0, 0.35], at, [rc[2], rc[3]]);
             }
             Some(cell) => {
-                draw_icon(vui, r, cell.icon, at, CELL, if cell.carried { 0.45 } else { 1.0 });
+                // what cannot be worn darkened and framed red (Heirloom
+                // petition 3903: "darken" it, so the gear that matters
+                // stands out), in the bank's grids as in the pack's
+                let alpha = if cell.carried { 0.45 } else if cell.unusable { UNUSABLE_ALPHA } else { 1.0 };
+                draw_icon(vui, r, cell.icon, at, CELL, alpha);
                 if cell.unusable {
-                    rect(r, [0.8, 0.05, 0.05, 0.3], at, [rc[2], rc[3]]);
+                    outline(r, UNUSABLE_FRAME, [rc[0] + 1, rc[1] + 1, rc[2] - 1, rc[3] - 1], 1);
                 }
                 if cell.worn {
                     outline(r, [0.95, 0.78, 0.3, 1.0], rc, 1);

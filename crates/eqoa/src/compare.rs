@@ -95,6 +95,16 @@ pub fn compare(inv: &ItemList, index: usize, class: i64, race: i64, level: i64) 
     Some(Compare { index, replaced, lines, usable: inventory::can_use(it, class, race, level) })
 }
 
+/// An item not in the pack (a bank's, petition 3903) against what wearing it
+/// would replace: the pack with it added unworn, compared at its place
+/// there; the list returned is that pack, for the replaced items' names.
+pub fn compare_other(inv: &ItemList, it: &NetItem, class: i64, race: i64, level: i64) -> Option<(Compare, ItemList)> {
+    let mut with = inv.clone();
+    with.items.push(NetItem { equip_slot: -1, ..it.clone() });
+    let c = compare(&with, with.items.len() - 1, class, race, level)?;
+    Some((c, with))
+}
+
 /// A line's label: the game's word for the stat (`FindStatWord`), its
 /// damage's (493), or the id.
 pub fn label(words: &vi::strtab::StringTable, language: i32, stat: i64) -> String {
