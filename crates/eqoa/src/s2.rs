@@ -1120,7 +1120,19 @@ impl Rules {
     /// then either).
     pub fn from_dir(dir: &Path) -> Rules {
         let path = dir.join("S2");
-        let Ok(data) = folder_read(dir, "S2") else { return Rules::retail() };
+        let Ok(data) = folder_read(dir, "S2") else {
+            // Heirloom ships its encounter sprites as patch data, without S2.
+            let mut rules = Rules { dir: Some(dir.to_path_buf()), ..Rules::retail() };
+            const SERVER_ART: &str = "ss-art.csf";
+            #[cfg(not(target_arch = "wasm32"))]
+            let has_art = rules.folder_file(SERVER_ART).is_some();
+            #[cfg(target_arch = "wasm32")]
+            let has_art = crate::servers::page::names(dir).iter().any(|name| name.eq_ignore_ascii_case(SERVER_ART));
+            if has_art {
+                rules.art_file = SERVER_ART.into();
+            }
+            return rules;
+        };
         match Patch::parse(&data) {
             Ok(p) => {
                 let mut r = Rules::from_patch(&p);
@@ -1682,6 +1694,23 @@ mod tests {
         for w in [0x0000_0000, 0x2843_0002, 0x2862_0002, 0x3442_0001] {
             assert_eq!(StackTest::of(w), None, "{w:08X}");
         }
+    }
+
+    #[test]
+    fn server_art_without_s2() {
+        let dir = std::env::temp_dir().join(format!("eqoa-art-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SS-ART.CSF"), b"encounter art").unwrap();
+        let rules = Rules::from_dir(&dir);
+        assert_eq!(rules.source, "retail");
+        assert!(rules.image.is_none());
+        assert_eq!(rules.folder_bytes(&rules.art_file).unwrap(), b"encounter art");
+
+        std::fs::remove_file(dir.join("SS-ART.CSF")).unwrap();
+        let rules = Rules::from_dir(&dir);
+        assert_eq!(rules.art_file, "addart.csf");
+        assert!(rules.art_path().is_none());
+        std::fs::remove_dir(dir).unwrap();
     }
 
     /// A world the disc does not carry comes whole out of the server's
