@@ -920,6 +920,15 @@ impl Default for HudMenus {
 }
 
 impl HudMenus {
+    /// Whether the selected menu is drawn and answers a click, or its parts are
+    /// held back (`hideui`): the ability bars hold every menu; the spell bars
+    /// the stacked ones, or the carousel's other than the item quick slots and
+    /// the weapon sets, which the utility bars hold.
+    pub fn shown(&self) -> bool {
+        use crate::hideui::{Part, shows};
+        shows(Part::AbilityBar) && if self.stacked || !matches!(self.sel, 2 | 3) { shows(Part::SpellBars) } else { shows(Part::UtilityBars) }
+    }
+
     /// Reflect confirmed server slots 20–39 and hide the gem on the pointer.
     pub fn sync_pc_slots(&mut self, abilities: &BTreeMap<i64, Ability>, carried: Option<i64>) {
         if let Some(id) = carried {

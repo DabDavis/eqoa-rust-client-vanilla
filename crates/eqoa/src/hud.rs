@@ -664,6 +664,23 @@ pub(crate) fn draw_target_of_target(vui: &Vui, ui: &mut UiRaster, health: Option
     (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
 }
 
+/// Whether what a pointer finds is drawn: not when its part is held back
+/// (`hideui`).
+fn pick_shows(what: Pick) -> bool {
+    use crate::hideui::{Part, shows};
+    use crate::hudlayout::piece_shows;
+    match what {
+        Pick::Me => piece_shows(Piece::Player),
+        Pick::Member(_) => shows(Part::Group),
+        Pick::Raid(_) | Pick::RaidGroup(_) => shows(Part::Raid),
+        Pick::Pet => shows(Part::Pet),
+        Pick::Minimap => shows(Part::Minimap),
+        Pick::Quests => shows(Part::Quests),
+        Pick::Meter(_) => shows(Part::Meter),
+        Pick::Settings => true,
+    }
+}
+
 impl Hud {
     pub fn new() -> Self {
         Hud {
@@ -715,6 +732,7 @@ impl Hud {
     /// The wheel's `lines` (up positive) over the raid list, at frame point `p`:
     /// a row a notch when it holds more than it shows. False when it is not there.
     pub fn raid_wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
+        if !crate::hideui::shows(crate::hideui::Part::Raid) { return false; }
         let Some((r, room)) = self.raid_panel else { return false };
         if p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3] || room == 0 {
             return false;
@@ -732,6 +750,7 @@ impl Hud {
     /// `what` drawn over frame rectangle `r`, noted where the layer places
     /// it (`Ui::placed`: to a wide window's side, up or down a tall one).
     fn note(&mut self, ui: &UiRaster, r: [i32; 4], what: Pick) {
+        if !pick_shows(what) { return; }
         let (a, b) = (ui.ui.placed([r[0] as f32, r[1] as f32]), ui.ui.placed([r[2] as f32, r[3] as f32]));
         self.hits.push([a[0], a[1], b[0], b[1]].map(|v| v.round() as i32), self.picks.len() as i32);
         self.picks.push(what);
@@ -761,23 +780,23 @@ impl Hud {
         let m = crate::hudlayout::begin(ui.ui, Piece::Player);
         let mut p = [10, 15];
         self.note(ui, [10, 15, 200, 80], Pick::Me);
-        vui.blit(ui, 6, p);
-        if s.has_self {
+        if crate::hideui::shows(crate::hideui::Part::Compass) { vui.blit(ui, 6, p); }
+        if s.has_self && crate::hideui::shows(crate::hideui::Part::Compass) {
             self.draw_compass(ui, s.heading);
             self.draw_patch(ui, s);
         }
         p = [p[0] + 59, p[1] + 21];
-        draw_gauge(vui, ui, 7, 136, p, true, s.self_hp as f32 / 255.0);
-        if let Some(n) = self_number(s) {
+        if crate::hideui::shows(crate::hideui::Part::Health) { draw_gauge(vui, ui, 7, 136, p, true, s.self_hp as f32 / 255.0); }
+        if let Some(n) = self_number(s).filter(|_| crate::hideui::shows(crate::hideui::Part::Health)) {
             draw_health_number(ui, &n);
         }
         p[1] += 10;
         let v = if s.max_power == 0 { 0.0 } else { s.power as f32 / s.max_power as f32 };
-        draw_gauge(vui, ui, 9, 136, p, true, v);
+        if crate::hideui::shows(crate::hideui::Part::Power) { draw_gauge(vui, ui, 9, 136, p, true, v); }
         p[1] += 10;
         let (v, part) = exp_gauges(s.level, s.exp);
-        draw_gauge(vui, ui, 152, 151, [p[0], p[1] + 10], true, part);
-        draw_gauge(vui, ui, 8, 136, p, true, v);
+        if crate::hideui::shows(crate::hideui::Part::ExpSecond) { draw_gauge(vui, ui, 152, 151, [p[0], p[1] + 10], true, part); }
+        if crate::hideui::shows(crate::hideui::Part::Exp) { draw_gauge(vui, ui, 8, 136, p, true, v); }
         crate::hudlayout::end(ui.ui, m);
         let pc = crate::settings::pc_mode();
         let m = crate::hudlayout::begin(ui.ui, Piece::Group);
@@ -819,14 +838,14 @@ impl Hud {
             self.raid_panel = Some(([a[0], a[1], c[0], c[1]], self.raid_more));
             b[3] + 2
         };
-        crate::hudlayout::end(ui.ui, m);
+        crate::hudlayout::end_shown(ui.ui, m, crate::hideui::shows(if s.raid.is_empty() { crate::hideui::Part::Group } else { crate::hideui::Part::Raid }));
         let m = crate::hudlayout::begin(ui.ui, Piece::Pet);
         let pet_at = if pc { PC_PET_AT } else { [GROUP_AT[0], stacked_pet_y] };
         self.draw_pet(vui, ui, pet_at, s);
         crate::hudlayout::end(ui.ui, m);
         ui.ui.vertical = Vertical::Bottom;
         let p = [-3, 331];
-        if s.chat_open {
+        if s.chat_open && crate::hideui::shows(crate::hideui::Part::Chat) {
             // the strip's left piece, left out with the strip (`ui::chat_strip`):
             // the chat box's, and moved with it
             let m = crate::hudlayout::begin(ui.ui, Piece::Chat);
@@ -919,6 +938,7 @@ impl Hud {
     /// `DrawGroup`: a bar for each other active member, 48 apart: its name,
     /// its health when known and two status icons; the target's glows.
     fn draw_group(&mut self, vui: &Vui, ui: &mut UiRaster, at: [i32; 2], s: &HudState) {
+        if !crate::hideui::shows(crate::hideui::Part::Group) { return; }
         let mut p = at;
         let mut glowing = false;
         for m in &s.group {
@@ -973,6 +993,7 @@ impl Hud {
     /// own row of its effects under them (`pet_effects_pieces`), a pointer on
     /// which finds the pet as on its bar.
     fn draw_pet(&mut self, vui: &Vui, ui: &mut UiRaster, at: [i32; 2], s: &HudState) {
+        if !crate::hideui::shows(crate::hideui::Part::Pet) { return; }
         let Some(pet) = &s.pet else {
             self.glow2_on = -1;
             self.glow2 = 0.3;
@@ -1013,6 +1034,7 @@ impl Hud {
     /// `DrawTarget`: "Target", the bar with the name scrolling in it, the
     /// health gauge, the disposition icon.
     fn draw_target(&mut self, vui: &Vui, ui: &mut UiRaster, at: [i32; 2], s: &HudState) {
+        if !crate::hideui::shows(crate::hideui::Part::Target) { return; }
         let mut p = at;
         let has = s.target_name.is_some();
         self.glow0_on = if has { 1 } else { -1 };
@@ -1116,6 +1138,7 @@ impl Hud {
             });
         };
         for m in &s.patches {
+            if !crate::hideui::shows(crate::hideui::Part::GroupMarks) { continue; }
             if Some(m.id) == s.self_id || (phase > 1350 && s.target == m.id) {
                 continue;
             }
