@@ -1729,8 +1729,10 @@ pub struct ClientOptions {
     /// right side and middle, each across and down, thousandths of the
     /// window's shorter side, `TOUCH_MOVE_MOST` at most either way (the
     /// server owner's of 2026-11-14: "the apk client cant resize or move touch
-    /// pad display"). Kept the moment a drag or a pinch ends.
+    /// pad display"). Older group moves remain the base layout.
     pub touch_moves: [[i16; 2]; 3],
+    /// Individual button and stick placements, written by the editor's Save.
+    pub touch_positions: crate::touch::Positions,
     /// Button Layout: Bottom (Select and Start low between the sticks,
     /// `touch::Opts::low_start`; a GM's petition 2084), or Classic.
     pub touch_low_start: bool,
@@ -1822,7 +1824,7 @@ impl ClientOptions {
     pub fn touch_opts(&self) -> crate::touch::Opts {
         let share = |v: u8| v as f32 / 100.0;
         let moves = self.touch_moves.map(|m| m.map(|v| v as f32 / 1000.0));
-        crate::touch::Opts { stick: share(self.touch_stick), buttons: share(self.touch_buttons), opacity: share(self.touch_opacity), edge: share(self.touch_edge), moves, low_start: self.touch_low_start }
+        crate::touch::Opts { stick: share(self.touch_stick), buttons: share(self.touch_buttons), opacity: share(self.touch_opacity), edge: share(self.touch_edge), moves, positions: self.touch_positions, low_start: self.touch_low_start }
     }
 
     /// The touch rows as `o` has them (Move Touch Pad's edit): the sizes to
@@ -1833,18 +1835,18 @@ impl ClientOptions {
         let size = |v: f32| ((v * 100.0 / TOUCH_SIZE_STEP as f32).round() * TOUCH_SIZE_STEP as f32).clamp(TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32) as u8;
         let edge = (o.edge * 100.0).round().clamp(0.0, TOUCH_EDGE_MAX as f32) as u8;
         let moves = o.moves.map(|m| m.map(|v| if v.is_nan() { 0 } else { (v * 1000.0).round().clamp(-TOUCH_MOVE_MOST as f32, TOUCH_MOVE_MOST as f32) as i16 }));
-        ClientOptions { touch_stick: size(o.stick), touch_buttons: size(o.buttons), touch_edge: edge, touch_moves: moves, ..self }
+        ClientOptions { touch_stick: size(o.stick), touch_buttons: size(o.buttons), touch_edge: edge, touch_moves: moves, touch_positions: o.positions, ..self }
     }
 }
 
-/// Keeps the touch pad as Move Touch Pad's edit left it (`TouchPad::take_edited`):
-/// this window's settings changed so and written at once, as Move HUD keeps
-/// a drag (outside the menu, so nothing else of it is pending). Whether it
-/// was kept.
+/// Commit only the touch editor's changes to the existing settings. Keep
+/// the previous in-memory layout until storage accepts the new one.
 pub fn keep_touch_options(o: &crate::touch::Opts) -> bool {
-    set_client(client().with_touch_opts(o));
-    match save_client() {
-        Ok(()) => true,
+    match write_client(read_client().with_touch_opts(o)) {
+        Ok(()) => {
+            set_client(kept_client().with_touch_opts(o));
+            true
+        }
         Err(e) => {
             crate::say(&format!("the touch pad's place was not kept: {e}"));
             false
@@ -2034,6 +2036,7 @@ impl Default for ClientOptions {
             touch_opacity: TOUCH_OPACITY_WAS,
             touch_edge: 0,
             touch_moves: [[0; 2]; 3],
+            touch_positions: [None; 18],
             touch_low_start: false,
             texture_packs: false,
             dump_textures: false,
@@ -2499,6 +2502,11 @@ impl ClientOptions {
             let m: Vec<String> = self.touch_moves.iter().flatten().map(|v| v.to_string()).collect();
             s.push_str(&format!("touch_moves={}\n", m.join(",")));
         }
+        for control in crate::touch::Control::all() {
+            if let Some([x, y]) = self.touch_positions[control.index()] {
+                s.push_str(&format!("touch_pos.{}={x},{y}\n", control.name()));
+            }
+        }
         if self.touch_low_start {
             s.push_str("touch_layout=bottom\n");
         }
@@ -2910,9 +2918,18 @@ impl ClientOptions {
                     }
                 }
                 ("touch_moves", v) => {
-                    let m: Vec<i16> = v.split(',').filter_map(|n| n.trim().parse::<i16>().ok().filter(|n| n.abs() <= TOUCH_MOVE_MOST)).collect();
+                    let m: Vec<i16> = v.split(',').filter_map(|n| n.trim().parse::<i16>().ok().filter(|n| (-TOUCH_MOVE_MOST..=TOUCH_MOVE_MOST).contains(n))).collect();
                     if m.len() == 6 && v.split(',').count() == 6 {
                         c.touch_moves = [[m[0], m[1]], [m[2], m[3]], [m[4], m[5]]];
+                    }
+                }
+                (k, v) if k.starts_with("touch_pos.") => {
+                    let axis = |s: &str| s.trim().parse::<u16>().ok().filter(|n| *n <= crate::touch::POSITION_MAX);
+                    if let Some(control) = crate::touch::Control::all().find(|c| c.name() == &k["touch_pos.".len()..])
+                        && let Some((x, y)) = v.split_once(',')
+                        && let (Some(x), Some(y)) = (axis(x), axis(y))
+                    {
+                        c.touch_positions[control.index()] = Some([x, y]);
                     }
                 }
                 ("touch_layout", "bottom") => c.touch_low_start = true,
@@ -5203,11 +5220,47 @@ mod tests {
         (e.stick, e.buttons, e.moves[1], e.opacity, e.low_start) = (1.234, 0.5, [0.0004, -9.0], 0.3, false);
         let k = ClientOptions { touch_opacity: 70, ..c }.with_touch_opts(&e);
         assert_eq!((k.touch_stick, k.touch_buttons, k.touch_moves[1], k.touch_opacity, k.touch_low_start), (125, 50, [0, -3000], 70, true));
-        for bad in ["touch_moves=1,2,3,4,5", "touch_moves=1,2,3,4,5,3001", "touch_moves=1,2,3,4,5,x", "touch_layout=low"] {
+        for bad in ["touch_moves=1,2,3,4,5", "touch_moves=1,2,3,4,5,3001", "touch_moves=1,2,3,4,5,-32768", "touch_moves=1,2,3,4,5,x", "touch_layout=low"] {
             let c = ClientOptions::from_text(bad);
             assert_eq!((c.touch_moves, c.touch_low_start), ([[0; 2]; 3], false), "{bad}");
         }
         assert!(ClientOptions::from_text("touch_layout=bottom\ntouch_layout=classic").touch_opts() == crate::touch::Opts::default());
+    }
+
+    #[test]
+    fn individual_touch_positions_round_trip_on_top_of_an_older_layout() {
+        use crate::touch::Control;
+        let old = ClientOptions::from_text("touch_moves=100,50,-5,0,33,10\ntouch_layout=bottom\ntouch_opacity=70\n");
+        let mut edit = old.touch_opts();
+        for control in Control::all() {
+            edit.positions[control.index()] = Some([control.index() as u16 * 100, 10_000]);
+        }
+        let saved = old.with_touch_opts(&edit);
+        let text = saved.to_text();
+        assert!(text.contains("touch_pos.left_stick=1600,10000\n"));
+        assert!(text.contains("touch_pos.cross=1400,10000\n"));
+        assert!(ClientOptions::from_text(&text) == saved);
+        assert_eq!(saved.touch_opts(), edit);
+        let bad = "touch_pos.right_stick=10001,500\ntouch_pos.left_stick=-1,50\ntouch_pos.select=1,2,3\ntouch_pos.unknown=0,0\n";
+        assert_eq!(ClientOptions::from_text(bad).touch_positions, [None; 18]);
+        let reset = saved.with_touch_opts(&crate::touch::reset_opts(edit));
+        assert!(!reset.to_text().contains("touch_pos."));
+        assert_eq!((reset.touch_moves, reset.touch_opacity, reset.touch_low_start), ([[0; 2]; 3], 70, true));
+    }
+
+    #[test]
+    fn touch_editor_save_updates_only_its_rows_after_the_store_accepts_them() {
+        let mut edit = crate::touch::Opts::default();
+        edit.positions[crate::touch::Control::Stick(0).index()] = Some([3200, 8800]);
+        testing::reset(false);
+        set_client(ClientOptions { brightness: 7, ..client() });
+        assert!(keep_touch_options(&edit));
+        assert_eq!(client().brightness, 7);
+        assert_eq!(read_client().brightness, ClientOptions::default().brightness);
+        assert_eq!(read_client().touch_opts(), edit);
+        testing::reset(true);
+        assert!(!keep_touch_options(&edit));
+        assert_eq!(touch_options(), crate::touch::Opts::default());
     }
 
     /// A share keeps every key at all of it and none at 0; between, about

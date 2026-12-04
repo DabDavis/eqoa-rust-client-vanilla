@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · Place your touch controls
+
+- On Android or a mobile browser, turn on **Options > Extended > Touch Controls > Layout > Move Touch Pad**, then return to the game.
+- Drag either joystick or any individual button to where your thumb rests. Pinch with two fingers to resize the controls.
+- Tap **Save** to keep the layout and lock it for play. **Cancel** restores your last layout. **Reset** previews the default positions and sizes.
+
 ## 2026-12-04 · Long item text is in pages
 
 - **An item window with more text than fits now says "Page 1/2" at the bottom**, with an arrow on each side. Before, it said "Wheel for more 11/14", which was easy to miss.

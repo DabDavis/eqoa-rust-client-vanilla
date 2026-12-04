@@ -557,13 +557,10 @@ pub fn shot_with(
             }
             touch.window = play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
             touch.opts = crate::settings::touch_options();
-            touch.edit = crate::touch::editing() && play.is_some() && !touch.window;
+            touch.set_edit(crate::touch::editing() && play.is_some() && !touch.window);
             for (_, id, phase, at) in touch_script.iter().filter(|e| e.0 == t) {
                 touch.touch(*id, *phase, *at, Instant::now(), (w, h));
-                if let Some(o) = touch.take_edited() {
-                    eprintln!("touch pad kept: {o:?}");
-                    crate::settings::keep_touch_options(&o);
-                }
+                touch.save_if_requested(crate::settings::keep_touch_options);
             }
             // `EQOA_TAP=<name>@<ms>`: a tap where that creature is drawn
             if let Ok(spec) = std::env::var("EQOA_TAP")
@@ -3296,6 +3293,7 @@ impl App {
         self.let_go_pointer();
         // a finger down as the focus goes: its lift is no tap
         self.taps.forget();
+        self.touch.cancel_edit();
         if let Some(p) = self.play.as_mut() {
             p.map.let_go();
             // Ctrl's release may never come (Wayland's): no click travels
@@ -3662,21 +3660,23 @@ impl App {
         // The browser can show its keyboard during this gesture, before a
         // queued touchpad click is handled in the next frame.
         #[cfg(target_arch = "wasm32")]
-        if phase == Phase::Ended && self.play.as_ref().is_some_and(|p| p.controller_chat_text_at(render::ui::frame_from_window(size, at))) {
+        if phase == Phase::Ended && !self.touch_edit() && self.play.as_ref().is_some_and(|p| p.controller_chat_text_at(render::ui::frame_from_window(size, at))) {
             crate::web::focus_touch_text();
         }
         if self.touch_shut() {
             return;
         }
+        let editing = self.touch_edit();
+        self.touch.set_edit(editing);
         let p = render::ui::frame_from_window(size, at);
         let whose = match phase {
             Phase::Started => {
                 // a touch screen's: no keyboard at hand until a key is pressed
                 crate::editbox::screen_touched();
                 // Move HUD: a finger on a piece takes it (`hudlayout`)
-                let hud = self.play.as_mut().is_some_and(|pl| pl.hud_press(at, size));
+                let hud = !editing && self.play.as_mut().is_some_and(|pl| pl.hud_press(at, size));
                 // on the loot rolls' strips: theirs (a drag scrolls them)
-                let rolls = !hud && self.walker.is_some() && self.play.as_ref().is_some_and(|pl| pl.rolls_cover(at, size));
+                let rolls = !editing && !hud && self.walker.is_some() && self.play.as_ref().is_some_and(|pl| pl.rolls_cover(at, size));
                 let w = if hud {
                     Some(Finger::Hud)
                 } else if rolls {
@@ -3715,11 +3715,8 @@ impl App {
                 // as the options have it now (the Extended page's touch rows),
                 // edited by the fingers while Move Touch Pad is on in play
                 self.touch.opts = crate::settings::touch_options();
-                self.touch.edit = self.touch_edit();
                 self.touch.touch(id, phase, at, Instant::now(), size);
-                if let Some(o) = self.touch.take_edited() {
-                    crate::settings::keep_touch_options(&o);
-                }
+                self.touch.save_if_requested(crate::settings::keep_touch_options);
                 if let Some(p) = self.play.as_mut() {
                     p.keyboard = false;
                 }
@@ -3766,7 +3763,10 @@ impl App {
     /// Whether the touch pad is edited now (Move Touch Pad, `touch::editing`):
     /// on, in play with nothing over the world.
     fn touch_edit(&self) -> bool {
-        crate::touch::editing() && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::update::offer_shown() { return false; }
+        crate::touch::editing() && !crate::settings::qol::off(crate::settings::qol::NO_TOUCH)
+            && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
     }
 
     /// Whose a finger put down at frame point `p` is now (`Finger`): none's
@@ -4294,7 +4294,7 @@ impl App {
         // `Host::scroll`), in the frame's pixels
         self.touch.window = true;
         self.touch.opts = crate::settings::touch_options();
-        self.touch.edit = false;
+        self.touch.set_edit(false);
         let taps = self.touch.take_clicks();
         let (_, look_y, _) = self.touch.take_look();
         if let (Some(h), Some(g)) = (self.host.as_mut(), self.gfx.as_ref()) {
@@ -4417,6 +4417,7 @@ impl App {
         if let (Some(cs), Some(s)) = (self.walker.as_mut().and_then(|w| w.sprite.as_mut()), self.sound.as_mut()) {
             cs.stop_sounds(&mut s.sink());
         }
+        self.touch.cancel_edit();
         self.play = None;
         self.walker = None;
         self.streamer = None;
@@ -5810,6 +5811,7 @@ impl ApplicationHandler for App {
     /// `resumed` makes it again.
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.touch.cancel_edit();
         if let Some(g) = self.gfx.as_mut()
             && g.surface.take().is_some()
         {
@@ -6891,7 +6893,7 @@ impl App {
                 self.touch.holds = self.play.as_ref().is_some_and(|p| p.map.open || p.wants_holds());
                 self.touch.window = self.play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
                 self.touch.opts = crate::settings::touch_options();
-                self.touch.edit = self.touch_edit();
+                self.touch.set_edit(self.touch_edit());
                 mark(&mut self.perf, 17);
                 self.grab_pointer(true);
                 let sticks = self.sticks();
