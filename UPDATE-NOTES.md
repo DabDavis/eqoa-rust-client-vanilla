@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Auto-cast heals your group
+
+- **Clerics, druids and shamans: a heal set to auto-cast now heals your group too.** It goes to whoever is lowest below half health: you, a group member, or your mercenary. It skips anyone out of the heal's range, and anyone who already has that heal over time on them.
+- A group heal set to auto-cast fires when anyone in your group drops below half health, not only you.
+- Don't want this? Turn off **Options → Extended → Combat → Auto-Cast Group Heals**, and your auto heals go back to healing only you. Other classes' auto heals still heal only themselves.
+
 ## 2026-12-03 · The minimap keeps the dungeon view
 
 - **The minimap no longer flips to the surface map in dungeons open to the sky in places**, such as the ruins just inside Guk. Once it shows the dungeon's floors, it keeps them until you have been out under open sky for about 5 seconds (it was 2).

@@ -69,6 +69,43 @@ impl Play {
         Some(self.session.pet_effects.iter().filter(|e| e.left_ms > gone).map(|e| (e.name.clone(), (e.left_ms - gone) as i64)).collect())
     }
 
+    /// Whether the character's auto heals go to its group (Extended > Combat >
+    /// Auto-Cast Group Heals, on by default; a cleric, a druid or a shaman
+    /// alone: `autocast::heals_group`, Heirloom petition 3915).
+    fn auto_group_heals(&self) -> bool {
+        crate::settings::auto_heal_group() && autocast::heals_group(self.dump.player.class as u8)
+    }
+
+    /// Who of the player's side an auto heal may go to (Group Heals): the
+    /// group's members (a merc in the group is one) in this world, their
+    /// health from channel 0x40, else their plate's, and the player's own
+    /// mercs in view; not the player, not one lying dead.
+    fn auto_mates(&self, me: Option<u32>, at: glam::Vec3) -> Vec<autocast::Mate> {
+        let now = self.session.now();
+        let effects = |id: u32| self.session.effects_of(id, now).into_iter().map(|e| e.name).collect::<Vec<String>>();
+        let entity = |id: u32| self.entities.slots.iter().flatten().find(|e| e.id == id);
+        let mut out: Vec<autocast::Mate> = Vec::new();
+        for m in self.group.members[..self.group.count()].iter().filter(|m| Some(m.id) != me) {
+            let e = entity(m.id).filter(|e| self.in_scene(e));
+            if e.is_some_and(|e| e.creature.as_ref().is_some_and(|c| c.state == 14)) {
+                continue;
+            }
+            let pos = e.map(|e| e.actor_pos).or_else(|| (m.active && m.x == self.world_id()).then_some(m.pos));
+            let hp = if m.active && m.hp_known != 0 { Some(m.hp) } else { e.map(|e| e.p19) };
+            if let (Some(pos), Some(hp)) = (pos, hp) {
+                out.push(autocast::Mate { id: m.id, hp, distance: at.distance(glam::Vec3::from(pos)), effects: effects(m.id) });
+            }
+        }
+        for e in self.entities.slots.iter().flatten() {
+            let Some(c) = e.creature.as_ref() else { continue };
+            if Some(e.id) == me || out.iter().any(|m| m.id == e.id) || c.state == 14 || !self.in_scene(e) || !self.own_merc(&c.name) {
+                continue;
+            }
+            out.push(autocast::Mate { id: e.id, hp: e.p19, distance: at.distance(glam::Vec3::from(e.actor_pos)), effects: effects(e.id) });
+        }
+        out
+    }
+
     /// The ability `id` used as a press uses it, at `target`.
     fn auto_send(&mut self, id: i64, target: u32, kind: Kind) {
         let Some(slot) = self.abilities.get(&id).map(|a| a.slot) else { return };
@@ -99,6 +136,7 @@ impl Play {
     /// cast.
     fn auto_frame_at(&mut self, at: glam::Vec3) {
         self.autocast.character(self.player.server_id, &self.dump.player.name);
+        self.autocast.group_heals = self.auto_group_heals();
         let ms = self.session.now() as i64;
         let channel: Vec<String> = (0..self.effects.count.clamp(0, 8) as usize).map(|i| String::from_utf16_lossy(&self.effects.name[i])).collect();
         let set = self.session.buffs_on().then(|| self.session.buffs_left(self.session.now()));
@@ -164,9 +202,11 @@ impl Play {
             effects: names,
             bars: self.pc_slot_capacity().map_or_else(|| self.ability_bars(), |slots| slots / 5),
             carried: self.carried_gem(),
+            group_heals: self.autocast.group_heals,
+            mates: if self.autocast.group_heals { self.auto_mates(me, at) } else { Vec::new() },
         };
         if let Some(c) = self.autocast.choose(&self.abilities, &now) {
-            let target = if c.at_self { me.unwrap_or(self.target) } else { self.target };
+            let target = c.at.unwrap_or(if c.at_self { me.unwrap_or(self.target) } else { self.target });
             self.auto_send(c.id, target, c.kind);
         }
     }
@@ -182,6 +222,7 @@ impl Play {
             return false;
         }
         self.autocast.character(self.player.server_id, &self.dump.player.name);
+        self.autocast.group_heals = self.auto_group_heals();
         let mut line = self.autocast.toggle(&a);
         if !crate::settings::auto_cast() {
             line.push_str(" (Auto-Cast is off: Extended > Combat, or /autocast on.)");
@@ -209,6 +250,7 @@ impl Play {
             return;
         }
         self.autocast.character(self.player.server_id, &self.dump.player.name);
+        self.autocast.group_heals = self.auto_group_heals();
         let lines: Vec<String> = match crate::autocast::command(arg) {
             Command::Help => vec![crate::autocast::HELP.to_string()],
             Command::System(on) => {
@@ -246,7 +288,7 @@ impl Play {
                     }
                     Some(Some(k)) => {
                         self.autocast.set(a.id, Some(k));
-                        vec![format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(&a))]
+                        vec![format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(&a, self.autocast.group_heals))]
                     }
                 },
             },
@@ -336,6 +378,52 @@ mod tests {
 
     fn creature(id: u32, p256: u8, at: [f32; 3]) -> net::entity::Entity {
         net::entity::Entity { id, kind: net::entity::TYPE_CREATURE, p18: 1, actor_pos: at, pos: at, creature: Some(net::entity::Creature { p256, name: format!("c{id:x}"), ..Default::default() }), ..Default::default() }
+    }
+
+    /// Heirloom petition 3915: a cleric's auto heal (cast at a target) goes
+    /// to a group member below half health, as a press at it would (its
+    /// 0x0032 names the member), and to the player's own merc out of the
+    /// group; the player full. The controls: a ranger's stays the player's
+    /// (nothing sent, the player full), and Auto-Cast Group Heals off the
+    /// cleric's too; the member above half, nothing.
+    #[test]
+    fn a_priests_auto_heal_goes_to_the_low_group_member_or_merc() {
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let setup = |class: u8, member_hp: u8| {
+            let (mut p, sent) = rig(&[ability(4, 1, "Celestial Healing", 1)]);
+            p.dump.player.class = class as _;
+            p.player.name = "Healer".into();
+            p.group.in_group = true;
+            p.group.members = vec![
+                crate::group::Member { id: 0x100, name: "Healer".into(), active: true, hp_known: 1, hp: 255, ..Default::default() },
+                crate::group::Member { id: 0x200, name: "Tank".into(), active: true, hp_known: 1, hp: member_hp, ..Default::default() },
+            ];
+            p.entities.slots[6] = Some(creature(0x200, 2, [5.0, 0.0, 0.0]));
+            p.autocast.set(4, Some(Kind::Heal));
+            (p, sent)
+        };
+        let (mut p, sent) = setup(9, 90);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(uses(&mut p, &sent), [(1, 0x200)], "the cleric heals the tank at 35%");
+        let (mut p, sent) = setup(1, 90);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(uses(&mut p, &sent).is_empty(), "control: a ranger's heal stays its own");
+        crate::settings::set_client(crate::settings::ClientOptions { auto_heal_group: false, ..Default::default() });
+        let (mut p, sent) = setup(9, 90);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(uses(&mut p, &sent).is_empty(), "control: Auto-Cast Group Heals off");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let (mut p, sent) = setup(9, 200);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(uses(&mut p, &sent).is_empty(), "the tank at 78%: nothing");
+        // the player's own merc, out of the group, by its plate's health
+        let mut merc = creature(0x300, 3, [8.0, 0.0, 0.0]);
+        merc.p19 = 50;
+        merc.creature.as_mut().unwrap().name = "Carian".into();
+        p.entities.slots[7] = Some(merc);
+        p.session.mercs = Some(net::session::Mercs { own: true, names: vec!["Carian".into()], owners: vec!["Healer".into()], classes: vec![(0, 0)] });
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(uses(&mut p, &sent), [(1, 0x300)], "its merc at 20%");
     }
 
     /// An attack slot in a fight sends the press's 0x0032 (the token, its

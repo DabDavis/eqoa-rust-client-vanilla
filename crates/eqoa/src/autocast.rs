@@ -36,7 +36,14 @@
 //!   caster's bar);
 //! - Pet: the player has no pet (none summoned, or it died or was let go);
 //! - Heal: the player below [`HEAL_PCT`] of its hit points and the heal's
-//!   own effect (a heal over time) not on it; cast at the player.
+//!   own effect (a heal over time) not on it; cast at the player. With Group
+//!   Heals (Extended > Combat > Auto-Cast Group Heals, on by default, for a
+//!   cleric, a druid or a shaman alone: [`heals_group`]; Heirloom petition
+//!   3915, the server owner's call of 2026-12-03), a heal cast at a target
+//!   goes to whoever of the player, its group's members (a merc in the group
+//!   is one) and its own mercs is lowest below [`HEAL_PCT`], in the heal's
+//!   range and without the heal's effect on them ([`Mate`]); a group heal
+//!   fires when any of them is; a heal on the caster alone stays the player's.
 //!
 //! The order, as the server's mercs choose (`entity/merccast.go`): a heal,
 //! the pet, out of a fight the buffs, the attacks, in a fight the buffs; in a
@@ -102,10 +109,14 @@ impl Kind {
     }
 
     /// When it fires on ability `a`, for the chat box: a buff on the pet's
-    /// (scope 3) is its.
-    pub fn when_for(self, a: &Ability) -> &'static str {
+    /// (scope 3) is its; a heal not on the caster alone, with Group Heals
+    /// (`group`), the group's.
+    pub fn when_for(self, a: &Ability, group: bool) -> &'static str {
         if self == Kind::Buff && a.scope == 3 {
             return "when its effect is gone from your pet";
+        }
+        if self == Kind::Heal && group && a.scope != 0 {
+            return "when you, a group member or your merc is below half health";
         }
         self.when()
     }
@@ -128,8 +139,34 @@ pub const GAP_MS: i64 = 1500;
 pub const BUSY_MS: i64 = 400;
 /// A hit given or taken this recently keeps a fight on.
 pub const FIGHT_MS: i64 = 10_000;
-/// A Heal slot fires below this share of the player's hit points.
+/// A Heal slot fires below this share of the player's hit points (or, with
+/// Group Heals, a group member's or a merc's).
 pub const HEAL_PCT: i32 = 50;
+
+/// The classes whose auto heals go to the group with Group Heals on: the
+/// cleric (9), the druid (7) and the shaman (8; the Totemcaller passes as
+/// one on the wire, `classlabel`). Every other keeps its heals its own.
+pub fn heals_group(class: u8) -> bool {
+    matches!(class, 7..=9)
+}
+
+/// One of the player's side an auto heal may go to (Group Heals): a group
+/// member (a merc in the group is one) or the player's own merc, in view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mate {
+    pub id: u32,
+    /// its health, 0-255 (channel 0x40's, a plate's `p19`)
+    pub hp: u8,
+    pub distance: f32,
+    /// its effects' names where the server sends them (Group Effects), so a
+    /// heal over time on it is not cast again
+    pub effects: Vec<String>,
+}
+
+/// Below `HEAL_PCT` of 255.
+fn mate_low(hp: u8) -> bool {
+    hp > 0 && i32::from(hp) * 100 < HEAL_PCT * 255
+}
 /// The same slot is not tried again sooner than this after it was tried.
 pub const RETRY_MS: i64 = 3000;
 /// A buff's effect, or a pet, not seen this long after the cast's time: a
@@ -442,15 +479,21 @@ pub struct Now {
     pub bars: i32,
     /// the spell gem attached to the PC cursor
     pub carried: Option<i64>,
+    /// Group Heals on for this character (`heals_group`), and the side its
+    /// heals may go to (none: the player's alone)
+    pub group_heals: bool,
+    pub mates: Vec<Mate>,
 }
 
 /// An auto cast to send: the ability (its id), and whether at the player
-/// (a buff, a heal, a summoning) rather than the target.
+/// (a buff, a heal, a summoning) rather than the target, or at a friend
+/// (`at`: a group heal's lowest, Group Heals).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cast {
     pub id: i64,
     pub kind: Kind,
     pub at_self: bool,
+    pub at: Option<u32>,
 }
 
 /// One auto slot's last try.
@@ -517,6 +560,9 @@ pub struct AutoCast {
     hold: Option<(i64, i64, bool)>,
     /// what to say in the chat box
     pub said: Vec<String>,
+    /// Group Heals on for the character played (play sets it each frame),
+    /// for what the chat box says of a heal
+    pub group_heals: bool,
 }
 
 /// The file the auto slots are kept in.
@@ -561,7 +607,7 @@ impl AutoCast {
         match guess(a) {
             Some(k) => {
                 self.set(a.id, Some(k));
-                format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(a))
+                format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(a, self.group_heals))
             }
             None => format!("Auto-cast can't tell when to use {}: type /autocast {} attack, buff, pet or heal.", a.name, a.name),
         }
@@ -751,8 +797,9 @@ impl AutoCast {
             .collect();
         // the bars' order: the first bar's slots, then the rest
         ready.sort_by_key(|(a, _)| a.slot);
+        let heal_at = |a: &Ability| Self::heal_at(a, now);
         let wanted = |a: &Ability, k: Kind| match k {
-            Kind::Heal => now.hp_max > 0 && now.hp * 100 < HEAL_PCT * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name)),
+            Kind::Heal => heal_at(a).is_some(),
             Kind::Pet => !now.has_pet,
             Kind::Buff => {
                 let t = self.tries.get(&a.id);
@@ -779,7 +826,35 @@ impl AutoCast {
             self.since.insert(e.clone(), Some(now.ms + cast_ms));
         }
         self.last = Some(now.ms);
-        Some(Cast { id: a.id, kind, at_self: kind != Kind::Attack })
+        let at = if kind == Kind::Heal { heal_at(a).flatten() } else { None };
+        Some(Cast { id: a.id, kind, at_self: kind != Kind::Attack && at.is_none(), at })
+    }
+
+    /// Whether heal `a` is wanted now, and at whom: `Some(None)` at the
+    /// player, `Some(Some(id))` at a friend (Group Heals: of the player and
+    /// its side below `HEAL_PCT`, in range and without the heal's effect, the
+    /// lowest, the player first in a tie), `None` not at all. A heal on the
+    /// caster alone (scope 0) is the player's; a group heal (scope 2) is cast
+    /// at the player when any of them is low.
+    fn heal_at(a: &Ability, now: &Now) -> Option<Option<u32>> {
+        let me_low = now.hp_max > 0 && now.hp * 100 < HEAL_PCT * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
+        if !now.group_heals || a.scope == 0 {
+            return me_low.then_some(None);
+        }
+        let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range + 1.0;
+        let low = now.mates.iter().filter(|m| mate_low(m.hp) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
+        if a.scope == 2 {
+            return (me_low || low.count() > 0).then_some(None);
+        }
+        // shares of 255 * hp_max, to compare the player's with the others'
+        let mine = me_low.then(|| i64::from(now.hp) * 255);
+        let theirs = low.min_by_key(|m| m.hp).map(|m| (m.id, i64::from(m.hp) * i64::from(now.hp_max.max(1))));
+        match (mine, theirs) {
+            (Some(me), Some((id, them))) => Some(if them < me { Some(id) } else { None }),
+            (Some(_), None) => Some(None),
+            (None, Some((id, _))) => Some(Some(id)),
+            (None, None) => None,
+        }
     }
 
     /// Auto targeting: the creature to target now, if any: with `target`
@@ -1188,7 +1263,7 @@ mod tests {
         now.attacking = true;
         now.foe = Some(Foe { distance: 10.0 });
         // control: ready, in a fight, a foe in range: it fires, at the target
-        assert_eq!(c.choose(&book(&list), &now), Some(Cast { id: 7, kind: Kind::Attack, at_self: false }));
+        assert_eq!(c.choose(&book(&list), &now), Some(Cast { id: 7, kind: Kind::Attack, at_self: false, at: None }));
         // on its timer (the server's lockout, 0x00CD): nothing, however long
         list[0].lockout = 3300;
         let mut c = auto(&[(7, Kind::Attack)]);
@@ -1241,7 +1316,7 @@ mod tests {
         now.effects.clear();
         now.ms += 5000;
         c.effects(&now.effects, now.ms);
-        assert_eq!(c.choose(&list, &now), Some(Cast { id: 3, kind: Kind::Buff, at_self: true }), "gone: cast at the player");
+        assert_eq!(c.choose(&list, &now), Some(Cast { id: 3, kind: Kind::Buff, at_self: true, at: None }), "gone: cast at the player");
     }
 
     #[test]
@@ -1272,7 +1347,7 @@ mod tests {
         let mut now = calm(10_000);
         assert_eq!(auto(&[(9, Kind::Pet)]).choose(&list, &now), None, "a pet out");
         now.has_pet = false;
-        assert_eq!(auto(&[(9, Kind::Pet)]).choose(&list, &now), Some(Cast { id: 9, kind: Kind::Pet, at_self: true }), "it died");
+        assert_eq!(auto(&[(9, Kind::Pet)]).choose(&list, &now), Some(Cast { id: 9, kind: Kind::Pet, at_self: true, at: None }), "it died");
     }
 
     #[test]
@@ -1283,6 +1358,49 @@ mod tests {
         assert_eq!(auto(&[(4, Kind::Heal)]).choose(&list, &now), None, "60%");
         now.hp = 49;
         assert!(auto(&[(4, Kind::Heal)]).choose(&list, &now).is_some(), "49%");
+    }
+
+    /// Heirloom petition 3915: with Group Heals a heal cast at a target goes
+    /// to the lowest of the side below half health (the player, a group
+    /// member, a merc), in its range, without its effect on them; the player
+    /// first in a tie, a heal over time already on a mate passed over. The
+    /// controls: Group Heals off, the same mates leave it the player's alone
+    /// (none low: no cast); a heal on the caster alone stays the player's.
+    #[test]
+    fn group_heals_go_to_the_lowest_of_the_side() {
+        let heal = ab(4, 0, "Celestial Healing", "Heals the target. Modified by WIS.", 1);
+        let list = book(std::slice::from_ref(&heal));
+        let mate = |id: u32, hp: u8, distance: f32| Mate { id, hp, distance, effects: Vec::new() };
+        let mut now = calm(10_000);
+        now.group_heals = true;
+        now.mates = vec![mate(0x10, 200, 5.0), mate(0x11, 100, 10.0), mate(0x12, 40, 80.0), mate(0x13, 0, 3.0)];
+        let c = auto(&[(4, Kind::Heal)]).choose(&list, &now);
+        assert_eq!(c, Some(Cast { id: 4, kind: Kind::Heal, at_self: false, at: Some(0x11) }), "the lowest in range (40/255 is out of range, 0 is dead)");
+        now.hp = 30;
+        assert_eq!(auto(&[(4, Kind::Heal)]).choose(&list, &now).and_then(|c| c.at), None, "the player lower (30%) than the mate (39%)");
+        now.hp = 100;
+        now.mates[1].effects = vec!["Celestial Healing".into()];
+        assert_eq!(auto(&[(4, Kind::Heal)]).choose(&list, &now), None, "its heal over time on the only low mate in range");
+        now.mates[1].effects.clear();
+        let off = Now { group_heals: false, ..now.clone() };
+        assert_eq!(auto(&[(4, Kind::Heal)]).choose(&list, &off), None, "control: Group Heals off, the player full");
+        let off = Now { hp: 40, ..off };
+        assert_eq!(auto(&[(4, Kind::Heal)]).choose(&list, &off), Some(Cast { id: 4, kind: Kind::Heal, at_self: true, at: None }), "control: off, the player's own");
+        let mend = ab(5, 0, "Mend", "Heal some of your wounds.", 0);
+        assert_eq!(auto(&[(5, Kind::Heal)]).choose(&book(&[mend]), &now), None, "a heal on the caster alone: the mate is no business of it");
+        let group = ab(6, 0, "Group Healing", "Heals your group.", 2);
+        assert_eq!(auto(&[(6, Kind::Heal)]).choose(&book(&[group]), &now), Some(Cast { id: 6, kind: Kind::Heal, at_self: true, at: None }), "a group heal: at the player, for the mate");
+    }
+
+    /// Only the cleric, the druid and the shaman heal the group by default.
+    #[test]
+    fn group_heals_are_the_priests() {
+        let names = ["Warrior", "Ranger", "Paladin", "Shadowknight", "Monk", "Bard", "Rogue", "Druid", "Shaman", "Cleric", "Magician", "Necromancer", "Enchanter", "Wizard", "Alchemist"];
+        let healers: Vec<&str> = (0u8..15).filter(|&c| heals_group(c)).map(|c| names[c as usize]).collect();
+        assert_eq!(healers, ["Druid", "Shaman", "Cleric"]);
+        let heal = ab(4, 0, "Healing", "Heals the target.", 1);
+        assert_eq!(Kind::Heal.when_for(&heal, true), "when you, a group member or your merc is below half health");
+        assert_eq!(Kind::Heal.when_for(&heal, false), Kind::Heal.when());
     }
 
     #[test]
@@ -1363,7 +1481,7 @@ mod tests {
         assert_eq!(g("Fusion", "Pet, Heal Hp by 722"), None);
         assert_eq!(g("Repair", "CM: Heals your pet. Modified by AGI."), None);
         assert_eq!(g("Ghostly Death", "Pet, Invis, 10min"), None);
-        assert_eq!(Kind::Buff.when_for(&ab(1, 0, "Elemental Mark", "", 3)), "when its effect is gone from your pet");
+        assert_eq!(Kind::Buff.when_for(&ab(1, 0, "Elemental Mark", "", 3), true), "when its effect is gone from your pet");
     }
 
     /// Petition 1654: the summonings are pets, every class's (Summon Efreeti
@@ -1476,7 +1594,7 @@ mod tests {
         let mut c = auto(&[(5, Kind::Buff)]);
         let mut now = calm(10_000);
         now.pet = Some(0x400);
-        assert_eq!(c.choose(&book(&list), &now), Some(Cast { id: 5, kind: Kind::Buff, at_self: true }), "the first cast");
+        assert_eq!(c.choose(&book(&list), &now), Some(Cast { id: 5, kind: Kind::Buff, at_self: true, at: None }), "the first cast");
         // the server began it: its lockout (0x00CD), 2 s cast + 1 s recast + 0.3
         list[0].lockout = 3300;
         now.ms = 10_100;
