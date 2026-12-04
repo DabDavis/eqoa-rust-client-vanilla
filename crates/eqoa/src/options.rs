@@ -153,10 +153,9 @@
 //!   the window's left and right edges it keeps, 0 to 10% of the window's
 //!   shorter side); they took over Touch Pad Size (the whole pad's 50 to 100,
 //!   which an older client.opt's line gives both sizes); and Move Touch Pad
-//!   (Off; On: once the menu is left, the pad's three parts outlined, a
-//!   finger dragging one, two pinching both sizes, a bar with Reset and Done,
-//!   `touch::editing`; kept the moment the fingers lift; not kept itself, a
-//!   mode), Button Layout (Classic, or Bottom: Select and Start low between
+//!   (off by default. In play, drag any stick or button, or pinch both sizes.
+//!   Save commits the preview and locks the pad. Cancel discards it),
+//!   Button Layout (Classic, or Bottom: Select and Start low between
 //!   the sticks, `touch::Opts::low_start`, petition 2084) and Reset Touch Pad
 //!   (the sizes, the edge and every move back, by ✕, left or right). Since
 //!   2026-11-14 they are all Touch Controls' (Size & Look, Layout);
@@ -2096,7 +2095,8 @@ impl WndOptions {
                 _ => None,
             },
             Note::TouchLayout => match self.item {
-                MOVE_TOUCH if crate::touch::editing() => Some("Leave the menu, drag a part, pinch to size".to_string()),
+                MOVE_TOUCH if crate::touch::editing() => Some("Leave the menu, drag controls, then tap Save".to_string()),
+                MOVE_TOUCH => Some("Turn on to move each stick or button".to_string()),
                 TOUCH_LAYOUT => Some("Bottom: Start and Select between the sticks".to_string()),
                 _ => None,
             },
@@ -4145,10 +4145,10 @@ mod tests {
         goto!(MOVE_TOUCH);
         assert_eq!(w.item, MOVE_TOUCH, "Layout, Move Touch Pad");
         assert_eq!(value_text(&vui, MOVE_TOUCH), Some(wide(vui.words.get(552, vui.language))), "Off");
-        assert_eq!(w.page_note(w.cat.unwrap()), None, "no note while off");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Turn on to move each stick or button"));
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!((crate::touch::editing(), cues.last()), (true, Some(&11)), "on");
-        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Leave the menu, drag a part, pinch to size"));
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Leave the menu, drag controls, then tap Save"));
         press(&mut w, &mut o, key::CROSS, &mut cues);
         assert!(!crate::touch::editing(), "✕ turns it too");
         press(&mut w, &mut o, key::DOWN, &mut cues);

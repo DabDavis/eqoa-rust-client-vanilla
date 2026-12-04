@@ -12,9 +12,10 @@
 //! just over their sticks. In a window taller than wide the same controller
 //! lies along the bottom (`layout`).
 //!
-//! - each stick floats: a finger put down near it is its centre, and its
+//! - each stock stick floats: a finger put down near it is its centre, and its
 //!   push is the finger's way from there (the left one walks, the right one
-//!   turns the camera, as a controller's do);
+//!   turns the camera, as a controller's do). A manually placed stick uses
+//!   its saved ring as its centre;
 //! - the buttons are held while touched;
 //! - a finger dragged anywhere else looks round (`mouse::look`: the
 //!   orbit, in first person the right stick's push), two of them pinch the
@@ -42,14 +43,10 @@
 //! the window's left and right edges. Left as they come, it is the pad as it
 //! was, to the pixel.
 //!
-//! Its place and size by touch (the server owner's of 2026-11-14, "the apk
-//! client cant resize or move touch pad display": the rows above are a
-//! menu's sliders, and the place was only Touch Edge's inward step): Move
-//! Touch Pad (`editing`), on in play with nothing over the world, outlines
-//! the pad's three parts (`Part`); a finger drags one (`Opts::moves`, kept on
-//! the screen by `moved`), two pinch both sizes, and the bar's Reset and Done
-//! (`draw_edit_bar`) put it back or end it; the viewer keeps each edit as the
-//! fingers lift (`take_edited`). Button Layout's Bottom (a GM's
+//! Move Touch Pad opens the in-world layout editor. Drag a stick or button,
+//! or pinch to resize. Save keeps the preview and locks the controls. Cancel
+//! discards it. Older three-part layouts still supply the starting positions
+//! for controls the player has not moved individually. Button Layout's Bottom (a GM's
 //! petition 2084) puts Select and Start low between the sticks (`lowered`).
 //!
 //! The client's own dialog over the game (the update's question) takes a
@@ -198,11 +195,15 @@ pub struct Opts {
     pub buttons: f32,
     pub opacity: f32,
     pub edge: f32,
-    /// Move Touch Pad's: how far each part (`Part`, in `PARTS`' order) is
+    /// Legacy layouts specify how far each part (`Part`, in `PARTS`' order) is
     /// moved from where `layout` puts it, across and down, a share of the
     /// window's shorter side (`MOVE_MOST` at most either way), and drawn kept
     /// on the screen (`moved`)
     pub moves: [[f32; 2]; 3],
+    /// Individually placed controls, in ten-thousandths of their available
+    /// travel across and down the screen. None follows the preset and any
+    /// older group move, including when the window rotates.
+    pub positions: Positions,
     /// Button Layout's Bottom (a GM's petition 2084: "a secondary
     /// one that moves the start and select buttons from the top of the screen
     /// to near the bottom in between the two joysticks"): Select and Start low
@@ -212,7 +213,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { stick: 1.0, buttons: 1.0, opacity: 1.0, edge: 0.0, moves: [[0.0; 2]; 3], low_start: false }
+        Opts { stick: 1.0, buttons: 1.0, opacity: 1.0, edge: 0.0, moves: [[0.0; 2]; 3], positions: [None; 18], low_start: false }
     }
 }
 
@@ -221,12 +222,40 @@ impl Default for Opts {
 /// keeps it inside anyway.
 pub const MOVE_MOST: f32 = 3.0;
 
-/// The pad's parts that Move Touch Pad moves, each as one (the server
-/// owner's of 2026-11-14 for the APK: "the apk client cant resize or move
-/// touch pad display"): the left side (L1 and L2, the d-pad, the left stick
-/// and, wider than tall, L3), the right side (R1 and R2, the face buttons,
-/// the right stick and, wider than tall, R3), and the middle (Select and
-/// Start and, taller than wide, L3 and R3 between the sticks).
+pub type Positions = [Option<[u16; 2]>; 18];
+pub const POSITION_MAX: u16 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Button(u16),
+    Stick(usize),
+}
+
+impl Control {
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..16).map(|i| Self::Button(1 << i)).chain([Self::Stick(0), Self::Stick(1)])
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Button(bit) => bit.trailing_zeros() as usize,
+            Self::Stick(i) => 16 + i,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Button(b) => bit::name(b),
+            Self::Stick(0) => "left_stick",
+            Self::Stick(_) => "right_stick",
+        }
+    }
+}
+
+/// The three groups stored by the original layout editor. The left side
+/// holds L1 and L2, the d-pad, the left stick
+/// and, wider than tall, L3. The right side holds their counterparts. The
+/// middle holds Select and Start and, taller than wide, L3 and R3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Left,
@@ -298,7 +327,37 @@ fn unit(size: (u32, u32)) -> f32 {
 pub fn layout(size: (u32, u32), o: &Opts) -> Layout {
     let l = laid_out(size, o);
     let l = if o.low_start { lowered(l, size) } else { l };
-    if o.moves.iter().all(|m| *m == [0.0; 2]) { l } else { moved(l, size, &o.moves) }
+    let mut l = if o.moves.iter().all(|m| *m == [0.0; 2]) { l } else { moved(l, size, &o.moves) };
+    let placed = |pos: [u16; 2], radius: f32| {
+        let axis = |n: u16, extent: u32| {
+            let span = extent.max(1) as f32;
+            let inset = radius.min(span / 2.0);
+            inset + (span - 2.0 * inset) * (n as f32 / POSITION_MAX as f32)
+        };
+        [axis(pos[0], size.0), axis(pos[1], size.1)]
+    };
+    for b in &mut l.buttons {
+        if let Some(pos) = o.positions[Control::Button(b.bit).index()] {
+            b.at = placed(pos, b.r);
+        }
+    }
+    for (i, s) in l.sticks.iter_mut().enumerate() {
+        if let Some(pos) = o.positions[Control::Stick(i).index()] {
+            s.home = placed(pos, s.r);
+            // This stick is anchored to its visible ring. Its old floating
+            // zone is now available for looking and targeting.
+            s.zone = [s.home[0], s.home[1], s.home[0], s.home[1]];
+        }
+    }
+    l
+}
+
+fn control_position(at: [f32; 2], radius: f32, size: (u32, u32)) -> [u16; 2] {
+    let axis = |v: f32, extent: u32| {
+        let travel = extent as f32 - 2.0 * radius;
+        if travel <= 0.0 { POSITION_MAX / 2 } else { (((v - radius) / travel).clamp(0.0, 1.0) * POSITION_MAX as f32).round() as u16 }
+    };
+    [axis(at[0], size.0), axis(at[1], size.1)]
 }
 
 /// Button Layout's Bottom: Select and Start out of the top of the screen
@@ -394,14 +453,6 @@ fn part_shift(l: &Layout, size: (u32, u32), part: Part, m: [f32; 2]) -> [f32; 2]
         if hi - lo >= most { 0.0 } else { v.clamp(-lo, most - hi) }
     };
     [axis(m[0], b[0], b[2], w), axis(m[1], b[1], b[3], h)]
-}
-
-/// `o`'s moves as drawn in a `size` window (each kept to what keeps its
-/// part on the screen, `part_shift`), as shares of the shorter side.
-pub fn moves_drawn(size: (u32, u32), o: &Opts) -> [[f32; 2]; 3] {
-    let l = laid_out(size, o);
-    let short = size.0.min(size.1).max(1) as f32;
-    PARTS.map(|p| part_shift(&l, size, p, o.moves[p.index()]).map(|v| v / short))
 }
 
 /// The pad as the sizes and the edge lay it out, before Move Touch Pad's
@@ -700,18 +751,14 @@ impl Layout {
         })
     }
 
-    /// The part a finger put down at `at` takes while Move Touch Pad is on:
-    /// the one whose box (`part_box`, a little generously) it is in, the
-    /// nearest disc's where two boxes hold it.
-    pub fn part_at(&self, at: [f32; 2], wide: bool) -> Option<Part> {
-        let reach = 0.3 * self.full;
-        let inside = |p: Part| self.part_box(p, wide).is_some_and(|b| at[0] >= b[0] - reach && at[0] <= b[2] + reach && at[1] >= b[1] - reach && at[1] <= b[3] + reach);
-        let near = |p: Part| {
-            let discs = self.buttons.iter().filter(|b| Part::of(b.bit, wide) == p).map(|b| (b.at, b.r));
-            let ring = p.stick().map(|k| (self.sticks[k].home, self.sticks[k].r));
-            discs.chain(ring).map(|(c, r)| dist(c, at) - r).fold(f32::INFINITY, f32::min)
-        };
-        PARTS.into_iter().filter(|&p| inside(p)).min_by(|&a, &b| near(a).total_cmp(&near(b)))
+    fn controls(&self) -> impl Iterator<Item = (Control, [f32; 2], f32)> + '_ {
+        self.buttons.iter().map(|b| (Control::Button(b.bit), b.at, b.r))
+            .chain(self.sticks.iter().enumerate().map(|(i, s)| (Control::Stick(i), s.home, s.r)))
+    }
+
+    fn control_at(&self, at: [f32; 2]) -> Option<(Control, [f32; 2], f32)> {
+        self.controls().filter(|&(_, c, r)| dist(c, at) <= 1.25 * r)
+            .min_by(|a, b| dist(a.1, at).total_cmp(&dist(b.1, at)))
     }
 
     /// The button under a finger at `at`, a little generously.
@@ -762,69 +809,57 @@ pub struct TouchPad {
     /// a finger held still is a long press (`take_holds`; the viewer sets it
     /// each frame: the map is up, where it puts the group's waypoint)
     pub holds: bool,
-    /// Move Touch Pad is on and nothing is over the world (the viewer sets it
-    /// each frame, `editing`): a finger drags a part of the pad, two pinch
-    /// its size, the bar's buttons end it or reset it, and nothing is pressed
-    /// on the pad's port
-    pub edit: bool,
+    /// The editor is active in the world. The menu can arm it before the
+    /// world is visible, so its own Back controls keep working.
+    edit: bool,
     /// the fingers on the pad while it is edited
     grips: Vec<Grip>,
-    /// the pad as the fingers have it while they edit it, drawn and laid out
-    /// in `opts`' place until it is kept (`take_edited`)
+    /// Preview shared by every gesture until Save or Cancel.
     live: Option<Opts>,
     /// a pinch under way: the fingers' distance and the sizes when the
     /// second came down
     pinch_from: Option<(f32, f32, f32)>,
-    /// the pad as an edit ended, to be kept (`take_edited`)
-    edited: Option<Opts>,
+    save_requested: bool,
+    save_failed: bool,
 }
 
-/// A finger on the pad while it is edited: the part it took (none: the
-/// second of a pinch, or one off every part), where it came down and is now,
-/// and the part's move when it took it.
+/// A finger in the editor. A drag keeps the offset where the player
+/// grabbed the control. A toolbar action requires a tap in the same button.
 #[derive(Clone, Copy, Debug)]
 struct Grip {
     id: u64,
-    part: Option<Part>,
+    control: Option<(Control, [f32; 2], f32)>,
+    action: Option<EditButton>,
     from: [f32; 2],
     at: [f32; 2],
-    start: [f32; 2],
+    dragged: bool,
 }
 
 thread_local! {
     /// Move Touch Pad: on or off (not kept: a mode, as Move HUD is).
     static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The edit bar's buttons as last drawn (frame pixels), for `TouchPad::touch`.
-    static EDIT_BUTTONS: std::cell::RefCell<Vec<([f32; 4], EditButton)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Whether Move Touch Pad is on (Extended > Other > Touch, the edit bar's
-/// Done turns it off).
+/// Whether Move Touch Pad is armed in Extended > Touch Controls > Layout.
 pub fn editing() -> bool {
     EDITING.with(|e| e.get())
 }
 
 pub fn set_editing(on: bool) {
     EDITING.with(|e| e.set(on));
-    if !on {
-        EDIT_BUTTONS.with(|b| b.borrow_mut().clear());
-    }
 }
 
 /// The edit bar's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditButton {
-    /// every part back where `layout` puts it, both sizes the pad's as it was
+enum EditButton {
     Reset,
-    /// Move Touch Pad off
-    Done,
+    Cancel,
+    Save,
 }
 
-/// The pad as it was laid out before any edit of its place or its size,
-/// `o`'s opacity kept (Reset Touch Pad, the bar's Reset): both sizes the
-/// pad's as it was, no edge, nothing moved.
+/// Restore the positions and sizes for the selected preset and keep its opacity.
 pub fn reset_opts(o: Opts) -> Opts {
-    Opts { opacity: o.opacity, ..Opts::default() }
+    Opts { opacity: o.opacity, low_start: o.low_start, ..Opts::default() }
 }
 
 /// A size a pinch made, in Touch Stick Size's and Touch Button Size's steps
@@ -853,7 +888,8 @@ impl Default for TouchPad {
             grips: Vec::new(),
             live: None,
             pinch_from: None,
-            edited: None,
+            save_requested: false,
+            save_failed: false,
         }
     }
 }
@@ -874,34 +910,56 @@ impl TouchPad {
         self.live.unwrap_or(self.opts)
     }
 
-    /// The pad as an edit left it (Move Touch Pad's drag, pinch or Reset), once,
-    /// for the viewer to keep (`settings::keep_touch_options`); it is drawn
-    /// so from now (`opts`).
-    pub fn take_edited(&mut self) -> Option<Opts> {
-        let o = self.edited.take()?;
-        self.opts = o;
+    pub fn set_edit(&mut self, active: bool) {
+        if self.edit == active { return; }
+        self.edit = active;
+        self.fingers.clear();
+        self.look = [0.0; 2];
+        self.pinch = 0.0;
+        self.clicks.clear();
+        self.last_tap = None;
+        self.grips.clear();
+        self.pinch_from = None;
+        self.save_requested = false;
+        self.save_failed = false;
         self.live = None;
-        Some(o)
+        if active {
+            self.shown = true;
+            self.used = true;
+        } else {
+            set_editing(false);
+        }
+    }
+
+    /// Also disarm an editor requested from a menu that has not closed yet.
+    pub fn cancel_edit(&mut self) {
+        self.set_edit(false);
+        set_editing(false);
+    }
+
+    pub fn save_if_requested(&mut self, keep: impl FnOnce(&Opts) -> bool) {
+        if !std::mem::take(&mut self.save_requested) { return; }
+        let o = self.drawn_opts();
+        if keep(&o) {
+            self.opts = o;
+            self.set_edit(false);
+        } else {
+            self.save_failed = true;
+        }
     }
 
     /// A finger's event in a `size` window, at window pixels `at`.
     pub fn touch(&mut self, id: u64, phase: Phase, at: [f32; 2], now: Instant, size: (u32, u32)) {
         self.shown = true;
         self.used = true;
-        self.size = size;
-        if self.edit {
-            self.fingers.clear();
-            self.edit_touch(id, phase, at, size);
-            return;
-        }
-        if !self.grips.is_empty() || self.live.is_some() {
-            // an edit cut off (Move Touch Pad turned off under the fingers):
-            // kept as it was left
+        if self.size != size {
             self.grips.clear();
             self.pinch_from = None;
-            if let Some(o) = self.live.take() {
-                self.edited = Some(o);
-            }
+            self.size = size;
+        }
+        if self.edit {
+            self.edit_touch(id, phase, at, size);
+            return;
         }
         let l = self.layout();
         match phase {
@@ -909,8 +967,14 @@ impl TouchPad {
                 let held = |k: usize| self.fingers.iter().any(|f| matches!(f.role, Role::Stick { which, .. } if which == k));
                 let role = if let Some(b) = l.button_at(at) {
                     Role::Button(b.bit)
-                } else if let Some(which) = (0..2).find(|&k| !held(k) && l.sticks[k].takes(at, self.window)) {
-                    Role::Stick { which, centre: at }
+                } else if let Some(which) = (0..2).filter(|&k| !held(k) && l.sticks[k].takes(at, self.window)).min_by(|&a, &b| {
+                    // A visible ring takes precedence over a floating zone
+                    // when the player puts one stick on the other's side.
+                    let (da, db) = (dist(l.sticks[a].home, at), dist(l.sticks[b].home, at));
+                    (da > l.sticks[a].r).cmp(&(db > l.sticks[b].r)).then_with(|| da.total_cmp(&db))
+                }) {
+                    let placed = self.opts.positions[Control::Stick(which).index()].is_some();
+                    Role::Stick { which, centre: if placed { l.sticks[which].home } else { at } }
                 } else {
                     Role::Look { start: at, moved: false }
                 };
@@ -960,82 +1024,60 @@ impl TouchPad {
         }
     }
 
-    /// A finger while Move Touch Pad is on: on the bar's Done or Reset, that
-    /// button; else the first finger down takes the part it is on and drags
-    /// it (kept on the screen), a second makes the two a pinch, which sizes
-    /// the sticks and the buttons together in Touch Stick Size's steps (the
-    /// drag stops). The last finger's lift ends the edit, to be kept
-    /// (`take_edited`).
+    /// All editor gestures belong to the preview. Only a tap on Save asks
+    /// the viewer to keep it.
     fn edit_touch(&mut self, id: u64, phase: Phase, at: [f32; 2], size: (u32, u32)) {
-        let short = size.0.min(size.1).max(1) as f32;
-        let wide = size.0 >= size.1;
         match phase {
             Phase::Started => {
-                let f = render::ui::frame_from_window(size, at);
-                let button = EDIT_BUTTONS.with(|b| b.borrow().iter().find(|(r, _)| f[0] >= r[0] && f[0] <= r[2] && f[1] >= r[1] && f[1] <= r[3]).map(|b| b.1));
-                if let Some(b) = button {
-                    match b {
-                        EditButton::Done => set_editing(false),
-                        EditButton::Reset => {
-                            let o = reset_opts(self.drawn_opts());
-                            self.live = Some(o);
-                            self.edited = Some(o);
-                        }
-                    }
-                    self.grips.clear();
-                    self.pinch_from = None;
-                    return;
-                }
+                self.grips.retain(|g| g.id != id);
+                if self.grips.len() >= 2 { return; }
+                let mut grip = Grip { id, from: at, at, dragged: false, control: None, action: None };
                 let o = self.drawn_opts();
-                let part = if self.grips.is_empty() { layout(size, &o).part_at(at, wide) } else { None };
-                let start = part.map_or([0.0; 2], |p| moves_drawn(size, &o)[p.index()]);
-                self.grips.retain(|g| g.id != id);
-                self.grips.push(Grip { id, part, from: at, at, start });
-                if self.grips.len() == 2 {
-                    let d = dist(self.grips[0].at, self.grips[1].at);
-                    self.pinch_from = Some((d.max(1.0), o.stick, o.buttons));
-                    for g in &mut self.grips {
-                        g.part = None;
-                    }
-                }
-            }
-            Phase::Moved => {
-                let Some(g) = self.grips.iter_mut().find(|g| g.id == id) else { return };
-                g.at = at;
-                let g = *g;
-                let mut o = self.drawn_opts();
-                if let (2.., Some((d0, s0, b0))) = (self.grips.len(), self.pinch_from) {
-                    let k = dist(self.grips[0].at, self.grips[1].at) / d0;
-                    (o.stick, o.buttons) = (pinched(s0 * k), pinched(b0 * k));
-                } else if let Some(p) = g.part {
-                    o.moves[p.index()] = [g.start[0] + (at[0] - g.from[0]) / short, g.start[1] + (at[1] - g.from[1]) / short];
-                    // kept as drawn: a drag past the screen's side moves it
-                    // back at once
-                    o.moves[p.index()] = moves_drawn(size, &o)[p.index()];
+                if let Some(first) = self.grips.first_mut() {
+                    first.control = None;
+                    first.action = None;
+                    self.pinch_from = Some((dist(first.at, at).max(1.0), o.stick, o.buttons));
                 } else {
-                    return;
+                    grip.control = layout(size, &o).control_at(at);
+                    grip.action = edit_button_at(size, at);
                 }
-                if o != self.drawn_opts() {
-                    self.live = Some(o);
-                }
+                self.grips.push(grip);
             }
+            Phase::Moved => self.move_grip(id, at, size),
             Phase::Ended | Phase::Cancelled => {
-                self.grips.retain(|g| g.id != id);
-                if self.grips.len() < 2 {
-                    self.pinch_from = None;
-                }
-                if self.grips.is_empty()
-                    && let Some(o) = self.live
-                {
-                    self.edited = Some(o);
+                let Some(i) = self.grips.iter().position(|g| g.id == id) else { return };
+                if phase == Phase::Ended && self.grips[i].at != at { self.move_grip(id, at, size); }
+                let g = self.grips.remove(i);
+                self.pinch_from = None;
+                if phase == Phase::Ended && !g.dragged && g.action == edit_button_at(size, at) {
+                    match g.action {
+                        Some(EditButton::Save) => self.save_requested = true,
+                        Some(EditButton::Cancel) => self.set_edit(false),
+                        Some(EditButton::Reset) => self.live = Some(reset_opts(self.drawn_opts())),
+                        None => {}
+                    }
                 }
             }
         }
     }
 
-    /// The part being dragged while the pad is edited, if any.
-    fn dragged(&self) -> Option<Part> {
-        self.grips.iter().find_map(|g| g.part)
+    fn move_grip(&mut self, id: u64, at: [f32; 2], size: (u32, u32)) {
+        let Some(g) = self.grips.iter_mut().find(|g| g.id == id) else { return };
+        g.at = at;
+        g.dragged |= dist(at, g.from) > tap_slop(size);
+        let g = *g;
+        let mut o = self.drawn_opts();
+        if let Some((d, stick, buttons)) = self.pinch_from {
+            let ratio = dist(self.grips[0].at, self.grips[1].at) / d;
+            o.stick = pinched(stick * ratio);
+            o.buttons = pinched(buttons * ratio);
+        } else if let Some((control, centre, radius)) = g.control.filter(|_| g.dragged) {
+            let to = [centre[0] + (at[0] - g.from[0]), centre[1] + (at[1] - g.from[1])];
+            o.positions[control.index()] = Some(control_position(to, radius, size));
+        } else {
+            return;
+        }
+        self.live = Some(o);
     }
 
     /// The pad as the fingers hold it: the buttons touched, the sticks'
@@ -1103,11 +1145,7 @@ impl TouchPad {
     pub fn hide(&mut self) {
         self.shown = false;
         self.fingers.clear();
-        self.grips.clear();
-        self.pinch_from = None;
-        if let Some(o) = self.live.take() {
-            self.edited = Some(o);
-        }
+        self.set_edit(false);
     }
 
     /// The disc and the ring the buttons and the sticks are drawn on, made
@@ -1157,7 +1195,7 @@ impl TouchPad {
     fn quads(&self, size: (u32, u32), dim: bool, glyph: &dyn Fn(i32) -> Option<Glyph>, disc: usize, ring: usize) -> Vec<Quad> {
         let l = layout(size, &self.drawn_opts());
         let held = self.report().buttons;
-        let op = if self.opts.opacity.is_nan() { 1.0 } else { self.opts.opacity.clamp(FAINTEST, BRIGHTEST) };
+        let op = if self.edit || self.opts.opacity.is_nan() { 1.0 } else { self.opts.opacity.clamp(FAINTEST, BRIGHTEST) };
         let alpha = |a: f32| if op == 1.0 { a } else { (a * op).min(1.0) };
         let quad = |tex: usize, c: [f32; 2], half: [f32; 2], uv: [f32; 4], color: [f32; 4]| {
             let p = |x: f32, y: f32| render::ui::frame_from_window(size, [x, y]);
@@ -1173,21 +1211,12 @@ impl TouchPad {
         let mut out = Vec::new();
         let full = [0.0, 0.0, 1.0, 1.0];
         let fade = if dim { 0.7 } else { 1.0 };
-        // Move Touch Pad: each part's box, filled lightly (the one held
-        // fuller) and outlined, under its discs (the disc's middle texels
-        // are white)
+        // Outline each draggable control, including when play opacity is low.
         if self.edit {
-            let wide = size.0 >= size.1;
-            let solid = [0.5, 0.5, 0.5, 0.5];
-            for part in PARTS {
-                let Some(b) = l.part_box(part, wide) else { continue };
-                let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
-                let half = [(b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0];
-                let fill = if self.dragged() == Some(part) { 0.3 } else { 0.12 };
-                out.push(quad(disc, c, half, solid, [1.0, 0.85, 0.25, fill]));
-                for (ec, eh) in [([c[0], b[1]], [half[0], 1.0]), ([c[0], b[3]], [half[0], 1.0]), ([b[0], c[1]], [1.0, half[1]]), ([b[2], c[1]], [1.0, half[1]])] {
-                    out.push(quad(disc, ec, eh, solid, [1.0, 0.85, 0.25, 0.9]));
-                }
+            let selected = self.grips.first().and_then(|g| g.control).map(|c| c.0);
+            for (control, centre, radius) in l.controls() {
+                let color = if selected == Some(control) { [1.0, 0.94, 0.5, 1.0] } else { [1.0, 0.76, 0.2, 0.7] };
+                out.push(quad(ring, centre, [radius * 1.06; 2], full, color));
             }
         }
         for b in &l.buttons {
@@ -1258,25 +1287,39 @@ pub fn draw_pad(ui: &mut Ui, device: &render::wgpu::Device, queue: &render::wgpu
         }
     }
     touch.draw(ui, size, dim, &|id| glyphs.iter().find(|g| g.0 == id).map(|g| g.1));
-    match parts {
-        Some((_, assets)) if touch.edit && touch.shown => draw_edit_bar(ui, assets, size),
-        _ => EDIT_BUTTONS.with(|b| b.borrow_mut().clear()),
+    if touch.edit && touch.shown && let Some((_, assets)) = parts {
+        draw_edit_bar(ui, assets, size, touch.save_failed);
     }
 }
 
-/// The edit bar's words.
-const EDIT_TEXT: &str = "Move Touch Pad: drag a part, pinch to size";
+fn edit_text_height(size: (u32, u32)) -> f32 {
+    if size.1 > size.0 { 32.0 } else { 24.0 }
+}
 
-/// Move Touch Pad's bar across the screen's middle, a fifth of the way down:
-/// its words, Reset and Done, noted for `TouchPad::touch`.
-fn draw_edit_bar(ui: &mut Ui, assets: &crate::ui::UiAssets, size: (u32, u32)) {
+/// Frame-space hit rectangles shared by drawing and touch, including
+/// immediately after rotation. The toolbar fits inside the narrowest frame.
+fn edit_buttons(size: (u32, u32)) -> [([f32; 4], EditButton); 3] {
+    let top = render::ui::frame_from_window(size, [0.0, 0.17 * size.1 as f32])[1] + edit_text_height(size) + 9.0;
+    let height = if size.1 > size.0 { 66.0 } else { 50.0 };
+    [EditButton::Reset, EditButton::Cancel, EditButton::Save].map(|action| {
+        let x = match action { EditButton::Reset => 162.0, EditButton::Cancel => 270.0, EditButton::Save => 378.0 };
+        ([x, top, x + 100.0, top + height], action)
+    })
+}
+
+fn edit_button_at(size: (u32, u32), at: [f32; 2]) -> Option<EditButton> {
+    let [x, y] = render::ui::frame_from_window(size, at);
+    edit_buttons(size).into_iter().find(|(r, _)| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]).map(|(_, action)| action)
+}
+
+fn draw_edit_bar(ui: &mut Ui, assets: &crate::ui::UiAssets, size: (u32, u32), save_failed: bool) {
     let (Some(white), Some(font)) = (assets.white, assets.font) else { return };
     let (anchor, vertical, shift, viewport) = (ui.anchor, ui.vertical, ui.shift, ui.viewport);
     ui.anchor = render::ui::Anchor::Middle;
     ui.vertical = render::ui::Vertical::Middle;
     ui.shift = [0.0; 2];
     ui.viewport = None;
-    let text_h = 11.0;
+    let text_h = edit_text_height(size);
     let scale = text_h / ui.fonts[font].height.max(1) as f32;
     let width = |ui: &Ui, s: &str| ui.fonts[font].string_width(&crate::ui::wide(s)) as f32 * scale;
     let fill = |ui: &mut Ui, r: [f32; 4], color: [f32; 4]| {
@@ -1293,35 +1336,23 @@ fn draw_edit_bar(ui: &mut Ui, assets: &crate::ui::UiAssets, size: (u32, u32)) {
             q.clip = Some(render::ui::WHOLE);
         }
     };
-    // a finger's buttons: twice the HUD bar's height
-    let pad = 4.0;
-    let h = text_h + pad * 6.0;
-    let (reset_w, done_w) = (width(ui, "Reset") + pad * 8.0, width(ui, "Done") + pad * 8.0);
-    let text_w = width(ui, EDIT_TEXT);
-    let w = pad * 3.0 + text_w + pad * 3.0 + reset_w + pad * 2.0 + done_w + pad;
-    // a fifth of the way down: under the HUD's compass and bars, over the
-    // pad's parts held wide, above them held upright
-    let top = render::ui::frame_from_window(size, [0.0, 0.2 * size.1 as f32])[1];
-    let (x0, y0) = (320.0 - w / 2.0, top);
-    fill(ui, [x0, y0, x0 + w, y0 + h], [0.0, 0.0, 0.0, 0.7]);
-    words(ui, x0 + pad * 3.0, y0 + (h - text_h) / 2.0, EDIT_TEXT);
-    let mut x = x0 + pad * 3.0 + text_w + pad * 3.0;
-    let mut buttons = Vec::new();
-    for (label, bw, k) in [("Reset", reset_w, EditButton::Reset), ("Done", done_w, EditButton::Done)] {
-        let r = [x, y0 + 2.0, x + bw, y0 + h - 2.0];
-        fill(ui, r, [0.35, 0.3, 0.12, 0.95]);
-        words(ui, x + pad * 4.0, y0 + (h - text_h) / 2.0, label);
-        buttons.push((r, k));
-        x += bw + pad * 2.0;
+    let buttons = edit_buttons(size);
+    let first = buttons[0].0;
+    let last = buttons[2].0;
+    let hint = if save_failed { "Could not save. Tap Save to retry." } else { "Drag a control. Pinch to resize." };
+    let hint_x = 320.0 - width(ui, hint) / 2.0;
+    fill(ui, [first[0].min(hint_x) - 5.0, first[1] - text_h - 9.0, last[2].max(640.0 - hint_x) + 5.0, first[3] + 5.0], [0.0, 0.0, 0.0, 0.78]);
+    words(ui, hint_x, first[1] - text_h - 5.0, hint);
+    for (r, action) in buttons {
+        let (label, color) = match action {
+            EditButton::Reset => ("Reset", [0.2, 0.2, 0.22, 0.95]),
+            EditButton::Cancel => ("Cancel", [0.2, 0.2, 0.22, 0.95]),
+            EditButton::Save => ("Save", [0.4, 0.32, 0.12, 0.98]),
+        };
+        fill(ui, r, color);
+        words(ui, (r[0] + r[2] - width(ui, label)) / 2.0, (r[1] + r[3] - text_h) / 2.0, label);
     }
-    EDIT_BUTTONS.with(|b| *b.borrow_mut() = buttons);
     (ui.anchor, ui.vertical, ui.shift, ui.viewport) = (anchor, vertical, shift, viewport);
-}
-
-/// The edit bar's buttons as if drawn at `r` (frame pixels), for a test.
-#[cfg(test)]
-pub(crate) fn testing_edit_buttons(b: Vec<([f32; 4], EditButton)>) {
-    EDIT_BUTTONS.with(|e| *e.borrow_mut() = b);
 }
 
 /// The fingers where a pointer is taken instead of the pad (the client's
@@ -2404,7 +2435,7 @@ mod tests {
                     let l = layout(size, &o);
                     let b = l.part_box(part, wide).unwrap();
                     assert!(b[0] >= -0.01 && b[1] >= -0.01 && b[2] <= w + 0.01 && b[3] <= h + 0.01, "{size:?} {part:?} {m:?}: on the screen {b:?}");
-                    let d = moves_drawn(size, &o)[part.index()].map(|v| v * w.min(h));
+                    let d = part_shift(&base, size, part, m);
                     if m[0].abs() < 0.5 && !m[0].is_nan() {
                         // a small move inside the screen is the move asked
                         let room = base.part_box(part, wide).unwrap();
@@ -2427,109 +2458,151 @@ mod tests {
         }
     }
 
-    /// Move Touch Pad: a finger on the left side drags it (its d-pad and its
-    /// stick with it, the right side left), pressing nothing on the port and
-    /// looking nowhere; its lift hands the pad as it was left to be kept,
-    /// once, and from then it is drawn so. A drag past the screen's side keeps
-    /// it whole on the screen. The control: with Move Touch Pad off the same
-    /// finger on the d-pad presses Up.
-    #[test]
-    fn move_touch_pad_drags_a_part_by_a_finger() {
-        let t = Instant::now();
-        let base = layout(SIZE, &Opts::default());
-        let up = base.buttons.iter().find(|b| b.bit == bit::UP).unwrap().at;
-        let mut p = TouchPad::new(true);
-        p.touch(1, Phase::Started, up, t, SIZE);
-        assert_eq!(p.report().buttons, bit::UP, "the control: off, the d-pad's");
-        p.touch(1, Phase::Ended, up, t, SIZE);
-        p.edit = true;
-        p.touch(2, Phase::Started, up, t, SIZE);
-        assert_eq!(p.report(), Report::default(), "nothing pressed");
-        p.touch(2, Phase::Moved, [up[0] + 100.0, up[1] - 50.0], t, SIZE);
-        assert_eq!((p.report(), p.take_look()), (Report::default(), (0.0, 0.0, 0.0)), "nothing pressed or looked");
-        let l = p.layout();
-        let moved = |l: &Layout, b: u16| l.buttons.iter().find(|x| x.bit == b).unwrap().at;
-        assert_eq!(moved(&l, bit::UP), [up[0] + 100.0, up[1] - 50.0], "drawn where the finger has it");
-        assert_eq!(l.sticks[0].home, [base.sticks[0].home[0] + 100.0, base.sticks[0].home[1] - 50.0], "its stick with it");
-        assert_eq!((moved(&l, bit::TRIANGLE), l.sticks[1].home), (moved(&base, bit::TRIANGLE), base.sticks[1].home), "the right side left");
-        assert_eq!(p.take_edited(), None, "nothing kept while the finger is down");
-        p.touch(2, Phase::Ended, [up[0] + 100.0, up[1] - 50.0], t, SIZE);
-        let o = p.take_edited().expect("kept at the lift");
-        let short = SIZE.1 as f32;
-        assert!((o.moves[0][0] - 100.0 / short).abs() < 1e-5 && (o.moves[0][1] + 50.0 / short).abs() < 1e-5 && o.moves[1] == [0.0; 2], "{o:?}");
-        assert_eq!((p.opts, p.take_edited()), (o, None), "drawn so, handed once");
-        assert!(p.take_clicks().is_empty(), "no tap");
-        // past the screen's side: whole on it
-        let now = moved(&p.layout(), bit::UP);
-        p.touch(3, Phase::Started, now, t, SIZE);
-        p.touch(3, Phase::Moved, [now[0] - 5000.0, now[1]], t, SIZE);
-        p.touch(3, Phase::Ended, [now[0] - 5000.0, now[1]], t, SIZE);
-        let o = p.take_edited().unwrap();
-        let b = layout(SIZE, &o).part_box(Part::Left, true).unwrap();
-        assert!(b[0].abs() < 0.01, "at the left edge: {b:?}");
-        // a drag back right moves it at once (the move kept is the one drawn)
-        let now = moved(&p.layout(), bit::UP);
-        p.touch(4, Phase::Started, now, t, SIZE);
-        p.touch(4, Phase::Moved, [now[0] + 10.0, now[1]], t, SIZE);
-        assert!((moved(&p.layout(), bit::UP)[0] - now[0] - 10.0).abs() < 0.01, "no slack to take up");
-        p.touch(4, Phase::Ended, [now[0] + 10.0, now[1]], t, SIZE);
-        // the middle, by Select
-        let sel = moved(&p.layout(), bit::SELECT);
-        p.touch(5, Phase::Started, sel, t, SIZE);
-        p.touch(5, Phase::Moved, [sel[0], sel[1] + 200.0], t, SIZE);
-        p.touch(5, Phase::Ended, [sel[0], sel[1] + 200.0], t, SIZE);
-        assert!((p.take_edited().unwrap().moves[2][1] - 200.0 / short).abs() < 1e-5, "Select and Start moved down");
+    fn toolbar(action: EditButton, size: (u32, u32)) -> [f32; 2] {
+        let (r, _) = edit_buttons(size).into_iter().find(|(_, b)| *b == action).unwrap();
+        render::ui::window_from_frame(size, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0])
     }
 
-    /// Two fingers on the pad while it is edited pinch both sizes alike, in
-    /// the rows' fives and range (apart larger, together smaller), and stop a
-    /// drag; the bar's Reset puts the sizes and every move back (the opacity
-    /// kept), Done turns Move Touch Pad off, and a finger off every part and
-    /// the bar does nothing.
+    fn tap_bar(p: &mut TouchPad, action: EditButton, size: (u32, u32)) {
+        let at = toolbar(action, size);
+        let now = Instant::now();
+        p.touch(9, Phase::Started, at, now, size);
+        p.touch(9, Phase::Ended, at, now, size);
+    }
+
     #[test]
-    fn a_pinch_sizes_the_pad_and_the_bar_resets_or_ends_it() {
+    fn each_control_moves_independently_and_only_save_commits() {
         let t = Instant::now();
+        for size in [SIZE, (390, 844)] {
+            let saved = Opts { moves: [[0.015, -0.02], [0.0; 2], [0.0; 2]], low_start: true, ..Opts::default() };
+            let original = layout(size, &saved);
+            let to = [size.0 as f32 * 0.52, size.1 as f32 * 0.48];
+            for (control, from, _) in original.controls() {
+                let mut p = TouchPad { opts: saved, ..TouchPad::new(true) };
+                set_editing(true);
+                p.set_edit(true);
+                p.touch(1, Phase::Started, from, t, size);
+                p.touch(1, Phase::Moved, to, t, size);
+                p.touch(1, Phase::Ended, to, t, size);
+                p.save_if_requested(|_| panic!("finger lift saved the preview"));
+                assert_eq!(p.opts, saved);
+                assert_eq!(p.report(), Report::default());
+                assert_eq!(p.take_look(), (0.0, 0.0, 0.0));
+                assert!(p.take_clicks().is_empty());
+                for ((id, at, _), (_, was, _)) in p.layout().controls().zip(original.controls()) {
+                    if id == control {
+                        assert!(dist(at, to) < 0.2, "{size:?} {id:?} {at:?} {to:?}");
+                    } else {
+                        assert_eq!(at, was, "{size:?} {control:?} moved {id:?}");
+                    }
+                }
+                tap_bar(&mut p, EditButton::Save, size);
+                let mut writes = 0;
+                p.save_if_requested(|_| { writes += 1; true });
+                p.save_if_requested(|_| panic!("saved twice"));
+                assert_eq!(writes, 1);
+                assert!(!editing() && !p.edit);
+                let opts = p.opts;
+                let (_, at, radius) = p.layout().controls().find(|c| c.0 == control).unwrap();
+                let pushed = [at[0] + radius * 0.55, at[1]];
+                p.touch(2, Phase::Started, at, t, size);
+                p.touch(2, Phase::Moved, pushed, t, size);
+                match control {
+                    Control::Button(b) => assert_eq!(p.report().buttons, b),
+                    Control::Stick(i) => {
+                        let axis = if i == 0 { 2 } else { 0 };
+                        assert!((p.report().sticks[axis] - 0.55).abs() < 1e-4);
+                    }
+                }
+                p.touch(2, Phase::Ended, pushed, t, size);
+                assert_eq!(p.drawn_opts(), opts, "ordinary play moved the control");
+            }
+        }
+    }
+
+    #[test]
+    fn pinch_reset_cancel_and_an_interrupted_session_only_affect_the_preview() {
+        let t = Instant::now();
+        let mut saved = Opts { opacity: 0.5, low_start: true, ..Opts::default() };
+        saved.positions[Control::Button(bit::START).index()] = Some([5000, 1000]);
+        let mut p = TouchPad { opts: saved, ..TouchPad::new(true) };
+        for end in [EditButton::Cancel, EditButton::Save] {
+            set_editing(true);
+            p.set_edit(true);
+            let (a, b) = ([1000.0, 500.0], [1200.0, 500.0]);
+            p.touch(1, Phase::Started, a, t, SIZE);
+            p.touch(2, Phase::Started, b, t, SIZE);
+            p.touch(2, Phase::Moved, [1300.0, 500.0], t, SIZE);
+            assert_eq!((p.drawn_opts().stick, p.drawn_opts().buttons), (1.5, 1.5));
+            p.touch(2, Phase::Moved, [9000.0, 500.0], t, SIZE);
+            assert_eq!(p.drawn_opts().stick, LARGEST);
+            p.touch(1, Phase::Ended, a, t, SIZE);
+            p.touch(2, Phase::Ended, [9000.0, 500.0], t, SIZE);
+            tap_bar(&mut p, EditButton::Reset, SIZE);
+            assert_eq!(p.drawn_opts(), reset_opts(saved));
+            assert_eq!(p.opts, saved);
+            // Neither a cancelled press nor one dragged out and back commits.
+            let save = toolbar(EditButton::Save, SIZE);
+            p.touch(1, Phase::Started, save, t, SIZE);
+            p.touch(1, Phase::Cancelled, save, t, SIZE);
+            p.touch(1, Phase::Started, save, t, SIZE);
+            p.touch(1, Phase::Moved, a, t, SIZE);
+            p.touch(1, Phase::Ended, save, t, SIZE);
+            p.save_if_requested(|_| panic!("unconfirmed edit was written"));
+            assert!(editing());
+            tap_bar(&mut p, end, SIZE);
+            if end == EditButton::Cancel {
+                p.save_if_requested(|_| panic!("Cancel wrote settings"));
+                assert_eq!(p.drawn_opts(), saved);
+            } else {
+                p.save_if_requested(|_| false);
+                assert!(p.edit && p.save_failed);
+                assert_eq!(p.opts, saved);
+                tap_bar(&mut p, EditButton::Save, SIZE);
+                p.save_if_requested(|o| *o == reset_opts(saved));
+                assert_eq!(p.opts, reset_opts(saved));
+            }
+            assert!(!p.edit && !editing());
+        }
+        // Switching away mid-drag discards the draft and its remaining finger.
         set_editing(true);
+        p.set_edit(true);
+        let stick = p.layout().sticks[0].home;
+        p.touch(1, Phase::Started, stick, t, SIZE);
+        p.touch(1, Phase::Moved, [900.0, 400.0], t, SIZE);
+        assert_ne!(p.drawn_opts(), p.opts);
+        p.cancel_edit();
+        p.touch(1, Phase::Ended, [900.0, 400.0], t, SIZE);
+        assert_eq!(p.drawn_opts(), p.opts);
+        assert!(!editing() && p.take_clicks().is_empty());
+    }
+
+    #[test]
+    fn custom_sticks_stay_in_bounds_on_rotation_and_the_old_zone_is_free() {
         let mut p = TouchPad::new(true);
-        p.edit = true;
-        p.opts.opacity = 0.5;
-        let (a, b) = ([1000.0, 500.0], [1200.0, 500.0]);
-        p.touch(1, Phase::Started, a, t, SIZE);
-        p.touch(2, Phase::Started, b, t, SIZE);
-        p.touch(2, Phase::Moved, [1300.0, 500.0], t, SIZE);
-        // 300 / 200 = 1.5
-        assert_eq!((p.drawn_opts().stick, p.drawn_opts().buttons), (1.5, 1.5));
-        p.touch(2, Phase::Moved, [1203.0, 500.0], t, SIZE);
-        assert_eq!((p.drawn_opts().stick, p.drawn_opts().buttons), (1.0, 1.0), "203/200 to the nearest five");
-        p.touch(1, Phase::Moved, [1190.0, 500.0], t, SIZE);
-        assert_eq!(p.drawn_opts().stick, SMALLEST, "no smaller than the rows go");
-        p.touch(2, Phase::Moved, [9000.0, 500.0], t, SIZE);
-        assert_eq!(p.drawn_opts().buttons, LARGEST, "no larger");
-        assert_eq!(p.drawn_opts().moves, [[0.0; 2]; 3], "no part dragged by a pinch");
-        p.touch(1, Phase::Ended, [1190.0, 500.0], t, SIZE);
-        assert_eq!(p.take_edited(), None, "one finger still down");
-        p.touch(2, Phase::Moved, [8000.0, 500.0], t, SIZE);
-        p.touch(2, Phase::Ended, [8000.0, 500.0], t, SIZE);
-        let o = p.take_edited().unwrap();
-        assert_eq!((o.stick, o.buttons, o.opacity), (LARGEST, LARGEST, 0.5), "kept at the last lift");
-        // the bar (as drawn at frame rectangles)
-        let reset = [100.0, 100.0, 140.0, 120.0];
-        let done = [150.0, 100.0, 190.0, 120.0];
-        testing_edit_buttons(vec![(reset, EditButton::Reset), (done, EditButton::Done)]);
-        let window = |f: [f32; 2]| render::ui::window_from_frame(SIZE, f);
-        p.opts.moves[1] = [0.2, 0.1];
-        p.touch(3, Phase::Started, window([120.0, 110.0]), t, SIZE);
-        p.touch(3, Phase::Ended, window([120.0, 110.0]), t, SIZE);
-        assert_eq!(p.take_edited(), Some(Opts { opacity: 0.5, ..Opts::default() }), "Reset: as it was, its opacity kept");
-        assert!(editing(), "still editing");
-        // nowhere: the middle of a wide screen holds no part
-        p.touch(4, Phase::Started, [1200.0, 300.0], t, SIZE);
-        p.touch(4, Phase::Moved, [1300.0, 400.0], t, SIZE);
-        p.touch(4, Phase::Ended, [1300.0, 400.0], t, SIZE);
-        assert_eq!(p.take_edited(), None, "off every part: nothing");
-        p.touch(5, Phase::Started, window([170.0, 110.0]), t, SIZE);
-        assert!(!editing(), "Done");
-        set_editing(false);
+        let t = Instant::now();
+        let original = layout(SIZE, &p.opts);
+        let stick = original.sticks[0];
+        set_editing(true);
+        p.set_edit(true);
+        p.touch(1, Phase::Started, stick.home, t, SIZE);
+        let beyond = [SIZE.0 as f32 + 500.0, -500.0];
+        p.touch(1, Phase::Moved, beyond, t, SIZE);
+        p.touch(1, Phase::Ended, beyond, t, SIZE);
+        tap_bar(&mut p, EditButton::Save, SIZE);
+        p.save_if_requested(|_| true);
+        assert_eq!(p.opts.positions[Control::Stick(0).index()], Some([POSITION_MAX, 0]));
+        for size in shapes() {
+            let s = layout(size, &p.opts).sticks[0];
+            assert!((s.home[0] + s.r - size.0 as f32).abs() < 0.01 && (s.home[1] - s.r).abs() < 0.01);
+            let offset = [s.home[0] - s.r * 0.6, s.home[1]];
+            p.touch(1, Phase::Started, offset, t, size);
+            assert!((p.report().sticks[2] + 0.6).abs() < 1e-4, "fixed base at {size:?}");
+            p.touch(1, Phase::Ended, offset, t, size);
+        }
+        p.touch(1, Phase::Started, stick.home, t, SIZE);
+        p.touch(1, Phase::Ended, stick.home, t, SIZE);
+        assert_eq!(p.take_clicks().len(), 1, "former stick position is free for a world tap");
     }
 }
 

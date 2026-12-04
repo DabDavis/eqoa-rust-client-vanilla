@@ -136,6 +136,19 @@ fn offline_pc_and_controller_hud_png() {
     }
 }
 
+#[test]
+#[ignore = "offline touch editor visual check with a local disc and output directory"]
+fn offline_touch_layout_editor_png() {
+    let (mut lib, src, output) = offline_assets();
+    crate::settings::testing::reset(false);
+    for (size, name) in [((844, 390), "touch-landscape.png"), ((390, 844), "touch-portrait.png")] {
+        crate::touch::set_editing(true);
+        let script = crate::viewer::Script { ms: 512, controls: Default::default() };
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch editor capture");
+        crate::touch::set_editing(false);
+    }
+}
+
 /// The faction tracker (Heirloom petition 3216) in the Controller's HUD: a
 /// standing below zero (red, the bar to the left) and one above (blue, to the
 /// right), each in Both; Number and Bar alone once each.
