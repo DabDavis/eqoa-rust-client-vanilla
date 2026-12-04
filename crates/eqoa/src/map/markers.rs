@@ -229,6 +229,17 @@ impl Marker {
     }
 }
 
+/// Whether marker `m` is a camp whose levels hold creature level `level` (the
+/// camp level filter, Heirloom petition 3889).
+pub fn fits(m: Marker, level: u8) -> bool {
+    matches!(m, Marker::Camp(i) if (CAMPS[i].levels.0..=CAMPS[i].levels.1).contains(&level))
+}
+
+/// The camp level filter's ring round a camp that fits, and how faded a
+/// camp that does not is drawn.
+pub const LIT: [f32; 4] = [1.0, 0.9, 0.2, 1.0];
+pub const FADED: f32 = 0.3;
+
 /// Every marker of world `world`: the coaches, then the camps (drawn in that
 /// order, so a camp's badge is over a coach's horseshoe).
 pub fn of_world(world: i32) -> impl Iterator<Item = Marker> {
@@ -527,30 +538,52 @@ fn horseshoe_arc() -> impl Iterator<Item = (f32, f32)> {
 /// the size of the map's names (the font `font`: its height and index on
 /// the layer), an other camp's darker (`BADGE_OTHER`), and each camp's name
 /// under it once the map is in close (`scale`, world units a window pixel,
-/// below `NAMES_FROM`).
-pub fn draw_badges(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, font: Option<(f32, usize)>, camps: &[(Marker, [f32; 2])], scale: f32) {
+/// below `NAMES_FROM`). With the camp level filter (`level`, petition 3889)
+/// a camp that fits is ringed in gold (`LIT`) and named at any zoom in close
+/// enough for letters, one that does not faded (`FADED`), drawn first so the
+/// lit ones are over it.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_badges(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, font: Option<(f32, usize)>, camps: &[(Marker, [f32; 2])], scale: f32, level: Option<u8>) {
     let label = vi::ui::wide("XP");
     let (h, tw) = font.map_or((14.0, 20.0), |(h, fo)| (h, ui.fonts[fo].string_width(&label) as f32));
+    let lit = |m: Marker| level.is_some_and(|n| fits(m, n));
+    let mut camps = camps.to_vec();
+    camps.sort_by_key(|&(m, _)| lit(m));
+    let look = |m: Marker| {
+        let (fill, text) = badge(m);
+        if level.is_some() && !lit(m) { (fade(fill), fade(text)) } else { (fill, text) }
+    };
     if scale > COMPACT_FROM {
         // far out: a small red mark each, no letters
-        for &(m, p) in camps {
-            rect(ui, white, [p[0] - 4.5, p[1] - 4.5, p[0] + 4.5, p[1] + 4.5], OUTLINE);
-            rect(ui, white, [p[0] - 3.5, p[1] - 3.5, p[0] + 3.5, p[1] + 3.5], badge(m).0);
+        for &(m, p) in &camps {
+            if lit(m) {
+                rect(ui, white, [p[0] - 7.0, p[1] - 7.0, p[0] + 7.0, p[1] + 7.0], LIT);
+            }
+            rect(ui, white, [p[0] - 4.5, p[1] - 4.5, p[0] + 4.5, p[1] + 4.5], if level.is_some() && !lit(m) { fade(OUTLINE) } else { OUTLINE });
+            rect(ui, white, [p[0] - 3.5, p[1] - 3.5, p[0] + 3.5, p[1] + 3.5], look(m).0);
         }
         return;
     }
     let (hw, hh) = (tw / 2.0 + 4.0, h / 2.0);
-    for &(m, p) in camps {
-        rect(ui, white, [p[0] - hw - 1.5, p[1] - hh - 1.5, p[0] + hw + 1.5, p[1] + hh + 1.5], OUTLINE);
-        rect(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], badge(m).0);
+    for &(m, p) in &camps {
+        if lit(m) {
+            rect(ui, white, [p[0] - hw - 4.0, p[1] - hh - 4.0, p[0] + hw + 4.0, p[1] + hh + 4.0], LIT);
+        }
+        rect(ui, white, [p[0] - hw - 1.5, p[1] - hh - 1.5, p[0] + hw + 1.5, p[1] + hh + 1.5], if level.is_some() && !lit(m) { fade(OUTLINE) } else { OUTLINE });
+        rect(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], look(m).0);
     }
     let mut r = assets.raster(ui);
-    for &(m, p) in camps {
-        vui.draw_centered_string_ex(&mut r, &label, p[0].round() as i32, p[1].round() as i32, badge(m).1, 0, false);
-        if let (true, Marker::Camp(i)) = (scale < NAMES_FROM, m) {
-            vui.draw_centered_string_ex(&mut r, &vi::ui::wide(CAMPS[i].name), p[0].round() as i32, (p[1] + hh + h * 0.75).round() as i32, super::chrome::NAME, 0, true);
+    for &(m, p) in &camps {
+        vui.draw_centered_string_ex(&mut r, &label, p[0].round() as i32, p[1].round() as i32, look(m).1, 0, false);
+        if let (true, Marker::Camp(i)) = (scale < NAMES_FROM || lit(m), m) {
+            vui.draw_centered_string_ex(&mut r, &vi::ui::wide(CAMPS[i].name), p[0].round() as i32, (p[1] + hh + h * 0.75 + if lit(m) { 3.0 } else { 0.0 }).round() as i32, if lit(m) { LIT } else { super::chrome::NAME }, 0, true);
         }
     }
+}
+
+/// A colour faded for a camp the level filter leaves out.
+fn fade(c: [f32; 4]) -> [f32; 4] {
+    [c[0], c[1], c[2], c[3] * FADED]
 }
 
 /// A camp's badge's fill and letters: the guide's red and gold, an other
@@ -626,6 +659,20 @@ fn decode_png(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Petition 3889: the camp level filter takes a camp whose levels hold the
+    /// level, at its ends too, and no coach. The control: a level outside
+    /// every camp's of the world takes none.
+    #[test]
+    fn the_camp_level_filter_takes_the_camps_whose_levels_hold_it() {
+        let camp = (0..CAMPS.len()).find(|&i| CAMPS[i].levels == (41, 45)).map(Marker::Camp).expect("a camp of 41-45");
+        assert!(fits(camp, 41) && fits(camp, 44) && fits(camp, 45));
+        assert!(!fits(camp, 40) && !fits(camp, 46));
+        assert!(!fits(Marker::Coach(0), 44), "a coach is no camp");
+        let lit = |n: u8| of_world(0).filter(|&m| fits(m, n)).count();
+        assert!(lit(20) > 0 && lit(20) < of_world(0).filter(|m| matches!(m, Marker::Camp(_))).count(), "some of Tunaria's camps, not all");
+        assert_eq!(lit(crate::map::LEVEL_MAX), of_world(0).filter(|&m| matches!(m, Marker::Camp(i) if CAMPS[i].levels.1 >= crate::map::LEVEL_MAX)).count());
+    }
 
     /// The towns are where the coach menus put them, each name once in its
     /// world, the biggest first (Qeynos before Kerplunk Outpost); Oggok is

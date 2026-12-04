@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Find camps for your level on the map
+
+- **The full map has a new Level button** (or press **L** with the map open). Type a creature level, such as 44, and press Enter. Every XP camp with creatures of that level lights up in gold with its name, even zoomed out, and the other camps fade. A line under the map's title says how many camps are lit.
+- Press Level again to change the level. Clear the box and press Enter to turn the filter off.
+- On a controller, type **/camplevel 44** in chat to set it, or **/camplevel** on its own to clear it.
+
 ## 2026-12-03 · The bank compares gear on hover
 
 - **The bank's Bags view now compares gear when you point at it.** Point the mouse at an item on either side and its description shows, with the comparison against what you're wearing under it, the same as in your inventory's Bags. Before, the bank only described the item you had clicked, and never compared it.
