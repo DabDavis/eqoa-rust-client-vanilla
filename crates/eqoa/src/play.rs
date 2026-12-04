@@ -243,6 +243,11 @@ impl Drop for Play {
     }
 }
 
+pub struct FrameTimings {
+    pub packets: f64,
+    pub creatures: f64,
+}
+
 pub struct Play {
     pub session: Session,
     pub player: Player,
@@ -1884,9 +1889,12 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
         Some(p) if r != Redo::Build && (p.tint != tint_of(e) || p.petdye != petdye_of(e) || p.pieces != pieces_of(e) || p.player != player) => Redo::Build,
         _ => r,
     };
-    // the art swapped (F9), or a texture pack turned on or off (`texpack`),
-    // since it was built: made anew in the art and the textures now
-    let r = if p.as_ref().is_some_and(|p| p.era != lib.view_for(e.drawn_model as i32) || p.textures != crate::texpack::generation()) { Redo::Build } else { r };
+    // Spread rebuilds that only change the texture pack across frames.
+    let r = match p.as_ref() {
+        Some(p) if p.era != lib.view_for(e.drawn_model as i32) => Redo::Build,
+        Some(p) if r != Redo::Build && p.textures != crate::texpack::generation() && g.renderer.take_model_pack_refresh() => Redo::Build,
+        _ => r,
+    };
     match r {
         Redo::Keep => None,
         Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps))),
@@ -4086,7 +4094,7 @@ impl Play {
         crate::settings::qol::set_off(self.session.qol_off);
     }
 
-    pub fn frame(&mut self, walker: &mut Walker, lib: &Library, mut g: Gpu, game_ms: i64, game_frame: bool, mut sound: Option<&mut crate::sound::Sound>) -> Option<u32> {
+    pub fn frame(&mut self, walker: &mut Walker, lib: &Library, mut g: Gpu, game_ms: i64, game_frame: bool, mut sound: Option<&mut crate::sound::Sound>) -> (Option<u32>, FrameTimings) {
         self.take_modules(sound.as_deref_mut());
         self.drawn = self.drawn.wrapping_add(1);
         let now = self.session.now();
@@ -4095,7 +4103,9 @@ impl Play {
         self.grant_walker(walker, lib);
         let mut new_model = None;
         self.actors_scene(walker);
+        let packets_at = web_time::Instant::now();
         let events = self.session.pump();
+        let packets = packets_at.elapsed().as_secs_f64();
         // the player's Hardcore character fell (`net::hardcore`): its words in
         // the chat and over the death's screen
         if let Some(f) = self.session.hardcore_fall.take() {
@@ -5035,6 +5045,7 @@ impl Play {
         // the far characters' turns, by how many were far the last frame
         let every = far_pose_every(self.far_last);
         let mut far = 0;
+        let creatures_at = web_time::Instant::now();
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             // each one as the game draws it: its `GetModel()` as `Changed`
             // last set it (`drawn_model`)
@@ -5260,6 +5271,7 @@ impl Play {
                 cg.visible = cape_shown(p.wisp, shown, p.gpu.visible);
             }
         }
+        let creatures = creatures_at.elapsed().as_secs_f64();
         self.far_last = far;
         // Extrapolate: each actor where the entity is drawn
         self.place_actors(walker, lib);
@@ -5343,7 +5355,7 @@ impl Play {
         }
         // the GM's move (MoveToGrid) and DrawPosition's lines (`adminplay`)
         self.admin_frame(walker);
-        new_model
+        (new_model, FrameTimings { packets, creatures })
     }
 
     /// The actors made in an earlier scene are nothing in this one (a world

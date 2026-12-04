@@ -63,10 +63,10 @@
 
 use crate::texcache::{self, Prio};
 use esf::pcsx2::Name;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// The 2002 disc's serial (EverQuest Online Adventures, SLUS-20470), whose
 /// folder a texture off that disc is looked for and dumped in.
@@ -522,6 +522,7 @@ impl Default for Opts {
 struct Waiter {
     texkey: u64,
     want: usize,
+    model: bool,
 }
 
 /// The files being made ready and those made (`texcache::Ram`).
@@ -539,12 +540,23 @@ struct Loads {
     full: bool,
 }
 
+type ModelResult = (u64, Option<Arc<render::packed::Packed>>);
+
+#[derive(Default)]
+struct ModelResults {
+    ready: VecDeque<ModelResult>,
+    bytes: u64,
+    closed: bool,
+}
+
 /// What the pack's workers and the frame share.
 struct Shared {
     loads: Mutex<Loads>,
     /// Stand-ins made ready, by the texture key each placeholder was made
     /// under (`render::Pack::take_ready`).
     ready: Mutex<render::standin::Ready>,
+    models: Mutex<ModelResults>,
+    model_room: Condvar,
     queue: texcache::Queue<Arc<Path>>,
     want: texcache::Want,
     disk: Option<texcache::Disk>,
@@ -612,6 +624,10 @@ impl Shared {
             Err(e) => {
                 crate::say(&format!("textures: {}: {e}", path.display()));
                 l.failed.insert(path);
+                drop(l);
+                for w in waiters.iter().filter(|w| w.model) {
+                    self.send_model(w.texkey, None);
+                }
                 return;
             }
         };
@@ -633,19 +649,53 @@ impl Shared {
         if waiters.is_empty() {
             return;
         }
-        let ready: Vec<(u64, Arc<Vec<esf::Image>>)> = waiters.iter().filter_map(|w| Some((w.texkey, Arc::new(texcache::images(&p.slice(w.want, self.want.max_side)?))))).collect();
+        let mut raw_levels = HashMap::new();
+        let mut ready = Vec::new();
+        for w in waiters.iter().filter(|w| !w.model) {
+            if let Some(levels) = raw_levels.entry(w.want).or_insert_with(|| {
+                Some(Arc::new(texcache::images(&p.slice(w.want, self.want.max_side)?)))
+            }) {
+                ready.push((w.texkey, levels.clone()));
+            }
+        }
         self.ready.lock().unwrap_or_else(|e| e.into_inner()).extend(ready);
+        for w in waiters.iter().filter(|w| w.model) {
+            self.send_model(w.texkey, p.slice(w.want, self.want.max_side));
+        }
     }
 
-    /// `path` off the disk cache at once, kept in memory at `prio`, if the
-    /// cache has it (a header read and a mapping: tens of microseconds,
-    /// so a frame asking for it, or a zone coming in, finds it ready).
-    fn from_disk(&self, path: &Arc<Path>, prio: Prio) -> Option<Arc<texcache::Prepared>> {
-        let d = self.disk.as_ref()?;
-        let p = Arc::new(d.load(path, &std::fs::metadata(path).ok()?, self.want)?);
-        self.cached.fetch_add(1, Ordering::Relaxed);
-        self.loads.lock().unwrap_or_else(|e| e.into_inner()).ram.insert(path.clone(), p.clone(), prio, self.ram_budget);
-        Some(p)
+    /// Reserve space before copying mapped bytes. Workers wait away from
+    /// the render thread and can be woken immediately when a pack is closed.
+    fn send_model(&self, key: u64, data: Option<render::packed::Packed>) {
+        let bytes = data.as_ref().map_or(0, |p| p.bytes());
+        let limit = 32 << 20;
+        let mut pending = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        while !pending.closed && bytes != 0 && pending.bytes != 0 && pending.bytes + bytes > limit {
+            pending = self.model_room.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+        if pending.closed {
+            return;
+        }
+        pending.bytes += bytes;
+        drop(pending);
+        let data = data.map(|mut p| { p.make_resident(); Arc::new(p) });
+        let mut pending = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        if !pending.closed {
+            pending.ready.push_back((key, data));
+        }
+    }
+
+    fn ask_drawn(&self, loads: &mut Loads, path: &Arc<Path>, waiter: Waiter) {
+        let waiters = loads.waiting.entry(path.clone()).or_default();
+        if waiters.iter().any(|w| w.texkey == waiter.texkey && w.model == waiter.model) {
+            return;
+        }
+        waiters.push(waiter);
+        if loads.ram.contains(path) {
+            self.queue.push(path.clone(), Prio::Drawn);
+        } else {
+            self.queue(loads, path, Prio::Drawn);
+        }
     }
 
     /// `path` queued at `prio` unless it is in memory, would not read, or is
@@ -685,6 +735,8 @@ impl Drop for Pack {
     fn drop(&mut self) {
         // what it had not made ready is not made
         self.shared.queue.close();
+        self.shared.models.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.shared.model_room.notify_all();
     }
 }
 
@@ -772,6 +824,8 @@ impl Pack {
         let shared = Arc::new(Shared {
             loads: Default::default(),
             ready: Default::default(),
+            models: Default::default(),
+            model_room: Default::default(),
             queue: Default::default(),
             want,
             disk,
@@ -911,49 +965,40 @@ impl Pack {
     /// `Wanted`): its size and level count, as its levels will be, its file
     /// and how many levels it keeps. `None` when there is none, it is ready
     /// already, or the pack makes them on the asking thread.
-    fn ask_full(&self, key: Option<u64>, d: &[u8], s: &esf::Surface, era: esf::Era, defer: bool) -> Option<((u32, u32, u32), Arc<Path>, usize)> {
+    fn ask_full(&self, key: Option<u64>, d: &[u8], s: &esf::Surface, era: esf::Era, upload_room: u64) -> Option<((u32, u32, u32), Arc<Path>, usize)> {
         if self.blocking {
             return None;
         }
         let (path, size) = self.stand_in(d, s, era)?;
         let want = level_count(size, s);
+        let ((w, h), n) = fitted(size, want, self.shared.want.max_side);
+        let size = (w, h, n as u32);
         let mut l = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
         if l.failed.contains(&path) {
             return None;
         }
-        if !l.ram.contains(&path) && !l.loading.contains(&path) && self.shared.disk.is_some() {
-            drop(l);
-            self.shared.from_disk(&path, Prio::Drawn);
-            l = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
-        }
-        if l.ram.contains(&path) {
+        if let Some(file) = l.ram.get(&path, Prio::Drawn) {
             // ready: made now, unless the frame has made enough (`defer`):
             // then a worker hands it back as one read would be
-            let Some(texkey) = key.filter(|_| defer) else { return None };
-            let w = l.waiting.entry(path.clone()).or_default();
-            if !w.iter().any(|x| x.texkey == texkey) {
-                w.push(Waiter { texkey, want });
+            if key.is_none() {
+                return Some((size, path, want));
             }
-            drop(l);
-            self.shared.queue.push(path.clone(), Prio::Drawn);
-            let (size, n) = fitted(size, want, self.shared.want.max_side);
-            return Some(((size.0, size.1, n as u32), path, want));
+            let bytes = file.slice(want, self.shared.want.max_side).map_or(0, |p| p.bytes());
+            if bytes <= upload_room {
+                return None;
+            }
         }
         if let Some(texkey) = key {
-            let w = l.waiting.entry(path.clone()).or_default();
-            // each key once, however often it asks
-            if !w.iter().any(|x| x.texkey == texkey) {
-                w.push(Waiter { texkey, want });
-            }
+            self.shared.ask_drawn(&mut l, &path, Waiter { texkey, want, model: false });
+        } else {
+            self.shared.queue(&mut l, &path, Prio::Drawn);
         }
-        self.shared.queue(&mut l, &path, Prio::Drawn);
-        let (size, n) = fitted(size, want, self.shared.want.max_side);
-        Some(((size.0, size.1, n as u32), path, want))
+        Some((size, path, want))
     }
 
     #[cfg(test)]
     fn ask(&self, key: Option<u64>, d: &[u8], s: &esf::Surface, era: esf::Era) -> Option<(u32, u32, u32)> {
-        self.ask_full(key, d, s, era, false).map(|(size, _, _)| size)
+        self.ask_full(key, d, s, era, u64::MAX).map(|(size, _, _)| size)
     }
 
     /// The stand-ins of every surface in `c` (a zone just come in, off the
@@ -965,22 +1010,8 @@ impl Pack {
             return 0;
         }
         let paths: Vec<Arc<Path>> = c.surfaces.iter().filter_map(|s| self.stand_in(&c.data, s, era)).map(|(p, _)| p).collect();
-        let mut n = 0;
-        for p in paths {
-            let l = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
-            if l.ram.contains(&p) || l.failed.contains(&p) || l.queued.contains_key(&p) {
-                continue;
-            }
-            // a file the disk cache has is mapped at once (a header read
-            // and a mapping: microseconds), so a zone filled as it is first
-            // drawn, as at a world's entry, finds it ready
-            drop(l);
-            if self.shared.from_disk(&p, Prio::Zone).is_none() {
-                let mut l = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
-                n += self.shared.queue(&mut l, &p, Prio::Zone) as usize;
-            }
-        }
-        n
+        let mut loads = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
+        paths.iter().filter(|p| self.shared.queue(&mut loads, p, Prio::Zone)).count()
     }
 }
 
@@ -1005,12 +1036,36 @@ impl render::Pack for Pack {
         self.generation
     }
 
-    fn request(&self, key: u64, c: &esf::Container, s: &esf::Surface, era: esf::Era, defer: bool) -> Option<(u32, u32, u32)> {
-        self.ask_full(Some(key), &c.data, s, era, defer).map(|(size, _, _)| size)
+    fn request(&self, key: u64, c: &esf::Container, s: &esf::Surface, era: esf::Era, upload_room: u64) -> Option<(u32, u32, u32)> {
+        self.ask_full(Some(key), &c.data, s, era, upload_room).map(|(size, _, _)| size)
     }
 
     fn take_ready(&self) -> render::standin::Ready {
         std::mem::take(&mut *self.shared.ready.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn request_model(&self, key: u64, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> bool {
+        if self.blocking {
+            return false;
+        }
+        let Some((path, size)) = self.stand_in(&c.data, s, era) else { return false };
+        if let Some(dumper) = &self.dumper {
+            dumper.dump(&c.data, s, era);
+        }
+        let mut loads = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
+        if loads.failed.contains(&path) {
+            return false;
+        }
+        self.shared.ask_drawn(&mut loads, &path, Waiter { texkey: key, want: level_count(size, s), model: true });
+        true
+    }
+
+    fn take_model(&self) -> Option<ModelResult> {
+        let mut models = self.shared.models.lock().unwrap_or_else(|e| e.into_inner());
+        let model = models.ready.pop_front()?;
+        models.bytes -= model.1.as_ref().map_or(0, |p| p.bytes());
+        self.shared.model_room.notify_all();
+        Some(model)
     }
 
     /// A stand-in in memory compressed (BCn), as `levels` would give its
@@ -1311,7 +1366,7 @@ pub fn image(c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(esf
     if let Some(l) = p.as_ref().and_then(|p| p.levels_for(&c.data, s, era)).and_then(|l| l.into_iter().next()) {
         return Some((l, None));
     }
-    let wanted = p.and_then(|p| p.ask_full(None, &c.data, s, era, false).map(|(_, path, want)| Wanted { generation: p.generation, path, want }));
+    let wanted = p.and_then(|p| p.ask_full(None, &c.data, s, era, u64::MAX).map(|(_, path, want)| Wanted { generation: p.generation, path, want }));
     Some((s.decode(&c.data)?, wanted))
 }
 
@@ -2438,7 +2493,7 @@ mod tests {
         assert_eq!(pack.prefetch(&c, esf::Era::Frontiers), 0, "in memory");
         // ready, but the frame has made enough at once: a placeholder, its
         // levels handed back by a worker as a read one's are
-        assert_eq!(render::Pack::request(&pack, 9, &c, &s, esf::Era::Frontiers, true), Some((256, 256, 5)));
+        assert_eq!(render::Pack::request(&pack, 9, &c, &s, esf::Era::Frontiers, 1 << 16), Some((256, 256, 5)));
         let ready = loop {
             let r = render::Pack::take_ready(&pack);
             if !r.is_empty() {
@@ -2448,8 +2503,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!((ready[0].0, ready[0].1.len()), (9, 5));
-        // a pack made again over a disk cache that has the file: prefetched
-        // at once, nothing queued
+        // A cold in-memory cache still goes through a worker when the
+        // prepared file is already on disk.
         let cache = temp("prefetch-cache");
         let opts = Opts::default();
         let disk = || texcache::Disk::open(cache.clone());
@@ -2457,9 +2512,34 @@ mod tests {
         assert!(first.levels_for(&c.data, &s, esf::Era::Frontiers).is_some(), "made and written to the cache");
         drop(first);
         let again = Pack::with(Some([Index::scan(&dir), Index::default()]), None, false, opts, disk());
-        assert_eq!(again.prefetch(&c, esf::Era::Frontiers), 0, "none queued");
-        assert_eq!((again.stats().ram_files, again.stats().cached), (1, 1), "mapped off the cache at once");
-        assert_eq!(again.ask(Some(7), &c.data, &s, esf::Era::Frontiers), None, "ready when drawn");
+        let held = again.shared.hold.lock().unwrap();
+        assert_eq!(again.prefetch(&c, esf::Era::Frontiers), 1);
+        assert!(again.ask(Some(11), &c.data, &s, esf::Era::Frontiers).is_some());
+        assert!(render::Pack::request_model(&again, 12, &c, &s, esf::Era::Frontiers));
+        assert_eq!((again.stats().ram_files, again.stats().cached), (0, 0), "no cache I/O on the calling thread");
+        drop(held);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let ready = loop {
+            let r = render::Pack::take_ready(&again);
+            if !r.is_empty() {
+                break r;
+            }
+            assert!(std::time::Instant::now() < until, "cached texture never handed back");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((ready[0].0, ready[0].1[0].rgba[0]), (11, 5));
+        let (key, pixels) = loop {
+            if let Some(model) = render::Pack::take_model(&again) {
+                break model;
+            }
+            assert!(std::time::Instant::now() < until, "model upload data never handed back");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let pixels = pixels.unwrap();
+        assert_eq!((key, pixels.size()), (12, (256, 256, 5)));
+        assert!(pixels.levels.iter().all(|l| !l.data.shared()), "the worker reads mapped data into upload buffers");
+        assert_eq!((again.stats().ram_files, again.stats().cached), (1, 1));
+        drop(again);
         let _ = std::fs::remove_dir_all(&cache);
         let _ = std::fs::remove_dir_all(&dir);
         let (cold, dir) = one_stand_in("prefetch-cold", &c, &s, (256, 256), 5, false, None);

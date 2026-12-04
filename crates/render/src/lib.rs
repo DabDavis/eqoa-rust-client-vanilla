@@ -29,6 +29,7 @@ pub mod scale;
 pub mod shadow;
 pub mod shell;
 pub mod standin;
+mod modeltex;
 pub mod sunshadow;
 pub mod tattoo;
 pub mod text;
@@ -290,16 +291,23 @@ pub trait Pack: Send + Sync {
     /// give them, its read asked for under the texture key `key`
     /// (`take_ready` hands its levels back under it); `None` when the pack
     /// has none for the surface, or has its levels already (`levels`).
-    /// With `defer`, one the pack has ready is handed back the same way
-    /// (`take_ready`), its texture made now as a placeholder: the frame has
-    /// made as many as it may at once (`Renderer::make_texture`).
-    fn request(&self, _key: u64, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era, _defer: bool) -> Option<(u32, u32, u32)> {
+    /// A ready replacement with more than `upload_room` bytes also uses the
+    /// placeholder path, so its upload can be paced across frames.
+    fn request(&self, _key: u64, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era, _upload_room: u64) -> Option<(u32, u32, u32)> {
         None
     }
     /// The stand-ins read since the last call, by the key each was asked
     /// for under (`request`).
     fn take_ready(&self) -> standin::Ready {
         Vec::new()
+    }
+    /// Request a replacement for a model that can keep binding its native
+    /// texture until the replacement is fully uploaded.
+    fn request_model(&self, _key: u64, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era) -> bool {
+        false
+    }
+    fn take_model(&self) -> Option<(u64, Option<std::sync::Arc<packed::Packed>>)> {
+        None
     }
     /// The stand-in for the surface already in the pack's memory in a
     /// compressed form (`packed`), its levels as `levels` would give them:
@@ -575,12 +583,31 @@ struct Pass {
     /// Sun Shadows draw a layer whose alpha test can let nothing through as
     /// depth alone (`Pass::solid`).
     alpha_min: u8,
+    upgrade: Option<modeltex::Upgrade>,
 }
 
 impl Pass {
     /// Whether no texel of the layer fails the alpha test (`solid`).
     fn solid(&self) -> bool {
-        solid(self.alpha_min, self.base.tint[3])
+        solid(self.upgrade.as_deref().and_then(|u| u.get()).map_or(self.alpha_min, |b| b.alpha), self.base.tint[3])
+    }
+
+    fn bind_group(&self) -> &wgpu::BindGroup {
+        self.upgrade.as_deref().and_then(|u| u.get()).map_or(&self.bg, |b| &b.bg)
+    }
+
+    fn bound_uniform(&self) -> LayerUniform {
+        let mut uniform = self.base;
+        if let Some(binding) = self.upgrade.as_deref().and_then(|u| u.get()) {
+            uniform.flags[2] += binding.shift - self.shift;
+        }
+        uniform
+    }
+
+    fn stamp_replacement(&self, frame: u64) {
+        if let Some(hold) = self.upgrade.as_deref().and_then(|u| u.get()).and_then(|b| b.hold.as_ref()) {
+            hold.store(frame, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -590,6 +617,10 @@ impl Pass {
 /// Sun Shadows draw it as depth alone, with no fragment to run.
 pub(crate) fn solid(alpha_min: u8, tint_a: f32) -> bool {
     alpha_min as f32 / 255.0 * tint_a >= 0.5
+}
+
+fn min_alpha(levels: &[esf::Image]) -> u8 {
+    levels.iter().flat_map(|l| l.rgba.chunks_exact(4).map(|p| p[3])).min().unwrap_or(255)
 }
 
 /// A layer's UV mapping: the transform and scroll (`LayerUniform::uv0`,
@@ -775,6 +806,7 @@ struct Member {
 /// with the same three shares.
 #[derive(Clone)]
 struct Material {
+    layer: esf::Layer,
     blend: usize,
     bg: wgpu::BindGroup,
     /// No texel fails its alpha test (`solid`).
@@ -909,9 +941,8 @@ pub trait TextureSource {
     /// texture is made at at once, the surface's own levels drawn into it
     /// (`standin::placeholder`) until it is read (`Renderer::take_stand_ins`).
     /// `None`: `levels` are the texture's now.
-    /// With `defer`, a stand-in the pack has ready is pending too (the
-    /// frame's direct uploads are spent: `Pack::request`).
-    fn pending(&self, _id: i32, _key: u64, _defer: bool) -> Option<(u32, u32, u32)> {
+    /// Ready replacements larger than `upload_room` are pending too.
+    fn pending(&self, _id: i32, _key: u64, _upload_room: u64) -> Option<(u32, u32, u32)> {
         None
     }
     /// The game's own levels for `id`, never a pack's: what is drawn in
@@ -919,6 +950,12 @@ pub trait TextureSource {
     /// device had no memory for.
     fn own_levels(&self, id: i32) -> Vec<esf::Image> {
         self.levels(id)
+    }
+    fn own_key(&self, id: i32) -> u64 {
+        self.key(id)
+    }
+    fn request_model(&self, _id: i32, _key: u64) -> bool {
+        false
     }
     /// A pack's stand-in for `id` in a compressed form (`Pack::packed`),
     /// made a texture as it is where the device has BCn.
@@ -998,12 +1035,10 @@ pub struct Renderer {
     /// Whether the device makes BCn textures (`packed::bc_supported`): a
     /// pack's compressed stand-ins made as they are.
     bc: bool,
-    /// The bytes of stand-ins made at once (ready when asked for) this
-    /// frame: past `standin::BUDGET` the rest are made as placeholders and
-    /// written over later frames, so a zone whose stand-ins were all ready
-    /// (prefetched, off the disk cache) does not upload them in one frame.
-    /// A compressed one counts a quarter of its bytes (`make_packed`).
-    direct: u64,
+    /// One frame's allowance shared by ready and deferred replacement copies.
+    upload_budget: standin::UploadBudget,
+    model_textures: modeltex::Stream,
+    model_pack_refresh: bool,
     /// DictIDs a batch asked for that no loaded file holds.
     pub missing_textures: std::collections::BTreeSet<i32>,
     start: web_time::Instant,
@@ -1375,7 +1410,9 @@ impl Renderer {
             collecting: None,
             said_out_of_memory: false,
             bc,
-            direct: 0,
+            upload_budget: Default::default(),
+            model_textures: Default::default(),
+            model_pack_refresh: true,
             missing_textures: Default::default(),
             start: web_time::Instant::now(),
             scroll_time: None,
@@ -1408,6 +1445,50 @@ impl Renderer {
 
     fn texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: i32, src: &Textures) -> Option<wgpu::TextureView> {
         self.texture_shifted(device, queue, id, src).map(|(v, _)| v)
+    }
+
+    fn model_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: i32, src: &Textures) -> (Option<(wgpu::TextureView, f32)>, Option<u64>) {
+        if id == 0 || !self.model_textures.active() {
+            return (self.texture_shifted(device, queue, id, src), None);
+        }
+        let key = src.key(id);
+        if self.textures.contains_key(&key) || !(self.model_textures.requested(key) || src.request_model(id, key)) {
+            return (self.texture_shifted(device, queue, id, src), None);
+        }
+        let native_key = src.own_key(id);
+        if let Some(texture) = self.textures.get(&native_key) {
+            return (texture.clone(), Some(key));
+        }
+        let levels = src.own_levels(id);
+        let texture = if levels.is_empty() {
+            None
+        } else {
+            made_safely(device, || upload_levels(device, queue, &levels)).map(|v| (v, 0.0))
+        };
+        if texture.is_some() {
+            self.texture_alpha.insert(native_key, min_alpha(&levels));
+        }
+        self.textures.insert(native_key, texture.clone());
+        (texture, Some(key))
+    }
+
+    fn model_alpha(&self, id: i32, src: &Textures, textured: bool, pending: bool) -> u8 {
+        if pending {
+            return self.texture_alpha.get(&src.own_key(id)).copied().unwrap_or(255);
+        }
+        if textured { self.alpha_min(id, src) } else { 255 }
+    }
+
+    fn layer_group(&self, device: &wgpu::Device, view: &wgpu::TextureView, uniform: &wgpu::Buffer, sampler: usize) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("layer"),
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.samplers[sampler]) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+            ],
+        })
     }
 
     /// `texture`, with how many levels its base is past its surface's
@@ -1501,7 +1582,7 @@ impl Renderer {
     /// then how many levels smaller each way the new one is made to fit
     /// (`bytes(k)` its bytes so), no more than `most`; `None`: the game's own.
     fn room_for(&mut self, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
-        let budget = pack_limits().budget;
+        let budget = pack_limits().budget.saturating_sub(self.model_textures.reserved_bytes());
         for key in self.pack.make_room(bytes(0), budget) {
             self.let_go(key);
         }
@@ -1521,10 +1602,9 @@ impl Renderer {
         // now, the surface's own drawn into it, written over once read
         // (`standin`); asked first, so that a stand-in read meanwhile is
         // still written in
-        let pending = src.pending(id, key, self.direct >= standin::BUDGET as u64);
+        let pending = src.pending(id, key, self.upload_budget.remaining());
         // a compressed stand-in ready (`packed`): made as it is, its blocks
-        // written as they are (no decode, no copy: counted a quarter of its
-        // bytes against the frame's)
+        // written as they are and charged at their compressed size
         if pending.is_none()
             && self.bc
             && let Some(p) = src.packed(id).filter(|p| p.format.compressed())
@@ -1532,7 +1612,8 @@ impl Renderer {
         {
             return Some(made);
         }
-        let mut levels = src.levels(id);
+        let started = web_time::Instant::now();
+        let mut levels = if pending.is_some() { src.own_levels(id) } else { src.levels(id) };
         if levels.is_empty() {
             self.missing_textures.insert(id);
             return None;
@@ -1560,7 +1641,6 @@ impl Renderer {
             // past even its own size, or refused: the surface's own (the
             // stand-in, read, is let go: `take_stand_ins` finds no texture
             // for it), tried again once nothing holds it
-            levels = src.own_levels(id);
             reduced = Some(packmem::bytes(size));
         } else if level_shift((levels[0].width, levels[0].height), native) > 0.0 {
             // a stand-in read already (larger than its surface)
@@ -1570,7 +1650,6 @@ impl Renderer {
                     levels = packmem::step_down(levels, k);
                     let made = packmem::bytes((levels[0].width, levels[0].height, levels.len() as u32));
                     self.pack.insert(key, made, packmem::bytes(size));
-                    self.direct += made;
                 }
                 None => {
                     levels = src.own_levels(id);
@@ -1586,9 +1665,12 @@ impl Renderer {
             self.missing_textures.insert(id);
             return None;
         }
-        self.texture_alpha.insert(key, levels.iter().flat_map(|l| l.rgba.chunks_exact(4).map(|p| p[3])).min().unwrap_or(255));
+        self.texture_alpha.insert(key, min_alpha(&levels));
         let shift = level_shift((levels[0].width, levels[0].height), native);
         if let Some(view) = made_safely(device, || upload_levels(device, queue, &levels)) {
+            if shift > 0.0 {
+                self.upload_budget.record(packmem::bytes((levels[0].width, levels[0].height, levels.len() as u32)), started);
+            }
             return Some((view, shift));
         }
         self.ran_out("a texture");
@@ -1600,7 +1682,7 @@ impl Renderer {
             {
                 let want = levels.iter().map(|l| u64::from(l.width) * u64::from(l.height) * 4).sum();
                 self.pack.insert(key, 0, want);
-                self.texture_alpha.insert(key, own.iter().flat_map(|l| l.rgba.chunks_exact(4).map(|p| p[3])).min().unwrap_or(255));
+                self.texture_alpha.insert(key, min_alpha(&own));
                 return Some((view, 0.0));
             }
         }
@@ -1621,12 +1703,13 @@ impl Renderer {
         let most = (level_shift((w, h), native).max(0.0).floor() as u32).min(p.droppable());
         let k = self.room_for(most, |k| p.bytes_without(k))?;
         let q = p.without(k);
+        let started = web_time::Instant::now();
         let Some(view) = made_safely(device, || packed::upload(device, queue, &q)) else {
             self.ran_out("a texture pack's compressed stand-in");
             return None;
         };
         self.pack.insert(key, q.bytes(), p.bytes());
-        self.direct += q.bytes() / 4;
+        self.upload_budget.record(q.bytes(), started);
         self.texture_alpha.insert(key, p.alpha_min);
         let (qw, qh, _) = q.size();
         Some((view, level_shift((qw, qh), native)))
@@ -1644,41 +1727,68 @@ impl Renderer {
     }
 
     /// The stand-ins a pack has read since (`Pack::take_ready`) written over
-    /// their textures' placeholders (`standin`), as many as `standin::BUDGET`
-    /// bytes allow (one at least), the rest left for the next frame: called
-    /// once a frame, before it is drawn. How many were written.
-    pub fn take_stand_ins(&mut self, queue: &wgpu::Queue) -> usize {
-        self.direct = 0;
-        if let Some(p) = pack() {
+    /// their textures' placeholders, within the same allowance as direct
+    /// uploads. Called once before each frame. How many were written.
+    pub fn take_stand_ins(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        self.upload_budget = Default::default();
+        self.model_pack_refresh = true;
+        let pack = pack();
+        if let Some(p) = pack.as_ref() {
             self.stand_ins_ready.extend(p.take_ready());
             // an earlier pack's stand-ins nothing holds any more let go
             for key in self.pack.stale(p.generation()) {
                 self.let_go(key);
             }
         }
-        let sizes: Vec<usize> = self.stand_ins_ready.iter().map(|(_, l)| standin::bytes(l)).collect();
-        let n = standin::due(&sizes, standin::BUDGET);
-        for (key, levels) in self.stand_ins_ready.drain(..n) {
-            let Some((tex, size, k)) = self.stand_ins.remove(&key) else { continue };
+        let mut model_textures = std::mem::take(&mut self.model_textures);
+        model_textures.advance(self, device, queue, pack.as_deref());
+        self.model_textures = model_textures;
+        let mut uploaded = 0;
+        while let Some((key, _)) = self.stand_ins_ready.front() {
+            let key = *key;
+            let Some((_, size, _)) = self.stand_ins.get(&key) else {
+                self.stand_ins_ready.pop_front();
+                continue;
+            };
+            let bytes = packmem::bytes(*size);
+            if bytes > self.upload_budget.remaining() {
+                break;
+            }
+            let (_, levels) = self.stand_ins_ready.pop_front().expect("front checked");
+            let (tex, size, k) = self.stand_ins.remove(&key).expect("placeholder checked");
+            let started = web_time::Instant::now();
             // made smaller for want of room (`make_texture`): its levels so
             let smaller;
-            let levels = if k > 0 {
-                smaller = packmem::step_down(levels.as_ref().clone(), k);
-                &smaller
-            } else {
-                levels.as_ref()
+            let levels = match levels.get((k as usize)..).filter(|l| !l.is_empty()) {
+                Some(levels) => levels,
+                None => {
+                    let Some(last) = levels.last() else { continue };
+                    smaller = packmem::step_down(vec![last.clone()], k - (levels.len() - 1) as u32);
+                    &smaller
+                }
             };
             if standin::fits(levels, size) {
                 standin::write(queue, &tex, levels);
+                self.upload_budget.record(bytes, started);
+                uploaded += 1;
             }
         }
         self.publish_pack_memory();
-        n
+        uploaded
     }
 
     /// Stand-ins read and not yet written (`take_stand_ins`).
     pub fn stand_ins_waiting(&self) -> usize {
         self.stand_ins_ready.len()
+    }
+
+    pub fn stand_in_uploads(&self) -> (u64, web_time::Duration) {
+        (self.upload_budget.bytes, self.upload_budget.elapsed)
+    }
+
+    /// One existing creature per frame can be rebuilt solely to change packs.
+    pub fn take_model_pack_refresh(&mut self) -> bool {
+        std::mem::replace(&mut self.model_pack_refresh, false)
     }
 
     /// The least texel alpha of the texture `id` names in `src` (255 for none
@@ -1744,8 +1854,9 @@ impl Renderer {
             }
             let mut passes = Vec::new();
             for l in layers_of(b) {
-                let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
-                let (blend, mut base, si) = layer_state(l, view.is_some());
+                let (texture, pending) = self.model_texture(device, queue, l.texture, textures);
+                let (view, shift) = texture.unzip();
+                let (blend, mut base, si) = layer_state(l, view.is_some() || pending.is_some());
                 base.flags[2] += shift.unwrap_or(0.0);
                 base.flags[3] = flora as i32 as f32;
                 let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1753,21 +1864,10 @@ impl Renderer {
                     contents: bytemuck::bytes_of(&base),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
-                let sampler = &self.samplers[si];
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("layer"),
-                    layout: &self.material_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(view.as_ref().unwrap_or(&self.white)),
-                        },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-                        wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
-                    ],
-                });
-                let alpha_min = if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 };
-                passes.push(Pass { blend, bg, uniform, base, texture: l.texture, sampler: si, made: (base.uv0, base.uv1, si), shift: shift.unwrap_or(0.0), alpha_min });
+                let bg = self.layer_group(device, view.as_ref().unwrap_or(&self.white), &uniform, si);
+                let alpha_min = self.model_alpha(l.texture, textures, view.is_some(), pending.is_some());
+                let upgrade = pending.map(|key| self.model_textures.register(key, textures.native_size(l.texture), &uniform, si, base.flags[2]));
+                passes.push(Pass { blend, bg, uniform, base, texture: l.texture, sampler: si, made: (base.uv0, base.uv1, si), shift: shift.unwrap_or(0.0), alpha_min, upgrade });
             }
             let indices = device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("indices"),
@@ -1887,8 +1987,9 @@ impl Renderer {
         let Some(p) = ps.get(pass) else { return };
         let (uv0, uv1, si) = uv.and_then(|u| ps.get(u)).map_or(FRESH_UV, |src| src.made);
         let rebind = p.texture != texture || p.sampler != si;
-        let (view, shift) = if rebind { self.texture_shifted(device, queue, texture, textures).unzip() } else { (None, None) };
-        let alpha_min = if view.is_some() { self.alpha_min(texture, textures) } else { 255 };
+        let (binding, pending) = if rebind { self.model_texture(device, queue, texture, textures) } else { (None, None) };
+        let (view, shift) = binding.unzip();
+        let alpha_min = self.model_alpha(texture, textures, view.is_some(), pending.is_some());
         if rebind && view.is_some() {
             self.hold_in(m, texture, textures);
         }
@@ -1897,25 +1998,18 @@ impl Renderer {
             let shift = shift.unwrap_or(0.0);
             p.base.flags[2] += shift - p.shift;
             p.shift = shift;
-            p.bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("layer"),
-                layout: &self.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view.as_ref().unwrap_or(&self.white)) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.samplers[si]) },
-                    wgpu::BindGroupEntry { binding: 2, resource: p.uniform.as_entire_binding() },
-                ],
-            });
+            p.bg = self.layer_group(device, view.as_ref().unwrap_or(&self.white), &p.uniform, si);
+            p.upgrade = pending.map(|key| self.model_textures.register(key, textures.native_size(texture), &p.uniform, si, p.base.flags[2]));
             p.texture = texture;
             p.sampler = si;
-            p.base.flags[0] = view.is_some() as i32 as f32;
+            p.base.flags[0] = (view.is_some() || pending.is_some()) as i32 as f32;
             p.alpha_min = alpha_min;
         }
         p.blend = blend.min(4);
         p.base.flags[1] = (p.blend != 0) as i32 as f32;
         p.base.tint = rgba;
         (p.base.uv0, p.base.uv1) = (uv0, uv1);
-        queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&p.base));
+        queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&p.bound_uniform()));
     }
 
     /// Sets every layer's colour to `rgb` (0..1), keeping each layer's own
@@ -1923,7 +2017,7 @@ impl Renderer {
     pub fn set_layer_rgb(&self, queue: &wgpu::Queue, m: &GpuModel, rgb: Vec3) {
         for (_, _, passes, _) in &m.batches {
             for p in passes {
-                let mut u = p.base;
+                let mut u = p.bound_uniform();
                 u.tint = [rgb.x, rgb.y, rgb.z, p.base.tint[3]];
                 queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&u));
             }
@@ -2263,7 +2357,8 @@ impl Renderer {
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     for p in passes.iter().take(m.passes_used) {
                         pass.set_pipeline(&self.sky_pipelines[p.blend]);
-                        pass.set_bind_group(1, &p.bg, &[]);
+                        p.stamp_replacement(self.pack.frame());
+                        pass.set_bind_group(1, p.bind_group(), &[]);
                         pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                     }
                 }
@@ -2475,7 +2570,8 @@ impl Renderer {
                     e.set_pipeline(pipeline);
                     *current = key;
                 }
-                e.set_bind_group(1, Some(&p.bg), &[]);
+                p.stamp_replacement(self.pack.frame());
+                e.set_bind_group(1, Some(p.bind_group()), &[]);
                 e.draw_indexed(0..*count, 0, range.clone());
                 draws += 1;
             }
@@ -2492,7 +2588,7 @@ impl Renderer {
         let solid = solid(if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 }, base.tint[3]);
         let key = (textures.key(l.texture), si, bytemuck::cast(base));
         if let Some(bg) = self.materials.get(&key) {
-            return Material { blend, bg: bg.clone(), solid };
+            return Material { layer: l.clone(), blend, bg: bg.clone(), solid };
         }
         let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
@@ -2509,7 +2605,7 @@ impl Renderer {
             ],
         });
         self.materials.insert(key, bg.clone());
-        Material { blend, bg, solid }
+        Material { layer: l.clone(), blend, bg, solid }
     }
 
     /// Uploads `parts` as one [`GpuGroup`], drawn as `draw` would draw them
@@ -2584,20 +2680,42 @@ impl Renderer {
         for at in (0..parts.len()).step_by(RUN) {
             let span = at..(at + RUN).min(parts.len());
             let bounds = parts[span.clone()].iter().filter_map(part_bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
-            let drawn = g.members[span.clone()].iter().filter(|m| m.instances > 0 && !m.batches.is_empty()).count() as u32;
-            let (bundles, n) = self.record(device, &g, span.clone(), Shade::Ps2);
-            // and through Dynamic Lighting's pipelines while it is on
-            let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, &g, span.clone(), Shade::Lit(l)).0);
-            // and Sun Shadows' while they are on
-            let sun = self.sun_drawn().map(|(_, s)| self.record(device, &g, span.clone(), Shade::Sun(s)).0);
-            // and Light Shadows' while they are on, with the sun's map while
-            // Sun Shadows are too
-            let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, &g, span.clone(), sh).0));
-            g.runs.push(Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both });
+            g.runs.push(self.record_group_run(device, &g, span, bounds));
         }
         // and its casters
         g.sun = self.sun_drawn().map(|(_, s)| s.casters(self, device, &g));
         g
+    }
+
+    /// Rebind a group's materials after a texture pack changes. Its meshes,
+    /// instance data and animated prop poses are already on the device.
+    pub fn retexture_group(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, group: &mut GpuGroup, textures: &Textures) {
+        let outer = self.begin_holds();
+        group.holds.clear();
+        for member in &mut group.members {
+            for (_, passes) in &mut member.batches {
+                for pass in passes {
+                    *pass = self.material(device, queue, &pass.layer, textures);
+                }
+            }
+        }
+        group.holds = self.end_holds(outer);
+        for k in 0..group.runs.len() {
+            let span = k * RUN..((k + 1) * RUN).min(group.members.len());
+            group.runs[k] = self.record_group_run(device, group, span, group.runs[k].bounds);
+        }
+        // Cached light shadow maps depend on the group's alpha masks.
+        group.id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        group.sun = self.sun_drawn().map(|(_, sun)| sun.casters(self, device, group));
+    }
+
+    fn record_group_run(&self, device: &wgpu::Device, group: &GpuGroup, span: std::ops::Range<usize>, bounds: Option<(Vec3, Vec3)>) -> Run {
+        let drawn = group.members[span.clone()].iter().filter(|m| m.instances > 0 && !m.batches.is_empty()).count() as u32;
+        let (bundles, n) = self.record(device, group, span.clone(), Shade::Ps2);
+        let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, span.clone(), Shade::Lit(l)).0);
+        let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, span.clone(), Shade::Sun(s)).0);
+        let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, span.clone(), sh).0));
+        Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both }
     }
 
     /// The bundles of a group's members `span` for the two passes (none for
@@ -3411,9 +3529,9 @@ impl TextureSource for LibraryTextures<'_> {
         }
         decor_texture(id).and_then(|l| l.first().map(|i| (i.width, i.height)))
     }
-    fn pending(&self, id: i32, key: u64, defer: bool) -> Option<(u32, u32, u32)> {
+    fn pending(&self, id: i32, key: u64, upload_room: u64) -> Option<(u32, u32, u32)> {
         let (c, s, era) = self.surface(id)?;
-        pack()?.request(key, c, &s, era, defer)
+        pack()?.request(key, c, &s, era, upload_room)
     }
     fn packed(&self, id: i32) -> Option<std::sync::Arc<packed::Packed>> {
         let (c, s, era) = self.surface(id)?;
@@ -3424,6 +3542,13 @@ impl TextureSource for LibraryTextures<'_> {
             Some((c, s, _)) => s.decode_levels(&c.data),
             None => self.levels(id),
         }
+    }
+    fn own_key(&self, id: i32) -> u64 {
+        self.0.texture_key(id)
+    }
+    fn request_model(&self, id: i32, key: u64) -> bool {
+        let Some((c, s, era)) = self.surface(id) else { return false };
+        pack().is_some_and(|p| p.request_model(key, c, &s, era))
     }
 }
 

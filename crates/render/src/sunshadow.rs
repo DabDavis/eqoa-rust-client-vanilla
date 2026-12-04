@@ -767,7 +767,7 @@ impl Sun {
                     pass.set_pipeline(if solid { &self.solid } else { &self.caster });
                     *current = Some(solid);
                 }
-                pass.set_bind_group(1, &p.bg, &[]);
+                pass.set_bind_group(1, p.bind_group(), &[]);
                 pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                 draws += 1;
             }

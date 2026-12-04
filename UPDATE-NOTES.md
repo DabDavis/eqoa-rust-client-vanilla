@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · Texture packs load gradually on creatures
+
+- Texture pack files and cache entries load in the background. Creatures can appear with the game's own textures while their replacements upload over several frames. When a pack changes, nearby zones update one at a time using their existing geometry. Bug reports include texture pack settings and can show whether a freeze happened while updating creatures or textures.
+
 ## 2026-12-04 · Crash reports keep the first error
 
 - When the game hits two errors at once, the crash report now keeps both instead of only the second, so we can see what actually went wrong.

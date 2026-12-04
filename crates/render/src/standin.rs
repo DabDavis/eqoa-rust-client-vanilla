@@ -4,16 +4,47 @@
 //! the file's header), and the surface's own levels are drawn into each of
 //! its levels by the GPU (`placeholder`), so the game's own texture shows
 //! until the stand-in is read. Then its levels are written over it at a
-//! frame's start (`Renderer::take_stand_ins`, `BUDGET` bytes a frame), into
+//! frame's start (`Renderer::take_stand_ins`), into
 //! the same texture: every bind group and render bundle made with it stays
 //! as it is, so nothing is made again and no frame waits for a file.
 
 use std::sync::Arc;
+use web_time::{Duration, Instant};
 
 /// The bytes of stand-ins written into their textures a frame, one stand-in
 /// at least however large (a few milliseconds of copying at most: a
 /// 1024 x 1024 stand-in with its levels is 5.6 MB).
-pub const BUDGET: usize = 8 << 20;
+const UPLOAD_BYTES: u64 = 8 << 20;
+const UPLOAD_TIME: Duration = Duration::from_millis(2);
+
+#[derive(Default)]
+pub(super) struct UploadBudget {
+    pub bytes: u64,
+    pub elapsed: Duration,
+}
+
+impl UploadBudget {
+    pub fn remaining(&self) -> u64 {
+        if self.elapsed >= UPLOAD_TIME {
+            0
+        } else if self.bytes == 0 {
+            // A single larger texture can progress while transfers still
+            // consist of whole textures.
+            u64::MAX
+        } else {
+            UPLOAD_BYTES.saturating_sub(self.bytes)
+        }
+    }
+
+    pub fn record(&mut self, bytes: u64, start: Instant) {
+        self.bytes += bytes;
+        self.elapsed += start.elapsed();
+    }
+
+    pub fn stripe_room(&self) -> u64 {
+        self.remaining().min(UPLOAD_BYTES).min(1 << 20)
+    }
+}
 
 /// What draws a placeholder's levels: one triangle over a level, the
 /// surface's own levels read bilinear.
@@ -159,23 +190,6 @@ pub fn write(queue: &wgpu::Queue, tex: &wgpu::Texture, levels: &[esf::Image]) {
     }
 }
 
-/// How many of the stand-ins waiting (their sizes in bytes, in order) are
-/// written this frame: one at least, then each while the frame's bytes stay
-/// within `budget`.
-pub fn due(sizes: &[usize], budget: usize) -> usize {
-    let mut spent = 0;
-    sizes.iter().take_while(|&&b| {
-        let go = spent == 0 || spent + b <= budget;
-        spent += b;
-        go
-    }).count()
-}
-
-/// A stand-in's bytes, every level.
-pub fn bytes(levels: &[esf::Image]) -> usize {
-    levels.iter().map(|l| l.rgba.len()).sum()
-}
-
 /// The stand-ins read, waiting to be written (`Renderer::take_stand_ins`),
 /// by the texture key each was asked for under.
 pub type Ready = Vec<(u64, Arc<Vec<esf::Image>>)>;
@@ -197,15 +211,18 @@ mod tests {
         assert_eq!(level_size(1024, 512, 10), (1, 1));
     }
 
-    /// One stand-in a frame at least, then as many as the budget holds; the
-    /// control: a budget of nothing still writes one.
     #[test]
-    fn stand_ins_written_within_a_frames_budget() {
-        let mb = 1 << 20;
-        assert_eq!(due(&[3 * mb, 3 * mb, 3 * mb], 8 * mb), 2);
-        assert_eq!(due(&[20 * mb, mb], 8 * mb), 1, "a large one alone");
-        assert_eq!(due(&[mb, mb], 0), 1, "the control: one at least");
-        assert_eq!(due(&[], 8 * mb), 0);
+    fn direct_and_deferred_transfers_share_one_allowance() {
+        let mut frame = UploadBudget { bytes: 3 << 20, elapsed: Duration::ZERO };
+        assert_eq!(frame.remaining(), 5 << 20);
+        frame.bytes += 4 << 20;
+        assert_eq!(frame.remaining(), 1 << 20);
+        frame.elapsed = UPLOAD_TIME;
+        assert_eq!(frame.remaining(), 0, "time used even with room for bytes");
+        frame = UploadBudget::default();
+        assert!(frame.remaining() > UPLOAD_BYTES, "an oversized transfer can start an empty frame");
+        frame.bytes = 20 << 20;
+        assert_eq!(frame.remaining(), 0, "it uses the whole frame's allowance");
     }
 
     /// Levels fit the placeholder they were read for, not another's.
@@ -216,6 +233,5 @@ mod tests {
         assert!(fits(&l, (64, 32, 3)));
         assert!(!fits(&l, (64, 32, 4)), "another count");
         assert!(!fits(&l, (32, 32, 3)), "another size");
-        assert_eq!(bytes(&l), (64 * 32 + 32 * 16 + 16 * 8) * 4);
     }
 }
