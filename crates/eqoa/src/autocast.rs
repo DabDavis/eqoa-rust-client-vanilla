@@ -67,7 +67,13 @@
 //! `/autotarget`): with no target, or a dead one, the nearest living creature
 //! that hit the player in the last [`FIGHT_MS`] is targeted, else the nearest
 //! that hit its pet or its group; a player, a pet (a charmed creature is one)
-//! or an NPC that hit none of them never. A server tells a client none of a
+//! or an NPC that hit none of them never. With Auto Target Swap (Extended >
+//! Combat, off by default; Heirloom petition 3921, the server owner's call of
+//! 2026-12-03), a friendly target (the player, a group member, a merc, a pet,
+//! a merchant or another friendly NPC: no foe's plate) is left too, for the
+//! nearest living creature that hit the player itself lately ([`AutoCast::
+//! swap_target`]); one that hit only the pet or the group does not pull a
+//! healer off the friend it is healing. A server tells a client none of a
 //! creature's target (go-eqoa-server's NPC channels carry 0), so the hits
 //! the client is told of (0x00DB) are what says who fights whom.
 //!
@@ -872,6 +878,24 @@ impl AutoCast {
                 .map(|s| s.id)
         };
         let id = near(&|f| recent(f.on_me)).or_else(|| near(&|f| recent(f.on_friend)))?;
+        self.targeted = Some(ms);
+        Some(id)
+    }
+
+    /// Auto Target Swap (petition 3921): the creature to take now in place of
+    /// a friendly target, if any: of the creatures `seen` that hit the player
+    /// itself lately, the nearest living one (a hit on the pet or the group
+    /// alone leaves the friend targeted); one a `TARGET_GAP_MS` at most, as
+    /// `pick_target`.
+    pub fn swap_target(&mut self, ms: i64, seen: &[Seen]) -> Option<u32> {
+        if self.targeted.is_some_and(|t| ms - t < TARGET_GAP_MS) {
+            return None;
+        }
+        let id = seen
+            .iter()
+            .filter(|s| s.npc && s.alive && self.fights.get(&s.id).is_some_and(|f| f.on_me.is_some_and(|t| ms - t < FIGHT_MS)))
+            .min_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap_or(std::cmp::Ordering::Equal))?
+            .id;
         self.targeted = Some(ms);
         Some(id)
     }
@@ -1717,6 +1741,37 @@ mod tests {
         // one a second
         assert_eq!(c.pick_target(2500, true, &seen), None);
         assert_eq!(c.pick_target(3000, true, &seen), Some(0x51));
+    }
+
+    /// Petition 3921: a friendly target is left for the nearest creature that
+    /// hit the player itself, never for one that hit only the pet or the
+    /// group (a healer on its tank stays there), a neutral, a player or the
+    /// dead; one a second; none once the hit is old.
+    #[test]
+    fn the_swap_leaves_a_friend_only_for_the_players_attacker() {
+        let me = Some(0x10);
+        let mut c = AutoCast::default();
+        c.hit(0x50, 0x20, 1000, me, &[0x20]);
+        c.hit(0x51, 0x10, 1000, me, &[0x20]);
+        c.hit(0x55, 0x10, 1000, me, &[0x20]);
+        c.hit(0x53, 0x10, 1000, me, &[0x20]);
+        c.hit(0x54, 0x10, 1000, me, &[0x20]);
+        let seen = [
+            Seen { id: 0x50, npc: true, alive: true, distance: 1.0 },
+            Seen { id: 0x51, npc: true, alive: true, distance: 9.0 },
+            Seen { id: 0x55, npc: true, alive: true, distance: 6.0 },
+            Seen { id: 0x52, npc: true, alive: true, distance: 1.0 },
+            Seen { id: 0x53, npc: false, alive: true, distance: 2.0 },
+            Seen { id: 0x54, npc: true, alive: false, distance: 1.0 },
+        ];
+        assert_eq!(c.swap_target(2000, &seen), Some(0x55), "the nearer of the two on the player");
+        assert_eq!(c.swap_target(2500, &seen), None, "one a second");
+        let mut c2 = AutoCast { fights: c.fights.clone(), ..Default::default() };
+        assert_eq!(c2.swap_target(2000, &[seen[0], seen[3], seen[4], seen[5]]), None, "the pet's attacker, a neutral, a player, the dead: none");
+        let mut c3 = AutoCast { fights: c.fights.clone(), ..Default::default() };
+        assert_eq!(c3.swap_target(1000 + FIGHT_MS, &seen), None, "a hit long ago");
+        let mut c4 = AutoCast { fights: c.fights.clone(), ..Default::default() };
+        assert_eq!(c4.pick_target(2000, true, &seen[..1]), Some(0x50), "the control: with no target the pet's attacker is taken");
     }
 
     #[test]

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-03 · Auto target can leave a friendly target
+
+- **New: Options → Extended → Combat → Auto Target Swap** (off unless you turn it on). With Auto Target on, it moves your target off a friendly one, such as your mercenary, a group member or a merchant, when a creature attacks you. It targets the nearest creature that is hitting you.
+- A creature that is hitting only your group or your pet doesn't pull your target away, so a healer stays on the friend they are healing. A creature you have targeted is never swapped.
+
 ## 2026-12-03 · Auto-cast heals your group
 
 - **Clerics, druids and shamans: a heal set to auto-cast now heals your group too.** It goes to whoever is lowest below half health: you, a group member, or your mercenary. It skips anyone out of the heal's range, and anyone who already has that heal over time on them.
