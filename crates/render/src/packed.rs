@@ -154,6 +154,15 @@ impl Packed {
         self.levels.iter().map(|l| self.format.level_bytes(l.width, l.height)).sum()
     }
 
+    /// Detach mapped cache data before handing it to the render thread.
+    pub fn make_resident(&mut self) {
+        for level in &mut self.levels {
+            if level.data.shared() {
+                level.data = Bytes::owned(level.data.to_vec());
+            }
+        }
+    }
+
     /// Its bytes with its first `k` levels dropped.
     pub fn bytes_without(&self, k: u32) -> u64 {
         self.levels.iter().skip(k as usize).map(|l| self.format.level_bytes(l.width, l.height)).sum()
@@ -225,9 +234,9 @@ pub(crate) fn set_compressed_textures(on: bool) {
 
 /// A texture of `p`'s levels in its own format (a compressed one only on a
 /// device that has it: `bc_supported`).
-pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Packed) -> wgpu::TextureView {
+pub(super) fn create_texture(device: &wgpu::Device, p: &Packed) -> wgpu::Texture {
     let (w, h, n) = p.size();
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("stand-in"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: n,
@@ -236,7 +245,11 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Packed) -> wgpu::T
         format: p.format.wgpu(),
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    })
+}
+
+pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Packed) -> wgpu::TextureView {
+    let tex = create_texture(device, p);
     for (k, l) in p.levels.iter().enumerate() {
         let (rows, extent) = if p.format.compressed() {
             // a level under a block a side is written as its whole block
@@ -252,6 +265,22 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Packed) -> wgpu::T
         );
     }
     tex.create_view(&Default::default())
+}
+
+/// A row range from one mip. For BC textures, the rows count whole blocks.
+pub(super) fn write_rows(queue: &wgpu::Queue, tex: &wgpu::Texture, p: &Packed, mip: usize, first: u32, count: u32) -> u64 {
+    let level = &p.levels[mip];
+    let block = if p.format.compressed() { 4 } else { 1 };
+    let row = p.format.row_bytes(level.width);
+    let bytes = (count * row) as usize;
+    let start = (first * row) as usize;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: first * block, z: 0 }, aspect: wgpu::TextureAspect::All },
+        &level.data[start..start + bytes],
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(count) },
+        wgpu::Extent3d { width: level.width.div_ceil(block) * block, height: count * block, depth_or_array_layers: 1 },
+    );
+    bytes as u64
 }
 
 #[cfg(test)]

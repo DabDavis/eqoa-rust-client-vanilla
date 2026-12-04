@@ -152,6 +152,19 @@ pub fn compose(play: &[(&str, String)]) -> String {
     // lines, so a thousand bytes keep them: a freeze reported is the client's
     // (where its time went) or, with none, its frames' never were
     lines.push(stalls_line(&crate::stall::lately(web_time::Instant::now())));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let options = crate::settings::client();
+        if options.texture_packs {
+            let memory = render::pack_memory();
+            let precache = if options.pack_precache { "on" } else { "off" };
+            let compression = match options.pack_compress { 1 => "off", 2 => "on", _ => "auto" };
+            let dump = if options.dump_textures { ", dumping" } else { "" };
+            lines.push(format!("texture pack: on, precache {precache}, compression {compression}{dump}, {}/{} MiB GPU, {} evicted", memory.used >> 20, memory.budget >> 20, memory.evicted));
+        } else {
+            lines.push("texture pack: off".to_owned());
+        }
+    }
     // the controllers and how each is read (its layout, where its d-pad
     // comes from): what a player's controller sends
     let pads = crate::input::note();

@@ -1165,7 +1165,7 @@ impl Points {
                             let solid = p.solid() && !mine;
                             set_pipeline(pass, solid, mine);
                             if !solid || !layer_bound {
-                                pass.set_bind_group(1, &p.bg, &[]);
+                                pass.set_bind_group(1, p.bind_group(), &[]);
                                 layer_bound = true;
                             }
                             pass.draw_indexed(0..*count, 0, 0..m.instance_count);

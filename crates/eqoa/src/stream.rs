@@ -446,6 +446,7 @@ struct Loaded {
     group: GpuGroup,
     props: AnimatedProps,
     props_at: usize,
+    textures: u64,
 }
 
 pub struct Streamer {
@@ -539,7 +540,8 @@ impl Streamer {
     pub fn update(&mut self, at: Vec3, world: &mut World<Ee>, lib: &Library, g: Gpu, budget: Option<usize>) -> bool {
         self.fetch(at, world, lib);
         let loaded: BTreeSet<usize> = self.zones.keys().copied().collect();
-        let (load, release) = world.stream(&vi::vect::Vect3::of(at.x, at.y, at.z), &loaded);
+        let eye = vi::vect::Vect3::of(at.x, at.y, at.z);
+        let (load, release) = world.stream(&eye, &loaded);
         for z in &release {
             self.zones.remove(z);
         }
@@ -549,7 +551,21 @@ impl Streamer {
         for &z in &load[..n] {
             self.upload(z, world, lib, &mut g);
         }
-        !release.is_empty() || n > 0
+        // Use a free streaming slot for the nearest zone still using the
+        // old pack, keeping its meshes and animated props on the device.
+        let generation = crate::texpack::generation();
+        let refresh = (n == 0).then(|| {
+            self.zones.iter_mut().filter(|(_, l)| l.textures != generation).min_by(|(i, _), (j, _)| {
+                let distance = |z: usize| world.zone_bounds[z].distance_squared(&eye).0;
+                distance(**i).total_cmp(&distance(**j))
+            }).map(|(_, l)| l)
+        }).flatten();
+        let refreshed = refresh.is_some();
+        if let Some(zone) = refresh {
+            g.renderer.retexture_group(g.device, g.queue, &mut zone.group, &render::library_textures(lib));
+            zone.textures = generation;
+        }
+        !release.is_empty() || n > 0 || refreshed
     }
 
     /// Zone `z` uploaded, its parts and animated props as one group.
@@ -564,13 +580,11 @@ impl Streamer {
         let props_at = parts.len();
         parts.extend(props.groups.iter().zip(&prop_mats).map(|(group, mats)| GroupPart { model: &group.model, instances: mats, statics: &[], moves: true, baked: false }));
         let group = g.renderer.upload_group(g.device, g.queue, &parts, &textures);
-        self.zones.insert(z, Loaded { group, props, props_at });
+        self.zones.insert(z, Loaded { group, props, props_at, textures: crate::texpack::generation() });
     }
 
-    /// Every zone drawn now uploaded again, its textures as they are now (a
-    /// texture pack turned on or off: `texpack`), in place: none goes undrawn
-    /// for a frame.
-    pub fn retexture(&mut self, world: &mut World<Ee>, lib: &Library, mut g: Gpu) {
+    /// Replace all graphics resources after the previous device is lost.
+    pub fn device_changed(&mut self, world: &mut World<Ee>, lib: &Library, mut g: Gpu) {
         let zones: Vec<usize> = self.zones.keys().copied().collect();
         for z in zones {
             self.upload(z, world, lib, &mut g);

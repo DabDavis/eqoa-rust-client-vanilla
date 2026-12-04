@@ -1136,7 +1136,7 @@ pub fn shot_with(
                     p.attack_press();
                 }
                 let gpu = crate::play::Gpu { renderer: &mut renderer, device: &device, queue: &queue };
-                if let Some(model) = p.frame(&mut walker, &*lib, gpu, t, game_frame, None)
+                if let Some(model) = p.frame(&mut walker, &*lib, gpu, t, game_frame, None).0
                     && let Some(r) = lib.lookup(model as i32)
                 {
                     eprintln!("the server names the player's model {model:#010x}");
@@ -2339,15 +2339,17 @@ struct Perf {
     frame: [f64; Perf::NAMES.len()],
     /// the last frame's models and draw calls
     drawn: (u32, u32),
+    /// Peak bytes and CPU time for replacement uploads in this interval.
+    upload_peak: (u64, f64),
     /// the last frame's start; none after a pause (the pregame, a hidden
     /// window), and the next frame then starts the five seconds again
     last_start: Option<Instant>,
 }
 
 impl Perf {
-    const NAMES: [&str; 18] = [
+    const NAMES: [&str; 21] = [
         "stream", "walk", "play", "pose", "zones", "sound", "weather", "particles", "lights", "acquire", "hud", "encode", "submit",
-        "gpu wait", "volumes", "flora", "shadows", "pads",
+        "gpu wait", "volumes", "flora", "shadows", "pads", "textures", "packets", "creatures",
     ];
 
     /// Always made; printed under `EQOA_PERF` (`?perf`).
@@ -2361,7 +2363,7 @@ impl Perf {
 
     fn new(print: bool) -> Perf {
         let now = Instant::now();
-        Perf { print, since: now, mark: now, frames: 0, worst: 0.0, slow: (0, 0), total: [0.0; Perf::NAMES.len()], frame: [0.0; Perf::NAMES.len()], drawn: (0, 0), last_start: None }
+        Perf { print, since: now, mark: now, frames: 0, worst: 0.0, slow: (0, 0), total: [0.0; Perf::NAMES.len()], frame: [0.0; Perf::NAMES.len()], drawn: (0, 0), upload_peak: (0, 0.0), last_start: None }
     }
 
     /// Five seconds begun again at `now`.
@@ -2391,6 +2393,15 @@ impl Perf {
         self.total[i] += t;
         self.frame[i] += t;
         self.mark = now;
+    }
+
+    fn split_play(&mut self, times: crate::play::FrameTimings) {
+        for (phase, took) in [(19, times.packets), (20, times.creatures)] {
+            self.total[2] -= took;
+            self.frame[2] -= took;
+            self.total[phase] += took;
+            self.frame[phase] += took;
+        }
     }
 
     /// This frame's phases so far, by name (`stall::Watch::end`).
@@ -2433,8 +2444,9 @@ impl Perf {
             if let Some(p) = crate::texpack::pack() {
                 let (m, s) = (render::pack_memory(), p.stats());
                 crate::say(&format!(
-                    "perf: pack textures {} MB ({} of them, {} let go), memory {} MB ({} files, {} BCn, {} MB mapped), {} cached, {} decoded, {} queued",
-                    m.used >> 20, m.textures, m.evicted, s.ram_used >> 20, s.ram_files, s.compressed, s.ram_shared >> 20, s.cached, s.decoded, s.queued
+                    "perf: pack textures {} MB ({} of them, {} let go), memory {} MB ({} files, {} BCn, {} MB mapped), {} cached, {} decoded, {} queued, upload peaks {:.2} MiB and {:.2} ms/frame",
+                    m.used >> 20, m.textures, m.evicted, s.ram_used >> 20, s.ram_files, s.compressed, s.ram_shared >> 20, s.cached, s.decoded, s.queued,
+                    self.upload_peak.0 as f64 / (1 << 20) as f64, self.upload_peak.1 * 1000.0
                 ));
             }
         }
@@ -3037,12 +3049,12 @@ impl App {
         // the stand-ins read since, written over their placeholders at this
         // frame's start (`render::standin`)
         if let Some(g) = self.gfx.as_mut() {
-            g.renderer.take_stand_ins(&g.queue);
+            g.renderer.take_stand_ins(&g.device, &g.queue);
         }
         let g = crate::texpack::generation();
         if g != self.textures_drawn {
             self.textures_drawn = g;
-            self.retexture();
+            self.retexture(false);
         }
     }
 
@@ -3050,10 +3062,10 @@ impl App {
     /// pack turned on or off, `texpack`), the art as it is: before the world
     /// the pregame's 2D layer and stages (`Host::retexture`); in it the HUD's
     /// layer, the creatures, the player's own body, the spell effects, the
-    /// rings and the gears (`Play::retexture`), the sky, the world's zones in
-    /// place (`Streamer::retexture`), the flora and the effect volumes; a
-    /// model viewer's scene at once.
-    fn retexture(&mut self) {
+    /// rings and the gears (`Play::retexture`), the sky, flora and the
+    /// effect volumes. The streamer rebinds zones as it draws them, or
+    /// immediately recreates their geometry on a replacement device.
+    fn retexture(&mut self, new_device: bool) {
         if let Some(h) = self.host.as_mut() {
             h.retexture();
             return;
@@ -3075,8 +3087,8 @@ impl App {
             self.load();
             return;
         }
-        if let (Some(s), Some(w), Some(g)) = (self.streamer.as_mut(), self.walker.as_mut(), self.gfx.as_mut()) {
-            s.retexture(&mut w.scene, &self.lib, stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue });
+        if new_device && let (Some(s), Some(w), Some(g)) = (self.streamer.as_mut(), self.walker.as_mut(), self.gfx.as_mut()) {
+            s.device_changed(&mut w.scene, &self.lib, stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue });
         }
         if self.flora.is_some() {
             self.flora = Some(crate::flora::Flora::new());
@@ -4225,7 +4237,7 @@ impl App {
         g.window.request_redraw();
         self.gfx = Some(g);
         self.textures_drawn = crate::texpack::generation();
-        self.retexture();
+        self.retexture(true);
         // said on the page with the loss's reason, before `recovered` lets it go
         #[cfg(target_arch = "wasm32")]
         crate::web::recovered();
@@ -6744,8 +6756,11 @@ impl App {
                 }
                 // the 2002 disc's files, read since (`era`)
                 self.poll_era();
-                // the options' Texture Packs and Dump Textures (`texpack`)
+                // Include texture polling in the frame's timing. The game
+                // clock still samples the frame once preparations are done.
+                let redraw_start = Instant::now();
                 self.poll_textures();
+                let texture_time = redraw_start.elapsed().as_secs_f64();
                 // Display (the Extended page): what the row asked carried
                 // out, and the window as it is for the row to show
                 #[cfg(not(target_arch = "wasm32"))]
@@ -6784,9 +6799,11 @@ impl App {
                 }
                 if let Some(p) = &mut self.perf {
                     p.begin();
+                    p.total[18] += texture_time;
+                    p.frame[18] = texture_time;
                 }
                 // a stall: this frame a second or more after the last (`stall`)
-                self.stall.begin(frame_start, crate::audio::game_waits(), self.play.as_ref().map(|p| p.heard()));
+                self.stall.begin(redraw_start, crate::audio::game_waits(), self.play.as_ref().map(|p| p.heard()));
                 if self.quit_at.is_some_and(|q| self.clock.elapsed().as_secs_f64() >= q) {
                     el.exit();
                     return;
@@ -6953,6 +6970,7 @@ impl App {
                     client.walk_view = walk_view;
                     client.lean = lean;
                     // a frame come late while following (`follow_catch_up`)
+                    let mut play_times = None;
                     if let Some(p) = play.as_mut() {
                         client = follow_catch_up(w, p, sticks, now, client);
                     }
@@ -6982,7 +7000,9 @@ impl App {
                         // The server named the player's model: dress the walker in it.
                         // Built in its model's art (`era`): the 2002 disc's
                         // whole while it is drawn and has that model.
-                        if let Some(model) = p.frame(w, lib, gpu, now, game_frame, sound.as_mut()) {
+                        let (model, times) = p.frame(w, lib, gpu, now, game_frame, sound.as_mut());
+                        play_times = Some(times);
+                        if let Some(model) = model {
                             // the body before stops what it had playing (a
                             // form's wing beat loops: `CSprite::stop_sounds`)
                             if let (Some(s), Some(cs)) = (sound.as_mut(), w.sprite.as_mut()) {
@@ -7025,6 +7045,9 @@ impl App {
                         pads.rumble(act, ms);
                     }
                     mark(perf, 2);
+                    if let (Some(perf), Some(times)) = (perf.as_mut(), play_times) {
+                        perf.split_play(times);
+                    }
                     if let Some(s) = sound.as_mut() {
                         let ids = w.sprite.as_ref().map(|cs| cs.sounds()).unwrap_or_default();
                         if ids != *walker_sounds {
@@ -7343,7 +7366,7 @@ impl App {
                         if covered {
                             self.stall.away();
                         } else if let Some(p) = &self.perf {
-                            self.stall.end(frame_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()));
+                            self.stall.end(redraw_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()), g.renderer.stand_in_uploads());
                         }
                         if let Some(p) = &mut self.perf {
                             p.away();
@@ -7550,9 +7573,12 @@ impl App {
                 mark(&mut self.perf, 13);
                 if let Some(p) = &mut self.perf {
                     p.drawn = g.renderer.drawn.get();
+                    let (bytes, elapsed) = g.renderer.stand_in_uploads();
+                    p.upload_peak.0 = p.upload_peak.0.max(bytes);
+                    p.upload_peak.1 = p.upload_peak.1.max(elapsed.as_secs_f64());
                     let phases = p.frame_phases();
-                    p.end(frame_start);
-                    self.stall.end(frame_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()));
+                    p.end(redraw_start);
+                    self.stall.end(redraw_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()), (bytes, elapsed));
                 }
             }
             _ => {}
