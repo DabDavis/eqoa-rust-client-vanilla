@@ -15356,9 +15356,11 @@ mod commands {
     /// 0x0036 (case 0x0036, `QuestStage`): the training points as the server
     /// now has them, a refund's as a level's. A change sets them, says word
     /// The player (0x100) in, drawn at (10, 0, 10), and a walk camera on the
-    /// test room there facing 0.5, in camera mode `mode`.
-    fn aim_rig(mode: i32) -> (Play, WalkCamera<Ee>, crate::camreach::testing::Room) {
-        let mut p = play();
+    /// test room there facing 0.5, in camera mode `mode`. The `Play` is
+    /// boxed: a test that makes several in one frame overflowed a debug
+    /// build's 2 MB test thread once `Play` grew (CI, b6251ea0).
+    fn aim_rig(mode: i32) -> (Box<Play>, WalkCamera<Ee>, crate::camreach::testing::Room) {
+        let mut p = Box::new(play());
         p.entities.slots[0] = Some(net::entity::Entity { id: 0x100, kind: 130, ..Default::default() });
         p.self_at = Some(([10.0, 0.0, 10.0], None));
         let mut room = crate::camreach::testing::Room { t: 0, wall: f32::INFINITY };
