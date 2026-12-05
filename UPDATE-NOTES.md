@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · First Person Body: see your own body in first person
+
+- **New option: First Person Body** (Extended → Gameplay → Camera, under Screen Shake; Off by default). In first person (**P**, or the wheel past the closest zoom) your own character is drawn round the camera, with what it holds: **look down** and you see your hands with your weapon and shield, your arms, your legs and your feet, and your legs stride under you as you walk; in a fight your arm and weapon swing up into the bottom of the view. Your head, hair and helm are left out, so nothing gets in the way, and your cape and your own name are hidden while you look out of your eyes.
+- With it on, the camera looks from your character's own face: a gnome or a dwarf sees from lower down and a troll from higher up than the game's first person, and the view leans a little forward as you look down, the way a head bows over the chest. Third person is just as it was.
+- In a form with no hands (a wolf, a mouse), first person stays as it always was. An illusion is seen from its own body's face, unless that body is much bigger or smaller than yours, when first person stays as it always was too. Off, first person is exactly the game's.
+
 ## 2026-12-08 · Compare Gear when you inspect a link, a merchant's or an auction's gear
 
 - With **Compare Gear** at **Always** (**Options → Extended → Gameplay → Loot & Inventory**), a piece of armour or a weapon you inspect outside your bags now shows the same comparison box beside it: its stats against what you are wearing in that slot, gains in **green** and losses in **red**. It works for an item **linked in chat**, a **merchant's** wares (and your own items when selling), and the **auction**: search results, your lots and your bids, and an item you are putting up from the bank.

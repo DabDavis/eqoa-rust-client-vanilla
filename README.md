@@ -200,7 +200,7 @@ or a browser (each described where it lives below):
   Focus, Capture Controller, and the touch screen's pad: Touch Stick Size and Touch Button Size,
   50 to 200% of the pad as it was, larger only as far as the screen has room; Touch Opacity, 10
   to 200%; Touch Edge, 0 to 10% of the screen in from its sides; since 2026-11-14 all of them Touch
-  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, Turn Speed, Screen Shake),
+  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, Turn Speed, Screen Shake, First Person Body),
   Characters (Level of Detail, NPC/PC Display and Distance, Name Distance,
   Overlapping Names, Shadows, Feet on Slopes), Sound (Master Volume, Sound in Background, Output Device: the system's
   default, followed when it changes, or a device by its name), natively Textures
@@ -1300,6 +1300,17 @@ or a browser (each described where it lives below):
   stands where it is, the server hears nothing of it, and an attack on the
   character lands as ever. A notice at the top says how to leave it, which H
   hides; a death, a world entry or the body moved out of reach ends it.
+- **First Person Body** (Extended > Gameplay > Camera, off by default; Heirloom
+  ticket 4021, "see your arms and weapons in first person ... look down and see
+  your lower body"; `play::fp_body_geometry`, `play::fp_body_eye`): in first
+  person the player's own body is drawn without its head (every triangle on
+  the head node or under it, and the neck's above the head's joint), with only
+  what its hands hold attached, its cape and own plate hidden; the eye moves to
+  that body's face (ahead along its heading and to its height) and a little
+  further ahead as it looks down. A body that holds no items (a form) or whose
+  face is far from the game's eye (an illusion of another size) keeps the
+  game's first person, as do Freecam's view, the start menu's framing, the
+  manual camera and death. Off, nothing changes; the server hears nothing of it.
 - **Move HUD** (the server owner's of 2026-11-11, "lets add click to drag HUD
   UI elements and also reset button"; `hudlayout`): Extended > HUD Layout's
   Move HUD, or `/hud`, outlines every HUD piece drawn (the frame with the

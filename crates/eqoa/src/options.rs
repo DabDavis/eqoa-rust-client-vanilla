@@ -174,7 +174,9 @@
 //! - Camera: Camera Distance (a slider: the follow orbit's zoom-out ceiling,
 //!   8 to 50, `camstyle`), Camera Turn Speed (a slider: how fast the stick
 //!   and the keys turn the view, half to three times the game's,
-//!   `camstyle::turn_speed`) and Screen Shake;
+//!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
+//!   default; On: the player's own arms, weapon and lower body drawn in
+//!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -1091,6 +1093,7 @@ impl WndOptions {
                     // A/D Keys (petition 2909): Strafe or Turn, the keyboard's
                     // walk from the next frame (`viewer::controls`)
                     AD_KEYS => c.ad_turn = !c.ad_turn,
+                    FIRST_PERSON_BODY => c.first_person_body = !c.first_person_body,
                     19 => c.capture = !c.capture,
                     21 => c.background_sound = !c.background_sound,
                     // Art (`era`): drawn as it moves, the window's (`viewer`
@@ -2938,6 +2941,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TRANSFER_LOAD, "Load from Account"),
     (TRANSFER_COPY, "Copy Settings Code"),
     (TRANSFER_PASTE, "Paste Settings Code"),
+    (FIRST_PERSON_BODY, "First Person Body"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -3255,6 +3259,11 @@ const CHAT_WAKE_ON_MESSAGE: i32 = 248;
 const CHAT_TEXT_SIZE: i32 = 249;
 /// A/D Keys' item (petition 2909). 250, as Interface Size's 240s.
 const AD_KEYS: i32 = 250;
+/// First Person Body's item (Heirloom ticket 4021: "see your arms and
+/// weapons in first person"), on Gameplay's Camera page: the player's own
+/// body drawn in first person, its head left out (`play::fp_body_geometry`).
+/// 440, not the next free: 409 on are other branches'.
+const FIRST_PERSON_BODY: i32 = 440;
 /// HUD Extras' rows (petitions 2924-2928): Buff Timers (the Buff Window's
 /// time left on each icon), Stat Window (`statwnd`), Item Slot Icons (the
 /// item quick slots' items' own icons, `hudmenu`).
@@ -3414,7 +3423,8 @@ const ALL_CATEGORIES: [Category; 35] = [
     Category { name: "Number Colors", items: &crate::numcolor::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
     // Gameplay
-    Category { name: "Camera", items: &[15, 17, 18], note: Note::None, folder: F_GAMEPLAY },
+    // First Person Body (Heirloom ticket 4021) under Screen Shake
+    Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, COACH_TALK], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
     // Touch Screen (petition 2084): the pad's sizes, then its place
@@ -3741,6 +3751,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         }),
         18 => on_off(c.screen_shake),
         AD_KEYS => wide(if c.ad_turn { "Turn" } else { "Strafe" }),
+        FIRST_PERSON_BODY => on_off(c.first_person_body),
         19 => on_off(c.capture),
         21 => on_off(c.background_sound),
         SLOW_UNFOCUSED => on_off(c.slow_unfocused[crate::multibox::place()]),
@@ -5382,6 +5393,14 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::screen_shake(), "turned over again");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
+        // First Person Body (ticket 4021): Off by default, either way turns it over
+        goto!(FIRST_PERSON_BODY);
+        assert_eq!(w.item, FIRST_PERSON_BODY, "First Person Body");
+        assert_eq!((settings::client().first_person_body, value_text(&vui, FIRST_PERSON_BODY)), (false, Some(wide(vui.words.get(552, vui.language)))), "Off by default");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().first_person_body, value_text(&vui, FIRST_PERSON_BODY), cues.last()), (true, Some(wide(vui.words.get(551, vui.language))), Some(&11)), "On");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().first_person_body, "and Off again");
         // Characters: Level of Detail, NPC/PC Display, NPC/PC Distance
         goto!(12);
         assert_eq!(w.item, 12, "Characters, Level of Detail");
@@ -6230,7 +6249,7 @@ mod tests {
             assert_eq!(
                 of(&["Gameplay"]),
                 vec![
-                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake"]),
+                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
                     ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                 ],
@@ -6586,7 +6605,7 @@ mod tests {
         let left = w.window2.top_left()[0] as f32;
         let frame = left + (width - 176) as f32;
         let slider = left + (width - 180) as f32;
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake
+        // Camera: Camera Distance, Camera Turn Speed, Screen Shake, First Person Body
         assert_eq!(w.point(label(&w, 2)), vec![key::DOWN, key::DOWN], "Screen Shake's label");
         assert_eq!(w.point(label(&w, 0)), vec![key::RIGHT], "Camera Distance's, selected: stepped on");
         // Camera Distance at 11 of 8..50: its knob near the left end
@@ -6597,8 +6616,9 @@ mod tests {
         assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
         assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");
         assert_eq!(w.point([frame + 20.0, y(&w, 2)]), down(2, key::LEFT));
-        assert!(w.point([frame + 110.0, y(&w, 3)]).is_empty(), "the row under the last: nothing");
-        assert!(w.point([slider + 70.0, y(&w, 4)]).is_empty(), "the legend's row: nothing");
+        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "First Person Body's value (ticket 4021)");
+        assert!(w.point([frame + 110.0, y(&w, 4)]).is_empty(), "the row under the last: nothing");
+        assert!(w.point([slider + 70.0, y(&w, 5)]).is_empty(), "the legend's row: nothing");
         // Movement & Travel: A/D Keys' value (petition 2909)
         go(&mut w, &vui, &mut o, "Movement & Travel");
         assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "A/D Keys' value");
