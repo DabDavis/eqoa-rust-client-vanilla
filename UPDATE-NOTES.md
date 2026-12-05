@@ -11,7 +11,7 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-04 · Optional second item quickbar
 
-- Set **Extended → UI → HUD → Item Quickbars** to **2** for four extra slots. Open an item's **Prepare** menu to choose a slot in **Bar 2**. Your second bar's assignments are saved per character on the device.
+- Set **Extended → UI → HUD → Item Quickbars** to **2** for four extra slots. Open an item's **Prepare** menu to choose a slot in **Bar 2**. Your second bar's assignments are saved per character on the device. In `/hud`, drag **Utility Bars** to move both bars together.
 
 ## 2026-12-04 · A separate filter for raid chat
 

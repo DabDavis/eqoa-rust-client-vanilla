@@ -2332,6 +2332,61 @@ mod tests {
         assert_eq!(h.point_utility(mid([216, bottom - ch, 216 + cw, bottom])), None, "hidden: nothing found");
     }
 
+    #[test]
+    fn the_second_item_bar_moves_with_utility_bars_and_remains_clickable() {
+        use crate::hudlayout::{self, Beyond, Piece, Press};
+        use crate::pointer::testing::{vui, NullRaster};
+
+        crate::settings::testing::reset(false);
+        hudlayout::testing_reset();
+        crate::settings::set_ui_mode(true).unwrap();
+        let mut h = HudMenus::default();
+        h.stacked = true;
+        let bars = Bars { second_item_bar: true, ..DISC };
+        let inv = ItemList { items: vec![net::dump::NetItem::default()], ..Default::default() };
+        h.set_second_item_entries(&inv, [Some(0), None, None, None], 0);
+        let vui = vui();
+        let b = Beyond::of((640, 480));
+        let piece = Piece::UtilityBars;
+        let draw = |h: &mut HudMenus| {
+            hudlayout::frame_begin();
+            h.draw_utility(&vui, &mut NullRaster, bars, UtilityLayout::Below, [469, 270]);
+            for &(_, _, [left, top, right, bottom]) in &h.utility_hits {
+                let [l, t] = hudlayout::frame_point(piece, [left as f32, top as f32], b);
+                let [r, bot] = hudlayout::frame_point(piece, [right as f32, bottom as f32], b);
+                hudlayout::note(piece, [l, t, r, bot], hudlayout::shift(piece, b));
+            }
+            hudlayout::frame_end();
+        };
+        draw(&mut h);
+        let center = |menu| {
+            let [l, t, r, b] = h.utility_hits.iter().find(|&&(m, slot, _)| m == menu && slot == 0).unwrap().2;
+            [(l + r) as f32 / 2.0, (t + b) as f32 / 2.0]
+        };
+        let first = center(ITEMS);
+        let second = center(SECOND_ITEMS);
+        let first_before = hudlayout::frame_point(piece, first, b);
+        let second_before = hudlayout::frame_point(piece, second, b);
+        let move_by = |[x, y]: [f32; 2]| [x - 140.0, y - 80.0];
+
+        hudlayout::command("");
+        assert_eq!(hudlayout::press(second_before, b), Press::Piece(piece));
+        hudlayout::drag_to(move_by(second_before), b);
+        assert!(hudlayout::release());
+        hudlayout::command("lock");
+        draw(&mut h);
+
+        for (slot, before) in [(first, first_before), (second, second_before)] {
+            let [x, y] = hudlayout::frame_point(piece, slot, b);
+            let [expected_x, expected_y] = move_by(before);
+            assert!((x - expected_x).abs() < 0.1 && (y - expected_y).abs() < 0.1);
+        }
+        assert!(crate::settings::hud_layout().contains("utilitybars "));
+        assert_eq!(h.point_utility(hudlayout::local_point(piece, second_before, b)), None);
+        let click = h.point_utility(hudlayout::local_point(piece, move_by(second_before), b)).unwrap();
+        assert_eq!(h.key(click, 0, bars, false, &mut Vec::new()), Some((crate::itemquickbar::USE, 0)));
+    }
+
     /// An item's art on a slot (petition 2956): taller than a spell icon's 22
     /// and the 3 to 2 strip it was (30 by 20), its crop the size's shape (no
     /// stretch), centred where the items stand (54 of 114), all their height

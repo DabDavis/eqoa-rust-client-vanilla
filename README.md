@@ -86,7 +86,8 @@ or a browser (each described where it lives below):
   four more slots. In the inventory, choose **Prepare** on an item and select a
   slot in **Bar 2**. Prepare the same item there again to clear that slot.
   Assignments are saved per character on the device and kept when you return to
-  one bar. The second bar appears on the PC HUD and with **Stacked Spell Bars**
+  one bar. Type `/hud` and drag **Utility Bars** to move both bars together.
+  The second bar appears on the PC HUD and with **Stacked Spell Bars**
   in the controller interface. You can bind its slots in **Options → Controls**.
 - **PC HUD layout**. In **Extended → UI → Interface Size**, adjust the HUD and
   overhead names independently. Type `/hud` to arrange the HUD. Drag a piece
