@@ -6004,10 +6004,15 @@ mod tests {
         let mut c = ClientOptions { pets_pass: false, shared_shortcuts: true, spell_bar_opacity: 40, ..d };
         c.chat_tabs[crate::chat::Kind::Loot.index()] = 3;
         c.chat_tabs[crate::chat::Kind::Tells.index()] = 1;
+        c.chat_tabs[crate::chat::Kind::Raid.index()] = 2;
         c.chat_tab_names[2] = crate::chat::tab_name("Loot");
         let t = c.to_text();
         assert!(t.contains("chat_tab.loot=3\n") && t.contains("chat_tab_name.3=Loot\n") && t.contains("spell_bar_opacity=40\n"), "{t}");
+        assert!(t.contains("chat_tab.raid=2\n"), "{t}");
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        let old = ClientOptions::from_text("chat_tab.system=2\n");
+        assert_eq!(old.chat_tabs[crate::chat::Kind::System.index()], 2);
+        assert_eq!(old.chat_tabs[crate::chat::Kind::Raid.index()], 0, "Raid defaults to Main");
         // out of range: left at the default
         let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=4\nchat_tab.nonsense=1\nchat_tab_name.4=x");
         assert_eq!(bad, d);

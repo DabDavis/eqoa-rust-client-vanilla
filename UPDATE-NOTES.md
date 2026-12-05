@@ -9,6 +9,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **The game no longer crashes right after recovering from a graphics reset** (a driver reset, a sleep and wake, a browser's graphics restart). Every creature is rebuilt on the new device at once.
 
+## 2026-12-04 · A separate filter for raid chat
+
+- **Raid** has its own filter under **Extended > UI > Chat Tabs**. Raid chat goes to Main until you assign it to a tab.
+
 ## 2026-12-04 · Mercenary roster menu
 
 - On mercenary-enabled servers, open **Mercenaries** between Character and Inventory. Browse your three mercenaries with the arrows or L1/R1. Stance, Movement and class-specific Mode are on the overview; Build contains tags, path information, pets, earned were forms, names and armor visibility. Spellbar and Gear open the existing mercenary windows. Mouse, touch and controller use the same choices.

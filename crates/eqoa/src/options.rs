@@ -936,6 +936,13 @@ impl WndOptions {
             self.choose_ui(d < 0, cues);
             return;
         }
+        // A pointer click can select a row and change its value before the next draw.
+        if self.page == 3
+            && let Some(cat) = self.cat
+            && let Some(&item) = category(cat).items.get(self.row as usize)
+        {
+            self.item = item;
+        }
         let tracks = if FEATURES & 0x100 != 0 { 10 } else { 3 };
         let volume = |v: &mut F<Ee>, cues: &mut Vec<i32>| {
             if (d < 0 && F::ZERO < *v) || (d > 0 && *v < F::ONE) {
@@ -2273,6 +2280,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (MOVE_TOUCH, "Move Touch Pad"),
     (RESET_TOUCH, "Reset Touch Pad"),
     (TOUCH_LAYOUT, "Button Layout"),
+    (CHAT_TAB_RAID, "Raid"),
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
@@ -2352,13 +2360,13 @@ const OFF_HERE: &str = "Off on this server";
 /// (`settings::qol::MAP`).
 const DEFAULT_OFF_HERE: &str = "Off by default on this server";
 
-/// The Chat Tabs rows' first item (ticket 1951): one a kind of line, in
-/// `chat::Kind::ALL`'s order, 92 to 101.
-const CHAT_TAB_FIRST: i32 = 92;
+const CHAT_TAB_RAID: i32 = 109;
+/// One Chat Tabs row for each kind, in `chat::Kind::ALL`'s order.
+const CHAT_TAB_ITEMS: [i32; crate::chat::KINDS] = [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, CHAT_TAB_RAID];
 
 /// The kind (`chat::Kind::ALL`'s index) a Chat Tabs row sends to a tab.
 fn chat_tab_kind(item: i32) -> Option<usize> {
-    usize::try_from(item - CHAT_TAB_FIRST).ok().filter(|&k| k < crate::chat::KINDS)
+    CHAT_TAB_ITEMS.iter().position(|&id| id == item)
 }
 
 /// Spell Bar Opacity's item (a player's ticket 1953).
@@ -2376,7 +2384,7 @@ const MOVE_TOUCH: i32 = 106;
 const RESET_TOUCH: i32 = 107;
 const TOUCH_LAYOUT: i32 = 108;
 /// Target Level's item (Live petition 5130). 120, not the next free, is this
-/// lane's (sibling lanes may take 109 onwards).
+/// lane's (sibling lanes may take 110 onwards).
 const TARGET_LEVEL: i32 = 120;
 /// Weather's item (2026-11-15, with Flora's and Environment's sliders). 130,
 /// not the next free, is this lane's, as Target Level's 120.
@@ -2672,7 +2680,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Sound", items: SOUND, note: Note::Output, group: Group::Other },
     Category { name: "Multi-boxing settings", items: MULTIBOX, note: Note::Reads, group: Group::Multibox },
     // the chat tabs (ticket 1951): each kind of line to Main or a tab of its own
-    Category { name: "Chat Tabs", items: &[92, 93, 94, 95, 96, 97, 98, 99, 100, 101], note: Note::ChatTabs, group: Group::Ui },
+    Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, group: Group::Ui },
     // the touch pad's place and buttons (2026-11-14: Move Touch Pad, Button
     // Layout, petition 2084), its sizes' page full
     Category { name: "Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, group: Group::Touch },
@@ -4939,7 +4947,7 @@ mod tests {
                 ("Merc Colors", n[6..8].to_vec()),
                 ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
                 ("Chat", vec!["Item Links", "Chat Always Shown", "Chat Text Size", "R2 Channel Switch"]),
-                ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System"]),
+                ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid"]),
                 ("Interface Size", ["HUD Scale %", "Nameplate Size %"].into_iter().chain(crate::numsize::LABELS).collect()),
                 ("HUD Extras", vec!["Buff Timers", "Stat Window", "Item Slot Icons", "Spell Cooldowns", "Target of Target"]),
                 ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
@@ -5311,7 +5319,15 @@ mod tests {
         let bottom = |window: &Window| window.top_left()[1] + window.size[1];
         assert!(w.window2.top_left()[1] > 24, "the page and its title fit on screen");
         assert_eq!(bottom(&w.window2), bottom(&w.window), "keeps the title screen's menu clear");
-        assert_eq!(w.point([frame + 110.0, y(&w, 9)]), down(9, key::RIGHT), "System's value on the last row");
+        assert_eq!(w.point([frame + 110.0, y(&w, 9)]), down(9, key::RIGHT), "System's value");
+        let raid = w.point([frame + 110.0, y(&w, 10)]);
+        assert_eq!(raid, down(10, key::RIGHT), "Raid's value on the last row");
+        for k in raid {
+            w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
+        }
+        let routes = crate::settings::client().chat_tabs;
+        assert_eq!(routes[crate::chat::Kind::Raid.index()], 1);
+        assert_eq!(routes[crate::chat::Kind::System.index()], 0);
         // Multi-boxing settings (its page straight from the groups):
         // Controller Focus's halves, Capture Controller's
         go(&mut w, &vui, &mut o, "Multi-boxing settings");
