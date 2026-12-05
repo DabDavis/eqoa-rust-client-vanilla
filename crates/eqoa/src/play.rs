@@ -111,6 +111,8 @@ struct Puppet {
     /// The textures it was built with (`texpack::generation`): a texture
     /// pack turned on or off rebuilds it.
     textures: u64,
+    /// The graphics device it was built on (`gpulost::device`).
+    device: u64,
     /// The cape the server says it wears (`cape`) and its model, fitted to
     /// its skeleton and drawn on its palette; none where no art or body
     /// fits. None while it wears none: nothing more is drawn.
@@ -1592,7 +1594,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
                     p.set_casts();
                     Some(p)
                 })
@@ -1892,6 +1894,8 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
     // Spread rebuilds that only change the texture pack across frames.
     let r = match p.as_ref() {
         Some(p) if p.era != lib.view_for(e.drawn_model as i32) => Redo::Build,
+        // built on a device since lost: at once, never one a frame (Live crash report 5821)
+        Some(p) if p.device != crate::gpulost::device() => Redo::Build,
         Some(p) if r != Redo::Build && p.textures != crate::texpack::generation() && g.renderer.take_model_pack_refresh() => Redo::Build,
         _ => r,
     };

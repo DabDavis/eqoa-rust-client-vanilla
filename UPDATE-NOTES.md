@@ -9,6 +9,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - Texture pack files and cache entries load in the background. Creatures can appear with the game's own textures while their replacements upload over several frames. When a pack changes, nearby zones update one at a time using their existing geometry. Bug reports include texture pack settings and can show whether a freeze happened while updating creatures or textures.
 
+## 2026-12-05 · No crash after the graphics card resets
+
+- **The game no longer crashes right after recovering from a graphics reset** (a driver reset, a sleep and wake, a browser's graphics restart). Every creature is rebuilt on the new device at once.
+
 ## 2026-12-04 · Auto-cast knows debuffs
 
 - **Debuffs such as the shadow knight's Malice now count as attacks for auto-cast**, not buffs.

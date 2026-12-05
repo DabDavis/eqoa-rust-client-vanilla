@@ -51,6 +51,17 @@ static RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// nothing; the recovery has failed.
 static REFUSED: Mutex<Option<String>> = Mutex::new(None);
 
+/// The device the client draws on now, counted from 1 (`watch`): what a
+/// creature's model was built on is kept with it (`play`'s `Puppet`), and one
+/// built on a device before this one is built again at once, never drawn
+/// with the lost device's buffers (Live crash report 5821: since the texture
+/// pack's rebuilds were spread across frames, one creature a frame was
+/// rebuilt after a recovery and the next drawn panicked in wgpu-core,
+/// "Cannot get non-existent resource BufferId").
+pub fn device() -> u64 {
+    DEVICE.load(Ordering::SeqCst)
+}
+
 /// A device lost again this soon after a recovery is not recovered from
 /// again: the graphics card (or the browser's graphics process) would only
 /// lose it again.
