@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-04 · Mercenary roster menu
+
+- On mercenary-enabled servers, open **Mercenaries** between Character and Inventory. Browse your three mercenaries with the arrows or L1/R1. Stance, Movement and class-specific Mode are on the overview; Build contains tags, path information, pets, earned were forms, names and armor visibility. Spellbar and Gear open the existing mercenary windows. Mouse, touch and controller use the same choices.
+
 ## 2026-12-04 · Texture packs load gradually on creatures
 
 - Texture pack files and cache entries load in the background. Creatures can appear with the game's own textures while their replacements upload over several frames. When a pack changes, nearby zones update one at a time using their existing geometry. Bug reports include texture pack settings and can show whether a freeze happened while updating creatures or textures.

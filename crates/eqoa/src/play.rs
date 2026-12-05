@@ -4351,7 +4351,7 @@ impl Play {
                 // the bestiary's pages (`bestiaryplay`)
                 Event::Opcode { op: net::session::OP_BESTIARY_DATA, data } => self.bestiary_data(&data),
                 // the merc's windows (`mercplay`, `mercwnd`)
-                Event::Opcode { op: op @ (net::mercwin::OP_MERC_WINDOW_STATE | net::mercwin::OP_MERC_WINDOW_RESULT | net::mercwin::OP_MERC_SPELLS_STATE), data } => {
+                Event::Opcode { op: op @ (net::mercmenu::STATE | net::mercwin::OP_MERC_WINDOW_STATE | net::mercwin::OP_MERC_WINDOW_RESULT | net::mercwin::OP_MERC_SPELLS_STATE), data } => {
                     self.merc_win_opcode(op, &data);
                 }
                 // the dyers' colour picker (`dyeplay`)
@@ -5355,6 +5355,7 @@ impl Play {
         }
         // the GM's move (MoveToGrid) and DrawPosition's lines (`adminplay`)
         self.admin_frame(walker);
+        self.frame_mercenary_portrait(lib, &mut g, game_ms, game_frame);
         (new_model, FrameTimings { packets, creatures })
     }
 
@@ -9641,7 +9642,7 @@ impl Play {
                     if purpose == 0x0B0F_0000 {
                         self.keep_link_draft();
                     }
-                    if !self.map_edit_done(purpose, false) {
+                    if !self.native_mercenary_edit_done(purpose, false) && !self.map_edit_done(purpose, false) {
                         self.mode = if self.who_tell.take().is_some() { 35 } else { 0 };
                     }
                 }
@@ -9654,6 +9655,7 @@ impl Play {
     /// 259: the edit box's text to where it was for.
     fn edit_done(&mut self, purpose: u32) {
         // a community marker's name and note (`mapsuggest`)
+        if self.native_mercenary_edit_done(purpose, true) { return; }
         if self.map_edit_done(purpose, true) {
             return;
         }
@@ -12564,6 +12566,8 @@ impl Play {
             recordplay::MODE => "Character Record",
             bestiaryplay::MODE => "Bestiary",
             crate::memoryboard::MODE => "Board of Memories",
+            // The model preview uses the disc's frame coordinates.
+            crate::mercenarymenu::MODE => return None,
             mercplay::ITEMS_MODE => "Mercenary Equipment",
             mercplay::SPELLS_MODE => "Mercenary Spells",
             dyeplay::MODE => "Dye",

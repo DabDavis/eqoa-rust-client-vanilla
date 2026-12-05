@@ -1788,6 +1788,7 @@ pub struct Session {
     /// ([`crate::mercwin::OP_MERC_WINDOW_OFFER`]): its states come as
     /// `Event::Opcode` for the game. Not at a new connection until offered again.
     pub merc_windows: bool,
+    pub merc_menu: bool,
     /// The group search's standing the server last told
     /// ([`OP_GROUP_REG_STATE`]); none from a server that never offered it, and
     /// at a new connection.
@@ -2166,6 +2167,7 @@ impl Session {
             member_invites: false,
             mercs: None,
             merc_windows: false,
+            merc_menu: false,
             group_reg: None,
             surnames: std::collections::HashMap::new(),
             creation: None,
@@ -3214,6 +3216,7 @@ impl Session {
                 // the mercs and the group search's standing (offered again)
                 self.mercs = None;
                 self.merc_windows = false;
+                self.merc_menu = false;
                 self.group_reg = None;
                 // the surnames: the next world entry offers them again
                 self.surnames.clear();
@@ -3814,6 +3817,14 @@ impl Session {
                     w.u8(crate::mercwin::LAYOUT_USE);
                     self.send(&w.data);
                     self.merc_windows = true;
+                }
+            }
+            crate::mercmenu::OFFER => {
+                if r.u8() == 1 && !r.error {
+                    self.merc_menu = true;
+                    let mut w = Writer::op(crate::mercmenu::OFFER);
+                    w.u8(1);
+                    self.send(&w.data);
                 }
             }
             OP_MERCS_DATA => match Mercs::read(&m.data[2.min(m.data.len())..]) {
@@ -5406,6 +5417,19 @@ mod tests {
         assert_eq!(ours(&mut s), vec![vec![0x72, 0x7E, 2]], "answered 2 (the kind USE read)");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x74, 0x7E, 1, 0]);
         assert!(matches!(&ev[..], [Event::Opcode { op: 0x7E74, data }] if data[..] == [1, 0]), "{ev:?}");
+    }
+
+    #[test]
+    fn mercenary_menu_offer_and_state_are_separate_from_surnames() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFD, 0x7E, 0]);
+        assert!(!s.merc_menu, "unsupported version is not accepted");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFD, 0x7E, 1]);
+        assert!(s.merc_menu);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFF, 0x7E, 1, 2, 0, 0]);
+        assert!(matches!(&ev[..], [Event::Opcode { op: crate::mercmenu::STATE, data }] if data[..] == [1, 2, 0, 0]), "{ev:?}");
+        assert!(deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF8, 0x7E, 1]).is_empty(), "surname negotiation remains the session's");
     }
 
     // The surnames (0x7EF8/0x7EF9, go-eqoa-server's /surname, Live petition

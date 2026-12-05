@@ -7549,6 +7549,13 @@ impl App {
                         p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
                     }
                 });
+                if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {
+                    // The preview writes the renderer's camera uniform. Submit
+                    // the world first so that write cannot change its camera.
+                    g.queue.submit([enc.finish()]);
+                    enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mercenary preview") });
+                    p.draw_mercenary_portrait(&g.renderer, &g.device, &g.queue, &mut enc, &f.color, &f.depth, f.size);
+                }
                 // the map up, over the whole frame (laid out on the window
                 // as the minimap is)
                 if let Some(p) = &self.play {

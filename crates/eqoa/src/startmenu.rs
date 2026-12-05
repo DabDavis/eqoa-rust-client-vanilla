@@ -1187,6 +1187,22 @@ impl StartData {
         self.menu.main.menu = self.tables[k];
     }
 
+    /// The owner's mercenary menu, immediately after Character on every
+    /// retail/expansion/bank/GM root. Offered servers alone get the entry.
+    pub fn set_native_mercenaries(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::mercenarymenu::MESSAGE;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide("Mercenaries"), ..Default::default() });
+        let roots: std::collections::BTreeSet<_> = self.tables.iter().chain(&self.tables_test).copied().collect();
+        for root in roots {
+            let entries = &mut self.menus.list[root].entries;
+            entries.retain(|e| e.msg != msg);
+            if on && let Some(at) = entries.iter().position(|e| e.word == 415) {
+                entries.insert(at + 1, MenuEntry { msg, id: 0, ..Default::default() });
+            }
+        }
+    }
+
     /// `pick`, with the first entry (TEST) kept when `test`
     /// (`VIClientPart382E8::IsEnabled()` not 0).
     pub fn pick_test(&mut self, bank: bool, expansion: u32, test: bool) {
@@ -1611,6 +1627,30 @@ pub(crate) mod tests {
             assert_eq!(m.entries.last().unwrap().word, 423, "Quit last");
         }
         assert_eq!(d.bounds[0].map(|b| b[1] - b[0] >= 0), Some(true));
+    }
+
+    #[test]
+    fn mercenary_entry_follows_character_on_every_root() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let roots: std::collections::BTreeSet<_> = d.tables.iter().chain(&d.tables_test).copied().collect();
+        let originals: Vec<_> = roots.iter().map(|i| d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>()).collect();
+        d.set_native_mercenaries(true);
+        d.set_native_mercenaries(true);
+        for i in &roots {
+            let entries = &d.menus.list[*i].entries;
+            let at = entries.iter().position(|e| e.word == 415).unwrap();
+            assert_eq!(entries[at + 1].msg, crate::mercenarymenu::MESSAGE);
+            assert_eq!(entries.iter().filter(|e| e.msg == crate::mercenarymenu::MESSAGE).count(), 1);
+        }
+        d.set_native_mercenaries(false);
+        for (i, original) in roots.iter().zip(originals) {
+            assert_eq!(d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>(), original);
+        }
     }
 
     /// Character > Combat Record: put last in the Character menu on every table

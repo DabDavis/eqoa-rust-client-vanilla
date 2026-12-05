@@ -18,6 +18,8 @@
 //! is asked (0x7E73, 0x7E76) and shown only when the state comes back.
 
 use super::Play;
+#[path = "mercenaryplay.rs"]
+mod native;
 
 /// The entry's message (none of the game's: its high half our opcode).
 pub const MSG_DISMISS_MERC: u32 = 0x7E5C_0001;
@@ -34,6 +36,15 @@ pub const SPELLS_MODE: i32 = 62;
 #[derive(Default)]
 pub struct MercPlay {
     menu: Option<bool>,
+    native_offer: Option<bool>,
+    native: crate::mercenarymenu::MercenaryMenu,
+    native_data: Option<net::mercmenu::Menu>,
+    native_asked: u32,
+    native_edit: Option<(net::mercmenu::Menu, u8)>,
+    return_native: bool,
+    portrait: Option<crate::pregame::figure::Figure>,
+    portrait_key: Option<(u32, vi::cust::Look, [u32; 3])>,
+    portrait_height: f32,
     /// the merc's inventory as the server last sent it (0x7E74)
     pub window: Option<net::mercwin::MercWindow>,
     /// its book and ten slots as last sent (0x7E77)
@@ -54,6 +65,7 @@ impl Play {
     /// `DoAction`'s part: Dismiss Mercenary asks the server to send the
     /// player's merc away (0x7E5C). True when the message was its.
     pub(super) fn merc_action(&mut self, id: u32) -> bool {
+        if self.native_mercenary_action(id) { return true; }
         if id != MSG_DISMISS_MERC {
             return false;
         }
@@ -70,11 +82,14 @@ impl Play {
     /// player's merc is out.
     pub(super) fn merc_menu(&mut self) {
         let on = self.session.mercs.as_ref().is_some_and(|m| m.own);
-        if self.merc.menu == Some(on) {
+        let native = self.session.merc_menu;
+        if self.merc.menu == Some(on) && self.merc.native_offer == Some(native) {
             return;
         }
         let Some(s) = self.start.as_mut() else { return };
         s.set_merc(on);
+        s.set_native_mercenaries(native);
+        self.merc.native_offer = Some(native);
         s.menu.main.refit(&s.menus);
         self.merc.menu = Some(on);
     }
@@ -115,12 +130,13 @@ impl Play {
     /// The menus came again (a CLIENT image read): the entry is put in again.
     pub(super) fn merc_menu_again(&mut self) {
         self.merc.menu = None;
+        self.merc.native_offer = None;
         self.merc_menu();
     }
 
     /// A merc's window has the keys.
     pub fn merc_win_owns(&self) -> bool {
-        self.mode == ITEMS_MODE || self.mode == SPELLS_MODE
+        matches!(self.mode, ITEMS_MODE | SPELLS_MODE | crate::mercenarymenu::MODE)
     }
 
     /// A key for the merc's window up, handled with the next HUD frame.
@@ -133,6 +149,7 @@ impl Play {
         match self.mode {
             ITEMS_MODE => self.merc.items.point(f),
             SPELLS_MODE => self.merc.book.point(f),
+            crate::mercenarymenu::MODE => self.merc.native.point(f),
             _ => Vec::new(),
         }
     }
@@ -140,24 +157,26 @@ impl Play {
     /// Whether a window may open over what is up: play, or the merc's box the
     /// player answered (its menu's Inventory, Spells) and the NPC's words.
     fn merc_win_may_open(&self) -> bool {
-        matches!(self.mode, 0 | 7 | 9 | ITEMS_MODE | SPELLS_MODE)
+        matches!(self.mode, 0 | 7 | 9 | ITEMS_MODE | SPELLS_MODE | crate::mercenarymenu::MODE)
     }
 
     /// The windows' opcodes (0x7E74, 0x7E75, 0x7E77); true when handled.
     pub(super) fn merc_win_opcode(&mut self, op: u16, data: &[u8]) -> bool {
         use net::mercwin::{GONE, MercSpells, MercWindow, OPEN, OP_MERC_SPELLS_STATE, OP_MERC_WINDOW_RESULT, OP_MERC_WINDOW_STATE};
         match op {
+            net::mercmenu::STATE => self.native_mercenary_data(data),
             OP_MERC_WINDOW_STATE => match MercWindow::read(data) {
                 Some(w) => {
                     eprintln!("play: {}'s inventory, {} records (flags {})", w.name, w.records.len(), w.flags);
                     if w.flags & GONE != 0 {
                         self.merc.window = None;
                         if self.mode == ITEMS_MODE {
-                            self.mode = 0;
+                            self.mercenary_child_closed();
                         }
                         return true;
                     }
                     if w.flags & OPEN != 0 && self.merc_win_may_open() {
+                        self.merc.return_native |= self.mode == crate::mercenarymenu::MODE;
                         self.merc.items_open = true;
                         self.merc.keys.clear();
                         self.mode = ITEMS_MODE;
@@ -172,11 +191,12 @@ impl Play {
                     if s.flags & GONE != 0 {
                         self.merc.spells = None;
                         if self.mode == SPELLS_MODE {
-                            self.mode = 0;
+                            self.mercenary_child_closed();
                         }
                         return true;
                     }
                     if s.flags & OPEN != 0 && self.merc_win_may_open() {
+                        self.merc.return_native |= self.mode == crate::mercenarymenu::MODE;
                         self.merc.book_open = true;
                         self.merc.keys.clear();
                         self.mode = SPELLS_MODE;
@@ -243,6 +263,7 @@ impl Play {
             return;
         }
         match self.mode {
+            crate::mercenarymenu::MODE => self.run_native_mercenary(vui, r),
             ITEMS_MODE => self.run_merc_items(vui, r),
             _ => self.run_merc_spells(vui, r),
         }
@@ -250,7 +271,7 @@ impl Play {
 
     fn run_merc_items<R: crate::ui::Layout>(&mut self, vui: &vi::ui::Vui, r: &mut R) {
         let Some(w) = self.merc.window.clone() else {
-            self.mode = 0;
+            self.mercenary_child_closed();
             return;
         };
         self.merc.items.tabs = Some(crate::mercwnd::tabs(&w));
@@ -294,7 +315,7 @@ impl Play {
         for o in outs {
             if o == crate::itemmenu::ItemOut::Back {
                 // △ at the list: the window closed (said at the next frame), back to play
-                self.mode = 0;
+                self.mercenary_child_closed();
                 continue;
             }
             if let Some(a) = crate::mercwnd::ask_of(&o, &v) {
@@ -309,7 +330,7 @@ impl Play {
         use crate::spellbook::Out;
         use net::mercwin::{SPELLS_CLEAR, SPELLS_SET, spells_ask};
         let Some(slot) = self.merc.spells.as_ref().map(|s| s.slot) else {
-            self.mode = 0;
+            self.mercenary_child_closed();
             return;
         };
         let now = vui.time;
@@ -340,7 +361,7 @@ impl Play {
                 Out::Send003A(..) => self.add_chat("A mercenary keeps its book in its own order.".into(), [1.0, 0.25, 0.25, 1.0]),
                 Out::Close => {
                     self.merc.book.visible = false;
-                    self.mode = 0;
+                    self.mercenary_child_closed();
                 }
             }
         }

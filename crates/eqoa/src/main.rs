@@ -152,6 +152,7 @@ mod itemmenu;
 mod bags;
 mod compare;
 mod mercwnd;
+mod mercenarymenu;
 mod classmastery;
 mod cs;
 mod faction;

@@ -676,6 +676,7 @@ or a browser (each described where it lives below):
   the pet's three. Extended > Number Colors, each row Default (the game's own colour) or one
   of `numcolor::PALETTE`, every row Default by default; an untagged number, a number taken,
   a heal received and a server's patch's own colours (the reference server's S2) are the game's as ever.
+- **Mercenaries** appears after Character on a server offering the roster menu. Left/right or L1/R1 browse three hires. The overview holds Stance, Movement and applicable Mode; Build holds tags, path information, pets, earned were forms, names and armor visibility. Spellbar and Gear reuse the mercenary spell and equipment windows. The disc supplies the frames, font, controls and model preview. Choices come from the server and use the same commands as `/merc`.
 - **Mercenary Numbers** (jibrish, 2026-11-28: "a toggle to display mercenary damage and healing numbers
   on your screen or not"): Options > Game, under Damage Numbers, On by default. Off, the floating numbers
   mercenaries make are not drawn: the player's own mercs', by the tag's merc bit (the tags are asked for
