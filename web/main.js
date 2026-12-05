@@ -491,6 +491,17 @@ window.eqoaWantText = (on, fromController) => {
 window.eqoaFocusTouchText = () => {
   if (controllerChat) typeHere();
 };
+// A pointerdown or pointerup that is not a touch and changed no button
+// (`button` -1, the Pointer Events spec's "no change": Android Chrome sends
+// one for a pen or an emulated mouse) panics winit 0.30's web backend
+// ("no mouse button released", pointer.rs:95; crash reports 2026-11-26 and
+// 2026-12-05, both Android Chrome). It presses or releases nothing, so it
+// stops here, before any canvas (a rebuilt one too) hears it.
+for (const type of ['pointerdown', 'pointerup']) {
+  addEventListener(type, (e) => {
+    if (e.button < 0 && e.pointerType !== 'touch' && e.target instanceof HTMLCanvasElement) e.stopImmediatePropagation();
+  }, true);
+}
 onCanvas('pointerdown', (e) => {
   lastTouch = e.pointerType === 'touch';
   $('eqoa').focus();
