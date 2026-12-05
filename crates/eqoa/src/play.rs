@@ -293,6 +293,7 @@ pub struct Play {
     /// Quick-chat lines on the bars' slots, and one held for a slot
     /// (`macrogems`, `macroplay`).
     pub macro_gems: crate::macrogems::MacroGems,
+    item_quickbar: crate::itemquickbar::ItemQuickbar,
     /// A 0x0033 for a slot past the game's ten (the Extended page's Ability
     /// Bars) waiting for its 0x00B4: (display index, slot, the session's
     /// clock when it was sent, in ms). A server that keeps only the game's slots
@@ -3992,7 +3993,8 @@ impl Play {
         crate::racelabel::clear();
         // Msg000D reads `m_speed` out of the dump
         let speed = dump.speed;
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None };
+        let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -8575,8 +8577,13 @@ impl Play {
                     }
                 }
                 ItemOut::QuickSlot(i, pos) => {
-                    if let Some(slot) = id(self, i) {
-                        self.session.send_msg(10, slot, pos as u8);
+                    let slots = crate::itemquickbar::SLOTS;
+                    if let Some(item) = self.dump.inventory.items.get(i as usize) {
+                        if (pos as usize) < slots {
+                            self.session.send_msg(10, item.inv_index, pos as u8);
+                        } else if self.second_item_bar_shown() {
+                            self.item_quickbar.assign(pos as usize - slots, item, self.gear.on);
+                        }
                     }
                 }
                 // the live client's RequestGearSet: 0x0021, sets 0-3
@@ -8709,6 +8716,7 @@ impl Play {
         let test = self.admin.part.test_entry();
         // Give to Merc on the items not worn while the merc's windows are offered (`mercwnd`)
         let give_on = self.merc_give_on();
+        let second_item_slots = self.second_item_slots();
         let mut actions = Vec::new();
         let Some(s) = self.start.as_mut() else { return actions };
         let attack_words = s.attack_words.clone();
@@ -8732,6 +8740,7 @@ impl Play {
         let built = crate::mercwnd::with_give(built, inv, give_on);
         self.items.set_built(crate::hidelook::with_rows(built, inv, &self.session.hide_look));
         self.items.set_gear(self.gear.view(inv, &vui.words, vui.language));
+        self.items.set_second_item_slots(second_item_slots, inv);
         // Compare Gear's (`compare`): who would wear it
         self.items.set_player(pl.class, pl.race, pl.level);
         let info = crate::infotext::Info {
@@ -10422,7 +10431,21 @@ impl Play {
     /// What the HUD's carousel holds: the ability bars (`ability_bars`) and
     /// the weapon sets (a server that keeps them).
     pub fn hud_bars(&self) -> crate::hudmenu::Bars {
-        crate::hudmenu::Bars { abilities: self.ability_bars(), gear: self.gear.on }
+        crate::hudmenu::Bars {
+            abilities: self.ability_bars(),
+            gear: self.gear.on,
+            second_item_bar: self.second_item_bar_shown(),
+        }
+    }
+
+    fn second_item_bar_shown(&self) -> bool {
+        crate::settings::client().second_item_bar && self.stacked_bars()
+    }
+
+    fn second_item_slots(&self) -> Option<[Option<usize>; crate::itemquickbar::SLOTS]> {
+        self.second_item_bar_shown().then(|| {
+            std::array::from_fn(|slot| self.item_quickbar.find(slot, &self.dump.inventory, self.gear.on))
+        })
     }
 
     /// The live client's `UseGearSet` (0x012C3418): 0x0022 with the set
@@ -10468,6 +10491,11 @@ impl Play {
         match msg {
             0x8060000 => self.send_0032(id),
             0x2030000 => self.use_item(id as i32, 1),
+            crate::itemquickbar::USE if self.second_item_bar_shown() => {
+                if let Some(i) = self.item_quickbar.find(id as usize, &self.dump.inventory, self.gear.on) {
+                    self.use_item(i as i32, 1);
+                }
+            }
             crate::gear::MSG => self.use_gear_set(id),
             _ => {}
         }
@@ -10504,6 +10532,7 @@ impl Play {
         }
         let shown = match bar {
             crate::hudmenu::ITEMS_BAR => true,
+            crate::hudmenu::SECOND_ITEMS_BAR => self.second_item_bar_shown(),
             crate::hudmenu::SETS_BAR => self.gear.on,
             b if crate::binds::pc_shortcuts() && b < crate::hudmenu::MAX_BARS as usize => {
                 slot < 5 && self.pc_slot_capacity().is_some_and(|n| b * 5 + slot < n as usize)
@@ -12096,7 +12125,10 @@ impl Play {
                 self.hud_menus.build(&self.abilities, &self.dump.inventory, &self.gear, bars);
                 // the item quick slots' items' own icons (Item Slot Icons,
                 // petitions 2926, 2928)
-                self.hud_menus.set_item_art(&self.dump.inventory, self.session.expansion & net::session::EXPANSION_FLAGS);
+                let item_flags = self.session.expansion & net::session::EXPANSION_FLAGS;
+                self.hud_menus.set_item_art(&self.dump.inventory, item_flags);
+                let second_item_slots = self.second_item_slots().unwrap_or_default();
+                self.hud_menus.set_second_item_entries(&self.dump.inventory, second_item_slots, item_flags);
                 if crate::binds::pc_shortcuts() {
                     let held = self.carried_gem();
                     self.hud_menus.sync_pc_slots(&self.abilities, held);
@@ -12114,6 +12146,10 @@ impl Play {
                     match msg {
                         0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&a.name)).unwrap_or_default(),
                         0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&it.item.name)).unwrap_or_default(),
+                        crate::itemquickbar::USE => second_item_slots.get(id as usize).copied().flatten()
+                            .and_then(|i| inventory.get(i))
+                            .map(|it| crate::ui::wide(&it.item.name))
+                            .unwrap_or_default(),
                         crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
                         crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
                         _ => Vec::new(),
@@ -15995,6 +16031,40 @@ mod commands {
         let bars = p.hud_bars();
         p.hud_menus.build(&p.abilities, &p.dump.inventory, &p.gear, bars);
         assert_eq!(op(sends(&mut p, sets, 4), 0x22), Some(vec![0x22, 0x00, 4]), "bare hands taken up");
+
+        let second = crate::hudmenu::SECOND_ITEMS_BAR;
+        crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: true, second_item_bar: true, ..crate::settings::client() });
+        let original_potion = p.dump.inventory.items[0].clone();
+        let mut p = fresh();
+        p.dump.inventory.items.push(original_potion);
+        p.dump.inventory.items.push(net::dump::NetItem {
+            quick_slot: -1, inv_index: 18, quantity: 1,
+            item: net::dump::Item { id: 8, p4c: 2, ..Default::default() }, ..Default::default()
+        });
+        sent.borrow_mut().clear();
+        p.item_outs(vec![crate::itemmenu::ItemOut::QuickSlot(1, 4)]);
+        p.session.flush();
+        assert_eq!(op(guaranteed(&sent.borrow()), 0x0A), None, "the extra slot is prepared locally");
+        let bars = p.hud_bars();
+        let slots = p.second_item_slots().unwrap();
+        p.hud_menus.set_second_item_entries(&p.dump.inventory, slots, 0);
+        p.hud_menus.stacked = true;
+        p.hud_menus.draw_utility(&vui, &mut raster, bars, crate::hudmenu::UtilityLayout::Below, [469, 270]);
+        // The item moved after the last frame. Both entry points resolve it using the current inventory.
+        p.dump.inventory.items.swap(0, 1);
+        p.dump.inventory.items[0].inv_index = 17;
+        let packet = vec![0x3E, 0x00, 17, 0, 0, 0, 0x42, 0x42, 0, 0, 1];
+        assert_eq!(op(sends(&mut p, second, 0), 0x3E), Some(packet.clone()));
+        let click = p.hud_menus.point_utility([477.0, 252.0]).unwrap();
+        sent.borrow_mut().clear();
+        p.hud_key(click);
+        p.session.flush();
+        assert_eq!(op(guaranteed(&sent.borrow()), 0x3E), Some(packet.clone()));
+        crate::settings::set_client(crate::settings::ClientOptions { second_item_bar: false, ..crate::settings::client() });
+        assert_eq!(op(sends(&mut p, second, 0), 0x3E), None);
+        crate::settings::set_client(crate::settings::ClientOptions { second_item_bar: true, ..crate::settings::client() });
+        assert_eq!(op(sends(&mut p, second, 0), 0x3E), Some(packet));
+
         crate::settings::set_client(crate::settings::ClientOptions { pc_mode: true, pc_action_rows: 4, ability_bars: 4, ..crate::settings::client() });
         for slot in 20..40 {
             let mut pc = fresh();

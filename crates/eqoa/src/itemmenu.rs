@@ -299,6 +299,7 @@ pub struct ItemMenu {
     time: i64,
     desc: String,
     slot_name: String,
+    second_item_slots: Option<[Option<usize>; crate::itemquickbar::SLOTS]>,
     window: Window,
     inspect: Inspect,
     quantity: Quantity,
@@ -350,6 +351,7 @@ impl Default for ItemMenu {
             time: 0,
             desc: String::new(),
             slot_name: String::new(),
+            second_item_slots: None,
             window: Window::default(),
             inspect: Inspect::default(),
             quantity: Quantity::default(),
@@ -380,6 +382,16 @@ impl Default for ItemMenu {
 
 impl ItemMenu {
 
+    pub fn set_second_item_slots(&mut self, slots: Option<[Option<usize>; crate::itemquickbar::SLOTS]>, inv: &ItemList) {
+        self.second_item_slots = slots;
+        if matches!(self.focus, Focus::Slots) {
+            if self.second_item_slots.is_none() {
+                self.slot %= crate::itemquickbar::SLOTS as i32;
+            }
+            self.update_slot_name(inv);
+        }
+    }
+
     /// A pointer at frame point `p` (`pointer`), to the window with the
     /// focus: a tab is the left or right steps to it (the popup closed
     /// first); a row, its popup's rows, the quick slots (up and down to it,
@@ -393,6 +405,12 @@ impl ItemMenu {
             Focus::MBox => self.mbox.point(p).then_some(key::CROSS).into_iter().collect(),
             Focus::Slots | Focus::Gear => match self.slot_hits.at(p) {
                 Some(i) if i == self.slot => vec![key::CROSS],
+                Some(i) if matches!(self.focus, Focus::Slots) && self.second_item_slots.is_some() => {
+                    let slots = crate::itemquickbar::SLOTS as i32;
+                    let mut keys = crate::pointer::steps(self.slot / slots, i / slots, key::LEFT, key::RIGHT);
+                    keys.extend(crate::pointer::steps(self.slot % slots, i % slots, key::UP, key::DOWN));
+                    keys
+                }
                 Some(i) => crate::pointer::steps(self.slot, i, key::UP, key::DOWN),
                 None => Vec::new(),
             },
@@ -705,7 +723,17 @@ impl ItemMenu {
     /// over 2-3, any other over 0-1.
     fn change_slot(&mut self, d: i32, inv: &ItemList, now: i64, cues: &mut Vec<i32>) {
         let p4c = inv.items.get(self.item.max(0) as usize).map_or(0, |it| it.item.p4c);
-        if self.slot + d < 0 {
+        if self.second_item_slots.is_some() {
+            let slots = crate::itemquickbar::SLOTS as i32;
+            let next = self.slot + d;
+            let fits = (0..2 * slots).contains(&next)
+                && (d.abs() == slots || self.slot / slots == next / slots)
+                && inv.items.get(self.item as usize).is_some_and(|item| inventory::fits_quick_slot(item, (next % slots) as usize, self.gear.on));
+            if fits {
+                self.slot = next;
+            }
+            cues.push(if fits { 11 } else { 9 });
+        } else if self.slot + d < 0 {
             cues.push(9);
             self.slot = 0;
         } else if self.slot + d >= 4 {
@@ -734,7 +762,13 @@ impl ItemMenu {
 
     /// `UpdateSlotName`: what is on the slot now.
     fn update_slot_name(&mut self, inv: &ItemList) {
-        self.slot_name = inventory::find_by_quick_slot(inv, self.slot as i64).map_or_else(String::new, |i| inv.items[i].item.name.clone());
+        let slots = crate::itemquickbar::SLOTS;
+        let index = if (self.slot as usize) < slots {
+            inventory::find_by_quick_slot(inv, self.slot as i64)
+        } else {
+            self.second_item_slots.as_ref().and_then(|assigned| assigned.get(self.slot as usize - slots).copied().flatten())
+        };
+        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| item.item.name.clone());
     }
 
     /// The live client's `ChangeGearSlot` (0x013746F8): the set chosen, 0-3.
@@ -946,6 +980,8 @@ impl ItemMenu {
                     }
                     19 | 138 => self.change_slot(-1, inv, now, cues),
                     20 | 139 => self.change_slot(1, inv, now, cues),
+                    17 | 136 if self.second_item_slots.is_some() => self.change_slot(-(crate::itemquickbar::SLOTS as i32), inv, now, cues),
+                    18 | 137 if self.second_item_slots.is_some() => self.change_slot(crate::itemquickbar::SLOTS as i32, inv, now, cues),
                     _ => {}
                 }
             }
@@ -1291,26 +1327,34 @@ impl ItemMenu {
     /// `DrawSlots`: the slot column, the cursor pulsing on the slot, the
     /// slotted item's name.
     fn draw_slots(&mut self, vui: &Vui, r: &mut dyn Raster) {
-        let mut base = [522, 60];
-        let mut pos = [base[0] + 6, base[1] + 8];
         let (top, mid) = (vui.entry(158), vui.entry(121));
-        vui.blit_ex(r, top.x00, base, 0, 1.0, 0);
-        base[1] += top.uv1[1];
-        for k in 0..4 {
-            let h = if k == 3 { mid.uv1[1] - 4 } else { mid.uv1[1] };
-            vui.blit_ex_size(r, mid.x00, base, [34, h], 0, 1.0, 0);
-            base[1] += h;
-        }
-        vui.blit_ex_size(r, 158, base, [top.uv1[0], 3], 0, 1.0, 2);
         self.slot_hits.clear();
         let icons = if self.gear.on { SLOT_ICONS_LIVE } else { SLOT_ICONS };
-        for (i, &icon) in icons.iter().enumerate() {
-            self.slot_hits.push([pos[0] - 6, pos[1] - 4, pos[0] + 28, pos[1] + 28], i as i32);
-            if i as i32 == self.slot {
-                vui.blit_ex(r, 86, [pos[0] - 25, pos[1] + 2], 3, self.alpha, 1);
+        let second_bar = self.second_item_slots.is_some();
+        for bar in 0..=usize::from(second_bar) {
+            let mut base = [522 + bar as i32 * 56, 60];
+            let mut pos = [base[0] + 6, base[1] + 8];
+            if second_bar {
+                let label = wide(if bar == 0 { "Bar 1" } else { "Bar 2" });
+                vui.draw_centered_string_ex(r, &label, base[0] + 17, base[1] - 9, [1.0; 4], 0, true);
             }
-            vui.blit(r, icon, pos);
-            pos[1] += 32;
+            vui.blit_ex(r, top.x00, base, 0, 1.0, 0);
+            base[1] += top.uv1[1];
+            for k in 0..icons.len() {
+                let h = if k + 1 == icons.len() { mid.uv1[1] - 4 } else { mid.uv1[1] };
+                vui.blit_ex_size(r, mid.x00, base, [34, h], 0, 1.0, 0);
+                base[1] += h;
+            }
+            vui.blit_ex_size(r, 158, base, [top.uv1[0], 3], 0, 1.0, 2);
+            for (i, &icon) in icons.iter().enumerate() {
+                let slot = (bar * icons.len() + i) as i32;
+                self.slot_hits.push([pos[0] - 6, pos[1] - 4, pos[0] + 28, pos[1] + 28], slot);
+                if slot == self.slot {
+                    vui.blit_ex(r, 86, [pos[0] - 25, pos[1] + 2], 3, self.alpha, 1);
+                }
+                vui.blit(r, icon, pos);
+                pos[1] += 32;
+            }
         }
         let width = self.window.size[0];
         let name = wide(&self.slot_name);
@@ -1777,6 +1821,38 @@ mod tests {
             m.key(&vui, &mut r, 20, true, &inv, &info, false, &mut cues, &mut out);
             assert_eq!((m.slot, &cues[1..]), (1, &[11, 9][..]), "live {live}: a potion to 1, not 2");
         }
+    }
+
+    #[test]
+    fn prepare_can_choose_the_second_item_bar_with_the_pointer_or_controller() {
+        let vui = gear_vui();
+        let inv = ItemList { p04: 0, items: vec![it(-1, 2, 0, 1)] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &[0; 29], class: 0, level: 1, attack_words: &[] };
+        let mut r = crate::pointer::testing::NullRaster;
+        let mut menu = ItemMenu::default();
+        menu.set_built(build(&inv, [30, 30, 30, 40], &|_| -1, &|_| true));
+        menu.set_gear(gear_view([true; 4]));
+        menu.set_second_item_slots(Some([None; 4]), &inv);
+        let (mut cues, mut out) = (Vec::new(), Vec::new());
+        menu.action(0, 0x0207_0000, 0, &inv, &info, &vui, &mut r, false, &mut cues, &mut out);
+        menu.draw_slots(&vui, &mut r);
+        let second_potion = [592.0, 114.0];
+        for key in menu.point(second_potion) {
+            menu.key(&vui, &mut r, key, true, &inv, &info, false, &mut cues, &mut out);
+        }
+        assert_eq!(menu.slot, 5);
+        menu.key(&vui, &mut r, key::DOWN, true, &inv, &info, false, &mut cues, &mut out);
+        assert_eq!(menu.slot, 5, "a potion cannot be put on a gem slot");
+        for key in menu.point(second_potion) {
+            menu.key(&vui, &mut r, key, true, &inv, &info, false, &mut cues, &mut out);
+        }
+        assert_eq!(out, [ItemOut::QuickSlot(0, 5)]);
+
+        out.clear();
+        menu.action(0, 0x0207_0000, 0, &inv, &info, &vui, &mut r, false, &mut cues, &mut out);
+        menu.key(&vui, &mut r, key::RIGHT, true, &inv, &info, false, &mut cues, &mut out);
+        menu.key(&vui, &mut r, key::CROSS, true, &inv, &info, false, &mut cues, &mut out);
+        assert_eq!(out, [ItemOut::QuickSlot(0, 4)]);
     }
 
     /// Records where whole surfaces are blitted (the sets' badges and icons).

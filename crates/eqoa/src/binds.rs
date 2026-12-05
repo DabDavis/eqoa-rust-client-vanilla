@@ -183,6 +183,10 @@ pub const ROWS: &[Row] = &[
     row("items_slot2", "Item slot 2", &[], Pad::KeysOnly, ITEM_HELP),
     row("items_slot3", "Item slot 3", &[], Pad::KeysOnly, ITEM_HELP),
     row("items_slot4", "Item slot 4", &[], Pad::KeysOnly, ITEM_HELP),
+    row("items2_slot1", "Item Bar 2 slot 1", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot2", "Item Bar 2 slot 2", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot3", "Item Bar 2 slot 3", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot4", "Item Bar 2 slot 4", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
     row("sets_slot1", "Weapon set 1", &[], Pad::KeysOnly, SET_HELP),
     row("sets_slot2", "Weapon set 2", &[], Pad::KeysOnly, SET_HELP),
     row("sets_slot3", "Weapon set 3", &[], Pad::KeysOnly, SET_HELP),
@@ -257,6 +261,7 @@ const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it 
 
 /// What a key on an item quick slot's row does (`bar_slot`).
 const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > UI > HUD > Stacked Spell Bars shows them). No key until you give it one.";
+const ITEM_BAR_2_HELP: &str = "Uses this slot when the second item quickbar is visible. Choose 2 under Extended > UI > HUD > Item Quickbars.";
 
 /// What a key on a weapon set's row does (`bar_slot`).
 const SET_HELP: &str = "Takes up this weapon set, on a server that keeps weapon sets, as clicking it on the Utility Bars does. No key until you give it one.";
@@ -264,7 +269,7 @@ const SET_HELP: &str = "Takes up this weapon set, on a server that keeps weapon 
 /// The bar and its slot (each from 0) a row is the key of: every ability
 /// bar's (`bar1_slot1` .. `bar4_slot5`), bars 3 and 4 the client's own
 /// (`hudmenu::BAR_MENUS`); then the Utility Bars', the item quick slots'
-/// (`items_slot1` .. 4, bar `hudmenu::ITEMS_BAR`) and the weapon sets'
+/// (`items_slot1` .. 4 and `items2_slot1` .. 4) and the weapon sets'
 /// (`sets_slot1` .. 5, the fifth bare hands, bar `hudmenu::SETS_BAR`).
 pub fn bar_slot(row: usize) -> Option<(usize, usize)> {
     let id = ROWS.get(row)?.id;
@@ -274,6 +279,7 @@ pub fn bar_slot(row: usize) -> Option<(usize, usize)> {
         "pcbar3" => (crate::hudmenu::PC_ACTION_BAR, 10),
         "pcbar4" => (crate::hudmenu::PC_ACTION_BAR + 1, 10),
         "items" => (crate::hudmenu::ITEMS_BAR, 4),
+        "items2" => (crate::hudmenu::SECOND_ITEMS_BAR, crate::itemquickbar::SLOTS),
         "sets" => (crate::hudmenu::SETS_BAR, crate::gear::ENTRIES),
         _ => {
             let bar = bar.strip_prefix("bar")?.parse::<usize>().ok()?;
@@ -2226,9 +2232,11 @@ mod tests {
     #[test]
     fn a_bars_slot_takes_a_key() {
         let slots: Vec<usize> = (0..ROWS.len()).filter(|&k| bar_slot(k).is_some()).collect();
-        assert_eq!(slots.len(), 49, "forty spell slots, four items, four sets and bare hands");
+        assert_eq!(slots.len(), 53, "forty spell slots, eight items, four sets and bare hands");
         assert_eq!(bar_slot(row_named("items_slot1").unwrap()), Some((crate::hudmenu::ITEMS_BAR, 0)));
         assert_eq!(bar_slot(row_named("items_slot4").unwrap()), Some((crate::hudmenu::ITEMS_BAR, 3)));
+        assert_eq!(bar_slot(row_named("items2_slot1").unwrap()), Some((crate::hudmenu::SECOND_ITEMS_BAR, 0)));
+        assert_eq!(bar_slot(row_named("items2_slot4").unwrap()), Some((crate::hudmenu::SECOND_ITEMS_BAR, 3)));
         assert_eq!(bar_slot(row_named("sets_slot5").unwrap()), Some((crate::hudmenu::SETS_BAR, 4)));
         assert_eq!(bar_slot(row_named("bar1_slot1").unwrap()), Some((0, 0)));
         assert_eq!(bar_slot(row_named("bar2_slot5").unwrap()), Some((1, 4)));
