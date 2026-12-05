@@ -151,14 +151,15 @@ pub const SLOT_ICONS: [i32; 4] = [5, 5, 3, 2];
 pub const SLOT_ICONS_LIVE: [i32; 4] = [5, 5, 3, 3];
 
 /// The menus: the game's three (bars 1 and 2, the items), the live client's
-/// weapon sets, and the client's bars 3 and 4.
-pub const MENUS: usize = 6;
+/// weapon sets, and the client's bars 3 and 4 and optional second item bar.
+pub const MENUS: usize = 7;
 /// The items' menu, the one drawn as a stack.
 const ITEMS: usize = 2;
 /// The weapon sets' menu (`m_hud[3]`).
 const GEAR: usize = 3;
-/// Round the carousel: the bars in order, then the items, then the sets.
-const ORDER: [usize; MENUS] = [0, 1, 4, 5, 2, 3];
+const SECOND_ITEMS: usize = 6;
+/// The ability bars in order, then the item bars, then the sets.
+const ORDER: [usize; MENUS] = [0, 1, 4, 5, ITEMS, SECOND_ITEMS, GEAR];
 /// The most bars the client shows (the Extended page's Ability Bars).
 pub const MAX_BARS: i32 = 4;
 /// Each ability bar's menu, by the bar (from 0): the game's two, then the
@@ -180,11 +181,12 @@ fn first_slot(k: usize) -> i64 {
 pub struct Bars {
     pub abilities: i32,
     pub gear: bool,
+    pub second_item_bar: bool,
 }
 
 impl Default for Bars {
     fn default() -> Self {
-        Bars { abilities: 1, gear: false }
+        Bars { abilities: 1, gear: false, second_item_bar: false }
     }
 }
 
@@ -195,6 +197,7 @@ fn shown(k: usize, bars: Bars) -> bool {
         0 | ITEMS => true,
         1 => bars.abilities >= 2,
         GEAR => bars.gear,
+        SECOND_ITEMS => bars.second_item_bar,
         _ => bars.abilities >= k as i32 - 1,
     }
 }
@@ -326,6 +329,7 @@ pub const ITEMS_BAR: usize = 4;
 pub const SETS_BAR: usize = 5;
 /// The two PC-only rows for server-confirmed equipped slots 20–39.
 pub const PC_ACTION_BAR: usize = 6;
+pub const SECOND_ITEMS_BAR: usize = 8;
 
 /// The menu a key's bar reads (`binds::bar_slot`): the ability bars'
 /// (`BAR_MENUS`), then the items' and the weapon sets'.
@@ -333,6 +337,7 @@ pub fn key_menu(bar: usize) -> Option<usize> {
     match bar {
         b if b < BAR_MENUS.len() => Some(BAR_MENUS[b]),
         ITEMS_BAR => Some(ITEMS),
+        SECOND_ITEMS_BAR => Some(SECOND_ITEMS),
         SETS_BAR => Some(GEAR),
         _ => None,
     }
@@ -899,7 +904,7 @@ impl Default for HudMenus {
             menus: std::array::from_fn(|k| HudMenu::new(k as i32)),
             defs: std::array::from_fn(|k| match k {
                 0 => MenuDef { count: 5, entries: vec![Entry::default(); 9] },
-                ITEMS => MenuDef { count: 4, entries: vec![Entry::default(); 4] },
+                ITEMS | SECOND_ITEMS => MenuDef { count: 4, entries: vec![Entry::default(); 4] },
                 _ => MenuDef { count: 5, entries: vec![Entry::default(); 5] },
             }),
             pc_defs: std::array::from_fn(|_| MenuDef { count: 10, entries: vec![Entry::default(); 10] }),
@@ -1298,13 +1303,14 @@ impl HudMenus {
     fn utility_cells(&self, bars: Bars, layout: UtilityLayout, at: [i32; 2]) -> Vec<(usize, i32, [i32; 4])> {
         let s = |v: i32| (v as f32 * STACKED_SCALE).round() as i32;
         let (cw, ch) = (s(CELL[0]), s(CELL[1]));
-        let menus: Vec<usize> = if bars.gear { vec![ITEMS, GEAR] } else { vec![ITEMS] };
+        let menus = [Some(ITEMS), bars.second_item_bar.then_some(SECOND_ITEMS), bars.gear.then_some(GEAR)];
+        let rows = menus.iter().flatten().count();
         let mut cells = Vec::new();
-        for (k, &menu) in menus.iter().enumerate() {
+        for (k, menu) in menus.into_iter().flatten().enumerate() {
             for n in 0..self.defs[menu].count.max(0) {
                 let (x, y) = match layout {
                     UtilityLayout::UpperLeft => (at[0] + k as i32 * (cw + s(COLUMN_GAP)), at[1] + n * ch),
-                    UtilityLayout::Below => (at[0] + (n as f32 * CELL[0] as f32 * STACKED_SCALE).round() as i32, at[1] - STACKED_GAP - ch * (menus.len() - k) as i32),
+                    UtilityLayout::Below => (at[0] + (n as f32 * CELL[0] as f32 * STACKED_SCALE).round() as i32, at[1] - STACKED_GAP - ch * (rows - k) as i32),
                 };
                 cells.push((menu, n, [x, y, x + cw, y + ch]));
             }
@@ -1318,7 +1324,7 @@ impl HudMenus {
         let s = |v: i32| (v as f32 * STACKED_SCALE).round() as i32;
         match layout {
             UtilityLayout::UpperLeft => 0,
-            UtilityLayout::Below => s(CELL[1]) * (1 + bars.gear as i32) + s(COLUMN_GAP),
+            UtilityLayout::Below => s(CELL[1]) * (1 + i32::from(bars.gear) + i32::from(bars.second_item_bar)) + s(COLUMN_GAP),
         }
     }
 
@@ -1350,7 +1356,7 @@ impl HudMenus {
             r.stretch_blit(vui.entry_id(&frame), 0, [c[0], c[1]], [c[2] - c[0], c[3] - c[1]], frame.uv0, frame.uv1, 3, opacity);
             let e = self.defs[menu].entries.get(n as usize).copied().unwrap_or_default();
             let icon = [c[0] + s(7), c[1] + s(2)];
-            if menu == ITEMS {
+            if matches!(menu, ITEMS | SECOND_ITEMS) {
                 // Item Slot Icons at Item (petitions 2926, 2928): the item's
                 // own icon, square in the cell as a spell's; else the slot's
                 let mid = [(c[0] + c[2]) / 2, (c[1] + c[3]) / 2];
@@ -1429,7 +1435,7 @@ impl HudMenus {
         let Some(&(_, _, c)) = self.utility_hits.iter().find(|&&(m, i, _)| m == menu && i == n) else { return };
         let e = self.defs[menu].entries.get(n.max(0) as usize).copied().unwrap_or_default();
         let mut text = if e.msg == 0 || e.id < 0 { Vec::new() } else { name(e.msg, e.id) };
-        if text.is_empty() && menu == ITEMS {
+        if text.is_empty() && matches!(menu, ITEMS | SECOND_ITEMS) {
             text = crate::ui::wide("Empty item slot");
         }
         if text.is_empty() {
@@ -1450,6 +1456,17 @@ impl HudMenus {
     pub fn set_item_art(&mut self, inventory: &ItemList, flags: u32) {
         for e in &mut self.defs[ITEMS].entries {
             e.art = if e.msg == 0x2030000 { inventory.items.get(e.id.max(0) as usize).map_or(-1, |it| crate::inventory::item_icon(it, flags) as i32) } else { -1 };
+        }
+    }
+
+    pub fn set_second_item_entries(&mut self, inventory: &ItemList, slots: [Option<usize>; crate::itemquickbar::SLOTS], flags: u32) {
+        for (slot, (entry, index)) in self.defs[SECOND_ITEMS].entries.iter_mut().zip(slots).enumerate() {
+            *entry = index.and_then(|i| inventory.items.get(i)).map_or_else(Entry::default, |item| Entry {
+                msg: crate::itemquickbar::USE,
+                id: slot as i64,
+                art: crate::inventory::item_icon(item, flags) as i32,
+                ..Entry::default()
+            });
         }
     }
 
@@ -1491,7 +1508,7 @@ impl HudMenus {
         let e = self.defs[menu].entries.get(slot).copied()?;
         // an item's entry has no icon of its own (the stack draws the slot's),
         // nor a macro gem's (`macrogems`: its plate is drawn)
-        (e.msg != 0 && e.id >= 0 && (e.icon2 != -1 || menu == ITEMS || e.msg == crate::macrogems::MSG)).then_some((e.msg, e.id))
+        (e.msg != 0 && e.id >= 0 && (e.icon2 != -1 || matches!(menu, ITEMS | SECOND_ITEMS) || e.msg == crate::macrogems::MSG)).then_some((e.msg, e.id))
     }
 
     /// A pointer at frame point `p`, in the menu's own place (before a wide
@@ -1669,7 +1686,7 @@ mod tests {
         for (id, slot, back, front) in [(1, 0, 0x12345678, 0x22345678), (2, 20, 0x12345679, 0x22345679), (3, 1, -1, 0x2234567a), (4, 2, 0, 0x2234567b)] {
             abilities.insert(id, net::dump::Ability { id, slot, valid: 1, icon_back: back, icon_front: front, ..Default::default() });
         }
-        let bars = super::Bars { abilities: 4, gear: false };
+        let bars = super::Bars { abilities: 4, gear: false, second_item_bar: false };
         h.build(&abilities, &Default::default(), &Default::default(), bars);
         h.sync_pc_slots(&abilities, None);
         let mut r = Rec::default();
@@ -1842,7 +1859,7 @@ mod tests {
         let mut h = super::HudMenus::default();
         h.defs[0].count = 7;
         h.stacked = true;
-        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 4, gear: false }, 2);
+        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 4, gear: false, second_item_bar: false }, 2);
         assert_eq!(h.stacked_hits.len(), 22);
         let cell = |m, n| h.stacked_hits.iter().find(|&&(menu, slot, _)| menu == m && slot == n).unwrap().2;
         let (a, b, c, d, packed) = (cell(0, 0), cell(1, 0), cell(4, 0), cell(5, 0), cell(0, 5));
@@ -1852,13 +1869,13 @@ mod tests {
         assert!(packed[1] < c[1] && c[1] < a[1]);
         assert_eq!(h.stacked_at([(b[0] + 1) as f32, (b[1] + 1) as f32]), Some((1, 0)));
         h.defs[0].count = 5;
-        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false }, 4);
+        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false, second_item_bar: false }, 4);
         assert_eq!(h.stacked_hits.len(), 40, "even a five-gem server has four aligned ten-cell rows");
         let primary_four = h.stacked_hits.iter().find(|c| c.0 == 0 && c.1 == 0).unwrap().2;
-        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false }, 1);
+        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false, second_item_bar: false }, 1);
         let primary_one = h.stacked_hits.iter().find(|c| c.0 == 0 && c.1 == 0).unwrap().2;
         assert_eq!(primary_one, primary_four, "primary gem stays in place as rows are added");
-        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false }, 4);
+        h.draw_pc_bars(&vui, &mut r, 440, 150, super::Bars { abilities: 1, gear: false, second_item_bar: false }, 4);
         for menu in [0, 1, 4, 5, super::MENUS, super::MENUS + 1] {
             let expected = if menu >= super::MENUS { 10 } else { 5 };
             assert_eq!(h.stacked_hits.iter().filter(|c| c.0 == menu).count(), expected);
@@ -1894,7 +1911,7 @@ mod tests {
         let mut h = super::HudMenus::default();
         h.stacked = true;
         h.defs[super::GEAR].entries[1] = super::Entry { msg: crate::gear::MSG, id: 1, icon2: 42, x08: -1, ..super::Entry::default() };
-        h.draw_equipment(&vui, &mut r, super::Bars { abilities: 4, gear: true }, [469, 306]);
+        h.draw_equipment(&vui, &mut r, super::Bars { abilities: 4, gear: true, second_item_bar: false }, [469, 306]);
         let cell = h.equipment_hits.iter().find(|(_, n, _)| *n == 1).unwrap().2;
         let point = [(cell[0] + 1) as f32, (cell[1] + 1) as f32];
         let name = |msg, id| if msg == crate::gear::MSG && id == 1 { crate::ui::wide("Shield Set") } else { Vec::new() };
@@ -1916,8 +1933,8 @@ mod tests {
     use crate::gear::{BARE_HANDS, MSG};
     use net::dump::{Item, NetItem};
 
-    const DISC: Bars = Bars { abilities: 2, gear: false };
-    const LIVE: Bars = Bars { abilities: 2, gear: true };
+    const DISC: Bars = Bars { abilities: 2, gear: false, second_item_bar: false };
+    const LIVE: Bars = Bars { abilities: 2, gear: true, second_item_bar: false };
 
     /// The auto mark (`autocast`): an "A" drawn on an auto ability's row
     /// alone, none without the mark; a right click's row read without
@@ -2035,7 +2052,7 @@ mod tests {
         assert_eq!(h.ability_at(mid(cell(1, 0))), None, "an empty slot");
         assert_eq!(h.point([0.0, 0.0]), None);
         assert_eq!((h.slot_entry(0, 1), h.slot_entry(1, 4), h.slot_entry(1, 0), h.slot_entry(2, 0)), (Some((0x8060000, 12)), Some((0x8060000, 25)), None, None));
-        h.draw_stacked(&vui, &mut r, 320, 216, Bars { abilities: 1, gear: false }, Layout::Stacked);
+        h.draw_stacked(&vui, &mut r, 320, 216, Bars { abilities: 1, gear: false, second_item_bar: false }, Layout::Stacked);
         assert_eq!(h.stacked_hits.len(), 5, "one bar, one row");
         h.draw_stacked(&vui, &mut r, 320, 216, DISC, Layout::Columns);
         assert_eq!(h.stacked_hits, hits, "two bars: 2 Columns is one column of two, as Stacked");
@@ -2168,7 +2185,7 @@ mod tests {
             h.defs[menu] = bar(10 * (k as i64 + 1));
         }
         h.stacked = true;
-        let four = Bars { abilities: 4, gear: false };
+        let four = Bars { abilities: 4, gear: false, second_item_bar: false };
         let s = |v: i32| (v as f32 * STACKED_SCALE).round() as i32;
         let (cw, ch) = (s(CELL[0]), s(CELL[1]));
         let bottom = 320 - STACKED_GAP;
@@ -2205,7 +2222,7 @@ mod tests {
         assert_eq!((h.slot_entry(2, 0), h.slot_entry(3, 4), h.slot_entry(3, 2), h.slot_entry(6, 0)), (Some((0x8060000, 30)), Some((0x8060000, 44)), None, None));
 
         // three bars in columns: bar 3 beside bar 1, nothing beside bar 2
-        h.draw_stacked(&vui, &mut r, 320, 216, Bars { abilities: 3, gear: false }, Layout::Columns);
+        h.draw_stacked(&vui, &mut r, 320, 216, Bars { abilities: 3, gear: false, second_item_bar: false }, Layout::Columns);
         assert_eq!(h.stacked_hits.len(), 15);
         let c = cell(&h.stacked_hits, 4, 0);
         assert_eq!([c[0], c[1]], [right, bottom - 2 * ch]);
@@ -2296,6 +2313,16 @@ mod tests {
         assert_eq!(cell(&h, GEAR, 0)[..2], [216, bottom - ch], "the sets' row on the chat box");
         assert_eq!(cell(&h, GEAR, 4)[0], 216 + (4.0 * CELL[0] as f32 * STACKED_SCALE).round() as i32);
         assert_eq!(HudMenus::utility_height(LIVE, UtilityLayout::Below), 2 * ch + s(COLUMN_GAP), "the spell bars over both rows");
+
+        let two_item_bars = Bars { second_item_bar: true, ..LIVE };
+        h.draw_utility(&vui, &mut r, two_item_bars, UtilityLayout::Below, [216, 320]);
+        assert_eq!(h.utility_hits.len(), 13);
+        assert_eq!(cell(&h, SECOND_ITEMS, 0)[..2], [216, bottom - 2 * ch]);
+        assert_eq!(cell(&h, GEAR, 0)[..2], [216, bottom - ch]);
+        assert_eq!(HudMenus::utility_height(two_item_bars, UtilityLayout::Below), 3 * ch + s(COLUMN_GAP));
+        h.draw_utility(&vui, &mut r, two_item_bars, UtilityLayout::UpperLeft, UPPER_LEFT_AT);
+        assert_eq!(cell(&h, SECOND_ITEMS, 0)[..2], [x + cw + s(COLUMN_GAP), y]);
+        assert_eq!(cell(&h, GEAR, 0)[..2], [x + 2 * (cw + s(COLUMN_GAP)), y]);
 
         h.draw_utility(&vui, &mut r, DISC, UtilityLayout::Below, [216, 320]);
         assert_eq!(h.utility_hits.len(), 4, "no sets: the items alone");
@@ -2459,14 +2486,14 @@ mod tests {
             h.sel
         };
         for second in [false, true] {
-            let bars = Bars { abilities: 1 + second as i32, gear: false };
+            let bars = Bars { abilities: 1 + second as i32, gear: false, second_item_bar: false };
             assert_eq!(go(0, Key::Right, bars), if second { 1 } else { 2 });
             assert_eq!(go(1, Key::Right, bars), 2);
             assert_eq!(go(2, Key::Right, bars), 0);
             assert_eq!(go(0, Key::Left, bars), 2);
             assert_eq!(go(1, Key::Left, bars), 0);
             assert_eq!(go(2, Key::Left, bars), second as i32);
-            let bars = Bars { abilities: 1 + second as i32, gear: true };
+            let bars = Bars { abilities: 1 + second as i32, gear: true, second_item_bar: false };
             assert_eq!(go(0, Key::Right, bars), if second { 1 } else { 2 }, "live Interact: 0");
             assert_eq!(go(1, Key::Right, bars), 2, "live Interact: 1");
             assert_eq!(go(2, Key::Right, bars), 3, "live Interact: 2, on to the sets");
@@ -2488,7 +2515,7 @@ mod tests {
         assert_eq!(walk(DISC, Key::Right), [1, 2, 0, 1, 2, 0], "the disc's two bars");
         assert_eq!(walk(LIVE, Key::Right), [1, 2, 3, 0, 1, 2]);
         assert_eq!(walk(LIVE, Key::Left), [3, 2, 1, 0, 3, 2]);
-        let bars = |abilities, gear| Bars { abilities, gear };
+        let bars = |abilities, gear| Bars { abilities, gear, second_item_bar: false };
         assert_eq!(walk(bars(3, false), Key::Right), [1, 4, 2, 0, 1, 4], "bar 3 after bar 2");
         assert_eq!(walk(bars(4, false), Key::Right), [1, 4, 5, 2, 0, 1], "bars 3 and 4, then the items");
         assert_eq!(walk(bars(4, false), Key::Left), [2, 5, 4, 1, 0, 2]);
@@ -2531,8 +2558,8 @@ mod tests {
             .map(|(id, slot)| (id, Ability { id, slot, valid: 1, icon_front: 100 + id, ..Default::default() }))
             .collect();
         let none = ItemList::default();
-        let four = Bars { abilities: 4, gear: true };
-        let three = Bars { abilities: 3, gear: true };
+        let four = Bars { abilities: 4, gear: true, second_item_bar: false };
+        let three = Bars { abilities: 3, gear: true, second_item_bar: false };
         let mut h = HudMenus::default();
         h.build(&list, &none, &Gear::default(), four);
         let ids = |h: &HudMenus, k: usize| h.defs[k].entries.iter().map(|e| if e.icon2 == -1 { 0 } else { e.id }).collect::<Vec<_>>();

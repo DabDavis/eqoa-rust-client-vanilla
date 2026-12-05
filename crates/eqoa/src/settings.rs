@@ -479,6 +479,11 @@ fn account_file(key: &str, what: &str) -> String {
     format!("acct_{key}.{what}.opt")
 }
 
+pub fn item_quickbar_file(character: i64, name: &str) -> String {
+    let what = format!("item-quickbar.{}", account_name(&character.to_string(), name));
+    account_key().map_or_else(|| format!("{what}.opt"), |key| account_file(&key, &what))
+}
+
 /// The account's file `what`, when an account is known and it was kept.
 fn account_read(what: &str) -> Option<Vec<u8>> {
     store::read(&account_file(&account_key()?, what))
@@ -1419,6 +1424,7 @@ pub struct ClientOptions {
     /// (`hudmenu::Stacked`, `binds`' bar rows). Off by default, the game's
     /// carousel; a controller or a touch screen keeps the carousel.
     pub stacked_bars: bool,
+    pub second_item_bar: bool,
     /// Spell Bar Opacity (a player's ticket 1953: "the horizontal spell bars need
     /// opacity as a setting for the non spell icon portion of the bar"): the
     /// stacked bars' cell frames drawn at this percent (0 to 100 in tens), the
@@ -1981,6 +1987,7 @@ impl Default for ClientOptions {
             inline_chat: true,
             r2_channels: false,
             stacked_bars: false,
+            second_item_bar: false,
             spell_bar_opacity: 100,
             spell_bar_layout: crate::hudmenu::Layout::Stacked,
             utility_layout: crate::hudmenu::UtilityLayout::UpperLeft,
@@ -2317,6 +2324,9 @@ impl ClientOptions {
         }
         if self.stacked_bars {
             s.push_str("stacked_bars=on\n");
+        }
+        if self.second_item_bar {
+            s.push_str("second_item_bar=on\n");
         }
         if self.spell_bar_opacity != 100 {
             s.push_str(&format!("spell_bar_opacity={}\n", self.spell_bar_opacity));
@@ -2727,6 +2737,8 @@ impl ClientOptions {
                 ("chat_always", "off") => c.chat_always = false,
                 ("stacked_bars", "on") => c.stacked_bars = true,
                 ("stacked_bars", "off") => c.stacked_bars = false,
+                ("second_item_bar", "on") => c.second_item_bar = true,
+                ("second_item_bar", "off") => c.second_item_bar = false,
                 ("spell_bar_opacity", v) => {
                     if let Some(o) = v.parse::<u8>().ok().filter(|o| *o <= 100 && o % 10 == 0) {
                         c.spell_bar_opacity = o;
@@ -3022,6 +3034,7 @@ impl ClientOptions {
     pub(crate) fn with_interface(self, ui: Self) -> Self {
         Self {
             pc_mode: ui.pc_mode, pc_action_rows: ui.pc_action_rows, ability_bars: ui.ability_bars, stacked_bars: ui.stacked_bars,
+            second_item_bar: ui.second_item_bar,
             spell_bar_opacity: ui.spell_bar_opacity, spell_bar_layout: ui.spell_bar_layout, utility_layout: ui.utility_layout,
             hud_scale: ui.hud_scale, nameplate_scale: ui.nameplate_scale,
             chat_always: ui.chat_always, chat_width: ui.chat_width, chat_rows: ui.chat_rows, chat_opacity: ui.chat_opacity, chat_fade_seconds: ui.chat_fade_seconds, chat_wake_on_message: ui.chat_wake_on_message, chat_wake_any_tab: ui.chat_wake_any_tab,
@@ -3292,7 +3305,7 @@ pub mod qol {
             crate::options::STAT_WINDOW => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
             78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
-            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
+            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
             _ => return None,
         })
     }
@@ -3362,7 +3375,7 @@ pub mod qol {
         }
         if off(SPELL_BARS) {
             (c.ability_bars, c.stacked_bars, c.spell_bar_layout, c.utility_layout) = (super::ABILITY_BARS_GAME, false, crate::hudmenu::Layout::Stacked, crate::hudmenu::UtilityLayout::UpperLeft);
-            (c.item_icons, c.spell_cooldowns) = (false, false);
+            (c.item_icons, c.spell_cooldowns, c.second_item_bar) = (false, false, false);
         }
         c
     }
@@ -3415,7 +3428,7 @@ pub mod qol {
         }
         if off(SPELL_BARS) {
             (v.ability_bars, v.stacked_bars, v.spell_bar_layout, v.utility_layout) = (kept.ability_bars, kept.stacked_bars, kept.spell_bar_layout, kept.utility_layout);
-            (v.item_icons, v.spell_cooldowns) = (kept.item_icons, kept.spell_cooldowns);
+            (v.item_icons, v.spell_cooldowns, v.second_item_bar) = (kept.item_icons, kept.spell_cooldowns, kept.second_item_bar);
         }
         v
     }
@@ -5450,15 +5463,18 @@ mod tests {
     }
 
     #[test]
-    fn pc_spell_row_count_is_saved_in_the_pc_profile() {
+    fn pc_spell_and_item_bar_counts_are_saved_in_the_pc_profile() {
         testing::reset(false);
         assert_eq!(pc_action_rows(), 4);
+        assert!(!client().second_item_bar);
         set_account("a", "player");
         set_ui_mode(true).unwrap();
-        set_client(ClientOptions { pc_action_rows: 2, ..client() });
+        set_client(ClientOptions { pc_action_rows: 2, second_item_bar: true, ..client() });
         set_ui_mode(false).unwrap();
+        assert!(!client().second_item_bar);
         set_ui_mode(true).unwrap();
         assert_eq!(pc_action_rows(), 2);
+        assert!(client().second_item_bar);
         assert_eq!(client().ability_bars, 4, "the legacy five-slot menu setting stays independent");
         for invalid in ["0", "5", "-1", ""] {
             assert_eq!(ClientOptions::from_text(&format!("pc_action_rows={invalid}")).pc_action_rows, 4);

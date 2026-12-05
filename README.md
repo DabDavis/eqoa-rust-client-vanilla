@@ -82,6 +82,12 @@ or a browser (each described where it lives below):
   slot. Servers supporting expanded bars can keep **40 distinct equipped gems**
   per character. Hiding a row preserves its equipped spells. On servers with weapon sets,
   the **Equipment Switch** bar lets you click a prepared set or bare hands.
+- **Item quickbars**. Set **Extended → UI → HUD → Item Quickbars** to **2** for
+  four more slots. In the inventory, choose **Prepare** on an item and select a
+  slot in **Bar 2**. Prepare the same item there again to clear that slot.
+  Assignments are saved per character on the device and kept when you return to
+  one bar. The second bar appears on the PC HUD and with **Stacked Spell Bars**
+  in the controller interface. You can bind its slots in **Options → Controls**.
 - **PC HUD layout**. In **Extended → UI → Interface Size**, adjust the HUD and
   overhead names independently. Type `/hud` to arrange the HUD. Drag a piece
   to move it or drag a gold corner arrow to scale it from **50% to 200%**.

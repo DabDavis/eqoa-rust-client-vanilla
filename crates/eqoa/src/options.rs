@@ -1325,6 +1325,7 @@ impl WndOptions {
                     // Stacked Spell Bars (ticket 1913): from the next frame
                     // (`hudmenu::Stacked`)
                     90 => c.stacked_bars = !c.stacked_bars,
+                    ITEM_QUICKBARS => c.second_item_bar = !c.second_item_bar,
                     // Spell Bar Opacity (ticket 1953): the stacked bars' frames
                     // from the next frame (`hudmenu::HudMenus::draw_stacked`)
                     SPELL_BAR_OPACITY => slide(&mut c.spell_bar_opacity, 0, 100, 10),
@@ -2113,6 +2114,7 @@ impl WndOptions {
                 HUD_PROFILE if crate::hudlayout::picked().is_some() => Some("Puts this layout on the HUD".to_string()),
                 76 if crate::hudlayout::unlocked() => Some(if crate::settings::pc_mode() { "Drag, pin or unpin each piece" } else { "Leave the menu and drag the pieces; the minimap's corner resizes it" }.to_string()),
                 SPELL_BAR_SIZE => Some("Also adjustable by dragging in Move HUD".to_string()),
+                ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Shown with Stacked Spell Bars".to_string()),
                 _ => None,
             },
             Note::ChatTabs => Some("Name a tab in chat: /tabname 1 Loot".to_string()),
@@ -2311,6 +2313,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SPELL_COOLDOWNS, "Spell Cooldowns"),
     (HUD_PROFILE, "Load HUD Layout"),
     (MOUSEOVER_CAST, "Mouseover Casting"),
+    (ITEM_QUICKBARS, "Item Quickbars"),
     (NPC_DEBUFFS, "Debuff Icons"),
     (AUTO_LOOT, "Auto Loot"),
     (ATTACK_ABILITIES, "Attack With Abilities"),
@@ -2539,6 +2542,7 @@ const CHAT_OPACITY: i32 = 244;
 const INLINE_CHAT: i32 = 245;
 const CHAT_FADE_DELAY: i32 = 246;
 pub(crate) const SPELL_BAR_SIZE: i32 = 247;
+pub(crate) const ITEM_QUICKBARS: i32 = 258;
 const CHAT_WAKE_ON_MESSAGE: i32 = 248;
 /// Chat Text Size's item (`settings::ClientOptions::chat_text_size`), with
 /// Chat's rows in both interfaces.
@@ -2654,7 +2658,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Lighting", items: &[52, 53, 56, 57, 54, 63], note: Note::Lighting, group: Group::Graphics },
     Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
     Category { name: "Textures", items: TEXTURES, note: Note::Textures, group: Group::Graphics },
-    Category { name: "HUD", items: &[22, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
+    Category { name: "HUD", items: &[22, ITEM_QUICKBARS, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
     // the group's and the raid's windows (2026-11-12, Power Bars: HUD's page
     // was full, so Raid List came with it)
     // Health Numbers (2026-11-21, Live petition 5393) after Power Bars, the
@@ -2731,7 +2735,7 @@ fn category(i: usize) -> Category {
         // Mouseover Casting is the mouse's (petition 2960)
         (false, "Combat") => &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, ATTACK_ABILITIES],
         (true, "Chat") => &[73, 89, CHAT_TEXT_SIZE, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
-        (true, "HUD") => &[22, 30, 40, 58, 83],
+        (true, "HUD") => &[22, ITEM_QUICKBARS, 30, 40, 58, 83],
         (true, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, UTILITY_LAYOUT, SPELL_BAR_SIZE],
         _ => cat.items,
     };
@@ -2907,6 +2911,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         BUFF_TIMERS => on_off(c.buff_timers),
         STAT_WINDOW => on_off(c.stat_window),
         ITEM_ICONS => wide(if c.item_icons { "Item" } else { "Slot" }),
+        ITEM_QUICKBARS if crate::settings::qol::off(crate::settings::qol::SPELL_BARS) => on_off(false),
+        ITEM_QUICKBARS => wide(if c.second_item_bar { "2" } else { "1" }),
         INVENTORY_STYLE => wide(if crate::settings::inventory_bags() { "Bags" } else { "Retail List" }),
         BAG_SORT => wide(c.bag_sort.name()),
         COMPARE_GEAR if crate::settings::qol::off(crate::settings::qol::LOCKED) => on_off(false),
@@ -3175,6 +3181,29 @@ fn words(vui: &Vui, ids: &[i32]) -> Vec<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn item_quickbars_option_is_next_to_the_spell_bar_count() {
+        use crate::pointer::testing::{vui, NullRaster};
+        use crate::settings::{self, testing};
+
+        testing::reset(false);
+        let hud = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "HUD").unwrap();
+        assert_eq!(&category(hud).items[..2], &[22, ITEM_QUICKBARS]);
+        settings::set_ui_mode(true).unwrap();
+        assert_eq!(&category(hud).items[..2], &[22, ITEM_QUICKBARS]);
+        let vui = vui();
+        let mut window = WndOptions::default();
+        let mut options = GameOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        window.open(&vui, &NullRaster, &options);
+        window.item = ITEM_QUICKBARS;
+        assert_eq!(value_text(&vui, ITEM_QUICKBARS), Some(wide("1")));
+        window.change(&mut options, 1, &mut cues, &mut ups);
+        assert_eq!(value_text(&vui, ITEM_QUICKBARS), Some(wide("2")));
+        window.key(&vui, &mut NullRaster, &mut options, key::TRIANGLE, 0, &mut cues, &mut ups);
+        assert_eq!(value_text(&vui, ITEM_QUICKBARS), Some(wide("1")));
+    }
+
     #[test]
     fn pc_fade_and_spell_size_are_discoverable_and_use_existing_settings_lifecycle() {
         use crate::pointer::testing::{vui, NullRaster};
@@ -4938,7 +4967,7 @@ mod tests {
         assert_eq!(
             of(1),
             vec![
-                ("HUD", vec!["Ability Bars", "Stacked Spell Bars", "Text", "HUD", "Pet Effects", "Buff Window"]),
+                ("HUD", vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Text", "HUD", "Pet Effects", "Buff Window"]),
                 ("Group & Raid", vec!["Raid List", "Power Bars", "Health Numbers", "Group Effects", "Raid Mercenaries"]),
                 ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD", "Minimap Scroll Frame", "Spell Bar Opacity", "Spell Bar Layout", "Utility Bar Layout"]),
                 ("Name Plates", vec!["Name Distance", "Overlapping Names", "Quest Markers", "Target Level", "Debuff Icons", "Own Name Plate"]),
@@ -5464,13 +5493,13 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");
         }
         let off_text = Some(wide(vui.words.get(552, vui.language)));
-        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT] {
+        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_QUICKBARS] {
             for k in path_to(&w, item) {
                 w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
                 w.draw(&vui, &mut NullRaster, &o, &mut ups);

@@ -770,7 +770,7 @@ mod tests {
         page.draw(&vui, &mut NullRaster, &mut w, &mut cues);
         assert_eq!(page.row, 8, "let go");
         // to the end: Defaults in view at the bottom
-        for _ in 0..100 {
+        for _ in 0..ControlsPage::entries() {
             page.key(key::DOWN, true, 0, &mut cues);
             page.key(key::DOWN, false, 0, &mut cues);
         }

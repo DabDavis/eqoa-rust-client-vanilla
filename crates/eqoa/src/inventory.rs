@@ -259,12 +259,22 @@ pub fn quick_slot(l: &mut ItemList, slot: usize, pos: u8, live: bool) {
     let pos = pos as i64;
     let prev = l.items.iter().position(|it| it.quick_slot == pos);
     let Some(it) = l.items.get(slot) else { return };
-    let fits = if live { (it.item.p4c == 2 && pos < 2) || (it.item.p4c == 7 && (2..4).contains(&pos)) } else { (it.item.p4c == 2 && pos < 2) || (it.item.p4c == 7 && pos == 2) || (fits_slot3(it) && pos == 3) };
-    if fits {
+    if fits_quick_slot(it, pos as usize, live) {
         if let Some(p) = prev {
             l.items[p].quick_slot = -1;
         }
         l.items[slot].quick_slot = pos;
+    }
+}
+
+/// The item types accepted by one four-slot quickbar.
+pub fn fits_quick_slot(it: &NetItem, slot: usize, live: bool) -> bool {
+    match slot {
+        0 | 1 => it.item.p4c == 2,
+        2 => it.item.p4c == 7,
+        3 if live => it.item.p4c == 7,
+        3 => fits_slot3(it),
+        _ => false,
     }
 }
 

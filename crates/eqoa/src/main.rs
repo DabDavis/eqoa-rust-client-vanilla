@@ -149,6 +149,7 @@ mod itemlink;
 mod mobwnd;
 mod pages;
 mod itemmenu;
+mod itemquickbar;
 mod bags;
 mod compare;
 mod mercwnd;
