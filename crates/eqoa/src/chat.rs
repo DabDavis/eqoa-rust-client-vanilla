@@ -526,7 +526,7 @@ pub const TABS: usize = 3;
 /// A tab's name's most characters.
 pub const TAB_NAME_MOST: usize = 8;
 /// How many kinds of line there are (`Kind`).
-pub const KINDS: usize = 10;
+pub const KINDS: usize = 11;
 
 /// What a line in the chat box is, for the tabs (ticket 1951).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,7 +535,7 @@ pub enum Kind {
     Say,
     /// tells and whispers, to the player and from it
     Tells,
-    /// the group's chat and the raid's
+    /// the group's chat
     Group,
     Guild,
     Shouts,
@@ -547,10 +547,14 @@ pub enum Kind {
     Experience,
     /// the rest: the server's notices, the client's own lines
     System,
+    Raid,
 }
 
 impl Kind {
-    pub const ALL: [Kind; KINDS] = [Kind::Say, Kind::Tells, Kind::Group, Kind::Guild, Kind::Shouts, Kind::Combat, Kind::Loot, Kind::Rolls, Kind::Experience, Kind::System];
+    pub const ALL: [Kind; KINDS] = [
+        Kind::Say, Kind::Tells, Kind::Group, Kind::Guild, Kind::Shouts, Kind::Combat,
+        Kind::Loot, Kind::Rolls, Kind::Experience, Kind::System, Kind::Raid,
+    ];
 
     /// Its name in client.opt (`chat_tab.<key>`).
     pub fn key(self) -> &'static str {
@@ -565,6 +569,7 @@ impl Kind {
             Kind::Rolls => "rolls",
             Kind::Experience => "experience",
             Kind::System => "system",
+            Kind::Raid => "raid",
         }
     }
 
@@ -581,6 +586,7 @@ impl Kind {
             Kind::Rolls => "Rolls",
             Kind::Experience => "Experience",
             Kind::System => "System",
+            Kind::Raid => "Raid",
         }
     }
 
@@ -613,15 +619,22 @@ fn rgb(c: [f32; 4]) -> [u8; 3] {
 /// and colours them (go-eqoa-server's and the reference server's: a tell in (255, 127,
 /// 255), the group's in (.5, .5, 1), the guild's in (.25, 1, .8), a shout
 /// "<name> shouts: ", a roll "<name> rolls N (a to b)." in gold or orange; a
-/// say "<name>: "), the rest by their words.
+/// say "<name>: "). A raid line starts with its speaker and " tells the raid: ".
 pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
-    let c = rgb(color);
     let low = text.to_lowercase();
+    if low.split_once(RAID_SPEECH).is_some_and(|(name, _)| {
+        // The server can mask a speaker's name through its profanity filter.
+        let name = plain_name(name);
+        !name.is_empty() && !name.contains(|ch: char| ch == ':' || ch.is_whitespace())
+    }) {
+        return Kind::Raid;
+    }
+    let c = rgb(color);
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     if c == [255, 127, 255] || has(&[" tells you, '", " whispers, '"]) || low.starts_with("you told ") || low.starts_with("you whisper to ") {
         return Kind::Tells;
     }
-    if c == [128, 128, 255] || has(&[" tells the group", " tells the raid"]) {
+    if c == [128, 128, 255] || has(&[" tells the group"]) {
         return Kind::Group;
     }
     if c == [64, 255, 204] || has(&[" tells the guild"]) {
@@ -671,7 +684,8 @@ const NAME_TAGS: [&str; 8] = ["[GM]", "[Test]", "[OG]", "[HC]", "[Banner]", "[AF
 /// the raid's, the guild's, a shout, and a say's or the guild handler's
 /// "Name: " (`SAID`, which is held to more, as the server's own notices are
 /// worded so too).
-const SPEECH: [&str; 8] = [" tells you, '", " whispers, '", " tells the group: ", " tells the raid: ", " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
+const RAID_SPEECH: &str = " tells the raid: ";
+const SPEECH: [&str; 8] = [" tells you, '", " whispers, '", " tells the group: ", RAID_SPEECH, " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
 const SAID: &str = ": ";
 
 /// Words a server's notice starts with as a say starts with its speaker's name
@@ -2024,9 +2038,14 @@ mod tests {
             ("You told Ann, 'hi'", rgb(255, 127, 255), Kind::Tells),
             ("Ann whispers, 'psst'", rgb(255, 127, 255), Kind::Tells),
             ("Ann tells the group: pull", rgb(128, 128, 255), Kind::Group),
+            ("Ann tells the raid: pull", rgb(255, 140, 0), Kind::Raid),
+            ("[L] Ann tells the raid: Bob whispers, 'pull'", rgb(255, 200, 40), Kind::Raid),
+            ("[H] Ann tells the raid: hold", rgb(255, 170, 110), Kind::Raid),
+            ("**** tells the raid: ready", rgb(255, 140, 0), Kind::Raid),
             ("Ann: the guild's line", rgb(64, 255, 204), Kind::Guild),
             ("Powerbrick shouts: yrs?", rgb(63, 255, 63), Kind::Shouts),
             ("Ann rolls 42 (1 to 100).", rgb(255, 215, 64), Kind::Rolls),
+            ("Ann rolls 42 (1 to 100).", rgb(255, 140, 0), Kind::Rolls),
             ("You receive 1200 XP.", white, Kind::Experience),
             ("Your death left an experience debt of 50 (50 owed in all).", white, Kind::Experience),
             ("You have looted a Rusty Sword.", white, Kind::Loot),
@@ -2042,6 +2061,8 @@ mod tests {
         // the controls: a say quoting a shout is a say; a tell's words in
         // another colour are still a tell
         assert_eq!(kind_of("Bob: Ann shouts: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob: Ann tells the raid: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob tells the group: Ann tells the raid: hi", rgb(128, 128, 255)), Kind::Group);
         assert_eq!(kind_of("Ann tells you, 'hi'", white), Kind::Tells);
         // petitions 2271 and 5262: a say (or a quick chat's line said) with
         // a combat, loot or experience word in it is a say; the controls:
@@ -2102,6 +2123,30 @@ mod tests {
         c.set_tabs([0; KINDS], names);
         assert_eq!(c.tab(), 0);
         assert_eq!(c.tab_names().len(), 1);
+    }
+
+    #[test]
+    fn raid_chat_follows_its_own_route() {
+        let mut routes = [0; KINDS];
+        routes[Kind::Raid.index()] = 1;
+        routes[Kind::Group.index()] = 2;
+        routes[Kind::System.index()] = 3;
+        let mut c = WndChat::new();
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        let lines = [
+            ("Ann tells the raid: pull", [1.0, 140.0 / 255.0, 0.0, 1.0], 1),
+            ("Ann tells the group: wait", [0.5, 0.5, 1.0, 1.0], 2),
+            ("The DPS meter is on.", [1.0; 4], 3),
+        ];
+        for (text, color, _) in lines {
+            c.add_line(text, color, 0, |s| s.len() as i32 * 8, &[]);
+        }
+        assert_eq!(c.text.count(), 0, "each line is routed out of Main");
+        for (text, _, tab) in lines {
+            assert!(c.show_tab(tab));
+            assert_eq!(c.text.count(), 1);
+            assert_eq!(plain(&c.text.line(c.text.first()).unwrap().text), text);
+        }
     }
 
     #[test]
