@@ -231,7 +231,13 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && d.contains("gaining units of blood") {
         return Some(Kind::Attack);
     }
-    if has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d) {
+    // a target's damage or heal named outright goes past the words that
+    // name no kind (Heirloom petition 4060's sweep: the rogue's Rush,
+    // "Target, Pickpocket, Decrease HP via Backstab by 16", Lava Breath,
+    // "Target, Decrease Hitpoints by 2000", Bind Wounds, "Target, Increase
+    // Hitpoints by 250", Wild Growth's "Increase Hitpoints by 650")
+    let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d)) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -258,7 +264,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"]);
     // a debuff's words: "reducing your targets armor class" (Heirloom
     // petition 4058: the bard's Clashing Verses, "Surrounds your target with
     // clashing verses", read "surround" and "armor" as a buff's, was cast at
@@ -272,7 +278,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // was guessed a buff, cast at its caster, refused and switched off)
     let w = not_lasting_words(&d);
     let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround"]);
-    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target"])) {
+    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1073,6 +1079,25 @@ mod tests {
         assert_eq!(g("Talimus's Diamond Barrier", "60 epic: 2/3 Damage reduced for 30 seconds. smaller damage cap", 0), Some(Kind::Buff), "the control");
     }
 
+    /// Heirloom petition 4060: Melodic Blades, "striking the target and
+    /// disrupting their agility", had no kind ("strike" only as spelled so);
+    /// the same sweep of the server's spells found damage named outright behind
+    /// a word that names no kind (the rogue's pickpocket strikes, a breath) and
+    /// damage over time read as a buff's "over time".
+    #[test]
+    fn a_strike_or_damage_named_outright_is_an_attack() {
+        let g = |name: &str, desc: &str| guess(&ab(1, 0, name, desc, 1));
+        assert_eq!(g("Melodic Blades", "Your blades move with a deadly melody, striking the target and disrupting their agility. Modified by STR."), Some(Kind::Attack));
+        assert_eq!(g("Suffocating Sphere", "Create a sphere of arcane energy around the target dealing damage over time. Modified by CHA."), Some(Kind::Attack));
+        assert_eq!(g("Caltrops", "Metal spikes dig into the target's skin causing damage and hindering pursuit."), Some(Kind::Attack));
+        assert_eq!(g("Rush", "Target, Pickpocket, Decrease HP via Backstab by 16, +24hate"), Some(Kind::Attack));
+        assert_eq!(g("Lava Breath", "Target, Decrease Hitpoints by 2000"), Some(Kind::Attack));
+        assert_eq!(g("Bind Wounds", "Target, Increase Hitpoints by 250 ; Increase 25% based on CHA"), Some(Kind::Heal));
+        assert_eq!(g("Wild Growth", "Target, Increase Hitpoints by 650, HP per tic by 325 ; Increase 25% based on CHA, 24sec"), Some(Kind::Heal));
+        assert_eq!(g("Pickpocket", "Steal from the target."), None, "the control");
+        assert_eq!(g("Brambleshield", "Target, Damageshield, 8.3min"), Some(Kind::Buff), "the control");
+    }
+
     /// Heirloom petition 3991: the shadow knight's curses and taps ("This
     /// curse can cause your enemy great pain", "syphons your enemy's hit
     /// points", "A dark curse that diminishes your enemy's spirit") named no
@@ -1287,7 +1312,11 @@ mod tests {
         for (name, desc) in yes {
             let a = ab(1, 0, name, desc, 1);
             assert!(friend_utility(&a) && mouseover(&a), "{name}: a friend's");
-            assert!(!matches!(guess(&a), Some(Kind::Heal | Kind::Buff)), "{name}: guess's own reading never had it");
+            // Bind Wounds and Wild Growth have been heals to `guess` since
+            // petition 4060 (a heal named outright passes "bind" and "grow")
+            if !matches!(name, "Bind Wounds" | "Wild Growth") {
+                assert!(!matches!(guess(&a), Some(Kind::Heal | Kind::Buff)), "{name}: guess's own reading never had it");
+            }
         }
         // auto-cast still never starts the utilities themselves, nor a cure
         for (name, desc) in &yes[..15] {
@@ -1859,3 +1888,4 @@ mod tests {
         assert!(!effect_is("", "x"));
     }
 }
+

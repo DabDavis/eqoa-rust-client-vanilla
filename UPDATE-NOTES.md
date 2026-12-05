@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-05 · Auto-cast knows more attacks and heals
+
+- **Auto-cast now treats these as attacks:** Melodic Blades, Suffocating Sphere, Caltrops, and the rogue's Rush, Assault, Mug and Ambush.
+- **Auto-cast now treats Bind Wounds and Wild Growth as heals.**
+- A slot already set to auto keeps its old setting: right-click it twice (off, then on), or type `/autocast <spell> attack`.
+
 ## 2026-12-05 · Auto-cast knows the bard's armor debuffs
 
 - **Clashing Verses, Crashing Verses and Jarring Verses are attacks to auto-cast**: they go at your foe in a fight, not at you or a friend as a buff. The same goes for Heavy Arms and Lumbering Arms. A slot already set to auto keeps the old setting: right-click it twice (off, then on), or type `/autocast Clashing Verses attack`.
