@@ -258,7 +258,12 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target"]);
+    // a debuff's words: "reducing your targets armor class" (Heirloom
+    // petition 4058: the bard's Clashing Verses, "Surrounds your target with
+    // clashing verses", read "surround" and "armor" as a buff's, was cast at
+    // a friend and never at the foe), "reduces your targets strength"
+    // (Heavy Arms), "reducing their strength" (Lumbering Arms)
     // a buff's own words go first: "increases the target's armor", "Defensive
     // Proc" (a proc names damage it does when the player is struck); never in
     // a harm's own words: a "debuff" is no buff, "Increase 30% based on DEX"
@@ -267,7 +272,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // was guessed a buff, cast at its caster, refused and switched off)
     let w = not_lasting_words(&d);
     let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround"]);
-    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy"])) {
+    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1051,6 +1056,21 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Torment Death", d, 1)), Some(Kind::Attack));
         assert_eq!(guess(&ab(1, 0, "Disrupt Death", d, 1)), Some(Kind::Attack));
         assert!(crate::play::starts_attack(&ab(1, 0, "Torment Death", d, 1)));
+    }
+
+    /// Heirloom petition 4058: a debuff whose only harm is what it reduces
+    /// on the target ("reducing your targets armor class") was a Buff, by
+    /// its "surrounds" and "armor". A buff that reduces damage taken stays one.
+    #[test]
+    fn a_reduction_of_the_target_is_an_attack() {
+        let g = |name: &str, desc: &str, scope: i64| guess(&ab(1, 0, name, desc, scope));
+        for (name, verse) in [("Clashing Verses", "clashing"), ("Crashing Verses", "crashing"), ("Jarring Verses", "jarring")] {
+            let desc = format!("Surrounds your target with {verse} verses, reducing your targets armor class. Modified by DEX.");
+            assert_eq!(g(name, &desc, 1), Some(Kind::Attack), "{name}");
+        }
+        assert_eq!(g("Heavy Arms", "This spell reduces your targets strength. Modified by CHA.", 1), Some(Kind::Attack));
+        assert_eq!(g("Lumbering Arms", "Weighs down the target's arms reducing their strength. Modified by CHA.", 1), Some(Kind::Attack));
+        assert_eq!(g("Talimus's Diamond Barrier", "60 epic: 2/3 Damage reduced for 30 seconds. smaller damage cap", 0), Some(Kind::Buff), "the control");
     }
 
     /// Heirloom petition 3991: the shadow knight's curses and taps ("This

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-05 · Auto-cast knows the bard's armor debuffs
+
+- **Clashing Verses, Crashing Verses and Jarring Verses are attacks to auto-cast**: they go at your foe in a fight, not at you or a friend as a buff. The same goes for Heavy Arms and Lumbering Arms. A slot already set to auto keeps the old setting: right-click it twice (off, then on), or type `/autocast Clashing Verses attack`.
+
 ## 2026-12-05 · No crash from a stylus or mouse on Android in the browser
 
 - **The browser game no longer stops on some Android phones and tablets** when a stylus, or a mouse connected to the phone, lifts without a button change.
