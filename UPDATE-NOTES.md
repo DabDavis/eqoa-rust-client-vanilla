@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-06 · Group Auto Target
+
+- Auto Target can pick a creature fighting your group member or pet even when only the other player receives the hit message.
+
 ## 2026-12-06 · The Windows graphics crash, round two
 
 - **The graphics crash on Windows with Vulkan** ("SwapchainAcquireSemaphore ... still in use by a SurfaceTexture") could still happen in rarer cases after the earlier fix today. Where it would have crashed, the game now sets up its graphics again and keeps going.
