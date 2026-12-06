@@ -18,7 +18,7 @@ use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 type Error = Box<dyn std::error::Error>;
@@ -1755,7 +1755,7 @@ fn title_shortcut(event: &KeyIn, mods: (bool, bool, bool)) -> Option<String> {
     let (ctrl, alt, shift) = mods;
     crate::settings::with_binds(|bindings| {
         let pc = crate::binds::pc_shortcuts();
-        let chord = crate::binds::combo_name(ctrl, alt, shift, event.base.unwrap_or(&plain));
+        let chord = crate::binds::combo_name(ctrl, alt, shift, event.code.and_then(crate::binds::base_name).unwrap_or(&plain));
         let name = if (ctrl || alt || shift) && bindings.profile_alias(&chord, pc) != Alias::Same { chord } else { plain };
         match bindings.profile_alias(&name, pc) {
             Alias::Same => Some(name),
@@ -1793,24 +1793,62 @@ struct KeyIn {
     state: ElementState,
     repeat: bool,
     text: Option<winit::keyboard::SmolStr>,
-    /// the key's own name by its place on the keyboard (`binds::base_name`),
-    /// for a binding with modifiers (ticket 1950); None where none is known
-    base: Option<&'static str>,
+    code: Option<KeyCode>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum PressKey {
+    Physical(KeyCode),
+    Logical(String),
 }
 
 impl KeyIn {
     fn of(e: &KeyEvent) -> KeyIn {
-        let base = match e.physical_key {
-            winit::keyboard::PhysicalKey::Code(c) => crate::binds::base_name(c),
+        let code = match e.physical_key {
+            winit::keyboard::PhysicalKey::Code(c) => Some(c),
             _ => None,
         };
-        KeyIn { logical_key: e.logical_key.clone(), state: e.state, repeat: e.repeat, text: e.text.clone(), base }
+        KeyIn { logical_key: e.logical_key.clone(), state: e.state, repeat: e.repeat, text: e.text.clone(), code }
     }
 
     /// The key `binds::name_of` names `name`, pressed or let go by the client
     /// itself: no repeat, no text.
     fn named(name: &str, down: bool) -> KeyIn {
-        KeyIn { logical_key: crate::binds::key_of(name), state: if down { ElementState::Pressed } else { ElementState::Released }, repeat: false, text: None, base: None }
+        KeyIn { logical_key: crate::binds::key_of(name), state: if down { ElementState::Pressed } else { ElementState::Released }, repeat: false, text: None, code: None }
+    }
+
+    /// A release can carry a different logical key or no key name at all.
+    /// Find the press by its physical key code when one is available.
+    fn binding_name(
+        &self,
+        names: &mut std::collections::HashMap<PressKey, String>,
+        name_for_press: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let plain = crate::binds::name_of(&self.logical_key);
+        let own = self.code.map(PressKey::Physical).or_else(|| plain.clone().map(PressKey::Logical))?;
+        if self.state == ElementState::Released {
+            return names.remove(&own).or(plain);
+        }
+        if self.repeat
+            && let Some(name) = names.get(&own)
+        {
+            return Some(name.clone());
+        }
+        let name = name_for_press()?;
+        names.insert(own, name.clone());
+        Some(name)
+    }
+
+    /// Keep the text of an unmapped press. Gameplay repeats and releases
+    /// use the action that received the original press.
+    fn bound(self, from: &str, to: &str, typing: bool) -> Self {
+        if self.state == ElementState::Pressed && from == to
+            && (!self.repeat || typing || crate::binds::name_of(&self.logical_key).as_deref() == Some(to))
+        {
+            self
+        } else {
+            Self { logical_key: crate::binds::key_of(to), text: None, ..self }
+        }
     }
 }
 
@@ -2596,7 +2634,7 @@ struct App {
     mods: (bool, bool, bool),
     /// the name each key down was pressed as (by its own name), so it is let
     /// go as that whatever modifiers were let go first
-    key_names: std::collections::HashMap<String, String>,
+    key_names: std::collections::HashMap<PressKey, String>,
     /// The key a clipboard's press took, until it is let go.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     clip_key: Option<winit::keyboard::PhysicalKey>,
@@ -3006,6 +3044,7 @@ impl App {
         // what was held is let go: a dialog may have taken the release
         self.held.clear();
         self.keys_edge.clear();
+        self.key_names.clear();
         crate::era::set(want);
         crate::say(&format!("art: {}", crate::era::line(want)));
         self.art_chosen = crate::settings::art();
@@ -3387,6 +3426,7 @@ impl App {
         use crate::binds::Sent;
         let aspect = self.gfx.as_ref().map_or(4.0 / 3.0, |g| g.config.width as f32 / g.config.height as f32);
         self.mouse_keys.clear();
+        self.key_names.clear();
         for sent in self.keys_edge.let_go() {
             match sent {
                 Sent::Key(to) => self.keyboard(el, KeyIn::named(&to, false)),
@@ -6038,7 +6078,7 @@ impl App {
                 }
                 Event::Key { key, text, down, repeat, soft } => {
                     crate::android::key_taken(soft);
-                    let k = KeyIn { logical_key: key, state: if down { ElementState::Pressed } else { ElementState::Released }, repeat, text: text.map(Into::into), base: None };
+                    let k = KeyIn { logical_key: key, state: if down { ElementState::Pressed } else { ElementState::Released }, repeat, text: text.map(Into::into), code: None };
                     self.key_input(el, k, false);
                 }
                 Event::Disc(Some(path)) => self.android_disc(path),
@@ -6123,19 +6163,10 @@ impl App {
     /// a capture waits (`capture`); else the name it types, as ever. Never
     /// while an edit box types. A key let go is named as it was pressed.
     fn key_name(&mut self, ev: &KeyIn, capture: bool, typing: bool) -> Option<String> {
-        let plain = crate::binds::name_of(&ev.logical_key)?;
-        let own = ev.base.map(str::to_string).unwrap_or_else(|| plain.clone());
-        if ev.state == ElementState::Released {
-            return Some(self.key_names.remove(&own).unwrap_or(plain));
-        }
-        if ev.repeat
-            && let Some(n) = self.key_names.get(&own)
-        {
-            return Some(n.clone());
-        }
-        let name = crate::settings::with_binds(|b| binding_input_name(&ev.logical_key, Some(&own), self.mods, capture, typing, b, crate::binds::pc_shortcuts()))?;
-        self.key_names.insert(own, name.clone());
-        Some(name)
+        let mods = self.mods;
+        ev.binding_name(&mut self.key_names, || {
+            crate::settings::with_binds(|b| binding_input_name(&ev.logical_key, ev.code.and_then(crate::binds::base_name), mods, capture, typing, b, crate::binds::pc_shortcuts()))
+        })
     }
 
     fn key_input(&mut self, el: &ActiveEventLoop, event: KeyIn, is_synthetic: bool) {
@@ -6342,8 +6373,7 @@ impl App {
                 self.keys_edge.pc_mode = crate::binds::pc_shortcuts()
                     && self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
                 match crate::settings::with_binds(|b| self.keys_edge.key(&name, down, event.repeat, typing, b)) {
-                    Some(Sent::Key(to)) if to == name => event,
-                    Some(Sent::Key(to)) => KeyIn { logical_key: crate::binds::key_of(&to), text: None, ..event },
+                    Some(Sent::Key(to)) => event.bound(&name, &to, typing),
                     Some(Sent::Button(b)) => {
                         let aspect = self.gfx.as_ref().map_or(4.0 / 3.0, |g| g.config.width as f32 / g.config.height as f32);
                         if !event.repeat
@@ -6741,7 +6771,7 @@ impl App {
                             let logical_key = if c == ' ' { Key::Named(NamedKey::Space) } else { Key::Character(c.to_string().into()) };
                             for state in [ElementState::Pressed, ElementState::Released] {
                                 let text = (state == ElementState::Pressed).then(|| c.to_string().into());
-                                self.keyboard(el, KeyIn { logical_key: logical_key.clone(), state, repeat: false, text, base: None });
+                                self.keyboard(el, KeyIn { logical_key: logical_key.clone(), state, repeat: false, text, code: None });
                             }
                         }
                         continue;
@@ -7683,6 +7713,68 @@ mod tests {
         assert_eq!(key_controls(held(&["a", "l"]), true).axes(), [0.0; 4], "A against L");
         assert_eq!(key_controls(held(&["d", "l"]), true).axes()[0], 1.0, "both right: full, not past it");
         assert_eq!(key_controls(held(&[]), true).axes(), key_controls(held(&[]), false).axes());
+    }
+
+    #[test]
+    fn turn_key_release_with_a_changed_logical_key_stops_turning() {
+        use crate::binds::{Binds, KeyEdge, Sent};
+        use winit::keyboard::NativeKey;
+
+        let binds = Binds::default();
+        for logical_key in [Key::Character("d".into()), Key::Character("x".into()), Key::Unidentified(NativeKey::Unidentified)] {
+            let mut names = std::collections::HashMap::new();
+            let mut edge = KeyEdge::default();
+            let mut dispatch = |event: KeyIn| {
+                let down = event.state == ElementState::Pressed;
+                let name = event.binding_name(&mut names, || {
+                    let base = event.code.and_then(crate::binds::base_name);
+                    binding_input_name(&event.logical_key, base, (false, false, false), false, false, &binds, false)
+                });
+                let Some(name) = name else {
+                    return event;
+                };
+                let Some(Sent::Key(to)) = edge.key(&name, down, event.repeat, false, &binds) else {
+                    panic!("D must be passed to keyboard dispatch");
+                };
+                event.bound(&name, &to, false)
+            };
+            let down = dispatch(KeyIn { code: Some(KeyCode::KeyD), ..KeyIn::named("d", true) });
+            let mut held = held_name(&down.logical_key).into_iter().collect::<std::collections::HashSet<_>>();
+            assert_eq!(key_controls(|key| held.contains(key), true).orbit, 1.0);
+
+            let repeat = dispatch(KeyIn { logical_key: Key::Character("x".into()), repeat: true, code: Some(KeyCode::KeyD), ..KeyIn::named("d", true) });
+            assert_eq!(held_name(&repeat.logical_key).as_deref(), Some("d"));
+
+            let up = dispatch(KeyIn { logical_key, code: Some(KeyCode::KeyD), ..KeyIn::named("d", false) });
+            if let Some(name) = held_name(&up.logical_key) {
+                held.remove(&name);
+            }
+            assert_eq!(key_controls(|key| held.contains(key), true).orbit, 0.0);
+            assert!(names.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_held_key_keeps_its_binding_while_an_edit_box_receives_its_text() {
+        let mut names = std::collections::HashMap::new();
+        let arrow = KeyIn { code: Some(KeyCode::ArrowRight), ..KeyIn::named("right", true) };
+        assert_eq!(arrow.binding_name(&mut names, || Some("right".into())).as_deref(), Some("right"));
+        let up = KeyIn {
+            code: arrow.code,
+            logical_key: Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+            ..KeyIn::named("right", false)
+        };
+        assert_eq!(up.binding_name(&mut names, || unreachable!()).as_deref(), Some("right"));
+        assert!(names.is_empty());
+
+        let typed = KeyIn {
+            logical_key: Key::Character("!".into()),
+            code: Some(KeyCode::Digit1),
+            repeat: true,
+            text: Some("!".into()),
+            ..KeyIn::named("1", true)
+        };
+        assert_eq!(typed.clone().bound("1", "1", true), typed);
     }
 
     /// Enter in an edit box is 13 (a new line in a box of lines), with Shift
