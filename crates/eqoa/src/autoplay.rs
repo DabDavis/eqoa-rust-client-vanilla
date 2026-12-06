@@ -166,13 +166,22 @@ impl Play {
         if crate::settings::auto_target() && !dead && !self.window_up() {
             let gone = self.target == u32::MAX || !self.auto_alive(self.target);
             let friend = !gone && crate::settings::auto_target_swap() && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
+            let friends = self.auto_friends();
             let seen: Vec<Seen> = self
                 .entities
                 .slots
                 .iter()
                 .flatten()
-                .filter(|e| Some(e.id) != me && e.id != self.pet_id)
-                .map(|e| Seen { id: e.id, npc: self.auto_hostile(e), alive: self.auto_alive(e.id), distance: at.distance(glam::Vec3::from(e.actor_pos)) })
+                .filter(|e| Some(e.id) != me && e.id != self.pet_id && self.in_scene(e))
+                .map(|e| Seen {
+                    id: e.id,
+                    npc: self.auto_hostile(e),
+                    // NPCs publish their enemy to observers even when only the victim gets the hit message.
+                    targeting_friend: e.creature.as_ref().is_some_and(|c| c.p256 == 0 && !matches!(c.target, 0 | u32::MAX)
+                        && Some(c.target) != me && friends.contains(&c.target)),
+                    alive: self.auto_alive(e.id),
+                    distance: at.distance(glam::Vec3::from(e.actor_pos)),
+                })
                 .collect();
             let pick = if friend { self.autocast.swap_target(ms, &seen) } else { self.autocast.pick_target(ms, gone, &seen) };
             if let Some(id) = pick {
@@ -591,6 +600,28 @@ mod tests {
         assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "the attacker");
         p.auto_frame_at(glam::Vec3::ZERO);
         assert!(targets(&mut p, &sent).is_empty(), "held while it lives");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    #[test]
+    fn group_attacker_without_a_personal_damage_message() {
+        crate::settings::set_client(crate::settings::ClientOptions { auto_target: true, ..Default::default() });
+        let (mut p, sent) = rig(&[]);
+        p.group.in_group = true;
+        p.group.members = vec![
+            crate::group::Member { id: 0x100, active: true, ..Default::default() },
+            crate::group::Member { id: 0x200, active: true, ..Default::default() },
+        ];
+        p.entities.slots[4] = Some(creature(0x200, 2, [6.0, 0.0, 0.0]));
+        let mut attacker = creature(0x300, 0, [8.0, 0.0, 0.0]);
+        attacker.creature.as_mut().unwrap().target = 0x201;
+        p.entities.slots[5] = Some(attacker);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(targets(&mut p, &sent).is_empty(), "an unrelated fight");
+
+        p.entities.slots[5].as_mut().unwrap().creature.as_mut().unwrap().target = 0x200;
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(targets(&mut p, &sent), vec![0x300], "the NPC fighting our group member");
         crate::settings::set_client(crate::settings::ClientOptions::default());
     }
 
