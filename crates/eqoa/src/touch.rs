@@ -1373,6 +1373,10 @@ pub struct Taps {
 const TAP_FINGERS: usize = 10;
 
 impl Taps {
+    pub fn tracks(&self, id: u64) -> bool {
+        self.fingers.iter().any(|f| f.0 == id)
+    }
+
     /// A finger's event in a `size` window at window pixels `at`: where it
     /// came down, when this is a tap's lift.
     pub fn touch(&mut self, id: u64, phase: Phase, at: [f32; 2], size: (u32, u32)) -> Option<[f32; 2]> {

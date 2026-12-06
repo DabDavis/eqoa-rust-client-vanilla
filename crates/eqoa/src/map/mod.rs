@@ -293,6 +293,7 @@ pub struct Map {
     /// where the chrome's buttons and the pad's glyphs were drawn (frame
     /// points), for a pointer
     buttons: Vec<chrome::Button>,
+    button_taps: crate::touch::Taps,
     glyphs: Glyphs,
     /// zoom steps waiting for the window's size (a key before a frame)
     steps: i32,
@@ -456,6 +457,7 @@ impl Map {
     /// Closes the map; its tiles leave the GPU (they come back from the
     /// cache when it is opened again), the overview stays.
     pub fn close(&mut self) {
+        self.button_taps.forget();
         self.town = None;
         self.town_back = None;
         self.places.open = false;
@@ -594,6 +596,7 @@ impl Map {
     /// The pointer left, or the window lost the focus (□ let go with it: no
     /// release comes for it).
     pub fn let_go(&mut self) {
+        self.button_taps.forget();
         self.press = None;
         self.held = [false; 6];
         self.pointer_seen = false;
@@ -653,12 +656,40 @@ impl Map {
     /// nothing on the map itself (a drag pans it, a click is `click`'s).
     pub fn point(&self, f: [f32; 2], finger: bool) -> Vec<i32> {
         let slop = if finger { pointer::FINGER } else { 0.0 };
-        let on = |r: [i32; 4], s: f32| f[0] >= r[0] as f32 - s && f[0] < r[2] as f32 + s && f[1] >= r[1] as f32 - s && f[1] < r[3] as f32 + s;
-        let button = |s: f32| self.buttons.iter().rev().find(|b| on(b.0, s)).map(|b| b.1);
-        match self.glyphs.at(f, slop).or_else(|| button(0.0)).or_else(|| button(slop)) {
+        match self.glyphs.at(f, slop).or_else(|| self.button_at(f, 0.0)).or_else(|| self.button_at(f, slop)) {
             Some(k) => vec![k],
             None => Vec::new(),
         }
+    }
+
+    fn button_at(&self, [x, y]: [f32; 2], slop: f32) -> Option<i32> {
+        self.buttons.iter().rev().find(|(r, _)| {
+            x >= r[0] as f32 - slop && x < r[2] as f32 + slop &&
+            y >= r[1] as f32 - slop && y < r[3] as f32 + slop
+        }).map(|b| b.1)
+    }
+
+    /// A visible map button owns its tap even when a virtual pad button lies underneath.
+    pub fn touch_button(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) -> bool {
+        if !self.open {
+            return false;
+        }
+        let frame = |px| render::ui::frame_from_window(size, px);
+        let owns = match phase {
+            crate::touch::Phase::Started => self.button_at(frame(at), 0.0).is_some(),
+            _ => self.button_taps.tracks(id),
+        };
+        if !owns {
+            return false;
+        }
+        if let Some(start) = self.button_taps.touch(id, phase, at, size)
+            && let Some(key) = self.button_at(frame(start), 0.0)
+            && self.button_at(frame(at), 0.0).or_else(|| self.button_at(frame(at), pointer::FINGER)) == Some(key)
+        {
+            self.key(key, true);
+            self.key(key, false);
+        }
+        true
     }
 
     /// A click or a tap at window pixel `s` on the map itself (not on its

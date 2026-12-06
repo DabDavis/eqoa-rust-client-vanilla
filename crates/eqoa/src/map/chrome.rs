@@ -438,6 +438,48 @@ mod tests {
         assert!(BUTTONS.contains(&("Suggest", key::L3)));
     }
 
+    #[test]
+    fn tapping_quests_above_the_phone_pad_toggles_the_marks() {
+        use crate::touch::{Opts, Phase, TouchPad};
+        use render::ui::{frame_from_window, window_from_frame};
+
+        let size = (844, 390);
+        let mut c = chrome(false);
+        c.corners = [[0.0, 0.0], [size.0 as f32, size.1 as f32]].map(|p| frame_from_window(size, p));
+        c.quests = Some(false);
+        let buttons = draw(&mut NullRaster, &vui(), &c);
+        let rect = buttons.iter().find(|b| b.1 == key::R3).unwrap().0;
+        let start = crate::touch::layout(size, &Opts::default()).buttons.into_iter()
+            .find(|b| b.bit == crate::input::bit::START).unwrap();
+        // The point on the visible Quests button nearest the underlying Start button.
+        let centre = frame_from_window(size, start.at);
+        let at = window_from_frame(size, [
+            centre[0].clamp(rect[0] as f32 + 1., rect[2] as f32 - 1.),
+            centre[1].clamp(rect[1] as f32 + 1., rect[3] as f32 - 1.),
+        ]);
+        assert!((at[0] - start.at[0]).hypot(at[1] - start.at[1]) < start.r, "fixture must overlap: {at:?} {start:?}");
+        let mut map = super::super::Map { open: true, buttons, ..Default::default() };
+        let mut pad = TouchPad::new(true);
+        pad.window = true;
+        let saved = crate::settings::client();
+        crate::settings::set_client(crate::settings::ClientOptions { quest_helper: true, quest_markers: false, ..saved });
+        for phase in [Phase::Started, Phase::Ended] {
+            if !map.touch_button(1, phase, at, size) {
+                pad.touch(1, phase, at, web_time::Instant::now(), size);
+            }
+        }
+        assert!(crate::settings::quest_markers(), "the tap must turn on quest marks");
+        assert!(pad.take_clicks().is_empty(), "a handled map tap cannot also place a waypoint");
+        assert!(map.touch_button(2, Phase::Started, at, size));
+        assert!(map.touch_button(2, Phase::Cancelled, at, size));
+        assert!(map.touch_button(3, Phase::Started, at, size));
+        assert!(map.touch_button(3, Phase::Moved, [at[0], at[1] + 50.], size));
+        assert!(map.touch_button(3, Phase::Ended, at, size));
+        assert!(crate::settings::quest_markers(), "canceling or dragging must leave the button alone");
+        assert!(!map.touch_button(4, Phase::Started, [400., 200.], size), "the map still receives pan and pinch");
+        crate::settings::set_client(saved);
+    }
+
     /// While a server offers quest marks the chrome has their button, R3's
     /// (hidden or shown), left of the others and pressed where drawn; the
     /// control: with none, no R3 anywhere.
