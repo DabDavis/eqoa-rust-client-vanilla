@@ -808,7 +808,7 @@ fn run(args: &[String]) -> Result<()> {
 /// world (`pregame`). The server is the one the title's Network Setup keeps,
 /// or `server`. The disc is the image `image` names, else the one at hand
 /// (`discs::boot_disc`), else the one the player picks as the game starts
-/// (`discs::settle`, in the window's event loop).
+/// (`discs::settle` on desktop, the activity's picker on Android).
 fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
     settings::keep_in_user_dir();
     #[cfg(not(target_arch = "wasm32"))]
@@ -827,7 +827,15 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
     // a newer build on the release, asked for while the boot's pictures show
     #[cfg(not(target_arch = "wasm32"))]
     update::start();
-    if let Some(iso) = discs::boot_disc(image) {
+    let iso = discs::boot_disc(image);
+    // A desktop picker runs its own modal event loop. Finish it before
+    // winit starts dispatching events or the pregame starts reading files.
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+    let iso = Some(match iso {
+        Some(path) => path,
+        None => discs::settle()?,
+    });
+    if let Some(iso) = iso {
         disc(None)?;
         // CLIENT and SUPPORT (the UI's atlas, the start menu), off the
         // disc on threads of their own while the boot's pictures show
