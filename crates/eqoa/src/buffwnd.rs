@@ -44,6 +44,10 @@
 //!   left at its icon's foot ("45s", "12m", "2h": `short_time`, `timers`);
 //!   the pet's half-size row carries none (its icons are 16 pixels: its
 //!   time is in the box).
+//! - Stacks (jibrish, 2026-12-06: "it wasn't clear how many stacks they had,
+//!   we need this to display for everyone on their debuffs with a stacking
+//!   icon"): a line the server sends with a count (the Sky Twins' hardening)
+//!   carries it at its icon's top right, Buff Timers on or off (`stacks`).
 
 use net::buffs::{Line, NO_END, ON_PET, ON_PLAYER};
 use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
@@ -382,6 +386,20 @@ impl BuffWnd {
             .collect()
     }
 
+    /// Stacks: each of the player's buffs with a count, its icon's rectangle
+    /// (as `timers`) and the count, as last drawn; the pet's row has none.
+    pub fn stacks(&self) -> Vec<([f32; 4], String)> {
+        self.cells
+            .iter()
+            .filter(|c| c.row < PLAYER_ROWS)
+            .filter_map(|c| {
+                let k = scale_of(c);
+                let n = self.lines.get(c.line)?.stacks;
+                (n > 0).then(|| ([c.r[0] + 3.0 * k, c.r[1] + 6.0 * k, 32.0 * k, 32.0 * k], n.to_string()))
+            })
+            .collect()
+    }
+
     /// The rows' art for `lines` (the set now, each with its time left), each
     /// cell noted for a pointer at `off` from the frame (`Ui::placed` of the
     /// frame's corner). `pets`: Pet Effects on. Drawn by `hud::draw_fx_pieces`,
@@ -494,7 +512,7 @@ mod tests {
     use super::*;
 
     fn line(whose: u8, id: u32, removable: bool) -> Line {
-        Line { whose, removable, id, icon: 1000 + id, left_ms: 60_000, name: format!("Buff {id}") }
+        Line { whose, removable, id, icon: 1000 + id, left_ms: 60_000, name: format!("Buff {id}"), stacks: 0 }
     }
 
     fn set(mine: u32, pets: u32) -> Vec<Line> {
@@ -550,6 +568,27 @@ mod tests {
         assert_eq!(short_time(3_600_000), "1h");
         assert_eq!(short_time(7_300_000), "2h");
         assert_eq!(short_time(NO_END), "");
+    }
+
+    /// Stacks: a count on the player's icon that has one, where its time is,
+    /// none on the pet's row. The control: before `pieces`, none.
+    #[test]
+    fn stacks_sit_on_the_players_icons_alone() {
+        let mut atlas = vec![vi::ui::UiTexEntry::default(); 161];
+        atlas[157].uv1 = [32, 32];
+        atlas[159].uv1 = [5, 34];
+        atlas[160].uv1 = [3, 34];
+        let vui = Vui::new(Default::default(), Default::default(), atlas);
+        let mut b = BuffWnd::default();
+        assert!(b.stacks().is_empty(), "nothing drawn yet");
+        let mut lines = set(3, 1);
+        lines[1].stacks = 7;
+        lines[3].stacks = 2; // the pet's: its row has none
+        b.pieces(&vui, &lines, true, [0.0; 2]);
+        let s = b.stacks();
+        assert_eq!(s.len(), 1, "{s:?}");
+        let timer = b.timers().into_iter().nth(1).expect("its timer");
+        assert_eq!((s[0].0, s[0].1.as_str()), (timer.0, "7"), "on the second icon, where its time is");
     }
 
     /// Through the drawing: a timer on each of the player's icons that has an

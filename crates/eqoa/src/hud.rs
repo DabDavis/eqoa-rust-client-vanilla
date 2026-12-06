@@ -486,6 +486,24 @@ pub fn draw_icon_times(r: &mut UiRaster, times: &[([f32; 4], String)], kind: Ico
     }
 }
 
+/// Stacks drawn on icons (`BuffWnd::stacks`): each count at its icon's top
+/// right, about half the icon high, gold in a heavy black outline (all eight
+/// ways), so it reads apart from the time at the foot (`draw_icon_times`).
+pub fn draw_icon_stacks(r: &mut UiRaster, stacks: &[([f32; 4], String)]) {
+    let Some(font) = r.assets.font else { return };
+    let fh = r.ui.fonts[font].height.max(1) as f32;
+    for (icon, n) in stacks {
+        let w = wide(n);
+        let scale = (icon[3] * 0.45).max(9.0) / fh;
+        let tw = r.ui.fonts[font].string_width(&w) as f32 * scale;
+        let (x, y) = (icon[0] + icon[2] - tw - 2.0, icon[1] + 1.0);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            r.ui.text_scaled(font, x + dx, y + dy, scale, [0.0, 0.0, 0.0, 0.9], &w);
+        }
+        r.ui.text_scaled(font, x, y, scale, [1.0, 0.85, 0.2, 1.0], &w);
+    }
+}
+
 /// The name of a member's effect under the mouse (`Hud::member_fx_hover`), as
 /// the buff window names its own (`BuffWnd::draw_info`): its name and its time
 /// left (`buffwnd::time_text`; none with no end) in a box under its tiny icon
