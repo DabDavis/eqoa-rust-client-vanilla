@@ -50,6 +50,13 @@ impl Play {
         self.entities.slots.iter().flatten().find(|e| e.id == id).is_some_and(|e| e.p18 & 2 == 0 && e.creature.as_ref().is_some_and(|c| c.state != 14))
     }
 
+    /// A fallen group member can still receive a resurrection during the respawn delay.
+    fn targeting_fallen_group_member(&self) -> bool {
+        self.group_member(self.target) && self.entities.slots.iter().flatten()
+            .find(|e| e.id == self.target && self.in_scene(e))
+            .is_some_and(|e| e.creature.as_ref().is_some_and(|c| c.p256 == 2 && (e.p18 & 2 != 0 || c.state == 14)))
+    }
+
     /// Whether creature `id` is one the player may fight: an NPC's plate (not a
     /// player's, not a pet's: a charmed creature is one), not a merchant's,
     /// a banker's or a trainer's (their `npc_flags`), or the player's duel's.
@@ -163,7 +170,7 @@ impl Play {
         // auto targeting: none, or a dead one, and a creature fighting the side;
         // with Auto Target Swap (petition 3921) a friendly one too, for a
         // creature fighting the player itself
-        if crate::settings::auto_target() && !dead && !self.window_up() {
+        if crate::settings::auto_target() && !dead && !self.window_up() && !self.targeting_fallen_group_member() {
             let gone = self.target == u32::MAX || !self.auto_alive(self.target);
             let friend = !gone && crate::settings::auto_target_swap() && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
             let seen: Vec<Seen> = self
@@ -592,6 +599,40 @@ mod tests {
         p.auto_frame_at(glam::Vec3::ZERO);
         assert!(targets(&mut p, &sent).is_empty(), "held while it lives");
         crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    #[test]
+    fn group_cycle_keeps_a_fallen_player_targeted_under_attack() {
+        use crate::group::Member;
+        let saved = crate::settings::client();
+        for swap in [false, true] {
+            crate::settings::set_client(crate::settings::ClientOptions { auto_target: true, auto_target_swap: swap, ..Default::default() });
+            let (mut p, sent) = rig(&[]);
+            p.group.in_group = true;
+            p.group.members = vec![
+                Member { id: 0x100, active: true, ..Default::default() },
+                Member { id: 0x200, active: true, ..Default::default() },
+            ];
+            let mut fallen = creature(0x200, 2, [3.0, 0.0, 0.0]);
+            fallen.creature.as_mut().unwrap().state = 14;
+            p.entities.slots[4] = Some(fallen);
+            p.entities.slots[5] = Some(creature(0x300, 0, [8.0, 0.0, 0.0]));
+            let identity = glam::Mat4::IDENTITY;
+            for _ in 0..2 {
+                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, identity, identity);
+            }
+            assert_eq!(targets(&mut p, &sent), vec![0x100, 0x200], "L1 selects the fallen member");
+            p.auto_hit(0x300, 0x100);
+            p.auto_frame_at(glam::Vec3::ZERO);
+            assert!(targets(&mut p, &sent).is_empty(), "keep the resurrection target, Swap={swap}");
+            assert_eq!(p.target, 0x200);
+
+            // Explicitly clearing the target lets Auto Target take the attacker again.
+            p.target = u32::MAX;
+            p.auto_frame_at(glam::Vec3::ZERO);
+            assert_eq!(targets(&mut p, &sent), vec![0x300]);
+        }
+        crate::settings::set_client(saved);
     }
 
     /// Auto Target Swap's rig (petition 3921): Auto Target on, Swap `swap`,
