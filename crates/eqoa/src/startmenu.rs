@@ -1187,7 +1187,7 @@ impl StartData {
         self.menu.main.menu = self.tables[k];
     }
 
-    /// The owner's mercenary menu, immediately after Character on every
+    /// The owner's mercenary menu, immediately below Inventory on every
     /// retail/expansion/bank/GM root. Offered servers alone get the entry.
     pub fn set_native_mercenaries(&mut self, on: bool) {
         use crate::client_image::{Label, MenuEntry};
@@ -1197,7 +1197,7 @@ impl StartData {
         for root in roots {
             let entries = &mut self.menus.list[root].entries;
             entries.retain(|e| e.msg != msg);
-            if on && let Some(at) = entries.iter().position(|e| e.word == 415) {
+            if on && let Some(at) = entries.iter().position(|e| e.msg == 0x0200_0000) {
                 entries.insert(at + 1, MenuEntry { msg, id: 0, ..Default::default() });
             }
         }
@@ -1630,7 +1630,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mercenary_entry_follows_character_on_every_root() {
+    fn mercenary_entry_follows_inventory_on_every_root() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
         let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
             eprintln!("SKIP: no run/client.bin");
@@ -1643,8 +1643,8 @@ pub(crate) mod tests {
         d.set_native_mercenaries(true);
         for i in &roots {
             let entries = &d.menus.list[*i].entries;
-            let at = entries.iter().position(|e| e.word == 415).unwrap();
-            assert_eq!(entries[at + 1].msg, crate::mercenarymenu::MESSAGE);
+            let inventory = entries.iter().position(|e| e.msg == 0x0200_0000).expect("Inventory on the root");
+            assert_eq!(entries[inventory + 1].msg, crate::mercenarymenu::MESSAGE);
             assert_eq!(entries.iter().filter(|e| e.msg == crate::mercenarymenu::MESSAGE).count(), 1);
         }
         d.set_native_mercenaries(false);

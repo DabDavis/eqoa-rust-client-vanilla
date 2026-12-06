@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-06 · Mercenaries below Inventory
+
+- **Mercenaries** now appears directly below **Inventory** in the main menu on servers that offer it.
+
 ## 2026-12-06 · No rain at character select
 
 - **Logging out in a storm no longer leaves the rain and wind playing** at the character select screen and the server list.
