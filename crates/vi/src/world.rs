@@ -748,9 +748,22 @@ impl<M: Model> World<M> {
             }
         }
         let pretrans = self.zones[zi].pretrans.clone();
+        // Terrain vertices use this zone's pre-translations. Two source worlds
+        // in a composed map can give different terrain patches the same ID.
+        let mut terrain = HashMap::new();
+        for node in c.terrain_patches(z) {
+            if let Some(header) = c.child(node, esf::types::SUBSPRITE_HDR)
+                && c.body(header).len() >= 4
+            {
+                let id = rd_i(c.body(header), 0);
+                if id != 0 {
+                    terrain.entry(id).or_insert(Ref { file, node });
+                }
+            }
+        }
         for ri in 0..self.zones[zi].rooms.len() {
-            let sid = self.zones[zi].rooms[ri].sprite_id;
-            if let Some(r) = lib.lookup(sid as i32) {
+            let sid = self.zones[zi].rooms[ri].sprite_id as i32;
+            if let Some(r) = terrain.get(&sid).copied().or_else(|| lib.lookup(sid)) {
                 self.zones[zi].rooms[ri].sprite = self.sprite(lib, r, &pretrans);
             }
         }

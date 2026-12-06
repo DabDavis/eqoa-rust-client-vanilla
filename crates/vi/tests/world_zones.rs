@@ -189,3 +189,33 @@ fn zone_by_zone_equals_whole() {
     assert!(floor(&mut full), "zone {z} has ground whole");
     assert!(!floor(&mut part), "zone {z} left out has none");
 }
+
+/// Goldfeather Eyrie and the Warrens are both zone 27 in their source worlds.
+/// In the Homelands they share a library and reuse terrain patch IDs.
+#[test]
+fn goldfeather_keeps_its_floor_with_the_warrens_loaded() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+    if !path.exists() {
+        eprintln!("SKIP: no disc");
+        return;
+    }
+    let disc = iso::Iso::open(&path).unwrap();
+    let mut lib = Library::new();
+    let mut load = |name: &str| {
+        let e = disc.find(name).unwrap();
+        let mut src = Window::new(std::fs::File::open(&path).unwrap(), e.lba as u64 * iso::SECTOR, e.size as u64);
+        let file = lib.add(name, Container::open_deferred(&mut src).unwrap());
+        let (off, len) = lib.zone_range(file, 27).unwrap();
+        let mut zone = vec![0; len];
+        esf::ReadAt::read_at(&mut src, off, &mut zone).unwrap();
+        lib.add_zone(file, 27, Container::parse_records(zone)).unwrap();
+        file
+    };
+    load("ODUS.ESF");
+    let tunaria = load("TUNARIA.ESF");
+    let mut world = World::<Ieee>::load(&lib, tunaria).unwrap();
+    let mut sphere = CollSphere::default();
+    sphere.init(Vect3::of(14470.0, 69.5, 7500.0), Vect3::of(14470.0, 63.5, 7500.0), F::new(0.1));
+    assert!(world.collide_sphere(&mut sphere, &mut Filter::new(FilterKind::Scene, -1)), "coach arrival missed the ice");
+    assert!((sphere.hit_point().y.0 - 66.57).abs() < 0.05);
+}
