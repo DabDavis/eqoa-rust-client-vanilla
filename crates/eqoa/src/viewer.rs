@@ -559,6 +559,9 @@ pub fn shot_with(
             touch.opts = crate::settings::touch_options();
             touch.set_edit(crate::touch::editing() && play.is_some() && !touch.window);
             for (_, id, phase, at) in touch_script.iter().filter(|e| e.0 == t) {
+                if play.as_mut().is_some_and(|p| p.map.touch_button(*id, *phase, *at, (w, h))) {
+                    continue;
+                }
                 touch.touch(*id, *phase, *at, Instant::now(), (w, h));
                 touch.save_if_requested(crate::settings::keep_touch_options);
             }
@@ -3736,6 +3739,13 @@ impl App {
             crate::web::focus_touch_text();
         }
         if self.touch_shut() {
+            return;
+        }
+        if let Some(p) = self.play.as_mut()
+            && p.map.touch_button(id, phase, at, size)
+        {
+            p.keyboard = false;
+            p.touched = true;
             return;
         }
         let editing = self.touch_edit();
