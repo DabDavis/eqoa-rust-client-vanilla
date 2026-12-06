@@ -174,7 +174,13 @@ impl Play {
                 .filter(|e| Some(e.id) != me && e.id != self.pet_id)
                 .map(|e| Seen { id: e.id, npc: self.auto_hostile(e), alive: self.auto_alive(e.id), distance: at.distance(glam::Vec3::from(e.actor_pos)) })
                 .collect();
-            let pick = if friend { self.autocast.swap_target(ms, &seen) } else { self.autocast.pick_target(ms, gone, &seen) };
+            let pick = if friend {
+                self.autocast.swap_target(ms, &seen)
+            } else {
+                // A selected group member can leave the entity stream and return on a new slot.
+                let outside_view = gone && self.target != u32::MAX && self.group_member(self.target) && !self.sees_entity(self.target);
+                self.autocast.pick_target(ms, gone && !outside_view, &seen)
+            };
             if let Some(id) = pick {
                 eprintln!("autotarget: {id:#x} ({})", self.entities.slots.iter().flatten().find(|e| e.id == id).and_then(|e| e.creature.as_ref()).map_or("", |c| c.name.as_str()));
                 self.target = id;
@@ -710,5 +716,42 @@ mod tests {
         assert!(crate::settings::auto_cast_file().contains("7=attack"), "kept");
         assert!(p.auto_point(row(0)));
         assert!(p.autocast.on.is_empty(), "and off again");
+    }
+
+    #[test]
+    fn selected_group_member_returns_after_leaving_view() {
+        let saved = crate::settings::client();
+        for swap in [false, true] {
+            for clear_manually in [false, true] {
+                crate::settings::set_client(crate::settings::ClientOptions { auto_target: true, auto_target_swap: swap, ..Default::default() });
+                let (mut p, sent) = rig(&[]);
+                p.group.in_group = true;
+                p.group.members = vec![crate::group::Member { id: 0x200, active: true, ..Default::default() }];
+                let member = creature(0x200, 2, [3.0, 0.0, 0.0]);
+                p.entities.slots[4] = Some(member.clone());
+                p.target_id(0x200);
+                assert_eq!(targets(&mut p, &sent), [0x200]);
+                p.entities.slots[4] = None;
+                p.entities.slots[5] = Some(creature(0x300, 0, [8.0, 0.0, 0.0]));
+                p.auto_hit(0x300, 0x100);
+                p.auto_frame_at(glam::Vec3::ZERO);
+                assert_eq!(p.target, 0x200);
+                assert!(p.target_name().is_none());
+                assert!(targets(&mut p, &sent).is_empty());
+
+                // The HUD can resolve the same ID on a different stream slot.
+                p.entities.slots[8] = Some(member);
+                assert_eq!(p.target_name().as_deref(), Some("c200"));
+                p.entities.slots[8] = None;
+                if clear_manually {
+                    p.clear_target();
+                } else {
+                    p.group.clear();
+                }
+                p.auto_frame_at(glam::Vec3::ZERO);
+                assert_eq!(targets(&mut p, &sent), [0x300]);
+            }
+        }
+        crate::settings::set_client(saved);
     }
 }
