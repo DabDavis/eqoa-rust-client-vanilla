@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-06 · Spell Effects: more spell visuals at once
+
+- **New option: Spell Effects** (Extended → Graphics → Lighting, after Particles). A slider from 24 to 96 sets how many spell visuals can play at once. The default is 64.
+- **24 is the PS2's own numbers**: spells look exactly as they do on a PS2, which shows 24 at a time, so in a busy fight some spells show no visual.
+- **Above 24** more spells show at once, with more particles, and your own spells come first: when every place is taken, your spell replaces the oldest of someone else's, and in a crowded fight other players' effects thin out before yours do. 96 shows the most and costs a little more of your computer's time.
+- On a server that supports it, setting it above 24 also lets the server send a few extra PC-only spell visuals.
+
 ## 2026-12-06 · The Windows graphics crash, round two
 
 - **The graphics crash on Windows with Vulkan** ("SwapchainAcquireSemaphore ... still in use by a SurfaceTexture") could still happen in rarer cases after the earlier fix today. Where it would have crashed, the game now sets up its graphics again and keeps going.
