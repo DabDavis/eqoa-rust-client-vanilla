@@ -2656,9 +2656,6 @@ struct App {
     /// `EQOA_SHOTS` (`ms=file.png,...`): what was drawn then, as PNGs, under
     /// `EQOA_OFFSCREEN` (the pregame's frames and play's alike).
     shots: Vec<(i64, String)>,
-    /// Why the loop ended before a window opened (natively: no disc image
-    /// was picked), for `run_app` to return.
-    failed: Option<String>,
     /// The 2002 disc's files being read for its art (`era`, F9), put in the
     /// library and drawn when they come.
     era_loading: Option<crate::era::Loading>,
@@ -2852,7 +2849,6 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         host,
         booted: None,
         shots: crate::pregame::host::shot_script(),
-        failed: None,
         era_loading: None,
         art_script: std::env::var("EQOA_ART_AT").map(|v| v.split(';').filter_map(|t| t.trim().parse().ok()).collect()).unwrap_or_default(),
         say_script: std::env::var("EQOA_SAY")
@@ -2916,9 +2912,6 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         event_loop.run_app(&mut app)?;
         // the dumps the writer still holds (`texpack`), written
         crate::texpack::flush();
-        if let Some(e) = app.failed.take() {
-            return Err(e.into());
-        }
     }
     Ok(())
 }
@@ -5731,27 +5724,6 @@ impl ApplicationHandler for App {
         if self.host.is_some() && crate::discs::unsettled() && !self.android.disc_asked {
             self.android.disc_asked = true;
             crate::android::pick_disc(crate::discs::note().as_deref());
-        }
-        // natively, the game from its boot with no disc image at hand: the
-        // player picks it before the window opens (`discs::settle`), and its
-        // CLIENT and SUPPORT start coming off it
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
-        if self.host.is_some() && crate::discs::unsettled() {
-            match crate::discs::settle() {
-                Ok(iso) => {
-                    crate::modules::load(std::path::Path::new(&iso));
-                    // the pregame asked for its first files before there was
-                    // a disc to read them off: it begins again, on this one
-                    if let Some(h) = self.host.take() {
-                        self.host = Some(crate::pregame::host::Host::new(crate::pregame::Pregame::new(h.pre.shared.server), 0));
-                    }
-                }
-                Err(e) => {
-                    self.failed = Some(e);
-                    el.exit();
-                    return;
-                }
-            }
         }
         if let Some(p) = self.pending.take() {
             let window = Arc::new(el.create_window(p.attrs).expect("window"));

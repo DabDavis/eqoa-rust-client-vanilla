@@ -9,10 +9,8 @@
 //! kept from the last pick (`settings::disc`: `disc.opt` in the config
 //! directory), else the checkout's `run/eqoa.iso` (`start`). With none of
 //! them the player picks it in the desktop's own file dialog, and it is kept
-//! (`settle`). The dialogs run inside the window's event loop, before the
-//! window is made (`viewer`'s `resumed`), where every platform's toolkit
-//! expects a modal dialog; before the loop, a Mac would show it with no
-//! application running.
+//! (`settle`). On desktop the main thread completes startup disc selection
+//! before the game enters its window event loop.
 //!
 //! On Android the activity keeps the pick (`android`): it opens it again at
 //! the next start and hands it over as `$EQOA_ISO`; with none the player
@@ -140,11 +138,11 @@ pub fn judge(path: &str, cnf: Result<Option<Vec<u8>>, String>) -> Verdict {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{boot_disc, pick_2002, unsettled};
+pub use native::{boot_disc, pick_2002};
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub use native::settle;
 #[cfg(target_os = "android")]
-pub use native::{judge_file, note, take};
+pub use native::{judge_file, note, take, unsettled};
 
 /// A page's disc is the image the page hands over (`web`): none to find.
 #[cfg(target_arch = "wasm32")]
@@ -362,7 +360,8 @@ mod native {
         d.pick_file()
     }
 
-    /// Whether a boot still has to ask for its disc (`settle`).
+    /// Whether the Android activity still has to supply the boot disc.
+    #[cfg(target_os = "android")]
     pub fn unsettled() -> bool {
         ASK.lock().unwrap().is_some()
     }
