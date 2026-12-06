@@ -71,11 +71,54 @@ pub fn device_lost(device: &wgpu::Device) -> bool {
 /// Parent device is lost": Yevkassim's crash report 3042 of 2026-11-25, an
 /// RX 6900 XT's driver resetting under two windows at once). Nothing is
 /// drawn on a lost device, and the recovery makes every bundle again.
+///
+/// A loss the game has not heard of yet panics there too (Kraaven's Live
+/// crash report 5868 of 2026-12-06, the same RX 6900 XT on build 02688c1):
+/// the driver resets in the frame, before wgpu's lost callback has run, so
+/// `device_lost` still says no. Natively, with the game's `LostCatch` set,
+/// that panic is caught: the device taken as lost from then, the game told
+/// (its recovery), and `None`. Any other panic goes on as it was.
 pub fn finish_bundle(device: &wgpu::Device, e: wgpu::RenderBundleEncoder<'_>, label: &'static str) -> Option<wgpu::RenderBundle> {
     if device_lost(device) {
         return None;
     }
-    Some(e.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }))
+    let desc = wgpu::RenderBundleDescriptor { label: Some(label) };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(c) = LOST_CATCH.get() {
+        let mut e = Some(e);
+        let mut out = None;
+        return match (c.caught)(&mut || out = e.take().map(|e| e.finish(&desc))) {
+            Ok(()) => out,
+            Err(m) if is_lost_panic(&m) => {
+                set_lost_device(device_key(device));
+                (c.lost)("a render bundle found it lost");
+                None
+            }
+            Err(m) => panic!("{m}"),
+        };
+    }
+    Some(e.finish(&desc))
+}
+
+/// Whether a panic's message is wgpu's for a call on a lost device.
+pub fn is_lost_panic(message: &str) -> bool {
+    message.contains("Parent device is lost")
+}
+
+/// How the game steps over wgpu's panic for a lost device (`finish_bundle`):
+/// `caught` runs a call with a panic in it caught and handed back as its
+/// message, said nowhere (the game's panic hook keeps no crash for it);
+/// `lost` takes the device as lost, its recovery begun.
+pub struct LostCatch {
+    pub caught: fn(&mut dyn FnMut()) -> Result<(), String>,
+    pub lost: fn(&str),
+}
+
+static LOST_CATCH: std::sync::OnceLock<LostCatch> = std::sync::OnceLock::new();
+
+/// The game's `LostCatch`, set once at its start.
+pub fn set_lost_catch(c: LostCatch) {
+    let _ = LOST_CATCH.set(c);
 }
 
 /// `create_buffer_init` that does not panic on a lost device: wgpu's maps the

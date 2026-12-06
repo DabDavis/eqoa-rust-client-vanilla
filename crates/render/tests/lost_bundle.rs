@@ -53,3 +53,30 @@ fn a_lost_devices_bundle_is_none_not_a_panic() {
     render::set_lost_device(0);
     assert!(!render::device_lost(&lost));
 }
+
+static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A loss the game has not heard of yet (Kraaven's Live crash report 5868,
+/// 2026-12-06: the same Radeon, the driver resetting before wgpu's lost
+/// callback ran, so `device_lost` still said no): with the game's
+/// `LostCatch` set, wgpu's panic is caught, the device taken as lost and the
+/// game told, and the bundle is `None`. The control: a live device's bundle
+/// through the catch is made and tells nothing.
+#[test]
+fn an_unheard_loss_is_caught_and_told() {
+    let Some((lost, fresh)) = gpus() else { return };
+    render::set_lost_catch(render::LostCatch {
+        caught: |f| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())
+        },
+        lost: |_| TOLD.store(true, std::sync::atomic::Ordering::SeqCst),
+    });
+    assert!(render::finish_bundle(&fresh, encoder(&fresh), "test").is_some(), "the control");
+    assert!(!TOLD.load(std::sync::atomic::Ordering::SeqCst));
+    lost.destroy();
+    assert!(!render::device_lost(&lost), "not heard of yet");
+    assert!(render::finish_bundle(&lost, encoder(&lost), "test").is_none(), "caught, no panic");
+    assert!(TOLD.load(std::sync::atomic::Ordering::SeqCst), "the game told");
+    assert!(render::device_lost(&lost), "taken as lost from then");
+    render::set_lost_device(0);
+}

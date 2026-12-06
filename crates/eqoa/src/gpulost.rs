@@ -74,6 +74,8 @@ pub const REPEAT: Duration = Duration::from_secs(60);
 pub fn watch(device: &wgpu::Device, recovered: bool) {
     let me = DEVICE.fetch_add(1, Ordering::SeqCst) + 1;
     DEVICE_KEY.store(render::device_key(device), Ordering::SeqCst);
+    #[cfg(not(target_arch = "wasm32"))]
+    catch_lost_bundles();
     device.set_device_lost_callback(move |reason, message| {
         if !matches!(reason, wgpu::DeviceLostReason::Destroyed) && DEVICE.load(Ordering::SeqCst) == me {
             mark(&format!("{reason:?}: {message}"));
@@ -140,7 +142,17 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
 /// chain, which a call made on a lost device raises (wrapped as the call's
 /// own validation error when it is nested: "In a bundle parameter").
 pub fn is_device_lost_error(text: &str) -> bool {
-    text.contains("Parent device is lost")
+    render::is_lost_panic(text)
+}
+
+/// `render::finish_bundle`'s way past wgpu's panic for a loss the game has
+/// not heard of yet (Live crash report 5868): set once, at `begin`.
+#[cfg(not(target_arch = "wasm32"))]
+fn catch_lost_bundles() {
+    render::set_lost_catch(render::LostCatch {
+        caught: |f| crate::logfile::caught(|| f()),
+        lost: mark,
+    });
 }
 
 /// `device.poll`, which wgpu panics in (not through the device's error
