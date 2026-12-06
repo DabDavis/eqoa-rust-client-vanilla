@@ -386,6 +386,20 @@ pub struct Atmosphere<M: Model> {
 }
 
 impl<M: Model> Atmosphere<M> {
+    /// The rain's two playbacks stopped and let go, for a world let go with
+    /// the device kept (a logout to the game's screens, Heirloom petition
+    /// 4116: the rain looped on at character select, `update` being what
+    /// stops them and no longer run). Both handles are -1 after, so the next
+    /// world's rain starts them again (`update`'s `m_p1190 == -1`).
+    pub fn stop_rain(&mut self, snd: &mut impl Sound) {
+        for h in [&mut self.p1190, &mut self.p1194] {
+            if *h != -1 && *h != 0 {
+                snd.stop(*h);
+            }
+            *h = -1;
+        }
+    }
+
     /// `VIAtmosphere::Init(time, raster, n)`: the 200 weather particles, the
     /// wind table, the stars, the materials (numbered 0..5 in the order the
     /// raster makes them: rain, snow, splash, star, lightning patch).
@@ -1300,5 +1314,41 @@ impl<M: Model> Atmosphere<M> {
                 self.splash_free.push(n);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_rain_tests {
+    use super::*;
+    use crate::fpu::Ieee;
+
+    #[derive(Default)]
+    struct Stops(Vec<i32>);
+
+    impl Sound for Stops {
+        fn play(&mut self, _: i32) -> i32 {
+            0
+        }
+        fn stop(&mut self, h: i32) {
+            self.0.push(h);
+        }
+        fn set_volume(&mut self, _: i32, _: f32) {}
+        fn set_pan(&mut self, _: i32, _: f32) {}
+        fn set_pitch(&mut self, _: i32, _: i32) {}
+    }
+
+    /// Petition 4116: a world let go stops both rain loops and leaves them
+    /// -1, so the next world's rain plays them again; the control: with no
+    /// rain playing (both -1, as `new` makes them) nothing is stopped.
+    #[test]
+    fn a_world_let_go_stops_the_rain() {
+        let mut a = Atmosphere::<Ieee>::new(0, &mut Rand(1));
+        let mut s = Stops::default();
+        a.stop_rain(&mut s);
+        assert!(s.0.is_empty(), "no rain playing: {:?}", s.0);
+        (a.p1190, a.p1194) = (7, 8);
+        a.stop_rain(&mut s);
+        assert_eq!(s.0, vec![7, 8]);
+        assert_eq!((a.p1190, a.p1194), (-1, -1));
     }
 }

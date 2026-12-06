@@ -389,6 +389,18 @@ impl Weather {
         self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
     }
 
+    /// The world let go with the sound device kept (`viewer`'s
+    /// `back_to_pregame`): the rain's loops stopped and the wind bed brought
+    /// to nothing, since `frame`, which would have, no longer runs (Heirloom
+    /// petition 4116: a storm's rain looped on at character select).
+    pub fn silence(&mut self, sound: Option<&mut crate::sound::Sound>) {
+        if let Some(s) = sound.as_deref() {
+            s.set_wind(0.0);
+        }
+        let mut voices = Voices(sound, &mut self.silent_handles);
+        self.atm.stop_rain(&mut voices);
+    }
+
     /// The lights' half (`SetupTimeOfDayLights`' `GetLightning`): the flash,
     /// kept for the frame.
     pub fn lightning(&mut self) -> Option<F<Ee>> {

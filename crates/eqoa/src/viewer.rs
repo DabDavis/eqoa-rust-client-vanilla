@@ -4429,6 +4429,11 @@ impl App {
         if let (Some(cs), Some(s)) = (self.walker.as_mut().and_then(|w| w.sprite.as_mut()), self.sound.as_mut()) {
             cs.stop_sounds(&mut s.sink());
         }
+        // the weather's rain and wind (petition 4116: a storm's rain looped on
+        // at character select)
+        if let Some(wx) = self.weather.as_mut() {
+            wx.silence(self.sound.as_mut());
+        }
         self.touch.cancel_edit();
         self.play = None;
         self.walker = None;
