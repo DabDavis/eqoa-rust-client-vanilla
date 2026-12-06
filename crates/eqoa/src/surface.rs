@@ -86,6 +86,23 @@ pub fn after_refused(r: Refused) -> State {
     }
 }
 
+/// Whether a surface in `state` may be configured as it is: never one to be
+/// made again (Heirloom 4126-4132, Vanaric's RTX 5060 Ti on Vulkan, crashing
+/// every few minutes with wgpu-hal's "Trying to destroy a
+/// SwapchainAcquireSemaphore that is still in use by a SurfaceTexture"). A
+/// configure that wgpu refuses because a frame is still acquired from the
+/// surface (`PreviousOutputExists`: one whose discard failed, as on a device
+/// that was lost) has already let go of the surface's presentation, and with
+/// it the check, so the next configure of that surface tears down its swap
+/// chain under the acquired frame, which panics inside wgpu. A resize, a
+/// VSync change or a recovered device configured it before the frame's remake
+/// did. Such a surface is made again instead (`Gfx::configure_surface`); a
+/// new surface's presentation is fresh, and an old one let go after its
+/// presentation is gone takes nothing down.
+pub fn configures(state: State) -> bool {
+    state != State::Remake
+}
+
 /// The surface's state after configuring it: without an error, ready; with
 /// one (wgpu's "Invalid surface": the window's surface lost, or in use by a
 /// surface let go too late; a size it does not take), made again.
@@ -127,6 +144,20 @@ mod tests {
         // and the next frame's step from each, with a size
         assert_eq!(step(after_refused(Refused::Outdated), (800, 600), false), Step::Configure);
         assert_eq!(step(after_refused(Refused::Validation), (800, 600), true), Step::Remake);
+    }
+
+    /// A surface to be made again is never configured as it is (Vanaric's
+    /// swap chain panic): not after a configure that failed, nor after an
+    /// acquire that was lost or refused. One ready, or only to be configured,
+    /// is (the control).
+    #[test]
+    fn remake_never_configures_as_is() {
+        assert!(!configures(after_configure(true)));
+        assert!(!configures(after_refused(Refused::Lost)));
+        assert!(!configures(after_refused(Refused::Validation)));
+        assert!(configures(after_configure(false)));
+        assert!(configures(after_refused(Refused::Outdated)));
+        assert!(configures(State::Configure));
     }
 
     /// A configure that raised an error (the NVIDIA report's "Invalid

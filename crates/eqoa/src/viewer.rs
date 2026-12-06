@@ -1961,6 +1961,8 @@ struct Gfx {
     /// When a surface that failed to be made again may be tried again
     /// (`surface::RETRY`).
     surface_retry: Option<Instant>,
+    /// The surface was just made again (`remake_surface`): its configuring says so in the log.
+    remade: bool,
     /// The instance the surface was made on, natively, to make it again from
     /// the window (`remake_surface`).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -2194,6 +2196,14 @@ impl Gfx {
     /// window's is left to be configured when it has a size. Whether it was.
     fn configure_surface(&mut self) -> bool {
         use crate::surface::State;
+        if self.surface.is_none() {
+            return false;
+        }
+        // a surface to be made again is, not configured as it is (`surface::configures`)
+        if !crate::surface::configures(self.surface_state) {
+            self.remake_surface();
+            return self.surface_state == State::Ready;
+        }
         let Some(surface) = &self.surface else { return false };
         let c = self.surface_config();
         let size = self.window_size();
@@ -2212,9 +2222,10 @@ impl Gfx {
         let error: Option<wgpu::Error> = None;
         if let Some(e) = &error {
             self.surface_refused(&format!("configure: {e}"));
-        } else if self.surface_state == State::Remake {
+        } else if self.remade {
             crate::say(&format!("graphics: the window's surface made again ({}x{})", c.width, c.height));
         }
+        self.remade = false;
         self.surface_state = crate::surface::after_configure(error.is_some());
         if error.is_some() {
             self.surface_retry = Some(Instant::now() + crate::surface::RETRY);
@@ -2255,6 +2266,9 @@ impl Gfx {
                 }
             }
         }
+        // the new surface (a page's canvas: the same one) configured as it is
+        self.surface_state = crate::surface::State::Configure;
+        self.remade = true;
         self.configure_surface();
     }
 }
@@ -4054,7 +4068,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, instance: self.instance.clone() });
+        self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
         // before the world there is nothing to load: the pregame draws
         if self.host.is_some() {
             if let Some(g) = &self.gfx {
@@ -4214,7 +4228,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        let mut g = Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, instance: self.instance.clone() };
+        let mut g = Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
         // the character and the sky in their places (`load`'s order)
         if self.walker.is_some() {
             self.body_at = usize::MAX;

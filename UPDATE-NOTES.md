@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-06 · A graphics crash on Windows fixed
+
+- **Fixed a crash on Windows with Vulkan** ("Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture"). After the graphics driver hiccupped, resizing the window, alt-tabbing or the game recovering its graphics could crash the game. It now rebuilds the window's drawing surface instead.
+
 ## 2026-12-06 · Mercenaries below Inventory
 
 - **Mercenaries** now appears directly below **Inventory** in the main menu on servers that offer it.
