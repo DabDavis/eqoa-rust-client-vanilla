@@ -109,6 +109,7 @@ impl Play {
         if crate::settings::buff_timers() {
             crate::hud::draw_icon_times(r, &self.buffs.timers(), crate::hud::IconTimes::Buffs);
         }
+        crate::hud::draw_icon_stacks(r, &self.buffs.stacks());
     }
 
     /// The lit or hovered buff's name box (`BuffWnd::draw_info`), after the

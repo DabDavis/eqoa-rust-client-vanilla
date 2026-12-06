@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn a_buff_past_the_strips_eight_counts_as_up() {
         use net::buffs::{Line, NO_END, ON_PET, ON_PLAYER};
-        let line = |whose, name: &str| Line { whose, removable: true, id: 1, icon: 2, left_ms: NO_END, name: name.into() };
+        let line = |whose, name: &str| Line { whose, removable: true, id: 1, icon: 2, left_ms: NO_END, name: name.into(), stacks: 0 };
         let strip: Vec<String> = (1..=8).map(|i| format!("Buff {i}")).collect();
         let set = [line(ON_PLAYER, "buff 3"), line(ON_PLAYER, "Celebration of Nife"), line(ON_PET, "Pet Ward"), line(ON_PLAYER, "")];
         let names = effect_names(strip.clone(), Some(&set));
