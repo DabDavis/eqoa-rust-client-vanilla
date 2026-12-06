@@ -103,6 +103,20 @@ pub fn configures(state: State) -> bool {
     state != State::Remake
 }
 
+/// Whether a panic's message is wgpu-hal's for a swap chain torn down while a
+/// frame acquired from it is still held ("Trying to destroy a
+/// SwapchainAcquireSemaphore that is still in use by a SurfaceTexture"):
+/// Vanaric's crash came back once on dev-bdc031c (Heirloom 4150, 22:00 UTC
+/// 2026-12-06) after `configures` closed one way to it. A frame stays held
+/// inside wgpu when its device is in trouble (a discard or a wait that
+/// failed on it), where the client cannot see it; wgpu-hal panics as the
+/// surface is configured again or let go while configured. `viewer`'s `Gfx`
+/// catches it there natively and takes it as the device lost (`gpulost`),
+/// whose recovery makes a new device and surface.
+pub fn is_swapchain_held(message: &str) -> bool {
+    message.contains("SwapchainAcquireSemaphore") && message.contains("still in use")
+}
+
 /// The surface's state after configuring it: without an error, ready; with
 /// one (wgpu's "Invalid surface": the window's surface lost, or in use by a
 /// surface let go too late; a size it does not take), made again.
@@ -158,6 +172,18 @@ mod tests {
         assert!(configures(after_configure(false)));
         assert!(configures(after_refused(Refused::Outdated)));
         assert!(configures(State::Configure));
+    }
+
+    /// wgpu-hal's panic for a swap chain torn down under a held frame (the
+    /// crash's own words) is the one caught; the controls: a lost device's
+    /// panic, a surface's refusal and another of wgpu-hal's are not.
+    #[test]
+    fn a_held_swap_chain_is_known() {
+        let crash = "src/index.crates.io-1949cf8c6b5b557f/wgpu-hal-30.0.1/src/vulkan/swapchain/native.rs:400:58: Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture";
+        assert!(is_swapchain_held(crash));
+        assert!(!is_swapchain_held("Error in RenderBundleEncoder::finish: Validation Error  Caused by:   In a bundle parameter     Parent device is lost"));
+        assert!(!is_swapchain_held("Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"));
+        assert!(!is_swapchain_held("wgpu-hal: Trying to destroy a fence that is still in use"));
     }
 
     /// A configure that raised an error (the NVIDIA report's "Invalid

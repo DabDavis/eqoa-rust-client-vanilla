@@ -2215,7 +2215,29 @@ impl Gfx {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // natively, wgpu-hal's panic for a swap chain still held by a frame
+        // (`surface::is_swapchain_held`) is caught: the surface is let go
+        // without its teardown (that would panic again), the device taken as
+        // lost, and its recovery makes the new device and surface
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = match crate::logfile::caught(|| surface.configure(&self.device, &c)) {
+            Ok(()) => false,
+            Err(m) if crate::surface::is_swapchain_held(&m) => true,
+            Err(m) => panic!("{m}"),
+        };
+        #[cfg(target_arch = "wasm32")]
         surface.configure(&self.device, &c);
+        #[cfg(not(target_arch = "wasm32"))]
+        if held {
+            let _ = pollster::block_on(scope.pop());
+            if let Some(s) = self.surface.take() {
+                std::mem::forget(s);
+            }
+            crate::gpulost::mark("the window's swap chain was still held by a frame as it was configured");
+            self.surface_state = State::Remake;
+            self.surface_retry = Some(Instant::now() + crate::surface::RETRY);
+            return false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let error = pollster::block_on(scope.pop());
         #[cfg(target_arch = "wasm32")]
@@ -2254,7 +2276,11 @@ impl Gfx {
         if let Some(instance) = &self.instance {
             match instance.create_surface(self.window.clone()) {
                 Ok(s) => {
-                    self.surface = None;
+                    if let Some(old) = self.surface.take()
+                        && let_go_surface(old)
+                    {
+                        crate::gpulost::mark("the window's swap chain was still held by a frame as its surface was made again");
+                    }
                     self.surface = Some(s);
                 }
                 Err(e) => {
@@ -2270,6 +2296,26 @@ impl Gfx {
         self.surface_state = crate::surface::State::Configure;
         self.remade = true;
         self.configure_surface();
+    }
+}
+
+/// A configured surface let go: natively, wgpu-hal's panic as it tears down
+/// a swap chain a frame still holds (`surface::is_swapchain_held`, Heirloom
+/// 4150) is caught, the rest of that teardown left undone, and true is
+/// returned; any other panic goes on as it was.
+fn let_go_surface(old: wgpu::Surface<'static>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match crate::logfile::caught(move || drop(old)) {
+            Ok(()) => false,
+            Err(m) if crate::surface::is_swapchain_held(&m) => true,
+            Err(m) => panic!("{m}"),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        drop(old);
+        false
     }
 }
 
@@ -4205,7 +4251,11 @@ impl App {
         // report of 2026-11-19, "Surface is not configured for
         // presentation"). The rest of the old goes at the end of this
         // function, as before.
-        old.surface = None;
+        if let Some(s) = old.surface.take()
+            && let_go_surface(s)
+        {
+            crate::say("graphics: the lost device's swap chain was still held by a frame; let go without its teardown");
+        }
         let Gfx { window, title, whole, config: old_config, .. } = old;
         let window = new_window.unwrap_or(window);
         crate::gpulost::watch(&device, true);
