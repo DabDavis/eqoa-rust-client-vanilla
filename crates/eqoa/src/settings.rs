@@ -672,13 +672,15 @@ pub mod transfer {
     /// Video, World, Lighting, Characters, Textures, Weather, Texture Cache,
     /// Foliage) by the keys `ClientOptions::to_text` writes them under: the
     /// device's own, never in a set, and kept as they are when one is loaded
-    /// (a phone never gets a gaming PC's shadows). Display is the window's,
-    /// not client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 38] = [
+    /// (a phone never gets a gaming PC's shadows, nor a card that cannot
+    /// trace rays another's Ray Tracing). Display is the window's, not
+    /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
+    pub const GRAPHICS_KEYS: [&str; 41] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "render_scale", "texture_filtering", "edge_smoothing", "fov",
         "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "ray_tracing", "traced_light", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
@@ -711,6 +713,7 @@ pub mod transfer {
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
+                ray_tracing: d.ray_tracing, traced_light: d.traced_light, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
@@ -7575,6 +7578,7 @@ mod tests {
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: true,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
+            ray_tracing: true, traced_light: 2, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d
