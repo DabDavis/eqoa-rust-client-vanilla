@@ -9124,11 +9124,22 @@ impl Play {
             }
         }
         let mut ups = Vec::new();
+        // the base statistics "Buy all available ranks" holds the ranks to
+        self.cm.base = std::array::from_fn(|i| self.stats.base[i]);
         for (k, down) in std::mem::take(&mut self.cm_keys) {
             if self.mode != 40 {
                 break;
             }
             ups.extend(self.cm_wnd.key(vui, r, &mut self.cm, k, down, now, &mut cues));
+        }
+        // "Buy all available ranks": its next request once the last is
+        // answered, its wait timed afresh (sent in the frame the answer came,
+        // so `expire_wait` never sees the wait end between them)
+        if self.mode == 40
+            && let Some(up) = self.cm_wnd.pump(&mut self.cm, now)
+        {
+            self.cm_wait_since = None;
+            ups.push(up);
         }
         // a wait whose answer was lost lets go (`classmastery::expire_wait`)
         crate::classmastery::expire_wait(&mut self.cm.pending, &mut self.cm_wait_since, now);
