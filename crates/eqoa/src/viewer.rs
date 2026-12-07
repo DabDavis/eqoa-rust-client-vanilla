@@ -1777,8 +1777,8 @@ fn ranges_from_env(var: &str) -> Vec<(i64, i64)> {
 
 /// Whether the touch screen's pad shows from the start: in a page on a
 /// touch-first device (`window.eqoaTouchFirst`), on Android, or with
-/// `EQOA_TOUCH=1`.
-fn touch_first() -> bool {
+/// `EQOA_TOUCH=1` (and Settings Transfer's device, `acctsettings::Device`).
+pub(crate) fn touch_first() -> bool {
     #[cfg(target_arch = "wasm32")]
     if crate::web::touch_first() {
         return true;

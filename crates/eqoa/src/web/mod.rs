@@ -361,6 +361,13 @@ pub fn want_text(on: bool, controller_chat: bool) {
     }
 }
 
+/// Settings Transfer's Copy Settings Code (`acctsettings`): the text on the
+/// clipboard through the page (`window.eqoaCopyText`, main.js); whether the
+/// page took it (it has a way to the clipboard).
+pub fn copy_text(text: &str) -> bool {
+    page_function("eqoaCopyText").and_then(|f| f.call1(&JsValue::NULL, &JsValue::from_str(text)).ok()).is_some_and(|v| v.is_truthy())
+}
+
 /// A touch landed inside the controller-opened chat editor.
 pub fn focus_touch_text() {
     if let Some(f) = page_function("eqoaFocusTouchText") {
