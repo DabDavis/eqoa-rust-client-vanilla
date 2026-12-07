@@ -1,0 +1,246 @@
+// Traced Light (`rt::Gi`, the options' Extended > Lighting): what the
+// receivers take of it. Appended after sunrt.wgsl in the traced receivers
+// (`rtgi::receivers_wgsl`), whose `lit_fragment` takes its colour from
+// `gi_colour` here.
+//
+// The light was traced after last frame's opaque half (`rtgi.wgsl`), at a
+// half size, gathered over the frames before and the pixels round each, and
+// kept with each texel's depth before that frame's camera. A fragment looks
+// for itself there: its position, moved by how far the eye moved, through
+// last frame's view-projection, and the four nearest texels weighed by how
+// near their depth is to its own (a texel of another surface, the ground
+// behind a pillar, counts for nothing). Where none is its own (just come
+// into view) the four count alike; where there is none at all (the first
+// frame, the frame's edge) a guess stands in.
+//
+// Sky Light (mode 1): the PS2's light as it was, its painted part (the
+// bake, the ambient, the static light) times the share of the sky the spot
+// sees (`gi_open`), by the strength; the sun's term, the lamps and the glow as
+// they were.
+//
+// Bounce Light (mode 2): the PS2's light dropped whole, as the look test's
+// (`look.wgsl`): the fragment's colour (the texel times the layer's tint,
+// the sRGB curve taken off) times the sun (its ray traced here, at the
+// fragment's own normal), the point lights (the game's falloff) and what the
+// trace gathered (the sky and one bounce of the sun, the sky and a lamp off
+// whatever the rays met), and the glow; scaled by the exposure and put
+// through the same filmic curve.
+
+@group(3) @binding(10) var gi_irr: texture_2d<f32>;
+
+fn gi_lin(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+// Last frame's traced light at the fragment: rgb, and w 1 where it was found
+// (0: none to read).
+fn gi_fetch(i: LitOut) -> vec4<f32> {
+    if (sun.gi.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
+    if (q.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    // a texel stands for the frame's pixel at its middle (`rtgi.wgsl`'s
+    // `texel_at`): the frame's size, the pixels a texel
+    let s = sun.gi_size.z;
+    let size = ceil(sun.gi_size.xy / s);
+    let f = (uv * sun.gi_size.xy - 0.5 * s - 0.5) / s;
+    let b = floor(f);
+    let t = f - b;
+    let last = vec2<i32>(size) - vec2<i32>(1);
+    let tolerance = 0.03 * q.w + 0.1;
+    var own = vec3<f32>(0.0);
+    var own_w = 0.0;
+    var any_ = vec3<f32>(0.0);
+    var any_w = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let v = textureLoad(gi_irr, clamp(vec2<i32>(b) + o, vec2<i32>(0), last), 0);
+        if (v.w <= 0.0) {
+            continue;
+        }
+        let near = select(1.0 - t, t, o == vec2<i32>(1));
+        let wb = near.x * near.y + 1e-4;
+        any_ += v.rgb * wb;
+        any_w += wb;
+        let e = abs(v.w - q.w) / tolerance;
+        let wd = wb * max(1.0 - e, 0.0);
+        own += v.rgb * wd;
+        own_w += wd;
+    }
+    if (own_w > 1e-5) {
+        return vec4<f32>(own / own_w, 1.0);
+    }
+    if (any_w > 0.0) {
+        return vec4<f32>(any_ / any_w, 1.0);
+    }
+    return vec4<f32>(0.0);
+}
+
+// Sky Light's share of the sky the spot sees (`rtgi.wgsl`: r the open
+// share of the rays toward the sky, g how many there were), 1 where none
+// went toward it (a ceiling's underside) or nothing was found.
+fn gi_open(g: vec4<f32>) -> f32 {
+    if (g.w <= 0.0 || g.g < 0.02) {
+        return 1.0;
+    }
+    return clamp(g.r / g.g, 0.0, 1.0);
+}
+
+// Sky Light: the painted light (the vertex's light less the layer's glow)
+// times the sky's share, by the strength.
+fn gi_base(i: LitOut) -> vec3<f32> {
+    // Bounce's texture holds light, not the sky's share: a layer that still
+    // takes `shade` there (Improved Water's) keeps its painted light
+    if (sun.gi.x > 1.5) {
+        return i.base.rgb;
+    }
+    let g = gi_fetch(i);
+    if (g.w <= 0.0) {
+        return i.base.rgb;
+    }
+    let v = mix(1.0, gi_open(g), sun.gi.y);
+    let e = layer.emissive.rgb;
+    return max(i.base.rgb - e, vec3<f32>(0.0)) * v + e;
+}
+
+// The sun's visibility at `x` (the structure's space) for a surface facing
+// `n` (its ray, toward the sun's middle): none while the sun is down; past
+// where Sun Shadows end (the fog), unshadowed as theirs.
+fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (sun.params.x <= 0.0) {
+        return 0.0;
+    }
+    let l = -frame.sun_dir.xyz;
+    if (dot(n, l) <= 0.0) {
+        return 0.0;
+    }
+    let d = i.misc.y;
+    if (d >= sun.params.z) {
+        return 1.0;
+    }
+    var t = rt_trace(x, l, 0.01, sun.params.w);
+    if (t >= 0.0 && t < RT_NEAR) {
+        t = rt_trace(x, l, RT_NEAR, sun.params.w);
+    }
+    if (t < 0.0) {
+        return 1.0;
+    }
+    return smoothstep(sun.params.y, sun.params.z, d);
+}
+
+// The point lights at the fragment (the game's falloff and cosine, every
+// light: the bake that held the fixed ones is dropped), in linear light;
+// each stopped by what stands before it while Light Shadows are on
+// (`rt_lamp`, a ray to it).
+fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
+    var s = vec3<f32>(0.0);
+    let reach = max(sun.zenith.w, 0.01);
+    // the screen's tiles hold the lights by their own reach: past it, all
+    var mask = tile_mask(i);
+    if (reach > 1.0 && lights.count.x > 0u) {
+        mask = 0xFFFFFFFFu;
+    }
+    for (var j = 0u; j < min(lights.count.x, 16u) && mask != 0u; j++) {
+        if ((mask & (1u << j)) == 0u) {
+            continue;
+        }
+        let p = lights.l[j];
+        let l = p.at.xyz - i.rel;
+        let d2 = dot(l, l);
+        let range = p.at.w * reach;
+        if (d2 >= range * range || d2 <= 1e-6) {
+            continue;
+        }
+        let d = sqrt(d2);
+        var c = max(dot(l, n) / d, 0.0);
+        if (layer.flags.w > 0.5) {
+            c = 0.15;
+        }
+        if (c <= 0.0) {
+            continue;
+        }
+        s += gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+    }
+    return s * sun.scales.y;
+}
+
+// Narkowicz's fit of the ACES curve, then the sRGB curve back on.
+fn gi_tone(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let t = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    return pow(t, vec3<f32>(1.0 / 2.2));
+}
+
+// What `lit_fragment` takes in place of `tinted(texel) * shade(i, baked)`
+// (before its fog). `gn_raw`: the triangle's own normal, from the
+// position's derivatives.
+fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec3<f32> {
+    let debug = u32(sun.gi.z);
+    if (debug == 2u) {
+        // the trace's raw hits (`rtgi.wgsl`'s debug view 2)
+        let g = gi_fetch(i);
+        return select(vec3<f32>(1.0, 0.0, 1.0), clamp(g.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g.w > 0.0);
+    }
+    if (sun.gi.x < 1.5) {
+        if (debug == 1u) {
+            let g = gi_fetch(i);
+            return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(gi_open(g)), g.w > 0.0);
+        }
+        // lit.wgsl's own (`rt::COLOUR`): full at most, HDR's past it softly
+        let light = shade(i, baked);
+        var rgb = texel * min(light, vec3<f32>(1.0));
+        if (hdr_on()) {
+            rgb = hdr_add(rgb, texel * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
+        }
+        return rgb;
+    }
+    let albedo = gi_lin(texel);
+    // the fragment's normal toward the eye (a leaf seen from behind), a
+    // plant's up; the triangle's own where the vertex's is far from it (a
+    // baked part's, which the PS2 never lit by its normals)
+    var n = vec3<f32>(0.0, 1.0, 0.0);
+    let len = length(i.nrm);
+    if (layer.flags.w < 0.5 && len > 0.0) {
+        n = i.nrm / len;
+    }
+    let v = -normalize(i.rel);
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    var gn = n;
+    if (dot(gn_raw, gn_raw) > 1e-20) {
+        gn = normalize(gn_raw);
+        if (dot(gn, v) < 0.0) {
+            gn = -gn;
+        }
+    }
+    if (layer.flags.w < 0.5 && dot(n, gn) < 0.5) {
+        n = gn;
+    }
+    let dist = i.misc.y;
+    let x = i.rel + sun.eye_off.xyz + n * (0.03 + dist * 0.0012);
+    var direct = vec3<f32>(0.0);
+    let l = -frame.sun_dir.xyz;
+    let c = max(dot(n, l), 0.0);
+    if (c > 0.0) {
+        direct = gi_lin(frame.sun.rgb) * sun.scales.x * (c * gi_sun(i, x, n));
+    }
+    direct += gi_points(i, n);
+    let g = gi_fetch(i);
+    // nothing to read (just come into view at the frame's edge): the sky's
+    // light from overhead, dimmed
+    var indirect = select(sun.zenith.rgb * sun.look.w * 0.3, g.rgb, g.w > 0.0);
+    if (debug == 1u) {
+        return gi_tone(indirect * sun.balance.rgb * sun.look.z);
+    }
+    let glow = gi_lin(layer.emissive.rgb) * sun.scales.z;
+    let radiance = albedo * (direct + indirect + glow);
+    return gi_tone(radiance * sun.balance.rgb * sun.look.z);
+}

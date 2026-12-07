@@ -587,7 +587,9 @@ fn run(args: &[String]) -> Result<()> {
                     viewer::Source::Walk { .. } => (None, script_args(nums)?),
                     _ => (camera_args(&src, nums)?, None),
                 };
-                viewer::shot(&mut lib, &src, cam, script, (960, 540), out)?;
+                // `EQOA_SHOT_SIZE=WxH`: another size than 960x540
+                let size = std::env::var("EQOA_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 540));
+                viewer::shot(&mut lib, &src, cam, script, size, out)?;
             } else {
                 let (lib, src) = source(file, rest)?;
                 viewer::run(lib, tinted(src, tint)?)?;

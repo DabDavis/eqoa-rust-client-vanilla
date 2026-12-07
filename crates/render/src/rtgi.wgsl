@@ -1,0 +1,556 @@
+// Traced Light's passes (`rtgi.rs`), after the opaque half of a frame, at a
+// half size (`size.zw`; each texel the frame's pixel at its middle):
+//
+//   trace     one ray from each texel's surface (its position and normal
+//             out of the frame's depth): Sky Light, how much of the sky a
+//             short ray sees (1 open, toward 0 where something stands near);
+//             Bounce Light, the light that comes back along a cosine-weighted
+//             direction (the sky's where nothing is met; else what is met's
+//             colour times the sun, one point light and last frame's light
+//             there where it was on screen, and its glow)
+//   temporal  that added to the texel's history (last frame's, at where the
+//             texel's surface was then, its depth and normal the same), so a
+//             still view gathers up to `HISTORY` frames
+//   atrous    three passes of an edge-stopping blur (steps 1, 2 and 4 texels:
+//             the depth and the normal must agree), the first's kept as next
+//             frame's history, the last's what the receivers read, with each
+//             texel's depth before this frame's camera in w.
+
+enable wgpu_ray_query;
+enable wgpu_ray_query_vertex_return;
+
+struct Gi {
+    // the frame's clip to its position relative to the eye, and the frame's
+    // view-projection relative to its eye; last frame's
+    inverse: mat4x4<f32>,
+    prev: mat4x4<f32>,
+    // this eye less last frame's; w 1 where last frame's textures hold it
+    moved: vec4<f32>,
+    // the frame's size, the half size
+    size: vec4<f32>,
+    // x the mode (1 Sky Light, 2 Bounce Light), y the Sky Light's reach,
+    // z the frame's number, w the shift (the frame's pixels a texel, 1 << w)
+    params: vec4<f32>,
+    // where the light goes (the frame's sun_dir), w the sun's strength (0 down)
+    sun_dir: vec4<f32>,
+    // the sun's colour (linear, times its strength), w the point lights'
+    sun: vec4<f32>,
+    // the sky's light overhead and at the horizon (linear, times the sky's
+    // strength); w the point lights' reach (times theirs), the glow's
+    zenith: vec4<f32>,
+    horizon: vec4<f32>,
+    // the eye less the structure's origin; w how far a bounce looks
+    eye_off: vec4<f32>,
+};
+
+struct RtGeo {
+    uv: u32,
+    mask: u32,
+    cut: f32,
+    emissive: u32,
+    color: vec4<f32>,
+};
+
+struct Light {
+    at: vec4<f32>,
+    color: vec4<f32>,
+};
+
+struct Lights {
+    count: vec4<u32>,
+    l: array<Light, 16>,
+    tiles: array<vec4<u32>, 96>,
+};
+
+@group(0) @binding(0) var tlas: acceleration_structure<vertex_return>;
+@group(0) @binding(1) var<uniform> u: Gi;
+@group(0) @binding(2) var<storage, read> rt_geo: array<RtGeo>;
+@group(0) @binding(3) var<storage, read> rt_uv: array<vec2<f32>>;
+@group(0) @binding(4) var<storage, read> rt_mask: array<u32>;
+@group(0) @binding(5) var<uniform> lights: Lights;
+
+@group(1) @binding(0) var depth: texture_2d<f32>;
+@group(1) @binding(1) var ta: texture_2d<f32>;
+@group(1) @binding(2) var tb: texture_2d<f32>;
+@group(1) @binding(3) var gnow: texture_2d<f32>;
+@group(1) @binding(4) var gprev: texture_2d<f32>;
+@group(1) @binding(5) var out0: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(6) var out1: texture_storage_2d<rgba16float, write>;
+
+const PI: f32 = 3.14159265;
+const RT_MASK: f32 = 64.0;
+// the frames a texel's history holds at most
+const HISTORY: f32 = 24.0;
+
+var<private> seed: u32;
+
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn rand() -> f32 {
+    seed = pcg(seed);
+    return f32(seed >> 8u) * (1.0 / 16777216.0);
+}
+
+fn lin(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn basis(n: vec3<f32>) -> mat2x3<f32> {
+    let t = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+    let b1 = normalize(cross(n, t));
+    return mat2x3<f32>(b1, cross(n, b1));
+}
+
+fn cosine(n: vec3<f32>) -> vec3<f32> {
+    let u1 = rand();
+    let u2 = rand();
+    let r = sqrt(u1);
+    let phi = 2.0 * PI * u2;
+    let b = basis(n);
+    return normalize(b[0] * (r * cos(phi)) + b[1] * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1)));
+}
+
+// as sunrt.wgsl's: a cutout's texel at the hit passes its layer's test
+fn solid(c: RayIntersection) -> bool {
+    if (c.instance_custom_data >= 0xFFFFFFu) {
+        return true;
+    }
+    let g = rt_geo[c.instance_custom_data + c.geometry_index];
+    if (g.mask == 0xFFFFFFFFu) {
+        return true;
+    }
+    let t = (g.uv + c.primitive_index) * 3u;
+    let b = c.barycentrics;
+    let uv = rt_uv[t] * (1.0 - b.x - b.y) + rt_uv[t + 1u] * b.x + rt_uv[t + 2u] * b.y;
+    let f = fract(uv);
+    let x = min(u32(f.x * RT_MASK), 63u);
+    let y = min(u32(f.y * RT_MASK), 63u);
+    let k = y * 64u + x;
+    let a = (rt_mask[g.mask + k / 8u] >> ((k % 8u) * 4u)) & 15u;
+    return f32(a) * (1.0 / 15.0) >= g.cut;
+}
+
+// Whether anything stands between `tmin` and `tmax` along the ray.
+fn blocked(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> bool {
+    var rq: ray_query<vertex_return>;
+    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xFFu, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (solid(c)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+struct Hit {
+    hit: bool,
+    t: f32,
+    n: vec3<f32>,
+    albedo: vec3<f32>,
+    glow: vec3<f32>,
+};
+
+// The nearest surface along the ray: its normal (from the hit's vertices,
+// turned to face the ray), its colour and glow (the table's).
+fn closest(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> Hit {
+    var h: Hit;
+    h.hit = false;
+    var rq: ray_query<vertex_return>;
+    rayQueryInitialize(&rq, tlas, RayDesc(0u, 0xFFu, 0.0, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (solid(c)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let c = rayQueryGetCommittedIntersection(&rq);
+    if (c.kind == RAY_QUERY_INTERSECTION_NONE) {
+        return h;
+    }
+    let p = getCommittedHitVertexPositions(&rq);
+    let local = cross(p[1] - p[0], p[2] - p[0]);
+    h.albedo = vec3<f32>(0.3);
+    h.glow = vec3<f32>(0.0);
+    if (c.instance_custom_data < 0xFFFFFFu) {
+        let g = rt_geo[c.instance_custom_data + c.geometry_index];
+        h.albedo = g.color.rgb;
+        h.glow = lin(unpack4x8unorm(g.emissive).rgb);
+    }
+    var n = -d;
+    if (dot(local, local) > 1e-20) {
+        n = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+        if (dot(n, d) > 0.0) {
+            n = -n;
+        }
+    }
+    h.hit = true;
+    h.t = c.t;
+    h.n = n;
+    return h;
+}
+
+// The surface the frame shows at distance `at` along the eye's ray: the
+// nearest triangle in a small window round it, whatever its texel there (the
+// raster drew something here; a cutout's mask, 64 texels a side at 4 bits,
+// can call a texel clear that the raster kept: Freeport's sand rippled in
+// the sand texture's pattern where the ray went through).
+fn surface(o: vec3<f32>, d: vec3<f32>, at: f32) -> Hit {
+    var h: Hit;
+    h.hit = false;
+    let slack = 0.02 * at + 0.2;
+    var rq: ray_query<vertex_return>;
+    rayQueryInitialize(&rq, tlas, RayDesc(0u, 0xFFu, max(at - slack, 0.0), at + slack, o, d));
+    while (rayQueryProceed(&rq)) {
+        rayQueryConfirmIntersection(&rq);
+    }
+    let c = rayQueryGetCommittedIntersection(&rq);
+    if (c.kind == RAY_QUERY_INTERSECTION_NONE) {
+        return h;
+    }
+    let p = getCommittedHitVertexPositions(&rq);
+    let local = cross(p[1] - p[0], p[2] - p[0]);
+    if (dot(local, local) <= 1e-20) {
+        return h;
+    }
+    var n = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+    if (dot(n, d) > 0.0) {
+        n = -n;
+    }
+    h.hit = true;
+    h.t = c.t;
+    h.n = n;
+    return h;
+}
+
+// The sky's light from direction `d` (as look.wgsl's).
+fn sky(d: vec3<f32>) -> vec3<f32> {
+    if (d.y < 0.0) {
+        return u.horizon.rgb * 0.5;
+    }
+    return mix(u.horizon.rgb, u.zenith.rgb, smoothstep(0.0, 0.6, d.y));
+}
+
+fn depth_at(p: vec2<i32>) -> f32 {
+    let q = clamp(p, vec2<i32>(0), vec2<i32>(u.size.xy) - vec2<i32>(1));
+    return textureLoad(depth, q, 0).r;
+}
+
+// The frame's pixel `p` at depth `d` relative to the eye, and its view depth.
+fn unproject(p: vec2<i32>, d: f32) -> vec4<f32> {
+    let uv = (vec2<f32>(p) + 0.5) / u.size.xy;
+    let h = u.inverse * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return vec4<f32>(h.xyz / h.w, 1.0 / h.w);
+}
+
+fn position(p: vec2<i32>) -> vec3<f32> {
+    return unproject(p, depth_at(p)).xyz;
+}
+
+// The surface's normal at `c` facing the eye from its neighbours (as
+// ao.wgsl's: on each axis the nearer, not across an edge).
+fn normal_at(p: vec2<i32>, c: vec3<f32>) -> vec3<f32> {
+    let one = vec2<i32>(1, 0);
+    let dl = c - position(p - one);
+    let dr = position(p + one) - c;
+    let dt = c - position(p - one.yx);
+    let db = position(p + one.yx) - c;
+    let dx = select(dr, dl, dot(dl, dl) < dot(dr, dr));
+    let dy = select(db, dt, dot(dt, dt) < dot(db, db));
+    var n = cross(dx, dy);
+    let len2 = dot(n, n);
+    if (len2 < 1e-20) {
+        return normalize(-c);
+    }
+    n = n * inverseSqrt(len2);
+    return select(n, -n, dot(n, c) > 0.0);
+}
+
+// Where `uv` (the frame, 0 to 1) is among the texels, in texels: a texel
+// stands for the frame's pixel at its middle (`pixel_of`), so its own pixel
+// comes back to it whole (taken as a pixel's corner, a still view's history
+// was read a quarter texel on toward +x and +y each frame, and drifted off
+// what it had gathered: a box's foot lost four fifths of its shade).
+fn texel_at(uv: vec2<f32>) -> vec2<f32> {
+    let s = f32(1u << u32(u.params.w));
+    return (uv * u.size.xy - 0.5 * s - 0.5) / s;
+}
+
+// The texel `h`'s pixel in the frame: its middle.
+fn pixel_of(h: vec2<i32>) -> vec2<i32> {
+    let s = u32(u.params.w);
+    return min((h << vec2<u32>(s)) + vec2<i32>(i32((1u << s) >> 1u)), vec2<i32>(u.size.xy) - vec2<i32>(1));
+}
+
+// Last frame's light at a point (relative to this eye), where its texel is
+// that point's own surface: rgb, w 1 found.
+fn cached(rel: vec3<f32>) -> vec4<f32> {
+    if (u.moved.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let q = u.prev * vec4<f32>(rel + u.moved.xyz, 1.0);
+    if (q.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    let t = clamp(vec2<i32>(round(texel_at(uv))), vec2<i32>(0), vec2<i32>(u.size.zw) - vec2<i32>(1));
+    let v = textureLoad(ta, t, 0);
+    if (v.w <= 0.0 || abs(v.w - q.w) > 0.03 * q.w + 0.2) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(v.rgb, 1.0);
+}
+
+// One point light picked at random at `x` (the structure's space) facing
+// `n`, times the count: the game's falloff and cosine, its ray traced.
+fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let k = min(lights.count.x, 16u);
+    if (k == 0u || u.sun.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let j = min(u32(rand() * f32(k)), k - 1u);
+    let p = lights.l[j];
+    let l = (p.at.xyz + u.eye_off.xyz) - x;
+    let d2 = dot(l, l);
+    let range = p.at.w * max(u.zenith.w, 0.01);
+    if (d2 >= range * range || d2 <= 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    let d = sqrt(d2);
+    let c = dot(l, n) / d;
+    if (c <= 0.0 || blocked(x, l / d, 0.0, max(d - 0.05, 0.0))) {
+        return vec3<f32>(0.0);
+    }
+    return lin(p.color.rgb) * u.sun.w * ((1.0 - d / range) * c) * f32(k);
+}
+
+// The sun's light at `x` facing `n`.
+fn sun_at(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (u.sun_dir.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let l = -u.sun_dir.xyz;
+    let c = dot(n, l);
+    if (c <= 0.0 || blocked(x, l, 0.0, 3000.0)) {
+        return vec3<f32>(0.0);
+    }
+    return u.sun.rgb * c;
+}
+
+@compute @workgroup_size(8, 8)
+fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
+    let h = vec2<i32>(id.xy);
+    if (any(vec2<f32>(id.xy) >= u.size.zw)) {
+        return;
+    }
+    let p = pixel_of(h);
+    let d = depth_at(p);
+    if (d >= 1.0) {
+        textureStore(out0, h, vec4<f32>(0.0));
+        textureStore(out1, h, vec4<f32>(0.0));
+        return;
+    }
+    let cw = unproject(p, d);
+    var c = cw.xyz;
+    let w = cw.w;
+    // the surface exactly: a ray from the eye to it, its hit's point and
+    // the triangle's own normal (the depth's steps far off, rebuilt into
+    // normals, ripple flat ground into bands its own rays then hit); what
+    // the structure does not hold (the radial flora) by the depth
+    var n = normal_at(p, c);
+    let reach = length(c);
+    let eye_ray = c / max(reach, 1e-6);
+    let first = surface(u.eye_off.xyz, eye_ray, reach);
+    if (first.hit) {
+        c = eye_ray * first.t;
+        n = first.n;
+    }
+    // each texel its own sequence each frame; the first two numbers let go
+    // (from this seeding they lean together: a frame's one ray a texel beside
+    // a box met it 2% of the time for 20%, and 64 rays after them 20%)
+    seed = pcg((u32(h.x) * 1973u) ^ pcg((u32(h.y) * 9277u) ^ pcg(u32(u.params.z) * 26699u + 1u)));
+    rand();
+    rand();
+    let x = c + u.eye_off.xyz + n * (0.02 + w * 0.0006);
+    let dir = cosine(n);
+    var l = vec3<f32>(0.0);
+    let mode = u32(u.params.x) % 10u;
+    if (u32(u.params.x) / 10u == 2u) {
+        // debug view 2: r the eye's ray found the surface, g a ray toward
+        // the sky met something within the reach, b how near
+        let hit = closest(x, dir, u.params.y);
+        l = vec3<f32>(select(0.0, 1.0, first.hit), select(0.0, 1.0, hit.hit), select(0.0, 1.0 - hit.t / u.params.y, hit.hit));
+    } else if (mode == 1u) {
+        // Sky Light: a ray toward the sky (up) open, or hidden the more the
+        // nearer what stands there; one toward the ground says nothing (a
+        // wall's lower half sees the street, not the sky, and an open wall
+        // is not to darken for it). r the open share, g the rays that
+        // counted: the receivers take r over g, so the gathering and the
+        // blurs average both
+        if (dir.y > 0.0) {
+            let r = u.params.y;
+            let hit = closest(x, dir, r);
+            var open = 1.0;
+            if (hit.hit) {
+                open = hit.t / r;
+            }
+            l = vec3<f32>(open, 1.0, 0.0);
+        }
+    } else {
+        let hit = closest(x, dir, u.eye_off.w);
+        if (!hit.hit) {
+            l = sky(dir);
+        } else {
+            let at = x + dir * hit.t;
+            let hx = at + hit.n * (0.03 + (w + hit.t) * 0.0012);
+            var bounce = sun_at(hx, hit.n) + one_point(hx, hit.n);
+            // the light already gathered there, last frame, where it was in
+            // view: the bounces after this one
+            let k = cached(at - u.eye_off.xyz);
+            if (k.w > 0.0) {
+                bounce += k.rgb;
+            }
+            l = hit.albedo * (bounce + hit.glow * u.horizon.w);
+        }
+    }
+    textureStore(out0, h, vec4<f32>(l, 1.0));
+    textureStore(out1, h, vec4<f32>(n, w));
+}
+
+@compute @workgroup_size(8, 8)
+fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
+    let h = vec2<i32>(id.xy);
+    if (any(vec2<f32>(id.xy) >= u.size.zw)) {
+        return;
+    }
+    let g = textureLoad(gnow, h, 0);
+    let cur = textureLoad(ta, h, 0).rgb;
+    if (g.w <= 0.0) {
+        textureStore(out0, h, vec4<f32>(0.0));
+        return;
+    }
+    var hist = vec3<f32>(0.0);
+    var len = 0.0;
+    if (u.moved.w > 0.5) {
+        let c = unproject(pixel_of(h), depth_at(pixel_of(h))).xyz;
+        let q = u.prev * vec4<f32>(c + u.moved.xyz, 1.0);
+        if (q.w > 1e-4) {
+            let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+            let f = texel_at(uv);
+            let b = floor(f);
+            let t = f - b;
+            let size = vec2<i32>(u.size.zw);
+            var sum = vec4<f32>(0.0);
+            var total = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let o = vec2<i32>(k & 1, k >> 1u);
+                let tap = vec2<i32>(b) + o;
+                if (any(tap < vec2<i32>(0)) || any(tap >= size)) {
+                    continue;
+                }
+                let gp = textureLoad(gprev, tap, 0);
+                if (gp.w <= 0.0 || abs(gp.w - q.w) > 0.02 * q.w + 0.05 || dot(gp.xyz, g.xyz) < 0.8) {
+                    continue;
+                }
+                let near = select(1.0 - t, t, o == vec2<i32>(1));
+                let wt = near.x * near.y;
+                sum += textureLoad(tb, tap, 0) * wt;
+                total += wt;
+            }
+            if (total > 1e-3) {
+                hist = sum.rgb / total;
+                len = sum.w / total;
+            }
+        }
+    }
+    len = min(len + 1.0, HISTORY);
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
+}
+
+// What the blur compares a tap's light by: Sky Light's open share, Bounce
+// Light's luminance.
+fn key_of(v: vec3<f32>) -> f32 {
+    if (u32(u.params.x) % 10u == 1u) {
+        return v.r;
+    }
+    return dot(v, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The edge-stopping blur at `step` texels: a 5 × 5 B-spline, each tap
+// weighed by how near its depth is to the middle's, how near its normal, and
+// how near its light, the more strictly the more frames the middle gathered
+// (one frame's ray is noise to blur away; 24 frames' is the light, and a
+// wall's foot is darker than the open floor a step off: blurred by depth
+// and normal alone, three passes spread it over some nine units of floor,
+// and a box's foot came out 3% hidden for 40%).
+// `last`: w the middle's depth (what the receivers read), else its history.
+fn atrous(id: vec3<u32>, step: i32, last: bool) {
+    let h = vec2<i32>(id.xy);
+    if (any(vec2<f32>(id.xy) >= u.size.zw)) {
+        return;
+    }
+    let g = textureLoad(gnow, h, 0);
+    let mid = textureLoad(ta, h, 0);
+    if (g.w <= 0.0) {
+        textureStore(out0, h, vec4<f32>(0.0));
+        return;
+    }
+    var k = array<f32, 3>(0.375, 0.25, 0.0625);
+    let size = vec2<i32>(u.size.zw);
+    let tolerance = (0.02 * g.w + 0.05) * f32(step);
+    let lp = key_of(mid.rgb);
+    let sharp = 3.0 * sqrt(clamp(mid.w, 1.0, HISTORY));
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = h + vec2<i32>(x, y) * step;
+            if (any(q < vec2<i32>(0)) || any(q >= size)) {
+                continue;
+            }
+            let gq = textureLoad(gnow, q, 0);
+            if (gq.w <= 0.0) {
+                continue;
+            }
+            let wz = max(1.0 - abs(gq.w - g.w) / tolerance, 0.0);
+            let wn = pow(max(dot(gq.xyz, g.xyz), 0.0), 16.0);
+            let v = textureLoad(ta, q, 0).rgb;
+            let lq = key_of(v);
+            let wl = exp(-abs(lq - lp) / (max(lp, lq) + 0.05) * sharp);
+            let wt = k[abs(x)] * k[abs(y)] * wz * wn * wl;
+            sum += v * wt;
+            total += wt;
+        }
+    }
+    var c = select(mid.rgb, sum / total, total > 1e-6);
+    // a texel that has gathered many frames keeps most of its own: the blur
+    // is for what has just come into view
+    c = mix(c, mid.rgb, 0.85 * clamp((mid.w - 4.0) / 12.0, 0.0, 1.0));
+    // the debug view 2: each texel's hits as gathered, not blurred
+    if (u32(u.params.x) / 10u == 2u) {
+        c = mid.rgb;
+    }
+    textureStore(out0, h, vec4<f32>(c, select(mid.w, g.w, last)));
+}
+
+@compute @workgroup_size(8, 8)
+fn atrous1(@builtin(global_invocation_id) id: vec3<u32>) {
+    atrous(id, 1, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn atrous2(@builtin(global_invocation_id) id: vec3<u32>) {
+    atrous(id, 2, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn atrous4(@builtin(global_invocation_id) id: vec3<u32>) {
+    atrous(id, 4, true);
+}

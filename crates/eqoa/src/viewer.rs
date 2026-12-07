@@ -413,13 +413,25 @@ pub fn shot_with(
     mut play: Option<crate::play::Play>,
 ) -> Result<(), Error> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) chooses, as in a game window
+    let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() }))?;
+    // a device that traces rays while Ray Tracing is on (`render::rt`)
+    render::rt::note_adapter(&adapter);
+    render::rt::set_wanted(crate::settings::client().ray_tracing);
+    // the look test (`EQOA_LOOK`), before the device: it asks for more
+    let look = look_from_env();
+    render::rt::set_look(look.map(|l| l.1));
+    // and Traced Light (`EQOA_GI`), before the device too
+    let gi = gi_from_env();
+    render::rt::set_gi(gi.map(|g| g.1).or_else(traced_gi));
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter)))?;
     let mut renderer = Renderer::new(&device, &queue, render::TARGET_FORMAT);
     // Dynamic Lighting (kept only under `$EQOA_CONFIG` for a shot), before
     // a zone is uploaded
     renderer.set_dynamic_lighting(&device, crate::settings::client().dynamic_lighting);
     renderer.set_sun_shadows(&device, crate::settings::client().sun_shadows);
+    renderer.set_ray_tracing(&device, crate::settings::client().ray_tracing);
     renderer.set_light_shadows(&device, crate::settings::client().light_shadows);
     renderer.set_shadow_distance(crate::settings::shadow_scale());
     renderer.set_ps2_sums(render::fog16::supported(&adapter));
@@ -1553,17 +1565,122 @@ pub fn shot_with(
         rgba = crate::map::tool::capture(&p.map, &device, &queue, (w, h))?;
         eprintln!("{}", p.map.describe());
     }
+    // Traced Light: the same frame drawn again, its light gathered over the
+    // frames as a still view in play gathers it, the last picture kept
+    if let Some((frames, g)) = gi {
+        let t = Instant::now();
+        for _ in 1..frames {
+            rgba = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+        }
+        eprintln!("traced light: {frames} frames of {g:?} in {:.1} s; runs {}; traced {:?}", t.elapsed().as_secs_f64(), renderer.traced_light(), renderer.ray_traced());
+    }
+    // the look test: the same frame traced again, each with a new seed, and
+    // the pictures averaged (`render::rt::Look`)
+    if let Some((frames, l)) = look {
+        let t = Instant::now();
+        let mut sum: Vec<f32> = rgba.iter().map(|&c| c as f32).collect();
+        for _ in 1..frames {
+            let more = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+            for (s, c) in sum.iter_mut().zip(&more) {
+                *s += *c as f32;
+            }
+        }
+        rgba = sum.iter().map(|&s| (s / frames as f32).round().clamp(0.0, 255.0) as u8).collect();
+        let v = loading.as_ref().map_or(&view, |l| &l.0);
+        eprintln!("look: {frames} frames of {l:?} in {:.1} s; traced {:?}; sun {} dir {} ambient {} clear {} fog {:?} lights {}", t.elapsed().as_secs_f64(), renderer.ray_traced(), v.sun, v.sun_dir, v.ambient, v.clear, v.fog, v.lights.map_or(0, |l| l.len()));
+    }
     let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out)?), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(&rgba)?;
     eprintln!("{out}: {} ({cam:?})", s.summary);
+    // `EQOA_BENCH=<frames>`: the same frame drawn again that many times, each
+    // waited for (its picture read back, as above), and what each cost: the
+    // options' lighting compared on one view (Ray Tracing's, `render::rt`)
+    if let Some(n) = std::env::var("EQOA_BENCH").ok().and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0) {
+        let mut times = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let t = Instant::now();
+            render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        let (models, draws) = renderer.drawn.get();
+        eprintln!(
+            "bench: {n} frames at {w}x{h}: mean {mean:.2} ms, median {:.2}, best {:.2}; world {models} models {draws} draws; sun map {:?} (bundles, draws); traced {:?} ({:?})",
+            times[times.len() / 2],
+            times[0],
+            renderer.sun_shadow_drawn(),
+            renderer.ray_traced(),
+            render::device_info(&device).name,
+        );
+    }
     report(&renderer);
     if std::env::var_os("EQOA_GPU_REPORT").is_some() {
         eprintln!("{}", gpu_report(&renderer, &device));
     }
     crate::texpack::flush();
     Ok(())
+}
+
+/// The look test of a shot (`render::rt::Look`): `EQOA_LOOK=<frames>`
+/// averaged, each `EQOA_LOOK_PATHS` paths (2) of `EQOA_LOOK_BOUNCES`
+/// bounces (3) a fragment, at `EQOA_LOOK_EXPOSURE` (1.4), with the sky's
+/// (`EQOA_LOOK_SKY`, 2.5 times the zone's ambient), the sun's, the point
+/// lights' and the glow's strengths (`_SUN`/`_POINTS`/`_GLOW`, 1.0 each),
+/// the point lights' reach (`_REACH`, 1.0 times theirs), the painted light
+/// kept as fill (`_FILL`, 0), the white balance (`_BALANCE`, 0.7) and a
+/// debug view (`EQOA_LOOK_DEBUG`, 0). Needs Dynamic Lighting, Sun Shadows and Ray
+/// Tracing on (the receivers it changes).
+fn look_from_env() -> Option<(u32, render::rt::Look)> {
+    let frames = std::env::var("EQOA_LOOK").ok()?.parse::<u32>().ok().filter(|&n| n > 0)?;
+    let f = |k: &str, d: f32| std::env::var(format!("EQOA_LOOK_{k}")).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+    Some((
+        frames,
+        render::rt::Look {
+            paths: f("PATHS", 2.0) as u32,
+            bounces: f("BOUNCES", 3.0) as u32,
+            exposure: f("EXPOSURE", 1.4),
+            sky: f("SKY", 2.5),
+            sun: f("SUN", 1.0),
+            points: f("POINTS", 1.0),
+            emissive: f("GLOW", 1.0),
+            reach: f("REACH", 1.0),
+            fill: f("FILL", 0.0),
+            balance: f("BALANCE", 0.7),
+            debug: f("DEBUG", 0.0) as u32,
+        },
+    ))
+}
+
+/// Traced Light for a shot (`render::rt::Gi`): `EQOA_GI=sky` or `bounce`
+/// (`off` none), drawn `EQOA_GI_FRAMES` times (24) and the last kept; Sky
+/// Light's `EQOA_GI_STRENGTH` (0.8) and `_RADIUS` (8), Bounce Light's
+/// `_EXPOSURE` (1.4), `_SKY` (2.5), `_SUN`, `_POINTS`, `_GLOW`, `_REACH`
+/// (1.0 each) and `_BALANCE` (0.7), and `EQOA_GI_DEBUG` (1: the traced term
+/// alone). Needs Dynamic Lighting, Sun Shadows and Ray Tracing on, Light
+/// Shadows off (the receivers it changes).
+fn gi_from_env() -> Option<(u32, render::rt::Gi)> {
+    let mode = match std::env::var("EQOA_GI").ok()?.as_str() {
+        "sky" | "1" => render::rt::GiMode::Sky,
+        "bounce" | "2" => render::rt::GiMode::Bounce,
+        _ => return None,
+    };
+    let f = |k: &str, d: f32| std::env::var(format!("EQOA_GI_{k}")).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+    let mut g = render::rt::Gi::with(mode);
+    g.strength = f("STRENGTH", g.strength);
+    g.radius = f("RADIUS", g.radius);
+    let l = &mut g.light;
+    l.exposure = f("EXPOSURE", l.exposure);
+    l.sky = f("SKY", l.sky);
+    l.sun = f("SUN", l.sun);
+    l.points = f("POINTS", l.points);
+    l.emissive = f("GLOW", l.emissive);
+    l.reach = f("REACH", l.reach);
+    l.balance = f("BALANCE", l.balance);
+    g.debug = f("DEBUG", 0.0) as u32;
+    Some((f("FRAMES", 24.0).max(1.0) as u32, g))
 }
 
 /// The texture an `EQOA_OFFSCREEN` run draws into (read back for
@@ -2513,6 +2630,13 @@ impl Perf {
                 self.drawn.1,
                 phases.join(", ")
             ));
+            // and what Ray Tracing traced through (`render::rt`)
+            if let Some(t) = render::rt::last() {
+                crate::say(&format!(
+                    "perf: ray tracing {} instances ({} groups', {} models'), {} bottom levels built, {} posed, update {} us (builds {} us)",
+                    t.instances, t.group_instances, t.model_instances, t.built, t.posed, t.update_us, t.tlas_us
+                ));
+            }
             // a texture pack's memory with it (`texpack`)
             if let Some(p) = crate::texpack::pack() {
                 let (m, s) = (render::pack_memory(), p.stats());
@@ -4228,16 +4352,29 @@ impl App {
         let g = self.gfx.as_ref().ok_or("no window")?;
         let instance = self.instance.clone().ok_or("no instance")?;
         if g.surface.is_none() && g.offscreen.is_some() {
-            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).map_err(|e| format!("adapter: {e}"))?;
+            let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
+            render::rt::note_adapter(&adapter);
+            render::rt::set_wanted(crate::settings::client().ray_tracing);
+            render::rt::set_gi(traced_gi());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
             let info = adapter.get_info();
             crate::say(&format!("graphics: a new device on {} ({:?}), offscreen", info.name, info.backend));
             return Ok((None, g.config.clone(), device, queue, render::fog16::supported(&adapter), Vec::new()));
         }
         let surface = instance.create_surface(g.window.clone()).map_err(|e| format!("surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
+        // the card the first was made on (`resumed`): the faster of two, or
+        // as `WGPU_POWER_PREF` says. Asked for neither, a laptop's new
+        // device went to its built-in graphics, which a planned remake
+        // (Traced Light turned on) then lost (2026-12-07, an RTX 5070
+        // Laptop's Radeon)
+        let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
         let info = adapter.get_info();
         crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+        render::rt::note_adapter(&adapter);
+        render::rt::set_wanted(crate::settings::client().ray_tracing);
+        render::rt::set_gi(traced_gi());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
         let size = g.window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the surface cannot be configured")?;
@@ -5793,10 +5930,16 @@ impl ApplicationHandler for App {
             Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
         }) {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+            // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) names one too
+            let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).expect("adapter");
             let info = adapter.get_info();
             eprintln!("offscreen {w}x{h} on {:?}", info.name);
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            // a device that traces rays while Ray Tracing is on (`render::rt`)
+            render::rt::note_adapter(&adapter);
+            render::rt::set_wanted(crate::settings::client().ray_tracing);
+            render::rt::set_gi(traced_gi());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
             let ps2_sums = render::fog16::supported(&adapter);
             self.instance = Some(instance);
@@ -5862,6 +6005,10 @@ impl ApplicationHandler for App {
                 crate::gpustart::step(&format!("{} draws without the graphics card (software): the game will be slow; the graphics card's driver may need installing or updating", info.name));
             }
         }
+        // a device that traces rays while Ray Tracing is on (`render::rt`)
+        render::rt::note_adapter(&adapter);
+        render::rt::set_wanted(crate::settings::client().ray_tracing);
+        render::rt::set_gi(traced_gi());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
@@ -7185,9 +7332,35 @@ impl App {
                     }
                     // and how far they reach (the options' Shadow Distance)
                     g.renderer.set_shadow_distance(crate::settings::shadow_scale());
-                    if g.renderer.dynamic_lighting() != dynamic || g.renderer.sun_shadows() != sun_shadows || g.renderer.light_shadows() != light_shadows {
+                    // and Ray Tracing (`render::rt`): on a device that traces;
+                    // turned on where the card can but this device was made
+                    // without it, a device that does made in its place, once
+                    // a run (`gpulost::planned`, the way after a loss)
+                    let ray_tracing = crate::settings::client().ray_tracing && !apple;
+                    if ray_tracing && !g.renderer.ray_traceable() && render::rt::adapter_has() && !RT_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        render::rt::set_wanted(true);
+                        crate::gpulost::planned("Ray Tracing turned on: a device that traces rays is made in this one's place");
+                    }
+                    // and Traced Light (`render::rtgi`), with it: turned on
+                    // where the card gives a hit's vertices back but this
+                    // device was made without, a device that does in its
+                    // place, once a run
+                    let traced = traced_gi().filter(|_| ray_tracing);
+                    if traced.is_some() && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        render::rt::set_wanted(true);
+                        render::rt::set_gi(traced);
+                        crate::gpulost::planned("Traced Light turned on: a device that gives a ray's hit back is made in this one's place");
+                    }
+                    if g.renderer.dynamic_lighting() != dynamic
+                        || g.renderer.sun_shadows() != sun_shadows
+                        || g.renderer.light_shadows() != light_shadows
+                        || g.renderer.ray_tracing() != (ray_tracing && g.renderer.ray_traceable())
+                        || g.renderer.traced_light_set() != traced
+                    {
+                        g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
                         g.renderer.set_light_shadows(&g.device, light_shadows);
+                        g.renderer.set_ray_tracing(&g.device, ray_tracing);
                         g.renderer.set_dynamic_lighting(&g.device, dynamic);
                         if let Some(s) = streamer.as_mut() {
                             s.relight(&g.renderer, &g.device);
@@ -7219,10 +7392,23 @@ impl App {
                             (true, false, true) => "on, NOT made",
                         };
                         crate::say(&format!(
-                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {} ({:?}, {})",
+                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {} ({:?}, {})",
                             if dynamic { "on" } else { "off" },
                             made(sun_shadows, g.renderer.sun_shadow_drawn().is_some()),
-                            made(light_shadows, g.renderer.light_shadow_drawn().is_some()),
+                            // traced (Ray Tracing with Sun Shadows traced): no map
+                            if light_shadows && dynamic && g.renderer.lamps_traced() { "on, traced" } else { made(light_shadows, g.renderer.light_shadow_drawn().is_some()) },
+                            match (ray_tracing, g.renderer.ray_traceable(), g.renderer.ray_tracing()) {
+                                (false, _, _) => "off",
+                                (true, false, _) => "on, NOT traced: this device cannot",
+                                (true, true, true) => "on, traced",
+                                (true, true, false) => "on, not traced",
+                            },
+                            match (traced.map(|t| t.mode), g.renderer.traced_light()) {
+                                (None, _) => "off",
+                                (Some(render::rt::GiMode::Sky), true) => "Sky, traced",
+                                (Some(render::rt::GiMode::Bounce), true) => "Bounce, traced",
+                                (Some(_), false) => "on, NOT traced: Ray Tracing off or this device cannot",
+                            },
                             render::device_info(&g.device).backend,
                             render::device_info(&g.device).name,
                         ));
@@ -7596,6 +7782,7 @@ impl App {
                 g.renderer.ao.set(ambient_occlusion());
                 if loading.is_none() {
                     g.renderer.ao.prepare(&g.device, &f);
+                    g.renderer.note_frame(&f);
                 }
                 // Improved Water's opaque copy readied for this frame's scene
                 // (`render::water`), and the zones' runs with water in them
@@ -7897,6 +8084,25 @@ pub(crate) fn shadows_refused(backend: render::wgpu::Backend, name: &str) -> boo
 
 /// Whether the player was told `shadows_refused` (once a run).
 static APPLE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether this run has made a device that traces rays in place of one
+/// made without (Ray Tracing turned on, `gpulost::planned`): once a run.
+static RT_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same for Traced Light (a device that gives a ray's hit's vertices
+/// back, `render::rt::gi_supported`): once a run.
+static GI_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Traced Light as the options have it (`settings::ClientOptions::
+/// traced_light`), for a device made now; `None` off (or without Ray
+/// Tracing, which it needs).
+fn traced_gi() -> Option<render::rt::Gi> {
+    let c = crate::settings::client();
+    let mode = match c.traced_light {
+        1 => render::rt::GiMode::Sky,
+        2 => render::rt::GiMode::Bounce,
+        _ => return None,
+    };
+    c.ray_tracing.then(|| render::rt::Gi::with(mode))
+}
 
 #[cfg(test)]
 mod apple_shadow_tests {

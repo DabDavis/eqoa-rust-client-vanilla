@@ -1936,6 +1936,20 @@ pub struct ClientOptions {
     /// Shadows stop the sun's (`render::lightshadow`); off, those lights
     /// light through everything. Off by default.
     pub light_shadows: bool,
+    /// Ray Tracing (Extended > Lighting, 2026-12-07, the user's "build
+    /// raytracing for EQOA and optimize it to reduce draw on GPU"): on, and
+    /// with Sun Shadows and Dynamic Lighting on, on a graphics card that
+    /// traces rays, the sun's shadows traced instead of drawn into a map
+    /// (`render::rt`: no cascade drawn a frame); off, or on a card that
+    /// cannot, the map as before. Off by default.
+    pub ray_tracing: bool,
+    /// Traced Light (Extended > Lighting, 2026-12-07, the user's "Make it
+    /// happen" after the path-tracing look test): with Ray Tracing on, the
+    /// light that fills a scene traced too (`render::rt::Gi`, `render::rtgi`):
+    /// 1 Sky Light (the PS2's light kept, its painted part darkened where the
+    /// sky is hidden), 2 Bounce Light (the PS2's light replaced by the sun,
+    /// the sky and their bounce traced); 0 off, the default.
+    pub traced_light: u8,
     /// Shadow Distance (Extended > Lighting, 2026-11-09, the user's "the light
     /// shadows need a slider to raise to a greater distance"): how far out
     /// Sun Shadows and Light Shadows reach, from the game's
@@ -2330,6 +2344,8 @@ impl Default for ClientOptions {
             hdr_lighting: false,
             sun_shadows: false,
             light_shadows: false,
+            ray_tracing: false,
+            traced_light: 0,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             dynamic_lighting: false,
@@ -2799,6 +2815,16 @@ impl ClientOptions {
         if self.light_shadows {
             s.push_str("light_shadows=on\n");
         }
+        // Ray Tracing only when on
+        if self.ray_tracing {
+            s.push_str("ray_tracing=on\n");
+        }
+        // Traced Light only when on
+        match self.traced_light {
+            1 => s.push_str("traced_light=sky\n"),
+            2 => s.push_str("traced_light=bounce\n"),
+            _ => {}
+        }
         // Shadow Distance only when not the game's
         if self.shadow_distance != SHADOW_DISTANCE_GAME {
             s.push_str(&format!("shadow_distance={}\n", self.shadow_distance));
@@ -3212,6 +3238,11 @@ impl ClientOptions {
                 ("sun_shadows", "off") => c.sun_shadows = false,
                 ("light_shadows", "on") => c.light_shadows = true,
                 ("light_shadows", "off") => c.light_shadows = false,
+                ("ray_tracing", "on") => c.ray_tracing = true,
+                ("ray_tracing", "off") => c.ray_tracing = false,
+                ("traced_light", "sky") => c.traced_light = 1,
+                ("traced_light", "bounce") => c.traced_light = 2,
+                ("traced_light", "off") => c.traced_light = 0,
                 ("shadow_distance", v) => {
                     if let Some(d) = v.parse::<u16>().ok().filter(|d| (SHADOW_DISTANCE_GAME..=SHADOW_DISTANCE_MAX).contains(d)) {
                         c.shadow_distance = d;
@@ -5475,6 +5506,38 @@ mod tests {
         assert!(ClientOptions::from_text("light_shadows=off") == d);
         for bad in ["light_shadows=1", "light_shadows=", "light_shadows=On", "shadows=on", "sun_shadows=on"] {
             assert!(!ClientOptions::from_text(bad).light_shadows, "{bad}: off, the default");
+        }
+    }
+
+    /// Traced Light: off by default and not written then, its two ways kept,
+    /// anything else off.
+    #[test]
+    fn traced_light_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(d.traced_light == 0 && !d.to_text().contains("traced_light"), "off by default, not written");
+        for (n, word) in [(1, "sky"), (2, "bounce")] {
+            let on = ClientOptions { traced_light: n, ..Default::default() };
+            assert!(on.to_text().contains(&format!("traced_light={word}\n")));
+            assert_eq!(ClientOptions::from_text(&on.to_text()).traced_light, n);
+        }
+        for bad in ["traced_light=on", "traced_light=2", "traced_light=Sky", "traced_light="] {
+            assert_eq!(ClientOptions::from_text(bad).traced_light, 0, "{bad}: off");
+        }
+    }
+
+    /// Ray Tracing: off by default and not written then, kept when on, and
+    /// nothing else turned on with it; anything but on or off leaves it off.
+    #[test]
+    fn ray_tracing_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.ray_tracing && !d.to_text().contains("ray_tracing"), "off by default, not written");
+        let on = ClientOptions { ray_tracing: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nray_tracing=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("ray_tracing=on");
+        assert!(!it.sun_shadows && !it.dynamic_lighting, "Sun Shadows and Dynamic Lighting not turned on with it");
+        for bad in ["ray_tracing=1", "ray_tracing=", "ray_tracing=On", "raytracing=on"] {
+            assert!(!ClientOptions::from_text(bad).ray_tracing, "{bad}: off, the default");
         }
     }
 

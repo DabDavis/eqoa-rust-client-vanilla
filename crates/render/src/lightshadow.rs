@@ -516,6 +516,18 @@ const TENT: &str = "    // the texels round the point, their centres at whole nu
     let fr = p - b;
 ";
 
+/// lit.wgsl's text `lit` (its lines `crate::lf`'s) with its point terms
+/// taking the traced visibility in place of a map's (`sunrt.wgsl`'s
+/// `rt_lamp`: Ray Tracing with Light Shadows on, a ray to each light in
+/// reach, no map drawn). `None` if the lines are not there once.
+pub(crate) fn traced_points(lit: &str) -> Option<String> {
+    if lit.matches(POINT_LINE).count() != 1 || lit.matches(PLANT_LINE).count() != 1 {
+        return None;
+    }
+    let traced = |s: &str| s.replace("light_shadow(", "rt_lamp(");
+    Some(lit.replace(POINT_LINE, &traced(POINT_LINE_SHADOWED)).replace(PLANT_LINE, &traced(PLANT_LINE_SHADOWED)))
+}
+
 /// The receivers' module: shader.wgsl, lit.wgsl with its point terms taking
 /// the maps' visibility (with `sun`, its sun line taking the sun's map's
 /// too, `sunshadow::shadowed_lit`), then `sunshadow.wgsl` with the sun and
@@ -524,6 +536,20 @@ const TENT: &str = "    // the texels round the point, their centres at whole nu
 /// (tests::the_receivers_take_the_point_lines holds them to it).
 pub(crate) fn receivers_wgsl(sun: bool, filter: Filter) -> Option<String> {
     receivers_from(include_str!("lit.wgsl"), include_str!("lightshadow.wgsl"), sun, filter)
+}
+
+/// `receivers_wgsl` with the sun's term traced (`rt`, `sunrt.wgsl`) where
+/// `traced`, ray queries enabled first.
+pub(crate) fn receivers_wgsl_traced(sun: bool, traced: bool, filter: Filter) -> Option<String> {
+    let text = receivers_wgsl(sun, filter)?;
+    if !(sun && traced) {
+        return Some(text);
+    }
+    let map = crate::lf(include_str!("sunshadow.wgsl"));
+    if text.matches(map.as_str()).count() != 1 {
+        return None;
+    }
+    Some(crate::rt::enabled(&crate::rt::traced_lit(&text.replace(map.as_str(), &crate::lf(include_str!("sunrt.wgsl"))))?))
 }
 
 /// `receivers_wgsl` from lit.wgsl's text `lit` and lightshadow.wgsl's
@@ -816,18 +842,15 @@ impl Points {
         };
         let comparison = |binding| wgpu::BindGroupLayoutEntry { binding, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None };
         let mut entries = vec![crate::uniform_entry(0, fs)];
-        if sun.is_some() {
-            entries.extend([depth(1), comparison(2), crate::uniform_entry(3, fs)]);
+        if let Some(s) = sun {
+            entries.extend(s.sun_layout());
         }
         entries.extend([depth(4), comparison(5), crate::uniform_entry(6, fs)]);
         let layout3 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and light shadows"), entries: &entries });
         let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
+        let tlas = sun.and_then(|s| s.rt.as_ref()).map(|rt| rt.tlas.borrow());
         if let Some(s) = sun {
-            bound.extend([
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&s.whole) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&s.cmp) },
-                wgpu::BindGroupEntry { binding: 3, resource: s.buf.as_entire_binding() },
-            ]);
+            bound.extend(s.sun_bind_group_entries(tlas.as_deref()));
         }
         bound.extend([
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(maps) },
@@ -835,7 +858,9 @@ impl Points {
             wgpu::BindGroupEntry { binding: 6, resource: buf.as_entire_binding() },
         ]);
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and light shadows"), layout: &layout3, entries: &bound });
-        let source = receivers_wgsl(sun.is_some(), filter)?;
+        drop(bound);
+        drop(tlas);
+        let source = receivers_wgsl_traced(sun.is_some(), sun.is_some_and(|s| s.traced()), filter)?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light shadowed model"),

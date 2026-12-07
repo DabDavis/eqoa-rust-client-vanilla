@@ -1,0 +1,432 @@
+//! Traced Light (`rt::Gi`, the options' Extended > Lighting; off unless
+//! chosen, only with Ray Tracing, and only on a device that gives a hit's
+//! vertices back): the light that fills a scene traced, not only the sun's
+//! shadows.
+//!
+//! The receivers draw the frame forward as before. After its opaque half
+//! (where the Ambient Occlusion runs) a compute pass reads the frame's depth
+//! at a half size and sends one ray from each texel's surface (`rtgi.wgsl`):
+//! Sky Light asks how much of the sky a short ray sees, Bounce Light the
+//! light that comes back along it (the sky's, or what it met lit by the sun,
+//! a lamp and the light already gathered there). That is added to each
+//! texel's history (last frame's, at where its surface was then), up to 24
+//! frames of a still view, and blurred three times without crossing an edge
+//! of depth or normal. The next frame's receivers read the last of these at
+//! where each fragment was (`gi.wgsl`): a frame late, which a light that is
+//! itself a running average of frames does not show.
+//!
+//! The receivers' texture is made once at the largest half size
+//! ([`MAX`]): their bind group names it, and a group's bundles hold the
+//! bind group, so a new size changes only the part of it in use. The rest is
+//! made at the frame's half size, again at a new one.
+//!
+//! Off, nothing here is made, and the receivers are the ones they were.
+
+use crate::View;
+use bytemuck::{Pod, Zeroable};
+use glam::{DMat4, DVec3};
+use std::cell::{Cell, RefCell};
+
+/// The receivers' texture's size: the largest half size the passes run at
+/// (a frame whose half is larger runs at a quarter).
+pub(crate) const MAX: (u32, u32) = (2048, 1152);
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// `rtgi.wgsl`'s `Gi`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniform {
+    inverse: [[f32; 4]; 4],
+    prev: [[f32; 4]; 4],
+    moved: [f32; 4],
+    size: [f32; 4],
+    params: [f32; 4],
+    sun_dir: [f32; 4],
+    sun: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    eye_off: [f32; 4],
+}
+
+/// How far a bounce's ray looks for what it meets, in the world's units.
+const BOUNCE_REACH: f32 = 600.0;
+
+/// The receivers' module for Traced Light: `gi.wgsl`'s `gi_colour` in
+/// place of the fragment's colour line, Sky Light's `gi_base` for the
+/// painted light in `shade`, and the triangle's own normal taken at the
+/// fragment's top (before its discard: derivatives want uniform flow).
+/// `None` if a line is not there once.
+pub(crate) fn receivers_wgsl(text: &str) -> Option<String> {
+    const LINE: &str = crate::rt::COLOUR;
+    const BASE: &str = "var light = i.base.rgb;";
+    const TOP: &str = "fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {";
+    if [LINE, BASE, TOP].iter().any(|l| text.matches(l).count() != 1) {
+        return None;
+    }
+    let t = text
+        .replace(LINE, "    var rgb = gi_colour(i, t, baked, gi_gn);\n")
+        .replace(BASE, "var light = gi_base(i);")
+        .replace(TOP, &format!("{TOP}\n    let gi_gn = cross(dpdx(i.rel), dpdy(i.rel));"));
+    Some(format!("{t}\n{}", crate::lf(include_str!("gi.wgsl"))))
+}
+
+/// The passes' textures at one half size, and their bind groups.
+struct Targets {
+    size: (u32, u32),
+    shift: u32,
+    depth: wgpu::TextureView,
+    _textures: Vec<wgpu::Texture>,
+    /// by the frame's parity: trace, temporal, the three blurs
+    groups: [[wgpu::BindGroup; 5]; 2],
+}
+
+/// Traced Light's passes and textures (`rt::Rt::gi`).
+pub(crate) struct GiGpu {
+    device: wgpu::Device,
+    /// what the receivers read (`gi.wgsl`'s `gi_irr`): `MAX` large, the
+    /// part in use the half size
+    _irr: wgpu::Texture,
+    pub(crate) irr_view: wgpu::TextureView,
+    /// `None` on a device that gives no hit's vertices back: no pass runs
+    passes: Option<Passes>,
+    uniform: wgpu::Buffer,
+    none: wgpu::TextureView,
+    sink: wgpu::TextureView,
+    targets: RefCell<Option<Targets>>,
+    /// the frame's size and Render Scale (`note`), for the next run
+    frame: Cell<Option<(u32, u32, u32)>>,
+    /// whether the frame being drawn is the world's (not a window's 3D)
+    pub(crate) main: Cell<bool>,
+    /// `note` called for the next draw (`take`): not the loading screen's
+    armed: Cell<bool>,
+    /// the eye less the structure's origin and the sun's strength, as the
+    /// receivers' uniform has them this frame
+    eye_off: Cell<[f32; 4]>,
+    /// the last run's view-projection relative to its eye, its eye, its
+    /// half size and shift
+    last: Cell<Option<(DMat4, DVec3, (u32, u32), u32)>>,
+    runs: Cell<u32>,
+}
+
+struct Passes {
+    layout0: wgpu::BindGroupLayout,
+    layout1: wgpu::BindGroupLayout,
+    pipelines: [wgpu::ComputePipeline; 5],
+    /// group 0, made at the first run (the lights' buffer is the Dynamic
+    /// Lighting's, named then)
+    group0: RefCell<Option<(wgpu::Buffer, wgpu::BindGroup)>>,
+}
+
+fn texture(device: &wgpu::Device, label: &str, (width, height): (u32, u32), storage: bool) -> wgpu::Texture {
+    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING;
+    if storage {
+        usage |= wgpu::TextureUsages::STORAGE_BINDING;
+    }
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage,
+        view_formats: &[],
+    })
+}
+
+/// The half size's shift for a frame `height` lines tall drawn at Render
+/// Scale `k` (as the Ambient Occlusion's: a half of the window's, a quarter
+/// past 1,440 lines), more until it fits `MAX`.
+fn shift(size: (u32, u32), k: u32) -> u32 {
+    let k = k.max(1);
+    let mut s = if size.1 / k > 1440 { 2 } else { 1 } + k.ilog2();
+    while size.0.div_ceil(1 << s) > MAX.0 || size.1.div_ceil(1 << s) > MAX.1 {
+        s += 1;
+    }
+    s
+}
+
+impl GiGpu {
+    pub(crate) fn new(device: &wgpu::Device) -> GiGpu {
+        let irr = texture(device, "traced light", MAX, true);
+        let irr_view = irr.create_view(&Default::default());
+        let none = texture(device, "traced light none", (1, 1), false).create_view(&Default::default());
+        let sink = texture(device, "traced light sink", (1, 1), true).create_view(&Default::default());
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("traced light"),
+            size: size_of::<Uniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let passes = crate::rt::gi_supported(device).then(|| Passes::new(device));
+        GiGpu {
+            device: device.clone(),
+            _irr: irr,
+            irr_view,
+            passes,
+            uniform,
+            none,
+            sink,
+            targets: Default::default(),
+            frame: Default::default(),
+            main: Cell::new(true),
+            armed: Default::default(),
+            eye_off: Default::default(),
+            last: Default::default(),
+            runs: Default::default(),
+        }
+    }
+
+    /// The frame about to be drawn (`Renderer::note_frame`): its size and
+    /// Render Scale.
+    pub(crate) fn note(&self, size: (u32, u32), k: u32) {
+        self.frame.set(Some((size.0.max(1), size.1.max(1), k.max(1))));
+        self.armed.set(true);
+    }
+
+    /// The receivers' part of their uniform (`rt::Rt::uniform`): last
+    /// frame's light there to read where this frame is the world's and the
+    /// last run was at its half size; where it was, and its size.
+    pub(crate) fn receivers_uniform(&self, u: &mut crate::rt::Uniform, view: &View) {
+        self.eye_off.set([u.eye_off[0], u.eye_off[1], u.eye_off[2], u.params[0]]);
+        let Some((vp, eye, small, s)) = self.last.get() else { return };
+        let fits = self.frame.get().is_some_and(|(w, h, k)| {
+            let now = shift((w, h), k);
+            now == s && (w.div_ceil(1 << now), h.div_ceil(1 << now)) == small
+        });
+        if !self.main.get() || !fits || self.passes.is_none() {
+            return;
+        }
+        u.gi[3] = 1.0;
+        let (w, h, _) = self.frame.get().unwrap_or_default();
+        u.gi_size = [w as f32, h as f32, (1u32 << s) as f32, 0.0];
+        u.prev = vp.as_mat4().to_cols_array_2d();
+        let moved = (view.eye.as_dvec3() - eye).as_vec3();
+        u.moved = [moved.x, moved.y, moved.z, 0.0];
+    }
+
+    /// Whether the device runs the passes (it gives the hit's vertices).
+    pub(crate) fn runs(&self) -> bool {
+        self.passes.is_some()
+    }
+
+    /// Whether this draw runs the passes: the device can, the frame is the
+    /// world's and `note` was called for it since the last draw. Takes the
+    /// note: the next draw needs one of its own.
+    pub(crate) fn take(&self) -> bool {
+        self.armed.replace(false) && self.passes.is_some() && self.frame.get().is_some() && self.main.get()
+    }
+
+    /// The passes over the frame's opaque half (`depth`): `rel` is the
+    /// frame's view-projection relative to the eye, `lights` the Dynamic
+    /// Lighting's buffer, `gi` the settings.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi) {
+        let Some(p) = &self.passes else { return };
+        let Some((w, h, k)) = self.frame.get() else { return };
+        let inverse = rel.inverse();
+        if !inverse.is_finite() {
+            return;
+        }
+        let s = shift((w, h), k);
+        let small = (w.div_ceil(1 << s), h.div_ceil(1 << s));
+        {
+            let mut t = self.targets.borrow_mut();
+            if !t.as_ref().is_some_and(|t| t.size == (w, h) && t.shift == s && t.depth == *depth) {
+                // a new size starts the history again (its textures are new);
+                // a new depth texture alone (a shot's, each frame) does not
+                let keep = t.take().filter(|t| t.size == (w, h) && t.shift == s).map(|t| t._textures);
+                *t = Some(Targets::new(&self.device, p, self, depth, (w, h), s, small, keep));
+            }
+        }
+        {
+            let mut g0 = p.group0.borrow_mut();
+            if !g0.as_ref().is_some_and(|(b, _)| b == lights) {
+                let tlas = rt.tlas.borrow();
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("traced light"),
+                    layout: &p.layout0,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: tlas.as_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: self.uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: rt.geo.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: rt.uv.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: rt.mask.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: lights.as_entire_binding() },
+                    ],
+                });
+                *g0 = Some((lights.clone(), bg));
+            }
+        }
+        let last = self.last.get().filter(|l| l.2 == small && l.3 == s);
+        let (prev, moved) = match last {
+            Some((vp, eye, _, _)) => (vp.as_mat4().to_cols_array_2d(), {
+                let m = (view.eye.as_dvec3() - eye).as_vec3();
+                [m.x, m.y, m.z, 1.0]
+            }),
+            None => (glam::Mat4::IDENTITY.to_cols_array_2d(), [0.0; 4]),
+        };
+        let off = self.eye_off.get();
+        let l = gi.light;
+        let (zenith, horizon, _) = crate::rt::daylight(view, &l);
+        let lin = |c: glam::Vec3| glam::Vec3::new(c.x.max(0.0).powf(2.2), c.y.max(0.0).powf(2.2), c.z.max(0.0).powf(2.2));
+        let sun = lin(view.sun) * l.sun;
+        let dir = view.sun_dir.normalize_or(glam::Vec3::NEG_Y);
+        let runs = self.runs.get();
+        let u = Uniform {
+            inverse: inverse.as_mat4().to_cols_array_2d(),
+            prev,
+            moved,
+            size: [w as f32, h as f32, small.0 as f32, small.1 as f32],
+            // the mode, and the debug view in tens
+            params: [(gi.mode as u32 + 10 * gi.debug.min(9)) as f32, gi.radius.clamp(0.5, 64.0), (runs % 65_536) as f32, s as f32],
+            sun_dir: [dir.x, dir.y, dir.z, off[3]],
+            sun: [sun.x, sun.y, sun.z, l.points],
+            zenith: [zenith.x * l.sky, zenith.y * l.sky, zenith.z * l.sky, l.reach],
+            horizon: [horizon.x * l.sky, horizon.y * l.sky, horizon.z * l.sky, l.emissive],
+            eye_off: [off[0], off[1], off[2], BOUNCE_REACH],
+        };
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        let t = self.targets.borrow();
+        let Some(t) = t.as_ref() else { return };
+        let g0 = p.group0.borrow();
+        let Some((_, g0)) = g0.as_ref() else { return };
+        let parity = (runs & 1) as usize;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("traced light"), timestamp_writes: None });
+        pass.set_bind_group(0, g0, &[]);
+        let groups = (small.0.div_ceil(8), small.1.div_ceil(8), 1);
+        for (pipeline, group) in p.pipelines.iter().zip(&t.groups[parity]) {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, group, &[]);
+            pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+        }
+        drop(pass);
+        self.last.set(Some((rel, view.eye.as_dvec3(), small, s)));
+        self.runs.set(runs.wrapping_add(1));
+    }
+}
+
+impl Passes {
+    fn new(device: &wgpu::Device) -> Passes {
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: cs,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let layout0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("traced light"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: cs, ty: wgpu::BindingType::AccelerationStructure { vertex_return: true }, count: None },
+                crate::uniform_entry(1, cs),
+                storage(2),
+                storage(3),
+                storage(4),
+                crate::uniform_entry(5, cs),
+            ],
+        });
+        let read = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: cs,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let write = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: cs,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: FORMAT, view_dimension: wgpu::TextureViewDimension::D2 },
+            count: None,
+        };
+        let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("traced light textures"),
+            entries: &[read(0), read(1), read(2), read(3), read(4), write(5), write(6)],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("traced light"), source: wgpu::ShaderSource::Wgsl(include_str!("rtgi.wgsl").into()) });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("traced light"), bind_group_layouts: &[Some(&layout0), Some(&layout1)], immediate_size: 0 });
+        let pipeline = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("traced light"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Passes {
+            pipelines: [pipeline("trace"), pipeline("temporal"), pipeline("atrous1"), pipeline("atrous2"), pipeline("atrous4")],
+            layout0,
+            layout1,
+            group0: Default::default(),
+        }
+    }
+}
+
+impl Targets {
+    /// `keep`: the textures of the last targets at this size (a new depth
+    /// texture alone), kept with the history in them.
+    #[allow(clippy::too_many_arguments)]
+    fn new(device: &wgpu::Device, p: &Passes, g: &GiGpu, depth: &wgpu::TextureView, size: (u32, u32), shift: u32, small: (u32, u32), keep: Option<Vec<wgpu::Texture>>) -> Targets {
+        // noisy, accumulated, blurred, history ×2, depth and normal ×2
+        let textures = keep.filter(|k| k.len() == 7).unwrap_or_else(|| {
+            ["traced light noisy", "traced light gathered", "traced light blurred", "traced light history a", "traced light history b", "traced light surface a", "traced light surface b"]
+                .iter()
+                .map(|l| texture(device, l, small, true))
+                .collect()
+        });
+        let v: Vec<wgpu::TextureView> = textures.iter().map(|t| t.create_view(&Default::default())).collect();
+        let (noisy, acc, tmp) = (&v[0], &v[1], &v[2]);
+        let (hist, gbuf) = ([&v[3], &v[4]], [&v[5], &v[6]]);
+        let group = |reads: [&wgpu::TextureView; 4], out0: &wgpu::TextureView, out1: &wgpu::TextureView| {
+            let tv = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("traced light textures"),
+                layout: &p.layout1,
+                entries: &[tv(0, depth), tv(1, reads[0]), tv(2, reads[1]), tv(3, reads[2]), tv(4, reads[3]), tv(5, out0), tv(6, out1)],
+            })
+        };
+        let none = &g.none;
+        let groups = [0usize, 1].map(|c| {
+            let q = 1 - c;
+            [
+                group([&g.irr_view, none, none, none], noisy, gbuf[c]),
+                group([noisy, hist[q], gbuf[c], gbuf[q]], acc, &g.sink),
+                group([acc, none, gbuf[c], none], hist[c], &g.sink),
+                group([hist[c], none, gbuf[c], none], tmp, &g.sink),
+                group([tmp, none, gbuf[c], none], &g.irr_view, &g.sink),
+            ]
+        });
+        Targets { size, shift, depth: depth.clone(), _textures: textures, groups }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The uniform as rtgi.wgsl declares it: two matrices and eight vectors.
+    #[test]
+    fn the_uniform_is_the_shaders() {
+        assert_eq!(size_of::<Uniform>(), 2 * 64 + 8 * 16);
+        assert!(include_str!("rtgi.wgsl").contains("    eye_off: vec4<f32>,\n};"));
+    }
+
+    /// A half of the window, a quarter past 1,440 lines, a Render Scale's
+    /// frame as much smaller again, and never past `MAX`.
+    #[test]
+    fn the_half_size() {
+        assert_eq!((shift((1920, 1080), 1), shift((2560, 1440), 1), shift((3840, 2160), 1)), (1, 1, 2));
+        assert_eq!(shift((3840, 2160), 2), 2);
+        assert_eq!(shift((5120, 1440), 1), 2, "a half 2,560 wide is past MAX");
+    }
+
+    /// The receivers' lines are there to change, once each.
+    #[test]
+    fn the_receivers_take_traced_light() {
+        let text = crate::rt::enabled(&crate::rt::traced_lit(&[include_str!("shader.wgsl"), &crate::sunshadow::shadowed_lit(include_str!("lit.wgsl")).unwrap(), include_str!("sunrt.wgsl")].join("\n")).unwrap());
+        let t = receivers_wgsl(&text).expect("the lines are there");
+        assert!(t.contains("var rgb = gi_colour(i, t, baked, gi_gn);") && t.contains("var light = gi_base(i);") && t.contains("fn gi_fetch"));
+    }
+}

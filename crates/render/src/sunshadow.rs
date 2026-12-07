@@ -52,7 +52,7 @@
 //! of their own (lit.wgsl's text with its sun line changed, `receivers_wgsl`),
 //! so the lit pipelines Dynamic Lighting draws with alone are untouched.
 
-use crate::{DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit};
+use crate::{DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
@@ -370,6 +370,8 @@ const CAST_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!(
 /// a cascade draws what its box reaches.
 pub(crate) struct GroupSun {
     clusters: Vec<Cluster>,
+    /// Its bottom levels instead, while Sun Shadows are traced (`rt`).
+    pub(crate) rt: Option<rt::GroupRt>,
 }
 
 struct Cluster {
@@ -438,11 +440,23 @@ pub(crate) struct Sun {
     pub(crate) drawn: std::cell::Cell<(u32, u32)>,
     /// Where the cascades' texels lie as the sun moves (`fit`).
     grid: std::cell::Cell<Grid>,
+    /// Traced instead (the options' Ray Tracing, `rt`): the acceleration
+    /// structure the receivers trace through; no cascade is drawn, and the
+    /// map is a texel, made only for the struct's sake.
+    pub(crate) rt: Option<rt::Rt>,
+    /// Traced, the receivers' group 0: the frame's uniform and the top
+    /// level (`rt::frame_entries`), in place of the renderer's frame group.
+    pub(crate) frame: Option<wgpu::BindGroup>,
+    /// Traced, a group 3 with the top level in it too (`rt::layout_entries`)
+    /// and its layout: Improved Water's lit layer's, whose group 0 is its
+    /// own (`water`). Its few draws bind it; the models' keep `bg`.
+    pub(crate) water3: Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>,
 }
 
 impl Sun {
-    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], lit: &lit::Lit, format: wgpu::TextureFormat) -> Option<Sun> {
-        let size = map_size(device);
+    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], frame_buf: &wgpu::Buffer, lit: &lit::Lit, format: wgpu::TextureFormat, traced: bool) -> Option<Sun> {
+        let rt = if traced { Some(rt::Rt::new(device)?) } else { None };
+        let size = if traced { 1 } else { map_size(device) };
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadows"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
@@ -477,39 +491,52 @@ impl Sun {
         });
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sun shadows"),
-            size: size_of::<ShadowUniform>() as u64,
+            size: size_of::<ShadowUniform>().max(size_of::<rt::Uniform>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let fs = wgpu::ShaderStages::FRAGMENT;
-        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lights and sun shadows"),
-            entries: &[
-                crate::uniform_entry(0, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry { binding: 2, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
-                crate::uniform_entry(3, fs),
-            ],
-        });
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lights and sun shadows"),
-            layout: &recv_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() },
+        let mut entries = vec![crate::uniform_entry(0, fs)];
+        // traced, the top level in group 0 (`rt::frame_entries`)
+        entries.extend(if rt.is_some() { rt::group3_entries() } else { Self::entries_for(false) });
+        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
+        let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
+        let tlas = rt.as_ref().map(|rt| rt.tlas.borrow());
+        let mut frame = None;
+        let mut frame_layout = None;
+        let mut water3 = None;
+        match (&rt, &tlas) {
+            (Some(rt), Some(tlas)) => {
+                let mut w = vec![crate::uniform_entry(0, fs)];
+                w.extend(rt::layout_entries());
+                let wl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
+                let mut wb = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
+                wb.extend(rt.bind_entries(tlas, &buf));
+                let wg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows, water's"), layout: &wl, entries: &wb });
+                water3 = Some((wl, wg));
+                bound.extend(rt.group3_bind_entries(&buf));
+                let l = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
+                frame = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("frame, traced"),
+                    layout: &l,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: tlas.as_binding() }],
+                }));
+                frame_layout = Some(l);
+            }
+            _ => bound.extend([
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&whole) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&cmp) },
                 wgpu::BindGroupEntry { binding: 3, resource: buf.as_entire_binding() },
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(receivers_wgsl()?.into()) });
+            ]),
+        }
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows"), layout: &recv_layout, entries: &bound });
+        drop(bound);
+        drop(tlas);
+        let text = if rt.is_some() { rt::receivers_wgsl()? } else { receivers_wgsl()? };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadowed model"),
-            bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
+            bind_group_layouts: &[Some(frame_layout.as_ref().unwrap_or(layouts[0])), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
             immediate_size: 0,
         });
         let make = |fs: &str| (0..5).map(|m| crate::model_pipeline(device, &layout, &module, ("vs_lit", fs), m, false, format)).collect();
@@ -569,7 +596,48 @@ impl Sun {
             })
         };
         let (caster, solid) = (cast_pipeline("vs_cast", Some("fs_cast")), cast_pipeline("vs_cast_solid", None));
-        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default() })
+        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default(), rt, frame, water3 })
+    }
+
+    /// The receivers' group 3 entries for the sun past the lights' (0):
+    /// the map, its sampler and the uniform; or, traced, `rt`'s.
+    pub(crate) fn entries_for(traced: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+        if traced {
+            return rt::layout_entries();
+        }
+        let fs = wgpu::ShaderStages::FRAGMENT;
+        vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry { binding: 2, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+            crate::uniform_entry(3, fs),
+        ]
+    }
+
+    /// Light Shadows' receivers' group 3 with the sun's (`lightshadow`):
+    /// its entries' layout and what they hold, and the WGSL of its term.
+    pub(crate) fn sun_layout(&self) -> Vec<wgpu::BindGroupLayoutEntry> {
+        Self::entries_for(self.rt.is_some())
+    }
+
+    pub(crate) fn sun_bind_group_entries<'a>(&'a self, tlas: Option<&'a wgpu::Tlas>) -> Vec<wgpu::BindGroupEntry<'a>> {
+        match (&self.rt, tlas) {
+            (Some(rt), Some(tlas)) => rt.bind_entries(tlas, &self.buf),
+            _ => vec![
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.whole) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.cmp) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.buf.as_entire_binding() },
+            ],
+        }
+    }
+
+    /// Whether the sun's term is traced (`rt`), for the receivers' WGSL.
+    pub(crate) fn traced(&self) -> bool {
+        self.rt.is_some()
     }
 
     /// A group's casters, in clusters: its members that draw an opaque
@@ -577,6 +645,10 @@ impl Sun {
     /// order), at most `CLUSTER_MOST` a cluster, each recorded into every
     /// cascade.
     pub(crate) fn casters(&self, r: &Renderer, device: &wgpu::Device, g: &GpuGroup) -> GroupSun {
+        // traced: its bottom levels, no cluster drawn
+        if let Some(rt) = &self.rt {
+            return GroupSun { clusters: Vec::new(), rt: Some(rt.group(r, g)) };
+        }
         let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
         let mut keyed: Vec<(i64, usize)> = Vec::new();
         for (k, m) in g.members.iter().enumerate() {
@@ -647,7 +719,7 @@ impl Sun {
                 clusters.push(Cluster { bounds, bundles, draws, wide: same[0].0 == i64::MAX });
             }
         }
-        GroupSun { clusters }
+        GroupSun { clusters, rt: None }
     }
 
     /// Draws the frame's casters into the map for `view`, and sets the
@@ -663,9 +735,35 @@ impl Sun {
     pub(crate) fn draw(&self, r: &Renderer, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &View, items: &[Draw]) -> bool {
         let dir = view.sun_dir.normalize_or(Vec3::NEG_Y);
         let k = strength(dir);
-        if k <= 0.0 || view.sun.max_element() < 0.5 / 255.0 {
+        // the look test traces its light with no sun too (a dungeon, the
+        // night): its sky, lamps and glow
+        let look = self.rt.is_some() && rt::look().is_some();
+        // and Traced Light its sky and bounces (`rtgi`)
+        let gi = self.rt.as_ref().is_some_and(|r| r.gi.is_some());
+        // and Light Shadows traced, the lamps' rays (by night above all)
+        let lamps = self.rt.is_some() && r.lamps_traced() && view.lights.is_some();
+        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps {
+            // traced, the structure Light Shadows' receivers still bind is
+            // built once, if empty
+            if let Some(rt) = &self.rt {
+                rt.ensure_built(encoder);
+            }
             self.drawn.set((0, 0));
             return false;
+        }
+        // traced: the acceleration structure brought up to the frame, and no
+        // cascade drawn
+        if let Some(rt) = &self.rt {
+            let off = rt.update(r, queue, encoder, view, items);
+            let mut u = rt.uniform(view, k, off);
+            if lamps {
+                u.lamps = [1, lamps_inside(view, items), 0, 0];
+            }
+            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+            let t = rt.traced.get();
+            let _ = t;
+            self.drawn.set((0, 0));
+            return true;
         }
         let mut grid = self.grid.get();
         let ends = ends(r.shadow_scale);
@@ -736,6 +834,10 @@ impl Sun {
     /// with the sun's map still draw through (`lightshadow`): their sun term
     /// then the strip programs' alone.
     pub(crate) fn unshadowed(&self, queue: &wgpu::Queue) {
+        if self.rt.is_some() {
+            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
+            return;
+        }
         let mut u = ShadowUniform::zeroed();
         u.params = [0.0, FADE_FROM, RANGE, 1.0 / self.size as f32];
         queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
@@ -776,6 +878,29 @@ impl Sun {
         }
         draws
     }
+}
+
+/// The frame's lights (a bit each, in the order the receivers take them:
+/// `lit::listed`) inside a drawn model's box, whose traced shadows the
+/// zones' groups alone cast (`rt::Uniform::lamps`): a spell's light in its
+/// target, a big body's lantern, a lamp model's flame; as Light Shadows'
+/// maps leave out a body that holds its light.
+fn lamps_inside(view: &View, items: &[Draw]) -> u32 {
+    let Some(l) = view.lights.as_ref() else { return 0 };
+    let boxes: Vec<(Vec3, Vec3)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Draw::Model(m) if m.casts && m.visible => m.world.get(),
+            _ => None,
+        })
+        .collect();
+    let mut inside = 0u32;
+    for (j, p) in lit::listed(view.point, l).as_slice().iter().enumerate().take(32) {
+        if boxes.iter().any(|&(lo, hi)| p.at.cmpge(lo).all() && p.at.cmple(hi).all()) {
+            inside |= 1 << j;
+        }
+    }
+    inside
 }
 
 #[cfg(test)]
