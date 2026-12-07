@@ -513,7 +513,11 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
         }
     }
     if let Some(d) = words.petdye {
-        if d.rule {
+        if crate::petdye::particles_only(&mesh, crate::particles::part_emitters(lib, model as u32).len()) {
+            // a body drawn by its particles alone: its glow as the world dyes it
+            // (`play::build_puppet_in`; its particles are not drawn here)
+            crate::petdye::apply_particle_body(&mut mesh, d, &|id| lib.lookup(id).is_some());
+        } else if d.rule {
             crate::petdye::apply_rule(&mut mesh, d, &|id| lib.lookup(id).is_some());
         } else {
             crate::petdye::apply(&mut mesh, d);
