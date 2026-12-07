@@ -165,7 +165,8 @@ or a browser (each described where it lives below):
   Flora and Environment: sliders, 0 to 100% of the plants and of the effect volumes, 100 the game's, Ground Fog: PS2
   or Exact, Art), Weather (a slider: 0 to 100% of the rain's and the snow's drops, 100 the game's), Foliage (Foliage Density: Retail, the
   game's, or 2x or 3x the plants grown by its rule, its own first; Foliage Reacts: Off, or On, the plants leaning from players and creatures and easing back; Foliage Distance: Retail, the game's 40 units, or 1.5x, 2x or 3x, 2x the most in a page and on a phone, the outer quarter growing in), Lighting (Dynamic Lighting, Sun Shadows, Light Shadows,
-  Shadow Distance: 250 to 1000, Ambient Occlusion, Particles: PS2 or Exact), UI (Ability Bars, Update
+  Shadow Distance: 250 to 1000, Ambient Occlusion, Particles: PS2 or Exact, Spell Effects: the spell
+  visuals at once, the PS2's 24 to 96, 64 by default, below), UI (Ability Bars, Update
   Notices, Text: Sharp or Smooth, HUD: Nearest or Sharp, Raid List, Pet Effects), Controller (Controller
   Focus, Capture Controller, and the touch screen's pad: Touch Stick Size and Touch Button Size,
   50 to 200% of the pad as it was, larger only as far as the screen has room; Touch Opacity, 10
@@ -427,6 +428,15 @@ or a browser (each described where it lives below):
   cascades stretched (the third by the scale's square root, the last to the distance,
   the near two kept) and the lights shadowed raised evenly from 8 to all 16 Dynamic
   Lighting draws (4 to 8 in a page and on Android); at 250 every number as before.
+  **Spell Effects** (jibrish, 2026-12-06: "default PC is 64 but they can turn it down to
+  24 and maybe increase it to 96"; a slider, 24 to 96 in eights): the spells' playbacks at once
+  (`vi::spell::SpellSystem::set_limit`) and their particles in step, 2,000 a 24
+  (`spells::particles_for`: 5,333 at 64, 8,000 at 96), grown at once and, lowered, the running
+  left to finish. Above 24 the player's own come first: a cast of the player's, the caster, the
+  target or a secondary, stops the oldest of another's when every playback is taken, and
+  another's emitters are born fewer as the particles pass three quarters, none when full. A
+  server that offers it (go-eqoa-server's 0x7EE8) is told the number (0x7EE9,
+  `Session::agree_spell_effects`). At 24 every number is the PS2's.
 - **The raid list** (the user's of 2026-11-07, "show names and hp in a way to
   accomodate"; `raidlist.rs`): on a server that has raid groups (go-eqoa-server: a
   group past four, its 0x7E18-0x7E1A), every member's name over a thin health bar in

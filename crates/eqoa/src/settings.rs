@@ -1640,6 +1640,16 @@ pub struct ClientOptions {
     /// them); Exact, blended at eight bits a channel (they pile up into a
     /// darker mass). PS2 by default, the game's look, as Ground Fog's.
     pub ps2_particles: bool,
+    /// Spell Effects (Extended > Graphics > Lighting, jibrish 2026-12-06:
+    /// "make this adjustable ... default PC is 64 but they can turn it down to
+    /// 24 and maybe increase it to 96"): how many spell visuals play at once,
+    /// `SPELL_FX_GAME` (the PS2's own 24 playbacks and 2,000 particles, every
+    /// one as the game plays it) to `SPELL_FX_MAX` in `SPELL_FX_STEP`s, the
+    /// particles in step (`spells::particles_for`); above the PS2's the
+    /// player's own come first (`spells::Spells::set_limit`), and a server
+    /// that offers it is told (`Session::agree_spell_effects`) and may send
+    /// more. `SPELL_FX_DEFAULT` by default.
+    pub spell_effects: u8,
     /// Ambient Occlusion (the user's of 2026-11-08, "lets add ambient
     /// occlusion"): off, the picture as the game draws it; on, the opaque
     /// scene's creases, corners and contacts darkened per pixel
@@ -1796,6 +1806,19 @@ pub const TOUCH_EDGE_MAX: u8 = (crate::touch::EDGE_MOST * 100.0 + 0.5) as u8;
 pub const TOUCH_EDGE_STEP: u8 = 1;
 /// Move Touch Pad's farthest move, in thousandths (`touch::MOVE_MOST`).
 pub const TOUCH_MOVE_MOST: i16 = (crate::touch::MOVE_MOST * 1000.0) as i16;
+
+/// Spell Effects' ends, step and default (`ClientOptions::spell_effects`):
+/// the PS2's 24 (`vi::spell::PLAYBACKS`) to 96 in eights, 64 by default.
+pub const SPELL_FX_GAME: u8 = vi::spell::PLAYBACKS as u8;
+pub const SPELL_FX_MAX: u8 = 96;
+pub const SPELL_FX_STEP: u8 = 8;
+pub const SPELL_FX_DEFAULT: u8 = 64;
+
+/// Spell Effects now: how many spell visuals play at once
+/// (`spells::Spells::set_limit`, `Play::agree_spell_effects`).
+pub fn spell_effects() -> usize {
+    client().spell_effects as usize
+}
 
 /// Shadow Distance's ends and step (`ClientOptions::shadow_distance`).
 pub const SHADOW_DISTANCE_GAME: u16 = 250;
@@ -2028,6 +2051,7 @@ impl Default for ClientOptions {
             master_volume: 100,
             ps2_fog: true,
             ps2_particles: true,
+            spell_effects: SPELL_FX_DEFAULT,
             ambient_occlusion: false,
             sun_shadows: false,
             light_shadows: false,
@@ -2457,6 +2481,10 @@ impl ClientOptions {
         if !self.ps2_particles {
             s.push_str("particles=exact\n");
         }
+        // Spell Effects only when not the default
+        if self.spell_effects != SPELL_FX_DEFAULT {
+            s.push_str(&format!("spell_effects={}\n", self.spell_effects));
+        }
         // Ambient Occlusion only when on
         if self.ambient_occlusion {
             s.push_str("ambient_occlusion=on\n");
@@ -2853,6 +2881,11 @@ impl ClientOptions {
                 ("ground_fog", "exact") => c.ps2_fog = false,
                 ("particles", "ps2") => c.ps2_particles = true,
                 ("particles", "exact") => c.ps2_particles = false,
+                ("spell_effects", v) => {
+                    if let Some(n) = v.parse::<u8>().ok().filter(|n| (SPELL_FX_GAME..=SPELL_FX_MAX).contains(n)) {
+                        c.spell_effects = n;
+                    }
+                }
                 ("ambient_occlusion", "on") => c.ambient_occlusion = true,
                 ("ambient_occlusion", "off") => c.ambient_occlusion = false,
                 ("sun_shadows", "on") => c.sun_shadows = true,
@@ -5118,6 +5151,24 @@ mod tests {
             assert_eq!(ClientOptions::from_text(bad).shadow_distance, 250, "{bad}: the game's");
         }
         assert_eq!(ClientOptions::from_text("shadow_distance=1000").shadow_distance, 1000);
+    }
+
+    /// Spell Effects, 64 by default and not written then, kept from the
+    /// PS2's 24 to 96; anything else leaves the default.
+    #[test]
+    fn spell_effects_kept_when_moved() {
+        let d = ClientOptions::default();
+        assert_eq!(d.spell_effects, 64, "the default");
+        assert!(!d.to_text().contains("spell_effects"), "the default not written");
+        let ps2 = ClientOptions { spell_effects: 24, ..Default::default() };
+        assert_eq!(ps2.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nspell_effects=24\n", "the PS2's written");
+        assert_eq!(ClientOptions::from_text(&ps2.to_text()), ps2);
+        for n in [24, 40, 96] {
+            assert_eq!(ClientOptions::from_text(&format!("spell_effects={n}")).spell_effects, n);
+        }
+        for bad in ["spell_effects=23", "spell_effects=97", "spell_effects=", "spell_effects=lots", "spell_effects=-64", "spell_effects=300"] {
+            assert_eq!(ClientOptions::from_text(bad).spell_effects, SPELL_FX_DEFAULT, "{bad}: the default");
+        }
     }
 
     /// Dynamic Lighting, off by default (the PS2's light), kept only when

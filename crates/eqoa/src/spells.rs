@@ -17,6 +17,12 @@
 //! effects go to the pad (`rumbles`: `VIClient`'s `Rumble`, which the client
 //! always hands the effect system). The effects run on a particle system of
 //! their own, not the world's.
+//!
+//! How many play at once is the client's own Spell Effects (`set_limit`,
+//! Extended > Graphics > Lighting): the game's 24 playbacks and 2,000
+//! particles at 24, as a PS2 plays them; above it more of each
+//! (`particles_for`), the player's own first (`SpellSystem::play_ranked`,
+//! `System::thin`). A new `Spells` is the game's until told.
 
 use esf::{Library, Ref};
 use render::billboard::{Batch, Strips};
@@ -29,6 +35,13 @@ use vi::hsprite::AnimScene;
 use vi::particle::{Color, Definition, System};
 use vi::spell::{SpellEffect, SpellScene, SpellSystem};
 use vi::vect::Vect3;
+
+/// The particles the spells' system holds for `playbacks` at once: the
+/// game's 2,000 for its 24, in step above (Spell Effects: 64, 5,333; 96,
+/// 8,000), rounded.
+pub fn particles_for(playbacks: usize) -> usize {
+    (playbacks * 2000 + 12) / 24
+}
 
 /// The player's actor.
 pub const SELF: i32 = 1000;
@@ -365,6 +378,19 @@ impl Spells {
         format!("{} spell effects, {} played, {} particles, {} bolt frames drawn, {} projectiles in flight, {} meshes on {} animated sprites", self.sys.effects.len(), self.played, self.sys.particle_count(&self.ps), self.bolts, self.flying.len(), self.meshes.len(), self.posed.len())
     }
 
+    /// Spell Effects: at most `n` playbacks at once and their particles
+    /// (`particles_for`), the player's own first above the game's 24
+    /// (`SpellSystem::play_ranked`, `System::thin`); grown at once, and
+    /// lowered, what runs plays out. At 24, the game's.
+    pub fn set_limit(&mut self, n: usize) {
+        if self.sys.limit() == n {
+            return;
+        }
+        self.sys.set_limit(n);
+        self.ps.set_limit(particles_for(n));
+        self.ps.thin = n > vi::spell::PLAYBACKS;
+    }
+
     /// An effect's DictID by its place in the files, for trying one out.
     pub fn nth(&self, i: usize) -> Option<u32> {
         self.sys.effects.get(i).map(|e| e.id)
@@ -483,7 +509,7 @@ impl Spells {
         let mut sc = Scene { bodies, made: &mut self.made, next: &mut self.next, sprites: &mut self.sprites, null: self.null, models: &self.models, time, camera, rumbles: &mut self.rumbles };
         for (c, caster, target, targets) in casts {
             let Some(&i) = self.by_dict.get(&c.effect) else { continue };
-            if self.sys.play(i, c.time, *caster, *target, targets, &mut sc) != -1 {
+            if self.sys.play_ranked(i, c.time, *caster, *target, targets, &mut sc, &mut self.ps) != -1 {
                 self.played += 1;
             }
         }
@@ -1371,5 +1397,49 @@ mod tests {
         edge.hear(&eye(), &mut rec);
         assert_eq!(rec.plays.len(), 1, "on the edge heard, past it not");
         assert!(edge.playing.contains_key(&MADE) && !edge.playing.contains_key(&(MADE + 1)));
+    }
+
+    /// Spell Effects (the client's own): the game's 24 playbacks and 2,000
+    /// particles until told; at 64, as many playbacks and 5,333 particles,
+    /// the player's own cast stopping the oldest of another's when all are
+    /// taken and another's emitters marked to thin; lowered to 24 again,
+    /// none cut short and none new till fewer run. The control: at 24 the
+    /// player's own past the 24th is refused, as a PS2 refuses it.
+    #[test]
+    fn spell_effects_set_the_playbacks_and_their_particles() {
+        use vi::spell::SpellEvent;
+        assert_eq!([particles_for(24), particles_for(32), particles_for(64), particles_for(96)], [2000, 2667, 5333, 8000]);
+        let mut s = Spells::empty(0);
+        assert_eq!((s.sys.limit(), s.ps.limit(), s.ps.thin), (24, 2000, false), "the game's until told");
+        s.set_limit(24);
+        assert_eq!((s.sys.limit(), s.ps.limit(), s.ps.thin), (24, 2000, false), "24: the game's");
+        // an effect that starts an emitter and waits ten seconds
+        let ev = |ty: i32, p04: i32, id: i32| SpellEvent { ty, p04, id, p0c: 0, p10: 0, f: [F::ZERO; 6] };
+        s.ps.add_definition(Definition::default());
+        s.sys.effects.push(SpellEffect { id: 0xABCD, lists: [vec![ev(3, 0, 0), ev(1, 1, 10_000)], Vec::new(), Vec::new()] });
+        s.by_dict.insert(0xABCD, 0);
+        let lib = Library::new();
+        let cast = |s: &mut Spells, casters: std::ops::Range<i32>, target: i32, t: i64| {
+            let casts: Vec<_> = casters.map(|a| (Cast { effect: 0xABCD, time: 0, caster: 0, target: 0, targets: Vec::new() }, a, target, Vec::new())).collect();
+            s.frame(&mut [], &casts, SELF, None, t, &Eye::default(), &lib, None);
+        };
+        cast(&mut s, 0..30, 100, 0);
+        assert_eq!((s.played, s.playing()), (24, 24), "the 24 the game plays");
+        cast(&mut s, SELF..SELF + 1, 100, 33);
+        assert_eq!((s.played, s.playing()), (24, 24), "the control: the player's own refused at 24");
+        s.set_limit(64);
+        assert_eq!((s.sys.limit(), s.ps.limit(), s.ps.thin), (64, 5333, true));
+        cast(&mut s, 30..80, 100, 66);
+        assert_eq!((s.played, s.playing()), (64, 64), "64 at once");
+        cast(&mut s, 80..81, 100, 99);
+        assert_eq!((s.played, s.playing()), (64, 64), "another's past them refused");
+        cast(&mut s, 81..82, SELF, 132);
+        assert_eq!((s.played, s.playing()), (65, 64), "one cast at the player: the oldest other's stopped for it");
+        let low: Vec<bool> = (0..s.ps.emitters.len()).filter_map(|i| s.ps.get(i)).map(|e| e.low).collect();
+        assert_eq!((low.len(), low.iter().filter(|&&l| !l).count()), (64, 1), "the player's own emitter not low, the rest low");
+        s.set_limit(24);
+        assert_eq!((s.sys.limit(), s.ps.limit(), s.ps.thin, s.playing()), (24, 2000, false, 64), "lowered: none cut short");
+        cast(&mut s, SELF..SELF + 1, 100, 165);
+        assert_eq!((s.played, s.playing()), (65, 64), "none new while more run");
     }
 }

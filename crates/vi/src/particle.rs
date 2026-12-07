@@ -12,6 +12,14 @@
 //!
 //! The random numbers are newlib's `rand()`, two per `VIRAND` (left operand
 //! first, as the EE calls them), passed in so a test can seed them.
+//!
+//! The client's own, for the spells' system (Spell Effects): a limit on the
+//! particles alive at once other than the pool's size (`System::set_limit`:
+//! more grows the pool; fewer refuses births past it, the ones alive living
+//! out their time), and with `System::thin` an emitter marked `low` spawns
+//! fewer as the pool fills past three quarters, none when it is full
+//! (`thinned`). At the pool's own size and `thin` off, as a new system is,
+//! every birth is the game's.
 
 use crate::csprite::Rand;
 use crate::fpu::{F, Model};
@@ -76,6 +84,15 @@ fn virand<M: Model>(rand: &mut Rand) -> F<M> {
     let a = F::<M>::from_int(rand.rand());
     let b = F::<M>::from_int(rand.rand());
     (a - b) * F::new(4.65661287e-10)
+}
+
+/// The client's own: the births of an emitter marked `low` with `live` of
+/// `limit` particles alive. Past three quarters, `count` times the room left
+/// over the last quarter (rounded down), none when it is full; below, all.
+fn thinned(count: i32, live: usize, limit: usize) -> i32 {
+    let quarter = limit / 4;
+    let room = limit.saturating_sub(live);
+    if room >= quarter { count } else { (count as i64 * room as i64 / quarter as i64) as i32 }
 }
 
 fn nonzero<M: Model>(v: &Vect3<M>) -> i32 {
@@ -453,6 +470,9 @@ pub struct Emitter<M: Model> {
     pub dyn_bounds: BBox<M>,
     /// in link order; a blender deleted leaves its place empty
     pub blenders: Vec<Option<Blender<M>>>,
+    /// the client's own: a spell's not the player's, whose births thin as
+    /// the pool fills (`System::thin`)
+    pub low: bool,
 }
 
 /// `VIBillboard`, as `Render` fills it.
@@ -470,6 +490,12 @@ pub struct Billboard<M: Model> {
 pub struct System<M: Model> {
     pool: Vec<Particle<M>>,
     free: VecDeque<usize>,
+    /// the client's own: the most alive at once, the pool's size unless
+    /// `set_limit` moved it
+    limit: usize,
+    /// the client's own: births of an emitter marked `low` thinned past three
+    /// quarters of the limit (`thinned`); off, the game's
+    pub thin: bool,
     pub defs: Vec<Option<Definition<M>>>,
     /// by id; an id is never reused (a spell's blender may outlive its
     /// emitter and must not find another in its place)
@@ -487,6 +513,8 @@ impl<M: Model> System<M> {
         System {
             pool: vec![Particle::default(); max],
             free: (0..max).collect(),
+            limit: max,
+            thin: false,
             defs: Vec::new(),
             emitters: Vec::new(),
             order: Vec::new(),
@@ -494,6 +522,27 @@ impl<M: Model> System<M> {
             dt_history: [F::ONE / F::new(30.0); 8],
             delta_time: F::ZERO,
         }
+    }
+
+    /// The client's own: at most `n` particles alive at once. More than the
+    /// pool holds grows it (the new places freed last); fewer refuses births
+    /// while `n` or more are alive, the ones alive living out their time.
+    pub fn set_limit(&mut self, n: usize) {
+        if n > self.pool.len() {
+            let had = self.pool.len();
+            self.pool.resize(n, Particle::default());
+            self.free.extend(had..n);
+        }
+        self.limit = n;
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// How many particles are alive.
+    pub fn live(&self) -> usize {
+        self.pool.len() - self.free.len()
     }
 
     pub fn add_definition(&mut self, d: Definition<M>) -> usize {
@@ -524,6 +573,7 @@ impl<M: Model> System<M> {
             static_bounds: BBox::default(),
             dyn_bounds: BBox::default(),
             blenders: Vec::new(),
+            low: false,
         };
         e.recompute_static_bbox();
         let id = self.emitters.len();
@@ -587,6 +637,7 @@ impl<M: Model> System<M> {
         n = n + e.carry;
         let count = n.0 as i32;
         e.carry = n - F::from_int(count);
+        let count = if self.thin && e.low { thinned(count, self.pool.len() - self.free.len(), self.limit) } else { count };
         let step = F::ONE / F::from_int(count);
         let mut at = e.last_location;
         let mut d = Vect3::new(e.location.x - e.last_location.x, e.location.y - e.last_location.y, e.location.z - e.last_location.z);
@@ -600,6 +651,11 @@ impl<M: Model> System<M> {
         };
         let mut i = 0;
         while i < count {
+            // the limit (the pool's size but for `set_limit`: then only an
+            // empty pool stops it, as the game's)
+            if self.pool.len() - self.free.len() >= self.limit {
+                break;
+            }
             let Some(pi) = self.free.pop_front() else { break };
             let a = &e.attributes;
             let mut p = Particle::default();
@@ -920,5 +976,83 @@ impl<M: Model> Emitter<M> {
             b.factor = f;
             b.changed = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fpu::Ee;
+
+    /// A system of `max` particles and one definition that is born 50 a
+    /// frame (400 a second, frames of an eighth: exact in the EE's floats)
+    /// and never ages (nothing renders).
+    fn fifty_a_frame(max: usize) -> System<Ee> {
+        let mut s = System::<Ee>::new(0, max);
+        let mut d = Definition::<Ee>::default();
+        d.attrs.birthrate = F::new(400.0);
+        s.add_definition(d);
+        s.delta_time = F::new(0.125);
+        s
+    }
+
+    /// The limit at the pool's own size is the game's: births stop only
+    /// when the pool is empty. Below it, births stop at the limit and the
+    /// pool keeps its size; above it, the pool grows and births go on to
+    /// the new limit. The control: no limit set, the pool's 100.
+    #[test]
+    fn a_limit_stops_births_and_a_larger_one_grows_the_pool() {
+        let mut rand = Rand(1);
+        let mut s = fifty_a_frame(100);
+        let e = s.create_emitter(0);
+        for _ in 0..3 {
+            s.update(e, &mut rand);
+        }
+        assert_eq!((s.live(), s.particle_count(e), s.limit()), (100, 100, 100), "the control: the pool's 100");
+        let mut s = fifty_a_frame(100);
+        let e = s.create_emitter(0);
+        s.set_limit(70);
+        for _ in 0..3 {
+            s.update(e, &mut rand);
+        }
+        assert_eq!((s.live(), s.pool.len()), (70, 100), "seventy, the pool as it was");
+        s.set_limit(160);
+        assert_eq!((s.live(), s.pool.len(), s.free.len()), (70, 160, 90), "grown, the alive kept");
+        for _ in 0..3 {
+            s.update(e, &mut rand);
+        }
+        assert_eq!(s.live(), 160, "on to the new limit");
+        s.set_limit(40);
+        assert_eq!(s.live(), 160, "lowered: none cut short");
+        s.update(e, &mut rand);
+        assert_eq!(s.live(), 160, "and none born while more than it are alive");
+    }
+
+    /// Past three quarters of the limit, a `low` emitter's births are
+    /// thinned by the room left in the last quarter, none when it is full,
+    /// while another's go on until the pool is full; `thin` off, the
+    /// control, both are born as the game's.
+    #[test]
+    fn a_low_emitter_thins_in_the_last_quarter() {
+        assert_eq!([thinned(50, 0, 400), thinned(50, 300, 400), thinned(50, 350, 400), thinned(50, 375, 400), thinned(50, 400, 400), thinned(50, 450, 400)], [50, 50, 25, 12, 0, 0]);
+        assert_eq!(thinned(7, 3, 3), 7, "a limit under four: no quarter to thin in");
+        let run = |thin: bool| {
+            let mut rand = Rand(1);
+            let mut s = fifty_a_frame(400);
+            s.thin = thin;
+            let (mine, other) = (s.create_emitter(0), s.create_emitter(0));
+            s.emitter(other).low = true;
+            for _ in 0..7 {
+                s.update(mine, &mut rand);
+            }
+            let mut live = vec![s.live()];
+            for e in [other, other, mine, other] {
+                s.update(e, &mut rand);
+                live.push(s.live());
+            }
+            (live, s.particle_count(mine), s.particle_count(other))
+        };
+        assert_eq!(run(true), (vec![350, 375, 387, 400, 400], 363, 37), "the other's 25 and 12, the player's to the full pool");
+        assert_eq!(run(false), (vec![350, 400, 400, 400, 400], 350, 50), "the control: as the game's, the first to come fills it");
     }
 }

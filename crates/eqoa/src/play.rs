@@ -4906,6 +4906,8 @@ impl Play {
         // Quest Markers: the server told what its row says (off, none drawn)
         self.session.agree_head_marks(crate::settings::head_marks());
         self.agree_number_tags();
+        // Spell Effects: the server told the number (it may send more past 24)
+        self.agree_spell_effects();
         self.agree_dps_meter();
         self.agree_faction_track();
         self.agree_quests();
@@ -5473,6 +5475,8 @@ impl Play {
     fn spells_frame(&mut self, walker: &mut Walker, lib: &Library, game_ms: i64, sound: Option<&mut crate::sound::Sound>) {
         use crate::spells::{Body, SELF, Spells};
         let spells = self.spells.get_or_insert_with(|| Spells::load(lib, game_ms));
+        // Spell Effects: the playbacks and particles at once, as the row says now
+        spells.set_limit(crate::settings::spell_effects());
         let me = self.session.self_id.map(|s| s as u32);
         let mut bodies: Vec<Body> = Vec::new();
         // each creature's hands as its sprite holds them (`SetAttackAction`'s
@@ -12446,6 +12450,13 @@ impl Play {
         self.options_wnd.mercs = self.session.mercs.is_some();
     }
 
+    /// Spell Effects: a server that offered to hear it told the client's
+    /// number at once and whenever the row moves (24, the PS2's; more, and it
+    /// may send its PC-only visuals).
+    fn agree_spell_effects(&mut self) {
+        self.session.agree_spell_effects(crate::settings::spell_effects() as u8);
+    }
+
     /// The DPS Meter: the server told what the Extended row says (off, the
     /// fights kept forgotten); a reset Extended asked done; and the Combat
     /// page's note while this server keeps no meter.
@@ -16883,6 +16894,47 @@ mod commands {
         set(0, "orange");
         p.agree_number_tags();
         assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 1]], "a row chosen: asked");
+        crate::settings::testing::reset(false);
+    }
+
+    /// Spell Effects tells a server that offered to hear it (0x7EE8) the row's
+    /// number (0x7EE9), at once and again when the row moves; the control: no
+    /// offer, nothing told.
+    #[test]
+    fn spell_effects_tell_the_server_the_number() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        crate::settings::testing::reset(false);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let mut p = Play::new(s, Player::default(), Box::default());
+        let answers = |p: &mut Play| -> Vec<Vec<u8>> {
+            p.session.flush();
+            let m = guaranteed(&sent.borrow()).into_iter().filter(|m| m.starts_with(&[0xE9, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let set = |n: u8| crate::settings::set_client(crate::settings::ClientOptions { spell_effects: n, ..crate::settings::client() });
+        p.agree_spell_effects();
+        assert!(answers(&mut p).is_empty(), "the control: no offer, nothing told");
+        p.session.spell_effects_offer = true;
+        p.agree_spell_effects();
+        p.agree_spell_effects();
+        assert_eq!(answers(&mut p), vec![vec![0xE9, 0x7E, 64]], "the default 64, told once");
+        set(24);
+        p.agree_spell_effects();
+        assert_eq!(answers(&mut p), vec![vec![0xE9, 0x7E, 24]], "the PS2's: told");
+        set(96);
+        p.agree_spell_effects();
+        p.agree_spell_effects();
+        assert_eq!(answers(&mut p), vec![vec![0xE9, 0x7E, 96]], "moved: told once");
         crate::settings::testing::reset(false);
     }
 

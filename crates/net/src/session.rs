@@ -1282,6 +1282,18 @@ fn read_npc_roles(r: &mut crate::stream::Reader) -> Option<(bool, Vec<(String, u
     Some((flags & 1 != 0, out))
 }
 
+/// go-eqoa-server's own: Spell Effects (jibrish, 2026-12-06), how many spell
+/// visuals a client plays at once. The offer, server to client once the player
+/// is in the world: a u8, the layout (1). CLIENT has no such case, so a PS2
+/// ignores it; nothing is told a server that made no offer.
+pub const OP_SPELL_EFFECTS_OFFER: u16 = 0x7EE8;
+/// The answer to [`OP_SPELL_EFFECTS_OFFER`], client to server, at the offer and
+/// whenever the setting changes (`agree_spell_effects`): a u8, the client's
+/// Spell Effects, 24 (the PS2's own playbacks, nothing past the game's) to 96.
+/// The server sends its PC-only visuals (plain 0x00B1s) only to a client that
+/// answered more than 24.
+pub const OP_SPELL_EFFECTS_ANSWER: u16 = 0x7EE9;
+
 /// go-eqoa-server's own: how many answers an NPC's box (0x0034) may hold (the
 /// owner, 2026-11-15: "lets increase the dialog box for heroic dungeons,
 /// coachmen etc. to stack higher before pagination"). Both ways, a u32: the
@@ -1965,6 +1977,11 @@ pub struct Session {
     /// The layout the offer named ([`OP_NUMBER_TAGS_OFFER`]).
     number_tags_layout: u8,
     number_tags_asked: Option<bool>,
+    /// Whether the server offered to hear Spell Effects
+    /// ([`OP_SPELL_EFFECTS_OFFER`]) on this connection, and the number it was
+    /// last told (none since the offer).
+    pub spell_effects_offer: bool,
+    spell_effects_told: Option<u8>,
     /// The same for the damage meter ([`OP_DPS_METER_OFFER`]), and the newest
     /// layout it offered (2: healing and power too).
     pub dps_meter_offer: bool,
@@ -2236,6 +2253,8 @@ impl Session {
             number_tags_offer: false,
             number_tags_layout: 0,
             number_tags_asked: None,
+            spell_effects_offer: false,
+            spell_effects_told: None,
             dps_meter_offer: false,
             dps_meter_layout: 0,
             dps_meter_asked: None,
@@ -2651,6 +2670,20 @@ impl Session {
         self.number_tags_asked = Some(want);
         let mut w = Writer::op(OP_NUMBER_TAGS_ANSWER);
         w.u8(if want { self.number_tags_layout.clamp(1, NUMBER_TAGS_LAYOUT) } else { 0 });
+        self.send(&w.data);
+    }
+
+    /// Spell Effects: a server that offered to hear it
+    /// ([`OP_SPELL_EFFECTS_OFFER`]) is told the client's number (`n`, 24 to
+    /// 96), at once and whenever it changes, and afresh at another offer; one
+    /// that made no offer is told nothing.
+    pub fn agree_spell_effects(&mut self, n: u8) {
+        if !self.spell_effects_offer || self.spell_effects_told == Some(n) {
+            return;
+        }
+        self.spell_effects_told = Some(n);
+        let mut w = Writer::op(OP_SPELL_EFFECTS_ANSWER);
+        w.u8(n);
         self.send(&w.data);
     }
 
@@ -3256,6 +3289,8 @@ impl Session {
                 self.head_marks.clear();
                 self.number_tags_offer = false;
                 self.number_tags_asked = None;
+                self.spell_effects_offer = false;
+                self.spell_effects_told = None;
                 self.dps_meter_offer = false;
                 self.dps_meter_layout = 0;
                 self.dps_meter_asked = None;
@@ -4005,6 +4040,15 @@ impl Session {
                     self.number_tags_offer = true;
                     self.number_tags_layout = layout;
                     self.number_tags_asked = None;
+                }
+            }
+            // Spell Effects offered (each world entry): told the number afresh
+            // (`agree_spell_effects`)
+            OP_SPELL_EFFECTS_OFFER => {
+                r.u8();
+                if !r.error {
+                    self.spell_effects_offer = true;
+                    self.spell_effects_told = None;
                 }
             }
             // the surnames offered (each world entry): answered 1 at once, the
@@ -6286,6 +6330,43 @@ mod tests {
         assert!(!s.number_tags_offer, "a new connection: no offer");
         s.agree_number_tags(true);
         assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
+    }
+
+    // Spell Effects (go-eqoa-server's 0x7EE8/0x7EE9): nothing told with no
+    // offer (the control); an offer told the number at once, a u8, and again
+    // only when it changes; the offer again told afresh; a new connection told
+    // nothing until it is offered again.
+    #[test]
+    fn spell_effects_offer_and_answer() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0xE9, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        s.agree_spell_effects(64);
+        assert_eq!(answers(&mut s), [], "no offer, nothing told");
+        assert!(!s.spell_effects_offer);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E]);
+        assert!(!s.spell_effects_offer, "a short offer is no offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E, 1]);
+        assert!(s.spell_effects_offer);
+        s.agree_spell_effects(64);
+        s.agree_spell_effects(64);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 64])], "told once");
+        s.agree_spell_effects(24);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 24])], "the PS2's: told");
+        s.agree_spell_effects(96);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 96])]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E, 1]);
+        s.agree_spell_effects(96);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 96])], "a new offer is told again");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(!s.spell_effects_offer, "a new connection: no offer");
+        s.agree_spell_effects(40);
+        assert_eq!(answers(&mut s), [], "a new connection: nothing told before its offer");
     }
 
     // The number tags' layout (go-eqoa-server's layout 2, the merc's bit): a

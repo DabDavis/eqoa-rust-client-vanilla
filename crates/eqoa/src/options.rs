@@ -87,13 +87,18 @@
 //!   lights shadowed (4 in a page and on Android) to every light Dynamic
 //!   Lighting draws, `render::Renderer::set_shadow_distance`),
 //!   Ambient Occlusion (Off, the game's picture; On: the opaque scene's
-//!   creases, corners and contacts darkened per pixel, `render::ao`) and
+//!   creases, corners and contacts darkened per pixel, `render::ao`),
 //!   Particles (2026-11-09; PS2, the game's look: the particles of blend
 //!   mode 3, the Red Swarming Death's swarm, the flies and stench of the
 //!   rotting, smoke, blended as the GS blends them into the PS2's 16-bit
 //!   frame, `render::Renderer::set_ps2_particles`, as Ground Fog's fog;
 //!   Exact: at eight bits a channel, where many faint puffs pile up into a
-//!   darker mass; here because World's page is full);
+//!   darker mass; here because World's page is full) and Spell Effects
+//!   (2026-12-06, jibrish: a slider and its number, how many spell visuals
+//!   play at once, the PS2's 24 to 96 in eights, 64 by default: 24 the
+//!   game's own playbacks and particles; above it more of each, the
+//!   player's own first, `spells::Spells::set_limit`, and a server that
+//!   offers it told, `Play::agree_spell_effects`);
 //! - Weather (2026-11-15, World's page full): Weather (a slider and its
 //!   number: the share of the rain's and the snow's drops drawn and the
 //!   splashes' brightness, 100, the game's, to 0 in tens,
@@ -1242,6 +1247,22 @@ impl WndOptions {
                     // Particles: their blend from the next frame (`viewer`,
                     // `render::Renderer::set_ps2_particles`)
                     63 => c.ps2_particles = !c.ps2_particles,
+                    // Spell Effects: on to the next of 24, 32 .. 96 (a number
+                    // between, one client.opt held, to the one past it); the
+                    // spells' limits from the next frame and the server told
+                    // (`Play::spells_frame`, `Play::agree_spell_effects`)
+                    SPELL_EFFECTS => {
+                        let (lo, hi, by) = (crate::settings::SPELL_FX_GAME as i32, crate::settings::SPELL_FX_MAX as i32, crate::settings::SPELL_FX_STEP as i32);
+                        let v = c.spell_effects as i32;
+                        if (d < 0 && v > lo) || (d > 0 && v < hi) {
+                            let off = v - lo;
+                            let to = if d > 0 { lo + (off / by + 1) * by } else { lo + (off - 1).div_euclid(by) * by };
+                            c.spell_effects = to.clamp(lo, hi) as u8;
+                            cues.push(11);
+                        } else {
+                            cues.push(9);
+                        }
+                    }
                     // Number Colors: round Default and the palette, the next
                     // number drawn in it and the server told from the next
                     // frame whether to tag them (`Session::agree_number_tags`)
@@ -2085,6 +2106,7 @@ impl WndOptions {
             Note::Lighting => match self.item {
                 53 => sun_note(&crate::settings::client()),
                 56 => light_note(&crate::settings::client()),
+                SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 _ => None,
             },
             Note::Meter => match self.item {
@@ -2159,6 +2181,11 @@ fn sun_note(c: &ClientOptions) -> Option<String> {
 /// And while Light Shadows are chosen: the same of them.
 fn light_note(c: &ClientOptions) -> Option<String> {
     (c.light_shadows && !c.dynamic_lighting).then(|| "Light Shadows need Dynamic Lighting".to_string())
+}
+
+/// And while Spell Effects is chosen: what its number means.
+fn spell_effects_note(n: u8) -> String {
+    if n <= crate::settings::SPELL_FX_GAME { "The PS2's own spell visuals".to_string() } else { "The PS2 shows 24 at once".to_string() }
 }
 
 /// The client's words for its own pages (no WORDS.TXT entry): the menu's
@@ -2354,6 +2381,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (crate::numsize::ITEMS[3], crate::numsize::LABELS[3]),
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto Target Swap"),
+    (SPELL_EFFECTS, "Spell Effects"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2447,6 +2475,12 @@ pub(crate) const AUTO_HEAL_GROUP: i32 = 380;
 /// Combat's page (a long page since); off with Auto-Cast. 381, not the next
 /// free, as Debuff Icons' 260 (380 is Auto-Cast Group Heals', built beside it).
 pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
+/// Spell Effects' item (jibrish, 2026-12-06: "make this adjustable ... default
+/// PC is 64 but they can turn it down to 24 and maybe increase it to 96"): how
+/// many spell visuals play at once (`settings::ClientOptions::spell_effects`),
+/// on Graphics' Lighting page after Particles. 390, not the next free, as
+/// Auto-Cast Group Heals' 380.
+pub(crate) const SPELL_EFFECTS: i32 = 390;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -2655,7 +2689,8 @@ const GROUPS: [(Group, &str); 5] = [(Group::Graphics, "Graphics"), (Group::Ui, "
 const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Video", items: VIDEO, note: Note::Scale, group: Group::Graphics },
     Category { name: "World", items: &[20, 35, 36, 37, 47, 25], note: Note::None, group: Group::Graphics },
-    Category { name: "Lighting", items: &[52, 53, 56, 57, 54, 63], note: Note::Lighting, group: Group::Graphics },
+    // Spell Effects (2026-12-06) after Particles, the other of the spells' looks
+    Category { name: "Lighting", items: &[52, 53, 56, 57, 54, 63, SPELL_EFFECTS], note: Note::Lighting, group: Group::Graphics },
     Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
     Category { name: "Textures", items: TEXTURES, note: Note::Textures, group: Group::Graphics },
     Category { name: "HUD", items: &[22, ITEM_QUICKBARS, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
@@ -3101,6 +3136,7 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
         62 => (c.touch_edge as f32 / TOUCH_EDGE_MAX as f32, Some(c.touch_edge as u16)),
         57 => (at(c.shadow_distance as f32, SHADOW_DISTANCE_GAME as f32, SHADOW_DISTANCE_MAX as f32), Some(c.shadow_distance)),
         FIELD_OF_VIEW => (at(c.fov as f32, crate::settings::FOV_MIN as f32, crate::settings::FOV_MAX as f32), Some(c.fov as u16)),
+        SPELL_EFFECTS => (at(c.spell_effects as f32, crate::settings::SPELL_FX_GAME as f32, crate::settings::SPELL_FX_MAX as f32), Some(c.spell_effects as u16)),
         SPELL_BAR_OPACITY => (c.spell_bar_opacity as f32 / 100.0, Some(c.spell_bar_opacity as u16)),
         SPELL_BAR_SIZE => {
             let n = crate::hudlayout::piece_scale_percent(crate::hudlayout::Piece::SpellBars);
@@ -3994,6 +4030,34 @@ mod tests {
         assert_eq!(value_text(&vui, 63), Some(wide("Exact")));
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::client().ps2_particles, "and back: two values");
+        // Spell Effects: a slider and its number, 64 by default, the PS2's 24
+        // at the left, a step of 8 a press, 96 at the right; the page says
+        // what the number means
+        goto!(SPELL_EFFECTS);
+        assert_eq!(w.item, SPELL_EFFECTS, "Spell Effects, after Particles");
+        assert_eq!((settings::spell_effects(), slider_at(SPELL_EFFECTS)), (64, Some((40.0 / 72.0, Some(64)))), "the default 64");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("The PS2 shows 24 at once"));
+        for want in [56, 48, 40, 32, 24] {
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!((settings::spell_effects(), cues.last()), (want, Some(&11)));
+        }
+        assert_eq!(slider_at(SPELL_EFFECTS), Some((0.0, Some(24))), "the PS2's at the left");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("The PS2's own spell visuals"));
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!((settings::spell_effects(), cues.last()), (24, Some(&9)), "nothing under the PS2's");
+        for _ in 0..9 {
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+        }
+        assert_eq!((settings::spell_effects(), slider_at(SPELL_EFFECTS)), (96, Some((1.0, Some(96)))), "24 to 96 in 9 steps of 8");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::spell_effects(), cues.last()), (96, Some(&9)), "nothing past 96");
+        settings::set_client(settings::ClientOptions { spell_effects: 70, ..settings::client() });
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::spell_effects(), 64, "a number between, as client.opt may hold, to the eight below");
+        settings::set_client(settings::ClientOptions { spell_effects: 70, ..settings::client() });
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::spell_effects(), 72, "or the eight above");
+        settings::set_client(settings::ClientOptions { spell_effects: 64, ..settings::client() });
         // UI: Ability Bars, Update Notices, Text, HUD, Raid List, Pet Effects
         goto!(22);
         assert_eq!(w.item, 22, "UI, Ability Bars");
@@ -4954,7 +5018,7 @@ mod tests {
             vec![
                 ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Field of View"]),
                 ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art"]),
-                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "Ambient Occlusion", "Particles"]),
+                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "Ambient Occlusion", "Particles", "Spell Effects"]),
                 ("Characters", vec!["Level of Detail", "NPC/PC Display", "NPC/PC Distance", "Shadows", "Feet on Slopes"]),
                 ("Textures", textures),
                 ("Weather", vec!["Weather"]),
