@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · No crash when the graphics card refuses a piece of the world
+
+- **The game no longer stops with "Buffer with 'group vertices' label is invalid" (or 'group indices').** When the graphics card turns down a piece of the world (most often short of memory, around a texture pack or just after the game got its graphics back), the game now makes its graphics again in place, as it does after a driver reset, and goes on. If it happens again within a minute, the game handles it as it already handles a driver that keeps resetting.
+
 ## 2026-12-06 · Two dyes for the Swarming Death
 
 - **The Red Swarming Death takes two colours: one for its cloud, one for the little face and hands inside it.** The Pet Groomer asks which to dye (the cloud, the face and hands, or both), and each keeps its own colour: dye only the face and the cloud stays as it was.

@@ -94,6 +94,12 @@ pub fn finish_bundle(device: &wgpu::Device, e: wgpu::RenderBundleEncoder<'_>, la
                 (c.lost)("a render bundle found it lost");
                 None
             }
+            Err(m) if is_refused_panic(&m) => {
+                set_lost_device(device_key(device));
+                let what = m.lines().map(str::trim).filter(|l| l.contains("is invalid")).next().unwrap_or("").to_string();
+                (c.lost)(&format!("a render bundle used something the device had refused to make: {what}"));
+                None
+            }
             Err(m) => panic!("{m}"),
         };
     }
@@ -103,6 +109,19 @@ pub fn finish_bundle(device: &wgpu::Device, e: wgpu::RenderBundleEncoder<'_>, la
 /// Whether a panic's message is wgpu's for a call on a lost device.
 pub fn is_lost_panic(message: &str) -> bool {
     message.contains("Parent device is lost")
+}
+
+/// Whether a panic's message is wgpu's for a bundle that used an object the
+/// device refused to make (an invalid buffer: Noro's crash report 4178 of
+/// 2026-12-07, an RTX 3070, "In a set_vertex_buffer command Buffer with
+/// 'group vertices' label is invalid", and Meowelle's 4086 of 12-05, the
+/// "group indices"). A refusal on a device being recovered, or one a
+/// recovery has made, reaches no handler that stops the frame (`gpulost`
+/// keeps it, or lets it go while the loss is not over), so the bundle that
+/// uses it is where it shows. Taken as the device lost: a recovery makes
+/// every object again, or, lost again this soon, the game starts again.
+pub fn is_refused_panic(message: &str) -> bool {
+    message.contains("RenderBundleEncoder::finish") && message.contains("is invalid")
 }
 
 /// How the game steps over wgpu's panic for a lost device (`finish_bundle`):
