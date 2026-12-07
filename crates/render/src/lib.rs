@@ -3262,6 +3262,33 @@ impl Renderer {
         rt::gi()
     }
 
+    /// Sets Traced Reflections (`rt::reflect`, `waterrt.wgsl`): with Ray
+    /// Tracing on, Sun Shadows' receivers and their structure (every
+    /// geometry's colour in its table) made again, and Improved Water's
+    /// traced layer with them, its reflections a ray through the structure.
+    /// A device made without a hit's vertices (`traced_light_capable`)
+    /// keeps the water's ray across the screen.
+    pub fn set_traced_reflections(&mut self, device: &wgpu::Device, on: bool) {
+        if on == rt::reflect() {
+            return;
+        }
+        rt::set_reflect(on);
+        if self.rt_on && self.sun.is_some() {
+            self.remake_sun(device);
+        }
+    }
+
+    /// Traced Reflections as set (`set_traced_reflections`, `rt::reflect`).
+    pub fn traced_reflections_set(&self) -> bool {
+        rt::reflect()
+    }
+
+    /// Whether Improved Water reflects by a ray: Traced Reflections set, on
+    /// a device that can, with Improved Water on and Sun Shadows traced.
+    pub fn traced_reflections(&self) -> bool {
+        self.water_on && self.sun_drawn().is_some_and(|(_, s)| s.water_rf) && self.water.as_ref().is_some_and(|w| w.sun.is_some())
+    }
+
     /// Whether the device can take Traced Light (`rt::gi_supported`).
     pub fn traced_light_capable(&self) -> bool {
         self.rt_gi_device
@@ -3447,7 +3474,9 @@ impl Renderer {
         if let Some(s) = self.sun.as_ref().filter(|_| w.sun.is_none() && !refused.contains(&WATER)) {
             made[1] = guarded(device, refused, said, WATER, || {
                 Some(match &s.water3 {
-                    // traced: the top level in its own group 3 (`Sun::water3`)
+                    // traced: the top level in its own group 3 (`Sun::water3`),
+                    // and with Traced Reflections the water's ray through it
+                    Some((layout3, _)) if s.water_rf => w.pipelines_over(device, &water::traced_source(&rt::vertex_return(&rt::receivers_wgsl_in(false)?)?)?, layouts, layout3),
                     Some((layout3, _)) => w.lit_pipelines(device, &rt::receivers_wgsl_in(false)?, true, layouts, layout3),
                     None => w.lit_pipelines(device, &sunshadow::receivers_wgsl()?, true, layouts, &s.layout3),
                 })

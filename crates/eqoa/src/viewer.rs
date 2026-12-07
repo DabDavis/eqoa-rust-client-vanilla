@@ -425,6 +425,7 @@ pub fn shot_with(
     // and Traced Light (`EQOA_GI`), before the device too
     let gi = gi_from_env();
     render::rt::set_gi(gi.map(|g| g.1).or_else(traced_gi));
+    render::rt::set_reflect(traced_reflect());
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter)))?;
     let mut renderer = Renderer::new(&device, &queue, render::TARGET_FORMAT);
     // Dynamic Lighting (kept only under `$EQOA_CONFIG` for a shot), before
@@ -1572,7 +1573,18 @@ pub fn shot_with(
         for _ in 1..frames {
             rgba = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
         }
-        eprintln!("traced light: {frames} frames of {g:?} in {:.1} s; runs {}; traced {:?}", t.elapsed().as_secs_f64(), renderer.traced_light(), renderer.ray_traced());
+        let v = loading.as_ref().map_or(&view, |l| &l.0);
+        eprintln!(
+            "traced light: {frames} frames of {g:?} in {:.1} s; runs {}; traced {:?}; sun {} dir {} ambient {} clear {} fog {:?}",
+            t.elapsed().as_secs_f64(),
+            renderer.traced_light(),
+            renderer.ray_traced(),
+            v.sun,
+            v.sun_dir,
+            v.ambient,
+            v.clear,
+            v.fog
+        );
     }
     // the look test: the same frame traced again, each with a new seed, and
     // the pictures averaged (`render::rt::Look`)
@@ -4357,6 +4369,7 @@ impl App {
             render::rt::note_adapter(&adapter);
             render::rt::set_wanted(crate::settings::client().ray_tracing);
             render::rt::set_gi(traced_gi());
+            render::rt::set_reflect(traced_reflect());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
             let info = adapter.get_info();
             crate::say(&format!("graphics: a new device on {} ({:?}), offscreen", info.name, info.backend));
@@ -4375,6 +4388,7 @@ impl App {
         render::rt::note_adapter(&adapter);
         render::rt::set_wanted(crate::settings::client().ray_tracing);
         render::rt::set_gi(traced_gi());
+        render::rt::set_reflect(traced_reflect());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
         let size = g.window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the surface cannot be configured")?;
@@ -5940,6 +5954,7 @@ impl ApplicationHandler for App {
             render::rt::note_adapter(&adapter);
             render::rt::set_wanted(crate::settings::client().ray_tracing);
             render::rt::set_gi(traced_gi());
+            render::rt::set_reflect(traced_reflect());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
             let ps2_sums = render::fog16::supported(&adapter);
             self.instance = Some(instance);
@@ -6009,6 +6024,7 @@ impl ApplicationHandler for App {
         render::rt::note_adapter(&adapter);
         render::rt::set_wanted(crate::settings::client().ray_tracing);
         render::rt::set_gi(traced_gi());
+        render::rt::set_reflect(traced_reflect());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
@@ -7346,18 +7362,28 @@ impl App {
                     // device was made without, a device that does in its
                     // place, once a run
                     let traced = traced_gi().filter(|_| ray_tracing);
-                    if traced.is_some() && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    // and Traced Reflections (Improved Water's ray through
+                    // the world), with it and the water: the same device
+                    let reflect = traced_reflect() && ray_tracing;
+                    if (traced.is_some() || reflect) && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         render::rt::set_wanted(true);
                         render::rt::set_gi(traced);
-                        crate::gpulost::planned("Traced Light turned on: a device that gives a ray's hit back is made in this one's place");
+                        render::rt::set_reflect(reflect);
+                        crate::gpulost::planned(if traced.is_some() {
+                            "Traced Light turned on: a device that gives a ray's hit back is made in this one's place"
+                        } else {
+                            "Traced Reflections turned on: a device that gives a ray's hit back is made in this one's place"
+                        });
                     }
                     if g.renderer.dynamic_lighting() != dynamic
                         || g.renderer.sun_shadows() != sun_shadows
                         || g.renderer.light_shadows() != light_shadows
                         || g.renderer.ray_tracing() != (ray_tracing && g.renderer.ray_traceable())
                         || g.renderer.traced_light_set() != traced
+                        || g.renderer.traced_reflections_set() != reflect
                     {
                         g.renderer.set_traced_light(&g.device, traced);
+                        g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
                         g.renderer.set_light_shadows(&g.device, light_shadows);
                         g.renderer.set_ray_tracing(&g.device, ray_tracing);
@@ -7392,7 +7418,7 @@ impl App {
                             (true, false, true) => "on, NOT made",
                         };
                         crate::say(&format!(
-                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {} ({:?}, {})",
+                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {})",
                             if dynamic { "on" } else { "off" },
                             made(sun_shadows, g.renderer.sun_shadow_drawn().is_some()),
                             // traced (Ray Tracing with Sun Shadows traced): no map
@@ -7408,6 +7434,13 @@ impl App {
                                 (Some(render::rt::GiMode::Sky), true) => "Sky, traced",
                                 (Some(render::rt::GiMode::Bounce), true) => "Bounce, traced",
                                 (Some(_), false) => "on, NOT traced: Ray Tracing off or this device cannot",
+                            },
+                            // (Improved Water is set after this, below)
+                            match (crate::settings::client().traced_reflections, reflect, g.renderer.ray_tracing() && g.renderer.traced_light_capable()) {
+                                (false, _, _) => "off",
+                                (true, false, _) => "on, NOT traced: needs Ray Tracing and Improved Water",
+                                (true, true, true) => "on, traced",
+                                (true, true, false) => "on, NOT traced: Ray Tracing off or this device cannot",
                             },
                             render::device_info(&g.device).backend,
                             render::device_info(&g.device).name,
@@ -8090,6 +8123,13 @@ static RT_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The same for Traced Light (a device that gives a ray's hit's vertices
 /// back, `render::rt::gi_supported`): once a run.
 static GI_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Traced Reflections as the options have it, for a device made now: on
+/// with Ray Tracing and Improved Water, which it needs.
+fn traced_reflect() -> bool {
+    let c = crate::settings::client();
+    c.traced_reflections && c.ray_tracing && c.improved_water
+}
 
 /// Traced Light as the options have it (`settings::ClientOptions::
 /// traced_light`), for a device made now; `None` off (or without Ray

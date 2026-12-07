@@ -1950,6 +1950,12 @@ pub struct ClientOptions {
     /// sky is hidden), 2 Bounce Light (the PS2's light replaced by the sun,
     /// the sky and their bounce traced); 0 off, the default.
     pub traced_light: u8,
+    /// Traced Reflections (Extended > Lighting, 2026-12-07): with Ray
+    /// Tracing and Improved Water on, the water's reflection a ray through
+    /// the world (`render::rt::reflect`, `waterrt.wgsl`) in place of its
+    /// short one across the screen: what stands off the screen or behind
+    /// something shows in it too. Off by default.
+    pub traced_reflections: bool,
     /// Shadow Distance (Extended > Lighting, 2026-11-09, the user's "the light
     /// shadows need a slider to raise to a greater distance"): how far out
     /// Sun Shadows and Light Shadows reach, from the game's
@@ -2346,6 +2352,7 @@ impl Default for ClientOptions {
             light_shadows: false,
             ray_tracing: false,
             traced_light: 0,
+            traced_reflections: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             dynamic_lighting: false,
@@ -2825,6 +2832,10 @@ impl ClientOptions {
             2 => s.push_str("traced_light=bounce\n"),
             _ => {}
         }
+        // Traced Reflections only when on
+        if self.traced_reflections {
+            s.push_str("traced_reflections=on\n");
+        }
         // Shadow Distance only when not the game's
         if self.shadow_distance != SHADOW_DISTANCE_GAME {
             s.push_str(&format!("shadow_distance={}\n", self.shadow_distance));
@@ -3243,6 +3254,8 @@ impl ClientOptions {
                 ("traced_light", "sky") => c.traced_light = 1,
                 ("traced_light", "bounce") => c.traced_light = 2,
                 ("traced_light", "off") => c.traced_light = 0,
+                ("traced_reflections", "on") => c.traced_reflections = true,
+                ("traced_reflections", "off") => c.traced_reflections = false,
                 ("shadow_distance", v) => {
                     if let Some(d) = v.parse::<u16>().ok().filter(|d| (SHADOW_DISTANCE_GAME..=SHADOW_DISTANCE_MAX).contains(d)) {
                         c.shadow_distance = d;
@@ -5522,6 +5535,23 @@ mod tests {
         }
         for bad in ["traced_light=on", "traced_light=2", "traced_light=Sky", "traced_light="] {
             assert_eq!(ClientOptions::from_text(bad).traced_light, 0, "{bad}: off");
+        }
+    }
+
+    /// Traced Reflections: off by default and not written then, kept when
+    /// on, nothing else turned on with it; anything but on or off leaves it
+    /// off.
+    #[test]
+    fn traced_reflections_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.traced_reflections && !d.to_text().contains("traced_reflections"), "off by default, not written");
+        let on = ClientOptions { traced_reflections: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntraced_reflections=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("traced_reflections=on");
+        assert!(!it.ray_tracing && !it.improved_water && !it.sun_shadows, "nothing it needs turned on with it");
+        for bad in ["traced_reflections=yes", "traced_reflections=1", "traced_reflections=On", "traced_reflections="] {
+            assert!(!ClientOptions::from_text(bad).traced_reflections, "{bad}: off");
         }
     }
 

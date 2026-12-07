@@ -175,10 +175,45 @@ pub fn gi() -> Option<Gi> {
     GI.lock().ok().and_then(|g| *g)
 }
 
+/// Traced Reflections (the options' Extended > Lighting, with Ray Tracing
+/// and Improved Water; off unless chosen): the water's reflection a ray
+/// through the acceleration structure in place of Improved Water's short
+/// one across the screen (`waterrt.wgsl`). Set before the device is made:
+/// it asks for the hit's vertices (the normal where the ray lands).
+static REFLECT: AtomicBool = AtomicBool::new(false);
+
+/// Sets Traced Reflections: before the device is made for it to be asked
+/// for, and before Sun Shadows' receivers are made for the water to take it.
+pub fn set_reflect(on: bool) {
+    REFLECT.store(on, Ordering::Relaxed);
+}
+
+/// Traced Reflections, as set.
+pub fn reflect() -> bool {
+    REFLECT.load(Ordering::Relaxed)
+}
+
+/// Traced Reflections' debug view (`EQOA_RF_DEBUG`, read once; never a
+/// player's): 0 the picture; 1 what each reflecting fragment's ray found,
+/// magenta nothing, blue the frame's own pixel, green the table's colour; 2
+/// the same for every fragment of the water, past the gate that keeps the
+/// ray where the reflection would show.
+pub(crate) fn reflect_debug() -> u32 {
+    static ENV: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| if cfg!(target_arch = "wasm32") { 0 } else { std::env::var("EQOA_RF_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0) })
+}
+
+/// Whether Improved Water's traced layer reflects by a ray on `device`:
+/// set, and the device gives a hit's vertices back.
+pub(crate) fn reflect_on(device: &wgpu::Device) -> bool {
+    reflect() && gi_supported(device)
+}
+
 /// Whether every geometry keeps a table entry with its colour (a bounce's,
-/// the look test's or Traced Light's) and its hit's vertices.
+/// the look test's, Traced Light's or a traced reflection's) and its hit's
+/// vertices.
 fn colored() -> bool {
-    look().is_some() || gi().is_some()
+    look().is_some() || gi().is_some() || reflect()
 }
 
 /// Sets the look test (`Look`), before the device is made.
@@ -384,6 +419,30 @@ pub(crate) fn layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut out = vec![tlas_entry()];
     out.extend(group3_entries());
     out
+}
+
+/// `layout_entries` for Improved Water's traced layer (`Sun::water3`): its
+/// top level gives a hit's vertices back while its reflections are traced
+/// (`reflect_on`, `vertex_return`).
+pub(crate) fn water_entries(reflect: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut out = layout_entries();
+    if reflect {
+        out[0].ty = wgpu::BindingType::AccelerationStructure { vertex_return: true };
+    }
+    out
+}
+
+/// A traced module's text with the hit's vertices enabled on its structure
+/// (Traced Reflections' water: `waterrt.wgsl` takes the normal where its
+/// ray lands), as the look test's are already. `None` if the declaration is
+/// not there once.
+pub(crate) fn vertex_return(text: &str) -> Option<String> {
+    const AS: &str = "var sun_tlas: acceleration_structure;";
+    const RETURNS: &str = "var sun_tlas: acceleration_structure<vertex_return>;";
+    if text.matches(RETURNS).count() == 1 {
+        return Some(text.to_string());
+    }
+    (text.matches(AS).count() == 1).then(|| format!("enable wgpu_ray_query_vertex_return;\n{}", text.replace(AS, RETURNS)))
 }
 
 /// The top level's entry (binding 1, the fragment's).
@@ -1496,18 +1555,28 @@ impl Rt {
 /// and hue it turned the town yellow); the white balance toward the
 /// daylight's hue (the sun's and the sky's light on an open surface), by
 /// `balance` as the sun is up (a cave by its torches keeps their warmth).
+///
+/// As the sun goes down (`sun_up`: 1 from 15 degrees over the horizon, 0
+/// at it and under it) the sky's light takes the ambient's own hue, not the
+/// clear colour's or the fog's: Freeport's dusk haze is red-pink and its
+/// ambient a cool blue, and their product lit every surface magenta where
+/// the game keeps its ground in the cool ambient (its walls toward the low
+/// sun pink).
+/// A sun under the horizon lights nothing, so it no longer counts in the
+/// white balance either (at 18:30 its colour is still pink and strong).
 pub(crate) fn daylight(view: &View, l: &Look) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
     let lin = |c: glam::Vec3| glam::Vec3::new(c.x.max(0.0).powf(2.2), c.y.max(0.0).powf(2.2), c.z.max(0.0).powf(2.2));
     let ambient = lin(view.ambient);
-    let hue = |c: glam::Vec3| {
+    let up = sun_up(view.sun_dir);
+    let hue = |c: glam::Vec3, saturation: f32| {
         let c = lin(c);
         let y = c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
-        if y <= 1e-4 { glam::Vec3::ONE } else { glam::Vec3::ONE.lerp(c / y, 0.5) }
+        if y <= 1e-4 { glam::Vec3::ONE } else { glam::Vec3::ONE.lerp(c / y, saturation) }
     };
-    let zenith = ambient * hue(view.clear);
-    let horizon = ambient * hue(view.fog.map_or(view.clear, |(_, _, c)| c));
+    let zenith = ambient * hue(view.clear, 0.5 * up);
+    let horizon = ambient * hue(view.fog.map_or(view.clear, |(_, _, c)| c), 0.5 * up);
     let lum = glam::Vec3::new(0.2126, 0.7152, 0.0722);
-    let sun = lin(view.sun) * l.sun;
+    let sun = lin(view.sun) * l.sun * up;
     let day = sun + zenith * l.sky;
     let mut wb = glam::Vec3::ONE;
     let y = day.dot(lum);
@@ -1517,6 +1586,14 @@ pub(crate) fn daylight(view: &View, l: &Look) -> (glam::Vec3, glam::Vec3, glam::
         wb /= wb.dot(lum);
     }
     (zenith, horizon, wb)
+}
+
+/// How far the sun is up for the traced light's sky and white balance
+/// (`daylight`): 1 from 15 degrees over the horizon, 0 at it and under it
+/// (`sun_dir` is the way its light travels: down by day).
+fn sun_up(sun_dir: glam::Vec3) -> f32 {
+    let d = sun_dir.normalize_or_zero();
+    (-d.y / 0.26).clamp(0.0, 1.0)
 }
 
 /// An opaque geometry's size: `vertices` read through `indices` indices.
@@ -1589,6 +1666,46 @@ mod tests {
         assert_eq!((at(0, 0), at(31, 40), at(32, 40), at(63, 63)), (0, 0, 15, 15));
         let solid = esf::Image { width: w, height: h, rgba: vec![255u8; (w * h * 4) as usize], alpha: false };
         assert!(mask_of(&solid).is_none(), "no mask for a solid texture");
+    }
+
+    /// Freeport at 18:30 (the frame's own values: the sun under the
+    /// horizon and still pink, a red-pink haze, a cool ambient): the sky's
+    /// light overhead and at the horizon in the ambient's hue, not magenta,
+    /// and a white balance of none, the set sun counting for nothing. At
+    /// 15:00 (the sun 45 degrees up) all are as before.
+    #[test]
+    fn a_dusk_sky_is_the_ambients_and_a_set_sun_balances_nothing() {
+        use glam::Vec3;
+        let look = Gi::with(GiMode::Bounce).light;
+        let lin = |c: Vec3| Vec3::new(c.x.powf(2.2), c.y.powf(2.2), c.z.powf(2.2));
+        let mut v = View::daylight(glam::Mat4::IDENTITY);
+        v.ambient = Vec3::new(0.294, 0.294, 0.392);
+        v.sun = Vec3::new(0.833, 0.451, 0.578);
+        v.sun_dir = Vec3::new(0.991, 0.131, 0.0);
+        v.clear = Vec3::new(0.769, 0.392, 0.396);
+        v.fog = Some((250.0, 800.0, v.clear));
+        let (zenith, horizon, wb) = daylight(&v, &look);
+        let a = lin(v.ambient);
+        assert!((zenith / zenith.length() - a / a.length()).length() < 1e-4, "overhead the ambient's hue: {zenith} vs {a}");
+        assert!((horizon / horizon.length() - a / a.length()).length() < 1e-4, "at the horizon too: {horizon} vs {a}");
+        assert!((wb - Vec3::ONE).length() < 1e-4, "no white balance from a set sun: {wb}");
+        // by day, the same as the half-saturated clear colour and the sun's
+        // balance it was
+        v.ambient = Vec3::splat(0.39);
+        v.sun = Vec3::new(1.0, 0.98, 0.78);
+        v.sun_dir = Vec3::new(0.707, -0.707, 0.0);
+        v.clear = Vec3::new(0.92, 0.85, 0.54);
+        v.fog = Some((250.0, 800.0, v.clear));
+        let (zenith, _, wb) = daylight(&v, &look);
+        let lum = Vec3::new(0.2126, 0.7152, 0.0722);
+        let c = lin(v.clear);
+        let want = lin(v.ambient) * Vec3::ONE.lerp(c / c.dot(lum), 0.5);
+        assert!((zenith - want).length() < 1e-5, "15:00 overhead as before: {zenith} vs {want}");
+        let day = lin(v.sun) + want * look.sky;
+        let k = look.balance * ((lin(v.sun).dot(lum) - 0.1) / 0.4).clamp(0.0, 1.0);
+        let mut old = Vec3::ONE / Vec3::ONE.lerp(day / day.dot(lum), k);
+        old /= old.dot(lum);
+        assert!((wb - old).length() < 1e-5, "15:00 balance as before: {wb} vs {old}");
     }
 
     /// The receivers' module holds the traced sun term and enables ray

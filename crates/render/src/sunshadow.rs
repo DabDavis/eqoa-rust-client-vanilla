@@ -451,6 +451,9 @@ pub(crate) struct Sun {
     /// and its layout: Improved Water's lit layer's, whose group 0 is its
     /// own (`water`). Its few draws bind it; the models' keep `bg`.
     pub(crate) water3: Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>,
+    /// Whether `water3`'s top level gives a hit's vertices back: Improved
+    /// Water's reflections traced (`rt::reflect_on`, `waterrt.wgsl`).
+    pub(crate) water_rf: bool,
 }
 
 impl Sun {
@@ -505,10 +508,11 @@ impl Sun {
         let mut frame = None;
         let mut frame_layout = None;
         let mut water3 = None;
+        let water_rf = rt.is_some() && rt::reflect_on(device);
         match (&rt, &tlas) {
             (Some(rt), Some(tlas)) => {
                 let mut w = vec![crate::uniform_entry(0, fs)];
-                w.extend(rt::layout_entries());
+                w.extend(rt::water_entries(water_rf));
                 let wl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
                 let mut wb = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
                 wb.extend(rt.bind_entries(tlas, &buf));
@@ -596,7 +600,7 @@ impl Sun {
             })
         };
         let (caster, solid) = (cast_pipeline("vs_cast", Some("fs_cast")), cast_pipeline("vs_cast_solid", None));
-        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default(), rt, frame, water3 })
+        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default(), rt, frame, water3, water_rf })
     }
 
     /// The receivers' group 3 entries for the sun past the lights' (0):
@@ -742,7 +746,9 @@ impl Sun {
         let gi = self.rt.as_ref().is_some_and(|r| r.gi.is_some());
         // and Light Shadows traced, the lamps' rays (by night above all)
         let lamps = self.rt.is_some() && r.lamps_traced() && view.lights.is_some();
-        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps {
+        // and Improved Water's reflections traced (`waterrt.wgsl`)
+        let reflect = self.water_rf && r.water();
+        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect {
             // traced, the structure Light Shadows' receivers still bind is
             // built once, if empty
             if let Some(rt) = &self.rt {
@@ -759,6 +765,8 @@ impl Sun {
             if lamps {
                 u.lamps = [1, lamps_inside(view, items), 0, 0];
             }
+            // Traced Reflections' debug view (`rt::reflect_debug`)
+            u.lamps[2] = rt::reflect_debug();
             queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
             let t = rt.traced.get();
             let _ = t;

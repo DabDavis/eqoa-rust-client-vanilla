@@ -1290,6 +1290,7 @@ impl WndOptions {
                     // Traced Light: Off, Sky Light, Bounce Light in turn,
                     // from the next frame (`viewer`, `render::rtgi`)
                     TRACED_LIGHT => c.traced_light = (c.traced_light as i32 + d.signum()).rem_euclid(3) as u8,
+                    TRACED_REFLECTIONS => c.traced_reflections = !c.traced_reflections,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -2245,6 +2246,7 @@ impl WndOptions {
                 56 => light_note(&crate::settings::client()),
                 RAY_TRACING => Some(ray_note(&crate::settings::client(), render::rt::adapter_has())),
                 TRACED_LIGHT => Some(traced_note(&crate::settings::client(), render::rt::adapter_has())),
+                TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), render::rt::adapter_has_gi())),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some("Fires and spells glow".to_string()),
@@ -2363,6 +2365,24 @@ fn traced_note(c: &ClientOptions, traces: bool) -> String {
             2 => "Sun and sky light traced",
             _ => "Light traced, not painted",
         }
+    }
+    .to_string()
+}
+
+/// And while Traced Reflections is chosen: what it does, or what it needs
+/// (`returns`: the graphics card traces and gives a ray's hit back,
+/// `render::rt::adapter_has_gi`).
+fn reflect_note(c: &ClientOptions, returns: bool) -> String {
+    if cfg!(target_arch = "wasm32") {
+        "Needs the desktop game"
+    } else if !returns {
+        "This card cannot trace"
+    } else if c.traced_reflections && !(c.ray_tracing && c.sun_shadows && c.dynamic_lighting) {
+        "Needs Ray Tracing on"
+    } else if c.traced_reflections && !c.improved_water {
+        "Needs Improved Water on"
+    } else {
+        "Water mirrors by a ray"
     }
     .to_string()
 }
@@ -2574,6 +2594,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (HDR_LIGHTING, "HDR Lighting"),
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
+    (TRACED_REFLECTIONS, "Traced Reflections"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
     (TRANSFER_LOAD, "Load from Account"),
@@ -2720,6 +2741,11 @@ pub(crate) const RAY_TRACING: i32 = 403;
 /// fills a scene traced with Ray Tracing (`render::rtgi`), after Ray
 /// Tracing's row.
 pub(crate) const TRACED_LIGHT: i32 = 404;
+/// Traced Reflections' item (Extended > Lighting, 2026-12-07): Improved
+/// Water's reflections a ray through the world with Ray Tracing
+/// (`render::rt::reflect`), after Traced Light's row. 405, the next free
+/// (420 and 430 to 433 are other branches').
+pub(crate) const TRACED_REFLECTIONS: i32 = 405;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -2941,7 +2967,7 @@ const ALL_CATEGORIES: [Category; 32] = [
     // Ray Tracing (2026-12-07) after Light Shadows, beside the shadows it traces;
     // Traced Light after Ray Tracing, which it needs; HDR Lighting (2026-12-07)
     // with the rows Dynamic Lighting carries, Glow at the foot
-    Category { name: "Lighting", items: &[52, 53, 56, RAY_TRACING, TRACED_LIGHT, 57, HDR_LIGHTING, 54, 63, SPELL_EFFECTS, GLOW], note: Note::Lighting, group: Group::Graphics },
+    Category { name: "Lighting", items: &[52, 53, 56, RAY_TRACING, TRACED_LIGHT, TRACED_REFLECTIONS, 57, HDR_LIGHTING, 54, 63, SPELL_EFFECTS, GLOW], note: Note::Lighting, group: Group::Graphics },
     Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
     Category { name: "Textures", items: TEXTURES, note: Note::Textures, group: Group::Graphics },
     Category { name: "HUD", items: &[22, ITEM_QUICKBARS, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
@@ -3245,6 +3271,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
         RAY_TRACING => on_off(c.ray_tracing),
+        TRACED_REFLECTIONS => on_off(c.traced_reflections),
         TRACED_LIGHT => wide(match c.traced_light {
             1 => "Sky",
             2 => "Bounce",
@@ -5358,7 +5385,7 @@ mod tests {
             vec![
                 ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Texture Filtering", "Edge Smoothing", "Field of View"]),
                 ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art", "Improved Water"]),
-                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Ray Tracing", "Traced Light", "Shadow Distance", "HDR Lighting", "Ambient Occlusion", "Particles", "Spell Effects", "Glow"]),
+                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Ray Tracing", "Traced Light", "Traced Reflections", "Shadow Distance", "HDR Lighting", "Ambient Occlusion", "Particles", "Spell Effects", "Glow"]),
                 ("Characters", vec!["Level of Detail", "NPC/PC Display", "NPC/PC Distance", "Shadows", "Feet on Slopes"]),
                 ("Textures", textures),
                 ("Weather", vec!["Weather"]),
