@@ -1620,6 +1620,11 @@ pub struct ClientOptions {
     /// plants round a player or a creature lean away from it and ease back
     /// once it has passed (`flora::React`).
     pub foliage_reacts: bool,
+    /// Improved Water (the owner's, 2026-12-07; Graphics > World): off, the
+    /// game's water; on, its surfaces rippled, glinting, reflecting the sky
+    /// and what stands by them, and fading at the shore (`render::water`,
+    /// `water_surfaces`). Off by default.
+    pub improved_water: bool,
     /// Foliage Distance (Heirloom petition 3356, 2026-11-27): 100, Retail,
     /// the game's 40 units round the camera; 150, 200 or 300 (one of
     /// `FOLIAGE_DISTANCES`), the plants drawn that many times as far, the
@@ -2052,6 +2057,7 @@ impl Default for ClientOptions {
             weather: SHARE_FULL,
             foliage_density: 1,
             foliage_reacts: false,
+            improved_water: false,
             foliage_distance: vi::flora::DISTANCE_RETAIL,
             master_volume: 100,
             ps2_fog: true,
@@ -2474,6 +2480,10 @@ impl ClientOptions {
         if self.foliage_reacts {
             s.push_str("foliage_reacts=on\n");
         }
+        // Improved Water only when on
+        if self.improved_water {
+            s.push_str("improved_water=on\n");
+        }
         if self.foliage_distance != vi::flora::DISTANCE_RETAIL && FOLIAGE_DISTANCES.contains(&self.foliage_distance) {
             s.push_str(&format!("foliage_distance={}\n", self.foliage_distance));
         }
@@ -2877,6 +2887,8 @@ impl ClientOptions {
                     }
                 }
                 ("foliage_reacts", "off") => c.foliage_reacts = false,
+                ("improved_water", "on") => c.improved_water = true,
+                ("improved_water", "off") => c.improved_water = false,
                 ("shadows", "on") => c.shadows = true,
                 ("shadows", "off") => c.shadows = false,
                 ("feet_on_slopes", "on") => c.feet_on_slopes = true,
@@ -5479,6 +5491,23 @@ mod tests {
         for bad in ["foliage_density=0", "foliage_density=4", "foliage_density=x", "foliage_reacts=yes"] {
             let c = ClientOptions::from_text(bad);
             assert_eq!((c.foliage_density, c.foliage_reacts), (1, false), "{bad}: the default");
+        }
+    }
+
+    /// Improved Water: off by default and then not written; on kept and read
+    /// back; anything else off.
+    #[test]
+    fn improved_water_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.improved_water, "off, the game's water");
+        assert!(!d.to_text().contains("water"), "nothing kept while off");
+        let c = ClientOptions { improved_water: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("improved_water=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t) == c, "read back");
+        assert!(!ClientOptions::from_text("improved_water=on\nimproved_water=off").improved_water, "the last line wins");
+        for bad in ["improved_water=1", "improved_water=yes", "improved_water=", "water=on"] {
+            assert!(!ClientOptions::from_text(bad).improved_water, "{bad}: off");
         }
     }
 

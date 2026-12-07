@@ -447,6 +447,9 @@ struct Loaded {
     props: AnimatedProps,
     props_at: usize,
     textures: u64,
+    /// Its water was looked for (`water_surfaces`, while Improved Water is
+    /// on): one uploaded with it off is uploaded again once it is on.
+    water: bool,
 }
 
 pub struct Streamer {
@@ -560,10 +563,23 @@ impl Streamer {
                 distance(**i).total_cmp(&distance(**j))
             }).map(|(_, l)| l)
         }).flatten();
-        let refreshed = refresh.is_some();
+        let mut refreshed = refresh.is_some();
         if let Some(zone) = refresh {
             g.renderer.retexture_group(g.device, g.queue, &mut zone.group, &render::library_textures(lib));
             zone.textures = generation;
+        }
+        // Improved Water turned on with zones in: the nearest of those built
+        // without their water built again, one in a free slot, as a zone
+        // streams in (their water then drawn as the game's until then)
+        if n == 0 && !refreshed && g.renderer.water() {
+            let dry = self.zones.iter().filter(|(_, l)| !l.water).map(|(&z, _)| z).min_by(|&i, &j| {
+                let distance = |z: usize| world.zone_bounds[z].distance_squared(&eye).0;
+                distance(i).total_cmp(&distance(j))
+            });
+            if let Some(z) = dry {
+                self.upload(z, world, lib, &mut g);
+                refreshed = true;
+            }
         }
         !release.is_empty() || n > 0 || refreshed
     }
@@ -572,7 +588,15 @@ impl Streamer {
     fn upload(&mut self, z: usize, world: &mut World<Ee>, lib: &Library, g: &mut Gpu) {
         let Some((zf, zn)) = lib.zone(self.file, z) else { return };
         let textures = render::library_textures(lib);
-        let s = scene::zones(lib, zf, &[zn], &format!("zone {z}"), true);
+        let mut s = scene::zones(lib, zf, &[zn], &format!("zone {z}"), true);
+        // its water, only while Improved Water is on (`water_surfaces`):
+        // the option's, as the zones round the spawn are built before the
+        // renderer is told it (their water runs then recorded again,
+        // `Renderer::rewater`, not the zones built twice)
+        let water = g.renderer.water() || (crate::settings::client().improved_water && !g.renderer.water_refused());
+        if water {
+            crate::water_surfaces::annotate_scene(&mut s, world);
+        }
         let props = AnimatedProps::new(world, lib, &s.hsprites);
         let prop_mats = props.matrices(world);
         let mut parts: Vec<GroupPart> =
@@ -580,7 +604,7 @@ impl Streamer {
         let props_at = parts.len();
         parts.extend(props.groups.iter().zip(&prop_mats).map(|(group, mats)| GroupPart { model: &group.model, instances: mats, statics: &[], moves: true, baked: false }));
         let group = g.renderer.upload_group(g.device, g.queue, &parts, &textures);
-        self.zones.insert(z, Loaded { group, props, props_at, textures: crate::texpack::generation() });
+        self.zones.insert(z, Loaded { group, props, props_at, textures: crate::texpack::generation(), water });
     }
 
     /// Replace all graphics resources after the previous device is lost.
@@ -598,6 +622,14 @@ impl Streamer {
         for l in self.zones.values_mut() {
             r.relight(device, &mut l.group);
         }
+    }
+
+    /// Every zone's runs with water in them recorded again where Improved
+    /// Water changed since (`Renderer::rewater`): turned on or off, its copy
+    /// made larger, a lighting's water pipelines made. Each frame; most
+    /// frames none. Returns how many runs.
+    pub fn rewater(&mut self, r: &Renderer, device: &wgpu::Device) -> usize {
+        self.zones.values_mut().map(|l| r.rewater(device, &mut l.group)).sum()
     }
 
     /// Whether the zones round `at` are in and drawn: what the loading screen
