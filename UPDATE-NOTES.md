@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-06 · Two dyes for the Swarming Death
+
+- **The Red Swarming Death takes two colours: one for its cloud, one for the little face and hands inside it.** The Pet Groomer asks which to dye (the cloud, the face and hands, or both), and each keeps its own colour: dye only the face and the cloud stays as it was.
+- **A dyed face and hands now show their colour.** Before, a dye on them only darkened them, and a blue or green one made them all but vanish; now they glow in the dye's colour, as faint as they always are.
+
 ## 2026-12-06 · Spell Effects: more spell visuals at once
 
 - **New option: Spell Effects** (Extended → Graphics → Lighting, after Particles). A slider from 24 to 96 sets how many spell visuals can play at once. The default is 64.

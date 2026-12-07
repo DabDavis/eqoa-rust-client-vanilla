@@ -1541,18 +1541,22 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     }
                     // and a pet's dyes, each on its area (`petdye`)
                     let petdye = petdye_of(e);
+                    // a dyed body drawn by its particles alone (the Red Swarming
+                    // Death, petition 3837): its glow (the swarm's face and
+                    // hands) in its area's dye as its particles are, and its
+                    // own emitters in the dye's colour too (`in_hand`)
+                    let particle_body = petdye.is_some() && crate::petdye::particles_only(&model, crate::particles::part_emitters(lib, e.drawn_model).len());
                     if let Some(d) = petdye {
-                        if d.rule {
+                        if particle_body {
+                            crate::petdye::apply_particle_body(&mut model, d, &|id| lib.lookup(id).is_some());
+                        } else if d.rule {
                             // the rule's areas: its clothing and the rest
                             crate::petdye::apply_rule(&mut model, d, &|id| lib.lookup(id).is_some());
                         } else {
                             crate::petdye::apply(&mut model, d);
                         }
                     }
-                    // a dyed body drawn by its particles alone (the Red Swarming
-                    // Death): its own emitters in the dye's colour too (petition
-                    // 3837, `in_hand`)
-                    let pet_particles = petdye.filter(|_| crate::petdye::particles_only(&model, crate::particles::part_emitters(lib, e.drawn_model).len())).and_then(crate::petdye::particle_tint);
+                    let pet_particles = petdye.filter(|_| particle_body).and_then(crate::petdye::particle_tint);
                     // a gingerbread man's icing (`toys::ice`: the body's aura, while the
                     // Gingerbread Man's illusion is shown)
                     if let Some(cs) = &sprite

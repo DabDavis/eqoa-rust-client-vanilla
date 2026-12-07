@@ -93,13 +93,33 @@ pub fn particles_only(model: &esf::Model, emitters: usize) -> bool {
 /// own brightness, `aura::recolor_quads`): the area the Pet Groomer dyes on
 /// such a body (it wears no clothing, so by the rule its one area is area 2,
 /// on a body of a `petdyeareas` row area 1), else the other; as much of the
-/// colour as its alpha says (`npctint::multipliers`). A colour darker than
-/// `PARTICLE_LEAST` is lifted to it, its hue kept: the particles light what
-/// is behind them, and a black one would put the pet out. None for dyes that
-/// change nothing.
+/// colour as its alpha says (`npctint::multipliers`). A row of two areas (a
+/// mask) is the particles' area 1 alone, its mask's batches area 2: the Red
+/// Swarming Death's row names its cloud and its face and hands (its one
+/// glowing batch), each dyed on its own, so a dye on the face alone leaves
+/// the cloud its own red. A colour darker than `PARTICLE_LEAST` is lifted to
+/// it, its hue kept: the particles light what is behind them, and a black one
+/// would put the pet out. None for dyes that change nothing.
 pub fn particle_tint(d: PetDye) -> Option<[u8; 3]> {
-    let order = if d.rule { [1, 0] } else { [0, 1] };
-    let c = order.into_iter().map(|i| d.area[i]).find(|&c| c != 0 && crate::npctint::changes(c))?;
+    let order: &[usize] = if d.rule {
+        &[1, 0]
+    } else if d.mask != 0 {
+        &[0]
+    } else {
+        &[0, 1]
+    };
+    let c = order.iter().map(|&i| d.area[i]).find(|&c| c != 0 && crate::npctint::changes(c))?;
+    particle_rgb(c)
+}
+
+/// A dye 0xRRGGBBAA as a body drawn by its particles alone wears it
+/// ([`particle_tint`], [`apply_particle_body`]): as much of it as its alpha
+/// says, lifted to `PARTICLE_LEAST` when darker, its hue kept. None for 0 or
+/// a dye that changes nothing.
+fn particle_rgb(c: u32) -> Option<[u8; 3]> {
+    if c == 0 || !crate::npctint::changes(c) {
+        return None;
+    }
     let m = crate::npctint::multipliers(c);
     let hi = m.into_iter().max().unwrap_or(0);
     let m = if hi >= PARTICLE_LEAST {
@@ -110,6 +130,44 @@ pub fn particle_tint(d: PetDye) -> Option<[u8; 3]> {
         m.map(|v| (v * PARTICLE_LEAST + hi / 2) / hi)
     };
     Some(m.map(|v| v.min(255) as u8))
+}
+
+/// The recolour (`render::recolor::DYE`) that draws a texture in colour `c`
+/// as `aura::glow` draws a particle in it: `c`'s hue and saturation, each
+/// texel's own lightness times how much of a colour `c` is (a full colour
+/// keeps all of it, a grey its own lightness's share: black puts it out).
+pub fn glow_recolor(c: [u8; 3]) -> u32 {
+    let f = c.map(|v| v as f32 / 255.0);
+    let (h, s, _) = render::recolor::hsl_of(f);
+    let (hi, lo) = (f[0].max(f[1]).max(f[2]), f[0].min(f[1]).min(f[2]));
+    let sat = if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+    let keep = sat + (1.0 - sat) * hi;
+    let byte = |v: f32| v.round().clamp(0.0, 255.0) as u32;
+    render::recolor::DYE << 24 | (byte(h * 256.0) & 0xFF) << 16 | byte(s * 255.0) << 8 | byte(keep * 128.0)
+}
+
+/// `model`, a body drawn by its particles alone ([`particles_only`]), in dyes
+/// `d`: each batch of a dyed area in that area's colour as its particles take
+/// theirs ([`particle_rgb`], [`glow_recolor`]: the dye's hue at each texel's
+/// own brightness), its layers' colours made grey at their own brightness so
+/// the dye is the whole of their hue, their alpha kept. A multiply would put
+/// it out: the Red Swarming Death's face and hands (its one batch, an
+/// additive glow) are a dark brown texture that a blue dye leaves black. By
+/// the rule (a body of no clothing) every batch is area 2; by a row, its
+/// mask's are area 2 and the rest area 1 (the swarm's row: the cloud area 1,
+/// its face and hands, material 0, area 2). An undyed area keeps its own.
+/// `taken` is what a recoloured name must not be (a library's lookup).
+pub fn apply_particle_body(model: &mut esf::Model, d: PetDye, taken: &dyn Fn(i32) -> bool) {
+    for b in model.batches.iter_mut() {
+        let area = if d.rule { 1 } else { d.area_of(b.material) };
+        let Some(c) = particle_rgb(d.area[area]) else { continue };
+        let r = glow_recolor(c);
+        for l in b.layers.iter_mut() {
+            l.texture = render::recolor::recolored(l.texture, r, taken);
+            let hi = l.color[0].max(l.color[1]).max(l.color[2]);
+            l.color = [hi, hi, hi, l.color[3]];
+        }
+    }
 }
 
 /// How much of texture `tex` is clothing, by the rule (go-eqoa-server's
@@ -340,6 +398,58 @@ mod tests {
         }
     }
 
+    /// A Red Swarming Death of a row of two areas (area 1 "Cloud", area 2
+    /// "Face and hands", material 0: its one batch, an additive glow): the
+    /// cloud takes area 1 alone and the face and hands area 2 alone, so each
+    /// is dyed apart. The control: a row of one area (no mask) still falls
+    /// back as before.
+    #[test]
+    fn the_swarms_cloud_and_face_are_dyed_apart() {
+        let two = |a: u32, b: u32| PetDye { look: 0x6E5E_0E2A, area: [a, b], mask: 1, rule: false };
+        let (red, blue) = (0xFF00_00FF, 0x0000_FFFF);
+        assert_eq!(particle_tint(two(red, blue)), Some([255, 0, 0]), "both: the cloud area 1's");
+        assert_eq!(particle_tint(two(red, 0)), Some([255, 0, 0]), "the cloud alone");
+        assert_eq!(particle_tint(two(0, blue)), None, "the face alone: the cloud its own");
+        // its face and hands: material 0, an additive glow
+        let glow = || esf::Model { batches: vec![esf::Batch { material: 0, layers: vec![esf::Layer { blend: 1, ..layer([200, 120, 80, 77]) }], indices: vec![0, 1, 2], lod: None }], ..Default::default() };
+        let face = |d: PetDye| {
+            let mut m = glow();
+            apply_particle_body(&mut m, d, &|_| false);
+            let l = &m.batches[0].layers[0];
+            (l.color, render::recolor::source_of(l.texture))
+        };
+        let blue_face = ([200, 200, 200, 77], Some((7, glow_recolor([0, 0, 255]))));
+        assert_eq!(face(two(red, blue)), blue_face, "both: the face area 2's, its layer grey at its own brightness, alpha kept");
+        assert_eq!(face(two(0, blue)), blue_face, "the face alone");
+        assert_eq!(face(two(red, 0)), ([200, 120, 80, 77], None), "the cloud alone: the face its own");
+        let one = PetDye { look: 0x6E5E_0E2A, area: [0, blue], mask: 0, rule: false };
+        assert_eq!(particle_tint(one), Some([0, 0, 255]), "the control: no mask, the other when area 1 is undyed");
+        // by the rule (no row: the dyes the groomer put on before it) the
+        // face is the cloud's area 2, as the particles' first
+        let rule = PetDye { look: 0x6E5E_0E2A, area: [0, blue], mask: 0, rule: true };
+        assert_eq!((face(rule), particle_tint(rule)), (blue_face, Some([0, 0, 255])));
+    }
+
+    /// The glow's recolour is the particles' colour (`aura::glow`): a full
+    /// colour's hue and saturation at the texel's own lightness, a grey its
+    /// lightness's share (black: the least a particle keeps, `PARTICLE_LEAST`).
+    /// On the swarm's own dark brown, a blue dye draws a blue as bright as
+    /// the brown, where a multiply left (0, 0, 32).
+    #[test]
+    fn the_glow_takes_the_dyes_hue_at_its_own_brightness() {
+        use render::recolor::{recolor_rgb, DYE};
+        assert_eq!(glow_recolor([0, 0, 255]), DYE << 24 | 171 << 16 | 255 << 8 | 128, "blue: two thirds of a turn, all of the colour");
+        assert_eq!(glow_recolor([255, 0, 0]), DYE << 24 | 255 << 8 | 128, "red");
+        assert_eq!(glow_recolor([128, 128, 128]), DYE << 24 | 64, "a grey: half the lightness");
+        let brown = [82, 56, 32];
+        let blue = recolor_rgb(brown, glow_recolor([0, 0, 255]));
+        assert!(blue[2] >= 82 && blue[0] < 8 && blue[1] < 8, "{blue:?}");
+        let dim = recolor_rgb(brown, glow_recolor(particle_rgb(0x0000_00FF).unwrap()));
+        assert!(dim[0] == dim[1] && dim[1] == dim[2] && dim[0] > 0 && dim[0] < 40, "black: a dim grey, {dim:?}");
+        assert_eq!(particle_rgb(0), None);
+        assert_eq!(particle_rgb(0xFFFF_FFFF), None, "white changes nothing");
+    }
+
     /// Petition 3837 on the disc (CHAR.ESF; skips without one): the Red
     /// Swarming Death (0x6E5E0E2A) and the insect swarm (0x3670482D) are
     /// drawn by their particles alone, and no other CSprite is; the control:
@@ -361,6 +471,13 @@ mod tests {
             particles_only(&model, emitters)
         };
         assert!(body(0x6E5E_0E2A), "the Red Swarming Death");
+        // its face and hands are its one batch, material 0: what go-eqoa-server's
+        // petdyeareas row for it names as area 2 ("Face and hands", the cloud area 1)
+        let swarm = lib.lookup(0x6E5E_0E2Au32 as i32).and_then(|r| lib.build_model(r)).unwrap_or_default();
+        for b in &swarm.batches {
+            eprintln!("swarm batch: material {}, {} triangles, layers {:?}", b.material, b.indices.len() / 3, b.layers.iter().map(|l| (l.texture as u32, l.blend, l.color, l.emissive)).collect::<Vec<_>>());
+        }
+        assert_eq!(swarm.batches.iter().map(|b| b.material).collect::<Vec<_>>(), [0]);
         assert!(body(0x3670_482D), "the insect swarm");
         assert!(!body(0x70D8_98C6), "the control: a human");
         // of CHAR.ESF's CSprites, those two alone

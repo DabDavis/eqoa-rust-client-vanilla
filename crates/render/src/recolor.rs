@@ -397,8 +397,8 @@ fn skin(c: [f32; 3], r: u32, from: &SkinRef) -> [f32; 3] {
 }
 
 /// An RGB colour's hue (turns, 0..1), saturation and lightness (HSL), for
-/// `crate::tattoo`.
-pub(crate) fn hsl_of(c: [f32; 3]) -> (f32, f32, f32) {
+/// `crate::tattoo` and the eqoa crate's pet dyes (`petdye::glow_recolor`).
+pub fn hsl_of(c: [f32; 3]) -> (f32, f32, f32) {
     hsl(c)
 }
 
