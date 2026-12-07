@@ -394,7 +394,11 @@ mod tests {
     fn a_priests_auto_heal_goes_to_the_low_group_member_or_merc() {
         crate::settings::set_client(crate::settings::ClientOptions::default());
         let setup = |class: u8, member_hp: u8| {
-            let (mut p, sent) = rig(&[ability(4, 1, "Celestial Healing", 1)]);
+            let (p, sent) = rig(&[ability(4, 1, "Celestial Healing", 1)]);
+            // boxed: the four `Play`s this test makes, each kept in its frame
+            // until the end, took all but the last ~100 KB of a test
+            // thread's 2 MB in a debug build
+            let mut p = Box::new(p);
             p.dump.player.class = class as _;
             p.player.name = "Healer".into();
             p.group.in_group = true;
