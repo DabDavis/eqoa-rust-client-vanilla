@@ -10,6 +10,13 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Click the Target of Target bar to target what it shows.** A left click or a tap on the bar (Extended → UI → HUD Extras → Target of Target) targets your target's target: the player a monster is hitting, or the monster a friend is fighting. Where you moved or resized the bar, the click works there.
 - A click anywhere else works as before.
 
+## 2026-12-07 · The new-version notice no longer stops you
+
+- **"A new version is ready" is now a small notice at the top of the screen**, as on the browser page, instead of a big window in the middle. It no longer takes your keys, your controller or the camera: you keep moving, fighting and casting while it is up.
+- **Click or tap Restart now** to play the new version (you sign in again), or **Later** to put it away for half an hour. Scroll its list of what is new with the mouse wheel over it, or drag it.
+- **Or ignore it**: it goes away by itself after a minute, and the new version starts the next time you start the game anyway.
+- Extended → Other → General → Update Notices still turns it off.
+
 ## 2026-12-07 · Take your settings to another device
 
 - **New: Settings Transfer** (Extended → Other → Settings Transfer). Move your options, HUD layouts, keys and macros between the computer, the browser and your phone, or to another account.

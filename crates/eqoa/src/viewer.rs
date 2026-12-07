@@ -3314,34 +3314,8 @@ impl App {
         }
     }
 
-    /// The pad's keys pressed for the update's question while it is up
-    /// (its own: ✕, △, the d-pad) taken by it, and a stick's up and down
-    /// its list's; the rest, and every release, go on.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn offer_pad(&mut self, keys: Vec<(i32, bool)>) -> Vec<(i32, bool)> {
-        if !crate::update::offer_shown() {
-            return keys;
-        }
-        let now = self.clock.elapsed().as_millis() as i64;
-        let s = self.console.sticks();
-        crate::update::offer_stick(if s[3].abs() >= s[1].abs() { s[3] } else { s[1] }, self.frame_s, now);
-        let mut rest = Vec::new();
-        for (k, down) in keys {
-            // a stick leaving or coming back to rest (128-131) is the list's
-            // scrolling, not a key for what is behind
-            if (128..=131).contains(&k) {
-                continue;
-            }
-            match down.then(|| crate::update::offer_key(k, now)).flatten() {
-                Some(cues) => self.ui_cues(cues),
-                None => rest.push((k, down)),
-            }
-        }
-        rest
-    }
-
-    /// A press on the update's question (a choice, or its list to drag):
-    /// true when it took it.
+    /// A press on the update's notice (a choice, its list to drag, or the
+    /// rest of it): true when it was on it.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_click(&mut self) -> bool {
         let Some(g) = &self.gfx else { return false };
@@ -3351,7 +3325,16 @@ impl App {
         true
     }
 
-    /// The pointer moved: the update's question's list dragged, if a press
+    /// Whether the pointer is on the update's notice (`update::offer_part`,
+    /// none while it is down).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_offer(&self) -> bool {
+        let Some(g) = &self.gfx else { return false };
+        let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+        crate::update::offer_part(p).is_some()
+    }
+
+    /// The pointer moved: the update's notice's list dragged, if a press
     /// began a drag on it. True while it does.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_drag(&mut self) -> bool {
@@ -3519,8 +3502,6 @@ impl App {
         connected |= self.macro_run.connects();
         let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
         let keys = self.console.poll(report, connected, motors, dead);
-        #[cfg(not(target_arch = "wasm32"))]
-        let keys = self.offer_pad(keys);
         // `EQOA_PAD_TRACE=1`: every pad key, as the game gets it
         if crate::input::trace() {
             for &(k, down) in &keys {
@@ -3576,13 +3557,12 @@ impl App {
         // the camera free
         let (tx, ty, pinch) = self.touch.take_look();
         let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
-        // the update's question up (`update`) is a window too: no look
-        let offer = crate::update::offer_shown();
-        let free = !dead && !offer && self.play.as_ref().is_none_or(|p| p.look_free());
-        let aim = !dead && !offer && self.play.as_ref().is_some_and(|p| p.aiming());
+        // (the update's notice, `update`, takes none of it: the look and the
+        // walk go on under it)
+        let free = !dead && self.play.as_ref().is_none_or(|p| p.look_free());
+        let aim = !dead && self.play.as_ref().is_some_and(|p| p.aiming());
         let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
-        // (and its list has the pad's sticks: the walk does not)
-        let pad = if offer { [0.0; 4] } else { self.console.sticks() };
+        let pad = self.console.sticks();
         // the left button steers while the player moves (`Mouse::moving`)
         self.mouse.moving = crate::mouse::moving(&a, &pad, self.play.as_ref().is_some_and(|p| p.autorun));
         // A and D (or a stick to the side) turn both buttons' run
@@ -3650,7 +3630,7 @@ impl App {
         // natively, never taken by a window not in front (a press seen
         // while another window has the focus would hold the cursor there)
         let front = cfg!(target_arch = "wasm32") || self.pads.focused;
-        let free = front && self.walker.is_some() && !dead && self.play.as_ref().is_none_or(|p| p.look_free() || p.aiming()) && !crate::update::offer_shown();
+        let free = front && self.walker.is_some() && !dead && self.play.as_ref().is_none_or(|p| p.look_free() || p.aiming());
         let Some(g) = &self.gfx else { return };
         #[cfg(target_arch = "wasm32")]
         if frame && self.mouse.lock_seen(crate::web::pointer_locked(), Instant::now()) {
@@ -3691,20 +3671,28 @@ impl App {
     /// touchscreen, no mouse"), the keyboard and the controllers play. A
     /// button's press or release lets go of what the mouse held and gives
     /// the pointer back. A finger is `finger`'s (`touch_shut`). Before the
-    /// world (the login, character select), out of it, and on the update's
-    /// question, both work as ever.
+    /// world (the login, character select) and out of it both work as ever;
+    /// on the update's notice too, and only there: the pointer's place is
+    /// kept while it is up, and the left button and the wheel on it are its.
     fn pointer_shut(&mut self, event: &WindowEvent) -> bool {
         use crate::settings::qol;
         if self.play.is_none() {
             return false;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::update::offer_shown() {
-            return false;
-        }
         match event {
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } if qol::off(qol::NO_MOUSE) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if crate::update::offer_shown() {
+                    if let WindowEvent::CursorMoved { position, .. } = event {
+                        self.cursor = (position.x, position.y);
+                        self.offer_drag();
+                    } else if matches!(event, WindowEvent::MouseInput { button: MouseButton::Left, .. } | WindowEvent::MouseWheel { .. }) && self.on_offer() {
+                        return false;
+                    }
+                }
                 if matches!(event, WindowEvent::MouseInput { .. }) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::update::offer_release();
                     self.mouse.release_all();
                     self.mouse.discard();
                     self.grab_pointer(false);
@@ -3717,14 +3705,10 @@ impl App {
 
     /// Whether a finger does nothing (`settings::qol::NO_TOUCH`, an [OG]
     /// account's world; `pointer_shut`'s rule): the touch pad hidden and every
-    /// finger let go.
+    /// finger let go. (A finger on the update's notice is its, `finger`.)
     fn touch_shut(&mut self) -> bool {
         use crate::settings::qol;
         if self.play.is_none() || !qol::off(qol::NO_TOUCH) {
-            return false;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::update::offer_shown() {
             return false;
         }
         self.touch.hide();
@@ -3748,12 +3732,17 @@ impl App {
         if phase == Phase::Ended && !self.touch_edit() && self.play.as_ref().is_some_and(|p| p.controller_chat_text_at(render::ui::frame_from_window(size, at))) {
             crate::web::focus_touch_text();
         }
-        if self.touch_shut() {
+        let p = render::ui::frame_from_window(size, at);
+        // the update's notice: a finger put down on it is its on any account
+        #[cfg(not(target_arch = "wasm32"))]
+        let offer = crate::update::offer_part(p).is_some() || self.fingers.iter().any(|f| f.0 == id && matches!(f.1, Finger::OfferList | Finger::Pointer));
+        #[cfg(target_arch = "wasm32")]
+        let offer = false;
+        if !offer && self.touch_shut() {
             return;
         }
         let editing = self.touch_edit();
         self.touch.set_edit(editing);
-        let p = render::ui::frame_from_window(size, at);
         let whose = match phase {
             Phase::Started => {
                 // a touch screen's: no keyboard at hand until a key is pressed
@@ -3848,8 +3837,6 @@ impl App {
     /// Whether the touch pad is edited now (Move Touch Pad, `touch::editing`):
     /// on, in play with nothing over the world.
     fn touch_edit(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::update::offer_shown() { return false; }
         crate::touch::editing() && !crate::settings::qol::off(crate::settings::qol::NO_TOUCH)
             && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
     }
@@ -4361,8 +4348,6 @@ impl App {
             connected = true;
         }
         let keys = self.console.poll(report, connected, motors, false);
-        #[cfg(not(target_arch = "wasm32"))]
-        let keys = self.offer_pad(keys);
         let Some(h) = self.host.as_mut() else { return };
         for (k, down) in keys {
             if crate::input::trace() {
@@ -6205,18 +6190,6 @@ impl App {
             }
             return;
         }
-        // The update's question (`update`): its own keys pressed while it is
-        // up; their releases and the rest go on to the game.
-        #[cfg(not(target_arch = "wasm32"))]
-        if pressed && crate::update::offer_shown() && pregame_key(&event.logical_key).is_some_and(crate::update::Offer::takes) {
-            if !event.repeat
-                && let Some(k) = pregame_key(&event.logical_key)
-            {
-                let cues = crate::update::offer_key(k, self.clock.elapsed().as_millis() as i64);
-                self.ui_cues(cues.unwrap_or_default());
-            }
-            return;
-        }
         // Before the world: the pregame's keys, the game's codes
         // (`VIKeyboard::Read`'s).
         if self.host.is_some() {
@@ -6493,20 +6466,22 @@ impl App {
                 let size = self.gfx.as_ref().map_or((1, 1), |g| (g.config.width, g.config.height));
                 self.finger(t.id, phase, [t.location.x as f32, t.location.y as f32], size);
             }
-            // The update's question (`update`): a click on its buttons (its
-            // keys are `key_input`'s); their releases and the rest go on to
-            // the game.
+            // The update's notice (`update`): a press on it (it takes no
+            // key), and the wheel over it; the rest, off it, go on to the
+            // game.
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if crate::update::offer_shown() && self.offer_click() => {}
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if crate::update::offer_release() => {}
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::MouseWheel { delta, .. } if crate::update::offer_shown() => {
+            WindowEvent::MouseWheel { delta, .. } if crate::update::offer_shown() && self.on_offer() => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                crate::update::offer_wheel(lines, self.clock.elapsed().as_millis() as i64);
+                let Some(g) = &self.gfx else { return };
+                let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+                crate::update::offer_wheel(p, lines, self.clock.elapsed().as_millis() as i64);
             }
             // Before the world: its clicks (its keys are `key_input`'s).
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.host.is_some() => {
@@ -7495,10 +7470,10 @@ impl App {
                     p.indoor_probe(w, self.frame_s);
                 }
                 if let (Some(p), Some(w)) = (&mut self.play, &self.walker) {
-                    // Hide UI (`hideui`): a window up or the update's question
-                    // shows it all again; the loading screen is never hidden
-                    let boxed = crate::update::offer_shown();
-                    let hide = crate::hideui::frame(p.wants_ui() || boxed) && !p.loading_up();
+                    // Hide UI (`hideui`): a window up shows it all again (the
+                    // update's notice is drawn over it hidden or not); the
+                    // loading screen is never hidden
+                    let hide = crate::hideui::frame(p.wants_ui()) && !p.loading_up();
                     if let Some(u) = g.renderer.ui.as_mut() {
                         p.hud(u, w, self.clock.elapsed().as_millis() as i64, view.view_proj, (g.config.width, g.config.height), game_frame);
                         // the HUD's quads (the damage numbers under them) made,
@@ -7507,8 +7482,8 @@ impl App {
                             u.quads.clear();
                         }
                         p.draw_touch(u, &g.device, &g.queue, &mut self.touch, (g.config.width, g.config.height));
-                        // the update's question (its Yes logs out: the window
-                        // closes) over the HUD and the touch pad (`update`)
+                        // the update's notice (its Restart now logs out: the
+                        // window closes) over the HUD and the touch pad (`update`)
                         #[cfg(not(target_arch = "wasm32"))]
                         {
                             let now = self.clock.elapsed().as_millis() as i64;
