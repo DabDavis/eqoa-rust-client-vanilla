@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Improved Water
+
+- **New option: Improved Water** (Extended → Graphics → World, last row). Off by default, the game's water as it always was.
+- **On, lakes, rivers and the sea come alive**: small ripples move across the water, the sun glints on them, the water reflects the sky and the walls, docks and hills beside it (most when you look along it), and it fades into the sand where it is shallow, with a little foam at the shore.
+- Only flat water surfaces change; waterfalls, lava, slime and swamps look as before. Swimming and everything else play the same.
+- It is built to cost little: the rest of the world draws exactly as before, and the extra work happens only while water is on screen. Turning it on, the zones around you pick up the new water one at a time over a second or two.
+
 ## 2026-12-07 · Hide mercenary names
 
 - **New option: Mercenary Names** (Extended → UI → Name Plates, the last row). **Show** draws every mercenary's name as before. **Hide Others** hides other players' mercenaries' names and keeps your own's. **Hide All** hides every mercenary's name, yours too. The "<Name's Mercenary>" tag under the name goes with it.

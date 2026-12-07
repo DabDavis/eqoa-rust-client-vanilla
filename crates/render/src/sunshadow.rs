@@ -418,6 +418,8 @@ pub(crate) struct Sun {
     /// map, its comparison sampler and the uniform; and those three, for
     /// Light Shadows' receivers with the sun's map (`lightshadow`).
     pub(crate) bg: wgpu::BindGroup,
+    /// `bg`'s layout, which Improved Water's pipelines take too (`water`).
+    pub(crate) layout3: wgpu::BindGroupLayout,
     pub(crate) buf: wgpu::Buffer,
     pub(crate) whole: wgpu::TextureView,
     pub(crate) cmp: wgpu::Sampler,
@@ -567,7 +569,7 @@ impl Sun {
             })
         };
         let (caster, solid) = (cast_pipeline("vs_cast", Some("fs_cast")), cast_pipeline("vs_cast_solid", None));
-        Some(Sun { pipelines, bg, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default() })
+        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default() })
     }
 
     /// A group's casters, in clusters: its members that draw an opaque

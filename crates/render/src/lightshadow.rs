@@ -585,6 +585,10 @@ enum Mover<'a> {
 pub(crate) struct Receivers {
     pub(crate) pipelines: [Vec<wgpu::RenderPipeline>; 2],
     pub(crate) bg: wgpu::BindGroup,
+    /// `bg`'s layout and the module's text, which Improved Water's
+    /// pipelines take too (`water`).
+    pub(crate) layout3: wgpu::BindGroupLayout,
+    pub(crate) source: String,
 }
 
 /// The maps, their pipelines and uniforms, made the first time Light
@@ -831,14 +835,15 @@ impl Points {
             wgpu::BindGroupEntry { binding: 6, resource: buf.as_entire_binding() },
         ]);
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and light shadows"), layout: &layout3, entries: &bound });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(receivers_wgsl(sun.is_some(), filter)?.into()) });
+        let source = receivers_wgsl(sun.is_some(), filter)?;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light shadowed model"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&layout3)],
             immediate_size: 0,
         });
         let make = |fs: &str| (0..5).map(|m| crate::model_pipeline(device, &layout, &module, ("vs_lit", fs), m, false, format)).collect();
-        Some(Receivers { pipelines: [make("fs_lit"), make("fs_lit_baked")], bg })
+        Some(Receivers { pipelines: [make("fs_lit"), make("fs_lit_baked")], bg, layout3, source })
     }
 
     /// The receivers' comparisons.

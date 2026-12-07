@@ -68,7 +68,11 @@
 //!   `render::fog16`; Exact: at eight bits a channel, a brighter cloud) and
 //!   Art (Frontiers' or the 2002 disc's, `era`,
 //!   as F9 swaps it: drawn as it moves, the 2002 disc asked for the first
-//!   time);
+//!   time) and Improved Water (2026-12-07, the owner's: Off, the game's
+//!   water; On, its surfaces rippled, glinting in the sun, reflecting the
+//!   sky and what stands by them and fading at the shore, `render::water`,
+//!   `water_surfaces`; the zones in built again with their water, one at a
+//!   time, as zones stream in);
 //! - Lighting (2026-11-08): Dynamic Lighting (Off, the PS2's: the strip
 //!   programs' light per vertex, the personal light the one point light;
 //!   On: the light per fragment, and the fires, placed lights, spells and
@@ -1220,6 +1224,9 @@ impl WndOptions {
                     // Feet on Slopes: the legs fitted or not from the next
                     // frame (`feet`)
                     FEET_ON_SLOPES => c.feet_on_slopes = !c.feet_on_slopes,
+                    // Improved Water: the water drawn so from the next frame
+                    // (`viewer`, `render::water`)
+                    IMPROVED_WATER => c.improved_water = !c.improved_water,
                     // Ground Fog: the fog's fans from the next frame (`fx`,
                     // `render::fog16`)
                     47 => c.ps2_fog = !c.ps2_fog,
@@ -2391,6 +2398,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto Target Swap"),
     (SPELL_EFFECTS, "Spell Effects"),
+    (IMPROVED_WATER, "Improved Water"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2530,6 +2538,8 @@ pub(crate) const TOWN_MAP: i32 = 342;
 /// Feet on Slopes' (the owner's of 2026-11-26, on by default): a biped's legs
 /// fitted to the ground under each foot (`feet`), on Graphics' Characters page.
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
+/// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
+pub(crate) const IMPROVED_WATER: i32 = 396;
 pub(crate) const FOLIAGE_REACTS: i32 = 321;
 /// Foliage Distance's (Heirloom petition 3356, 2026-11-27): the plants drawn
 /// out to 1.5, 2 or 3 times the game's 40 units (`vi::flora::System::distance`),
@@ -2700,7 +2710,8 @@ const GROUPS: [(Group, &str); 5] = [(Group::Graphics, "Graphics"), (Group::Ui, "
 /// group of its own, Touch Controls, its rows Size & Look and Layout).
 const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Video", items: VIDEO, note: Note::Scale, group: Group::Graphics },
-    Category { name: "World", items: &[20, 35, 36, 37, 47, 25], note: Note::None, group: Group::Graphics },
+    // Improved Water (2026-12-07, the owner's) at the foot
+    Category { name: "World", items: &[20, 35, 36, 37, 47, 25, IMPROVED_WATER], note: Note::None, group: Group::Graphics },
     // Spell Effects (2026-12-06) after Particles, the other of the spells' looks
     Category { name: "Lighting", items: &[52, 53, 56, 57, 54, 63, SPELL_EFFECTS], note: Note::Lighting, group: Group::Graphics },
     Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
@@ -2998,6 +3009,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         35 => on_off(c.mipmaps),
         46 => on_off(c.shadows),
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
+        IMPROVED_WATER => on_off(c.improved_water),
         47 => wide(if c.ps2_fog { "PS2" } else { "Exact" }),
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
@@ -3906,7 +3918,7 @@ mod tests {
         assert_eq!((settings::loading_longer(), cues.last()), (false, Some(&11)), "Instant");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::loading_longer(), "and back: two values");
-        // World: Fog, Mipmaps, Flora, Environment, Ground Fog, Art
+        // World: Fog, Mipmaps, Flora, Environment, Ground Fog, Art, Improved Water
         goto!(20);
         assert_eq!(w.item, 20, "World, Fog");
         assert_eq!(settings::fog(), crate::fog::GAME, "the game's");
@@ -3931,6 +3943,14 @@ mod tests {
         assert_eq!((settings::client().mipmaps, cues.last()), (false, Some(&11)), "off");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::client().mipmaps, "and back: two values");
+        // Improved Water, World's last row: Off, the game's water, or On
+        goto!(IMPROVED_WATER);
+        assert_eq!(w.item, IMPROVED_WATER, "Improved Water");
+        assert!(!settings::client().improved_water, "off: the game's water");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().improved_water, cues.last()), (true, Some(&11)), "on");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().improved_water, "and back: two values");
         // Flora, Environment (and Weather, on a page of its own): sliders of
         // tens, all of it, the game's, at their right end
         for (item, name) in [(36, "Flora"), (37, "Environment"), (WEATHER, "Weather")] {
@@ -5047,7 +5067,7 @@ mod tests {
             of(0),
             vec![
                 ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Field of View"]),
-                ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art"]),
+                ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art", "Improved Water"]),
                 ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "Ambient Occlusion", "Particles", "Spell Effects"]),
                 ("Characters", vec!["Level of Detail", "NPC/PC Display", "NPC/PC Distance", "Shadows", "Feet on Slopes"]),
                 ("Textures", textures),

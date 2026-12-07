@@ -36,6 +36,7 @@ pub mod text;
 pub mod trimart;
 pub mod trimglow;
 pub mod ui;
+mod water;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -841,6 +842,11 @@ struct Run {
     /// sun's map (while Sun Shadows are on too), recorded while they are on.
     points: Option<[Option<wgpu::RenderBundle>; 2]>,
     both: Option<[Option<wgpu::RenderBundle>; 2]>,
+    /// Some member has a water batch (`Member::water`), and the
+    /// `Renderer::water_gen` its bundles were recorded at: one whose is not
+    /// the renderer's is recorded again (`Renderer::rewater`).
+    wet: bool,
+    water_gen: u64,
 }
 
 /// One model of a group: its first instance and their count, and each
@@ -849,6 +855,10 @@ struct Member {
     instance0: u32,
     instances: u32,
     batches: Vec<(std::ops::Range<u32>, Vec<Material>)>,
+    /// Which of `batches` are water (`esf::Model::water_batches`): their
+    /// first layer drawn through Improved Water's pipelines while it is on.
+    /// Empty for none.
+    water: Vec<bool>,
     /// `GroupPart::baked`
     baked: bool,
     /// What it can cover in the world (`part_bounds`), for Sun Shadows'
@@ -1168,6 +1178,15 @@ pub struct Renderer {
     shell: Option<shell::Pipeline>,
     /// The trims' auras' pipelines (`trimglow`), made at the first trim.
     trim: Option<trimglow::Pipeline>,
+    /// Improved Water (`water`): its pipelines and copy, made when it is
+    /// first turned on; whether it is on; and a count that moves whenever
+    /// what a group's bundles draw its water with changes (`rewater`).
+    water: Option<water::Water>,
+    water_on: bool,
+    water_gen: u64,
+    /// Whether the last whole frame had water in view: only then is the
+    /// scene drawn where the copy can read it (`read_frame_through`).
+    water_seen: std::cell::Cell<bool>,
 }
 
 /// What to draw this frame. The lights are the VU1 strip programs' uniforms:
@@ -1502,6 +1521,10 @@ impl Renderer {
             ao: ao::Ao::new(format),
             shell: None,
             trim: None,
+            water: None,
+            water_on: false,
+            water_gen: 0,
+            water_seen: Default::default(),
         }
     }
 
@@ -2446,6 +2469,28 @@ impl Renderer {
         };
         let planes = frustum(view.view_proj);
         let shown = |r: &&Run| r.bounds.is_some_and(|b| in_view(&planes, b));
+        // Improved Water: its uniform, and its opaque copy made only in a
+        // frame some water is in view, of a whole frame `prepare_water`
+        // readied (`water`)
+        let wet_seen = self.water_on && items.iter().any(|i| matches!(i, Draw::Group(g) if g.runs.iter().filter(shown).any(|r| r.wet)));
+        if rect.is_none() {
+            self.water_seen.set(wet_seen);
+        }
+        let copy = match self.water.as_ref().filter(|_| wet_seen) {
+            Some(w) => {
+                let ready = if rect.is_none() { w.ready_for(target, depth) } else { None };
+                let (frame, copy) = ready.unwrap_or(((1, 1), (1, 1)));
+                let u = water::WaterUniform {
+                    inverse_view_proj: rel.inverse().as_mat4().to_cols_array_2d(),
+                    sky: view.clear.extend(ready.is_some() as i32 as f32).to_array(),
+                    size: [frame.0 as f32, frame.1 as f32, copy.0 as f32, copy.1 as f32],
+                    march: water::MARCH,
+                };
+                queue.write_buffer(&w.uniform, 0, bytemuck::bytes_of(&u));
+                ready.is_some()
+            }
+            None => false,
+        };
         let (mut drawn_models, mut draws) = (0u32, 0u32);
         for item in items {
             match item {
@@ -2462,9 +2507,16 @@ impl Renderer {
         // (`ao`: the frame `prepare` readied it for, never part of one).
         let ao = rect.is_none() && self.ao.take(depth);
         for deferred in [false, true] {
-            if deferred && ao {
+            if deferred && (ao || copy) {
                 drop(pass);
-                self.ao.run(queue, encoder, target, rel, view.fog);
+                if ao {
+                    self.ao.run(queue, encoder, target, rel, view.fog);
+                }
+                // the water's copy of what the opaque layers drew (and the
+                // occlusion darkened), which its blended layer reads
+                if let Some(w) = self.water.as_ref().filter(|_| copy) {
+                    w.copy(encoder);
+                }
                 pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("models, blended"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2702,12 +2754,17 @@ impl Renderer {
             let verts = vertices_of(p.model);
             let mut part_indices: Vec<u32> = Vec::new();
             let mut batches = Vec::new();
-            for b in p.model.batches.iter().filter(|b| !b.indices.is_empty() && group_drawn(b)) {
+            let mut water = Vec::new();
+            for (bi, b) in p.model.batches.iter().enumerate().filter(|(_, b)| !b.indices.is_empty() && group_drawn(b)) {
                 let first = first_index + part_indices.len() as u32;
                 // rebased here: WebGL2 has no base vertex
                 part_indices.extend(b.indices.iter().map(|&i| i + base));
                 let passes = layers_of(b).iter().map(|l| self.material(device, queue, l, textures)).collect();
                 batches.push((first..first_index + part_indices.len() as u32, passes));
+                water.push(p.model.water_batches.get(bi).copied().unwrap_or(false));
+            }
+            if !water.contains(&true) {
+                water.clear();
             }
             let lights: Vec<[f32; 4]> = (0..p.instances.len()).map(|k| p.statics.get(k).copied().unwrap_or([0.0, 0.0, 0.0, 1.0])).collect();
             let write = |to: &wgpu::Buffer, at: u32, stride: usize, bytes: &[u8]| {
@@ -2724,6 +2781,7 @@ impl Renderer {
                 instance0,
                 instances: p.instances.len() as u32,
                 batches,
+                water,
                 baked: p.baked,
                 bounds: part_bounds(p),
                 moves: p.moves,
@@ -2777,7 +2835,8 @@ impl Renderer {
         let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, span.clone(), Shade::Lit(l)).0);
         let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, span.clone(), Shade::Sun(s)).0);
         let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, span.clone(), sh).0));
-        Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both }
+        let wet = group.members[span].iter().any(|m| m.instances > 0 && !m.water.is_empty());
+        Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
     }
 
     /// The bundles of a group's members `span` for the two passes (none for
@@ -2812,6 +2871,7 @@ impl Renderer {
         self.lit_on = on;
         self.make_sun(device);
         self.make_points(device);
+        self.make_water(device);
     }
 
     /// Turns Sun Shadows on or off (`sunshadow`): drawn only while Dynamic
@@ -2822,6 +2882,7 @@ impl Renderer {
         self.sun_on = on;
         self.make_sun(device);
         self.make_points(device);
+        self.make_water(device);
     }
 
     /// Turns Light Shadows on or off (`lightshadow`): drawn only while
@@ -2831,6 +2892,7 @@ impl Renderer {
     pub fn set_light_shadows(&mut self, device: &wgpu::Device, on: bool) {
         self.points_on = on;
         self.make_points(device);
+        self.make_water(device);
     }
 
     /// The options' Shadow Distance, `scale` times the game's (1 to 4, as
@@ -2974,6 +3036,129 @@ impl Renderer {
         }
     }
 
+    /// Turns Improved Water on or off (`water`): on, its pipelines made the
+    /// first time (and Dynamic Lighting's and the shadows' as those are,
+    /// `make_water`); either way the groups' runs with water in them are
+    /// recorded again (`rewater`). Where a page's WebGL2 refuses its
+    /// pipelines, it stays off (`refusals` says so).
+    pub fn set_water(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, on: bool) {
+        if on && self.water.is_none() && !self.refused.contains(&WATER) {
+            let layouts = [&self.material_layout, &self.palette_layout];
+            self.water = guarded(device, &mut self.refused, &mut self.refusals, WATER, || Some(water::Water::new(device, queue, &self.frame_buf, layouts, self.format)));
+        }
+        let on = on && self.water.is_some();
+        if on != self.water_on {
+            self.water_on = on;
+            self.water_gen += 1;
+            // off: the copy's textures let go (made again when it is on)
+            if let Some(w) = self.water.as_mut().filter(|_| !on) {
+                w.release(device);
+            }
+        }
+        self.make_water(device);
+    }
+
+    /// Whether Improved Water is on (`set_water`).
+    pub fn water(&self) -> bool {
+        self.water_on
+    }
+
+    /// Whether a page's WebGL2 refused Improved Water's pipelines: asked
+    /// again, it stays off (`set_water`).
+    pub fn water_refused(&self) -> bool {
+        self.refused.contains(&WATER)
+    }
+
+    /// How many opaque copies Improved Water has made (one a frame some
+    /// water was in view), and its textures' bytes.
+    pub fn water_copies(&self) -> (u64, u64) {
+        self.water.as_ref().map_or((0, 0), |w| (w.copied.get(), w.capture.as_ref().map_or(0, water::Capture::bytes)))
+    }
+
+    /// Improved Water's pipelines for Dynamic Lighting, Sun Shadows and
+    /// Light Shadows (alone and with the sun's), for each of those made and
+    /// not yet given them; a run recorded before is recorded again
+    /// (`rewater`). One refused (a page's WebGL2) draws its water as the
+    /// game's.
+    fn make_water(&mut self, device: &wgpu::Device) {
+        if !self.water_on || self.refused.contains(&WATER) {
+            return;
+        }
+        let Some(w) = self.water.as_ref() else { return };
+        let layouts = [&self.material_layout, &self.palette_layout];
+        let mut made: [Option<[wgpu::RenderPipeline; 2]>; 4] = Default::default();
+        let (refused, said) = (&mut self.refused, &mut self.refusals);
+        if let Some(l) = self.lit.as_ref().filter(|_| w.lit.is_none()) {
+            made[0] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, lit::LIT_WGSL, false, layouts, &l.layout3)));
+        }
+        if let Some(s) = self.sun.as_ref().filter(|_| w.sun.is_none() && !refused.contains(&WATER)) {
+            made[1] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &sunshadow::receivers_wgsl()?, true, layouts, &s.layout3)));
+        }
+        if let Some(p) = self.points.as_ref() {
+            if w.points.is_none() && !refused.contains(&WATER) {
+                made[2] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &p.receivers.source, false, layouts, &p.receivers.layout3)));
+            }
+            if let Some(r) = p.with_sun.as_ref().filter(|_| w.both.is_none() && !refused.contains(&WATER)) {
+                made[3] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &r.source, true, layouts, &r.layout3)));
+            }
+        }
+        if made.iter().any(Option::is_some) {
+            let [lit, sun, points, both] = made;
+            let w = self.water.as_mut().expect("made above");
+            w.lit = w.lit.take().or(lit);
+            w.sun = w.sun.take().or(sun);
+            w.points = w.points.take().or(points);
+            w.both = w.both.take().or(both);
+            self.water_gen += 1;
+        }
+    }
+
+    /// Before a world is drawn into `target` over `depth` (a whole frame's):
+    /// Improved Water's opaque copy readied for it while the option is on
+    /// (`water::Water::prepare`). A target that cannot be read as a texture
+    /// gets none (`read_frame_through` keeps the scene in one that can): its
+    /// water has its ripples, glints and the sky's reflection, but neither
+    /// the scene's reflection nor the shoreline.
+    pub fn prepare_water(&mut self, device: &wgpu::Device, target: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        let on = self.water_on;
+        let Some(w) = self.water.as_mut() else { return };
+        if w.prepare(device, on.then_some((target, depth))) {
+            self.water_gen += 1;
+        }
+    }
+
+    /// Records again each run of `g` with water in it whose bundles are from
+    /// before Improved Water last changed (turned on or off, its copy's
+    /// textures made larger, a lighting's water pipelines made): a run or
+    /// two a zone, the rest kept. Returns how many.
+    pub fn rewater(&self, device: &wgpu::Device, g: &mut GpuGroup) -> usize {
+        let mut n = 0;
+        for k in 0..g.runs.len() {
+            if g.runs[k].wet && g.runs[k].water_gen != self.water_gen {
+                let span = k * RUN..((k + 1) * RUN).min(g.members.len());
+                g.runs[k] = self.record_group_run(device, g, span, g.runs[k].bounds);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The pipeline a water batch's first layer is drawn through while
+    /// Improved Water is on (`water`), and its key for a run of passes:
+    /// `None` while it is off, or for a lighting whose water pipelines a
+    /// page's WebGL2 refused (that water then drawn as the game's).
+    fn water_of<'a>(&'a self, baked: bool, shade: Shade<'a>) -> Option<(usize, &'a wgpu::RenderPipeline)> {
+        let w = self.water.as_ref().filter(|_| self.water_on)?;
+        let b = baked as usize;
+        match shade {
+            Shade::Ps2 => Some((200, &w.ps2)),
+            Shade::Lit(_) => w.lit.as_ref().map(|p| (210 + b, &p[b])),
+            Shade::Sun(_) => w.sun.as_ref().map(|p| (220 + b, &p[b])),
+            Shade::Points(_, false) => w.points.as_ref().map(|p| (230 + b, &p[b])),
+            Shade::Points(_, true) => w.both.as_ref().map(|p| (240 + b, &p[b])),
+        }
+    }
+
     /// The pipeline a layer pass of blend `blend` is drawn through, and its
     /// key for a run of passes (a pipeline set once while the key stays):
     /// the PS2's, or Dynamic Lighting's, a baked instance's own, Sun Shadows'
@@ -3001,6 +3186,8 @@ impl Renderer {
         e.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut current = usize::MAX;
         let mut draws = 0;
+        // group 0 is the water's own while a water layer is drawn (`water`)
+        let mut wet = false;
         for m in members.iter().filter(|m| m.instances > 0) {
             if !m.batches.iter().any(|(_, passes)| in_pass(passes)) {
                 continue;
@@ -3008,12 +3195,22 @@ impl Renderer {
             let (i0, n) = (m.instance0 as u64, m.instances as u64);
             e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
             e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
-            for (range, passes) in &m.batches {
+            for (bi, (range, passes)) in m.batches.iter().enumerate() {
                 if !in_pass(passes) {
                     continue;
                 }
-                for p in passes {
-                    let (key, pipeline) = self.pipeline_of(p.blend, m.baked, shade);
+                let water = m.water.get(bi).copied().unwrap_or(false);
+                for (li, p) in passes.iter().enumerate() {
+                    let through = if water && li == 0 { self.water_of(m.baked, shade) } else { None };
+                    if through.is_some() != wet {
+                        wet = through.is_some();
+                        let frame = match (wet, self.water.as_ref()) {
+                            (true, Some(w)) => &w.bg,
+                            _ => &self.frame_bg,
+                        };
+                        e.set_bind_group(0, frame, &[]);
+                    }
+                    let (key, pipeline) = through.unwrap_or_else(|| self.pipeline_of(p.blend, m.baked, shade));
                     if key != current {
                         e.set_pipeline(pipeline);
                         current = key;
@@ -3117,6 +3314,7 @@ const SUN: &str = "Sun Shadows";
 const POINTS: &str = "Light Shadows";
 const SHELL: &str = "Aura shells";
 const TRIM: &str = "Trim auras";
+const WATER: &str = "Improved Water";
 
 /// What `make` makes (a lighting feature's maps, samplers and pipelines),
 /// unless a page's WebGL2 refuses it. A browser's GL driver may refuse a
@@ -3272,7 +3470,11 @@ impl Renderer {
     /// canvas, a GL window), the scene goes through the curve's texture,
     /// which can (`curve::Curve::set_through`); otherwise as before.
     pub fn read_frame_through(&mut self, color: &wgpu::TextureView) {
-        let through = self.fans_read_frame() && !color.texture().usage().contains(wgpu::TextureUsages::COPY_SRC);
+        let usage = color.texture().usage();
+        // and Improved Water's copy reads it as a texture (`water`), while
+        // the last frame had water in view (the first frame of some has
+        // no copy: its shoreline and the scene's reflection a frame late)
+        let through = (self.fans_read_frame() && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
         self.curve.set_through(through);
     }
 }
@@ -3357,6 +3559,8 @@ pub fn capture_around(
     let st = scene.as_ref().unwrap_or(&f.color);
     // the Ambient Occlusion's passes over its opaque half, while set (`ao`)
     renderer.ao.prepare(device, &f);
+    // and Improved Water's copy, while it is on (`water`)
+    renderer.prepare_water(device, st, &f.depth);
     renderer.draw(queue, &mut enc, st, &f.depth, view, items);
     if let Some((v, p, batches, textures)) = sky {
         renderer.draw_sky_billboards(device, queue, &mut enc, st, &f.depth, v, p, batches, textures);
