@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Auto-cast keeps your first ability first
+
+- **Fixed: auto-cast sometimes skipped your first auto ability at the start of a fight** (for example True Shot or Manticore Tail) and used the next one first. As a creature came into range, auto-cast fired a step before the server counted it in range. The server refused it, auto-cast waited 3 seconds to try that ability again, and the next one went first.
+- Auto-cast now measures range the way the server does, so the first ability on your bar fires as soon as the server will take it. It also reaches large creatures from as far as the server lets you, so melee abilities fire on them from where you stand.
+- Auto heals on group members use the server's measure too.
+
 ## 2026-12-07 · Take your settings to another device
 
 - **New: Settings Transfer** (Extended → Other → Settings Transfer). Move your options, HUD layouts, keys and macros between the computer, the browser and your phone, or to another account.
