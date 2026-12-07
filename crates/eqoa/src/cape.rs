@@ -245,6 +245,11 @@ struct Source {
     model: esf::Model,
     bones: Bones,
     frame: Option<Frame>,
+    /// How far each of the cape's vertices lies behind a man's back at its
+    /// height (`Back`), the cape put on the human (`viewer::HUMAN`), of his
+    /// height to the shoulders: what it keeps on a server's race's body
+    /// (`to_the_back`).
+    behind: Option<Vec<f32>>,
 }
 
 /// The triangles of `entries` out of `model`, every other batch and every
@@ -287,7 +292,9 @@ fn load_source(lib: &Library, s: &Style) -> Option<Source> {
     let mut rest = body;
     rest.batches.retain(|b| !s.entries.contains(&b.material));
     let frame = Frame::of(&bones, &rest);
-    Some(Source { model, bones, frame })
+    let mut src = Source { model, bones, frame, behind: None };
+    src.behind = behind_a_man(lib, &src);
+    Some(src)
 }
 
 thread_local! {
@@ -301,14 +308,19 @@ thread_local! {
 }
 
 /// A style's cape as cut, in Frontiers' art (capes are the server's, not
-/// the 2002 disc's), kept once its body is in the library.
+/// the 2002 disc's), kept once its body (and the human it is measured on,
+/// `Source::behind`) is in the library.
 fn source(lib: &Library, s: &Style) -> Option<Rc<Source>> {
     if let Some(Some(src)) = SOURCES.with(|c| c.borrow().get(&s.id).cloned()) {
         return Some(src);
     }
     let got = lib.with_view(Era::Frontiers, || load_source(lib, s)).map(Rc::new);
     // a body not read yet (the pregame's library before CHAR.ESF's bodies
-    // are in) is asked for again; one that is there and has no cape is not
+    // are in) is asked for again; one that is there and has no cape is not;
+    // nor is one cut before the human came in
+    if got.as_ref().is_some_and(|g| g.behind.is_none()) && lib.lookup(crate::viewer::HUMAN).is_none() {
+        return got;
+    }
     if got.is_some() || lib.lookup(s.body as i32).is_some() {
         SOURCES.with(|c| c.borrow_mut().insert(s.id, got.clone()));
     }
@@ -316,9 +328,13 @@ fn source(lib: &Library, s: &Style) -> Option<Rc<Source>> {
 }
 
 /// The cape bodies a list of capes needs (the pregame reads them out of
-/// CHAR.ESF, `res::Res::want_bodies`).
+/// CHAR.ESF, `res::Res::want_bodies`), and the human a cape is measured on
+/// for a server's race's body (`Source::behind`).
 pub fn bodies<'a>(capes: impl IntoIterator<Item = &'a Cape>) -> Vec<u32> {
     let mut out: Vec<u32> = capes.into_iter().filter_map(|c| style(c.style)).map(|s| s.body).collect();
+    if !out.is_empty() {
+        out.push(crate::viewer::HUMAN as u32);
+    }
     out.sort_unstable();
     out.dedup();
     out
@@ -361,7 +377,10 @@ pub fn model(lib: &Library, cape: Cape, wearer: u32, cs: &CSprite<Ee>) -> Option
                 tail_skin(&mut m, &bones);
                 Rc::new(m)
             });
-            FITTED.with(|c| c.borrow_mut().insert(key, f.clone()));
+            // fitted before the human came in (`source`): fitted again then
+            if src.behind.is_some() || lib.lookup(crate::viewer::HUMAN).is_some() {
+                FITTED.with(|c| c.borrow_mut().insert(key, f.clone()));
+            }
             f
         }
     }?;
@@ -454,6 +473,13 @@ fn fit(src: &Source, to: &Bones, body: &esf::Model, poses: &[Vec<glam::Mat4>], c
         eprintln!("cape: crouched, sized as it stands: {stand:?}, across by its shoulders: {:?}", sized.as_ref().map(|f| f.half_width));
     }
     let mut m = placed(src, to, sized.as_ref().or(into.as_ref()), stand, debug)?;
+    // a server's race's body (not a player skeleton, whose capes go on by the
+    // role tables as they were made): its hem out of the ground, and down its
+    // back as on a man's
+    if let Some(f) = into.as_ref().filter(|_| layout_of(&to.parents).is_none() && !src.bones.same(to)) {
+        off_the_ground(&mut m, to, f, body, poses, debug);
+        to_the_back(&mut m, src, to, f, body, debug);
+    }
     if let Some(f) = into.as_ref().filter(|_| PLAYER_BODIES.contains(&wearer)) {
         rest_on_shoulders(&mut m, body, f, debug);
     }
@@ -461,6 +487,210 @@ fn fit(src: &Source, to: &Bones, body: &esf::Model, poses: &[Vec<glam::Mat4>], c
         settle(&mut m, to, f, body, poses, debug);
     }
     Some(m)
+}
+
+/// A body's back by height, from its hips (the root's height) up past its
+/// shoulders by `NECK` (to the neck a collar stands round), at `BACK_STEPS`
+/// heights: at each the hindmost the body's
+/// surface reaches there within half its half width of the middle (its
+/// triangles of the nearest level of detail cut level, so a low body's back
+/// between two rows of its vertices is found too), not counting its head,
+/// its arms from the shoulders and its legs from the thighs (a man's back is
+/// skinned to his robe's back flaps as much as to his spine; a tail, the
+/// ratman's, only sets the back further back); a height the cut misses taken
+/// between its neighbours.
+struct Back {
+    lo: f32,
+    hi: f32,
+    z: Vec<f32>,
+}
+
+const BACK_STEPS: usize = 10;
+
+/// How far over the shoulders a body's back is measured (`Back`), of its
+/// height to them: a man's tallest collar (Dread's) stands 0.22 over them.
+/// Over a man's shoulders his back rises straight up his neck; over the
+/// ratman's it runs on forward, up its hump to its neck.
+const NECK: f32 = 0.25;
+
+impl Back {
+    fn of(f: &Frame, b: &Bones, body: &esf::Model) -> Option<Back> {
+        let (lo, hi) = (b.bind[f.root].y, f.shoulder_y + NECK * (f.shoulder_y - f.ground));
+        if hi - lo < 1e-3 {
+            return None;
+        }
+        let skip = loose(f, b, true, 3);
+        let tris: Vec<[Vec3; 3]> = body
+            .batches
+            .iter()
+            .filter(|bt| bt.lod.unwrap_or(0) == 0)
+            .flat_map(|bt| bt.indices.chunks_exact(3))
+            .filter(|t| t.iter().all(|&v| !skip.get(heaviest(body, v as usize)).copied().unwrap_or(true)))
+            .filter_map(|t| Some([0, 1, 2].map(|k| body.pos.get(t[k] as usize).map(|p| Vec3::from(*p))).map(|p| p.unwrap_or(Vec3::NAN))).filter(|t| t.iter().all(|p| p.is_finite())))
+            .collect();
+        let half = 0.5 * f.half_width;
+        let got: Vec<Option<f32>> = (0..BACK_STEPS)
+            .map(|i| {
+                let y = lo + (hi - lo) * (i as f32 + 0.5) / BACK_STEPS as f32;
+                let mut best: Option<f32> = None;
+                for t in &tris {
+                    // where the triangle's edges cross the level
+                    let cuts: Vec<Vec3> = [(0, 1), (1, 2), (2, 0)]
+                        .iter()
+                        .filter_map(|&(a, c)| {
+                            let (p, q) = (t[a], t[c]);
+                            ((p.y - y) * (q.y - y) <= 0.0 && (p.y - q.y).abs() > 1e-6).then(|| p + (q - p) * ((y - p.y) / (q.y - p.y)))
+                        })
+                        .collect();
+                    let [p, q] = match cuts.as_slice() {
+                        [p, q, ..] => [*p, *q],
+                        _ => continue,
+                    };
+                    // that segment within the middle
+                    let (mut s0, mut s1) = (0.0f32, 1.0f32);
+                    let dx = q.x - p.x;
+                    if dx.abs() < 1e-6 {
+                        if (p.x - f.mid_x).abs() > half {
+                            continue;
+                        }
+                    } else {
+                        let (u, w) = (((f.mid_x - half) - p.x) / dx, ((f.mid_x + half) - p.x) / dx);
+                        s0 = s0.max(u.min(w));
+                        s1 = s1.min(u.max(w));
+                        if s0 > s1 {
+                            continue;
+                        }
+                    }
+                    let z = (p.z + (q.z - p.z) * s0).min(p.z + (q.z - p.z) * s1);
+                    best = Some(best.map_or(z, |b| b.min(z)));
+                }
+                best
+            })
+            .collect();
+        let known: Vec<usize> = (0..BACK_STEPS).filter(|&i| got[i].is_some()).collect();
+        if known.len() < 2 {
+            return None;
+        }
+        let z = (0..BACK_STEPS)
+            .map(|i| {
+                got[i].unwrap_or_else(|| {
+                    let a = known.iter().rev().find(|&&k| k < i).copied();
+                    let c = known.iter().find(|&&k| k > i).copied();
+                    match (a, c) {
+                        (Some(a), Some(c)) => got[a].unwrap() + (got[c].unwrap() - got[a].unwrap()) * (i - a) as f32 / (c - a) as f32,
+                        (Some(a), None) => got[a].unwrap(),
+                        (None, Some(c)) => got[c].unwrap(),
+                        (None, None) => unreachable!(),
+                    }
+                })
+            })
+            .collect();
+        Some(Back { lo, hi, z })
+    }
+
+    /// The back's depth at the height `y` (the hips' below them, the
+    /// highest measured above it).
+    fn at(&self, y: f32) -> f32 {
+        let x = ((y - self.lo) / (self.hi - self.lo) * BACK_STEPS as f32 - 0.5).clamp(0.0, (BACK_STEPS - 1) as f32);
+        let i = (x as usize).min(BACK_STEPS - 2);
+        self.z[i] + (self.z[i + 1] - self.z[i]) * (x - i as f32)
+    }
+}
+
+/// `src` put on the human (`viewer::HUMAN`, a player's body, where every
+/// style is drawn as it was made to hang) as `placed` puts it: how far each
+/// of its vertices lies behind his back at its height, of his height to the
+/// shoulders (`Source::behind`). None without the human in the library.
+fn behind_a_man(lib: &Library, src: &Source) -> Option<Vec<f32>> {
+    let r = lib.lookup(crate::viewer::HUMAN)?;
+    let body = lib.build_model(r)?;
+    let cs = load_csprite::<Ee>(lib, r, &mut AnimScene::default(), &mut AnimCache::new(), &mut Rand(1))?;
+    let bones = Bones::of(&cs);
+    let f = Frame::of(&bones, &body)?;
+    let back = Back::of(&f, &bones, &body)?;
+    let on = placed(src, &bones, Some(&f), Vec3::ONE, false)?;
+    let h = (f.shoulder_y - f.ground).max(1e-3);
+    Some(on.pos.iter().map(|p| (back.at(p[1]) - p[2]) / h).collect())
+}
+
+/// A cape on a server's race's body no further behind its back, height for
+/// height, than on a man's (`Source::behind`): the capes' skeletons' backs
+/// stand straight, and a cape carried bone for bone onto a body whose back
+/// leans forward up to its shoulders (the ratman's hunch: the owner,
+/// 2026-12-07, of a ratman in Dread's cape, "capes are still messed up, please
+/// fix this version so they fit normally") stood off them by a sixth of the
+/// body's height, a board behind the back. Each place over the hips that
+/// lies further behind the back at its height (`Back`, up the neck) than it
+/// does behind a man's, of the bodies' heights to
+/// the shoulders, by more than the least a settled cape sits off a body, is
+/// brought forward to that; what lies nearer, or on a man
+/// lies in front of his back (a collar's front), and what hangs below the
+/// hips, stays. Never back: then settled as ever (`settle`), which moves it
+/// out wherever the body would come through.
+fn to_the_back(m: &mut esf::Model, src: &Source, to: &Bones, f: &Frame, body: &esf::Model, debug: bool) {
+    let Some(behind) = src.behind.as_ref().filter(|b| b.len() == m.pos.len()) else { return };
+    let Some(back) = Back::of(f, to, body) else { return };
+    let h = (f.shoulder_y - f.ground).max(1e-3);
+    let hips = to.bind[f.root].y;
+    let mut most = 0.0f32;
+    for (p, &man) in m.pos.iter_mut().zip(behind) {
+        if p[1] < hips || man < 0.0 {
+            continue;
+        }
+        // within the least a settled cape sits off the body (`SWAY`'s first)
+        // of where it lies on a man, it is as near
+        let over = (back.at(p[1]) - p[2]) - (man + SWAY.0) * h;
+        if over > 0.0 {
+            p[2] += over;
+            most = most.max(over);
+        }
+    }
+    if debug {
+        eprintln!("cape: brought in to the back by up to {:.3} of the body's height", most / h);
+    }
+}
+
+/// The lowest point of `m` (skinned to a body's nodes) posed by the palette
+/// `pal`; None for a mesh with no skinned vertex.
+fn posed_lowest(m: &esf::Model, pal: &[glam::Mat4]) -> Option<f32> {
+    (0..m.pos.len())
+        .filter_map(|v| {
+            let (b, w) = (m.bones.get(v)?, m.weights.get(v)?);
+            let (mut q, mut sum) = (0.0, 0.0);
+            for k in (0..4).filter(|&k| b[k] != 255 && w[k] > 0 && (b[k] as usize) < pal.len()) {
+                q += pal[b[k] as usize].transform_point3(Vec3::from(m.pos[v])).y * w[k] as f32;
+                sum += w[k] as f32;
+            }
+            (sum > 0.0).then(|| q / sum)
+        })
+        .reduce(f32::min)
+}
+
+/// A cape on a server's race's body out of the ground as the body stands
+/// (`palettes`' first pose): sized by the height to the shoulders, on a body
+/// whose hips sit low for it (the ratman's, the kobold's, the aviaks') what
+/// hangs from them went into the ground, a sixth of the body's height on the
+/// ratman. What hangs below the hips is drawn up toward them by the share
+/// that brings the hem to the ground under the feet; a hem over the ground
+/// (a goblin's, sized as it stands) is left as it is.
+fn off_the_ground(m: &mut esf::Model, to: &Bones, f: &Frame, body: &esf::Model, poses: &[Vec<glam::Mat4>], debug: bool) {
+    let Some(pal) = poses.first() else { return };
+    let (Some(hem), Some(ground)) = (posed_lowest(m, pal), posed_lowest(body, pal)) else { return };
+    let short = ground - hem;
+    let hips = to.bind[f.root].y;
+    let low = m.pos.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    if short <= 0.0 || hips - low <= short {
+        return;
+    }
+    let k = (hips - low - short) / (hips - low);
+    for p in &mut m.pos {
+        if p[1] < hips {
+            p[1] = hips - (hips - p[1]) * k;
+        }
+    }
+    if debug {
+        eprintln!("cape: the hem {short:.3} into the ground, below the hips drawn up to {k:.2}");
+    }
 }
 
 /// The ten player races' bodies, man and woman (the wire's model ids):
@@ -2219,6 +2449,58 @@ mod tests {
                 }
                 println!("{line}");
             }
+        }
+    }
+
+
+    /// The ratman's back leans forward from its hips to its shoulders and on
+    /// up its hump to its neck (the owner, 2026-12-07, of a ratman in Dread's
+    /// cape, "capes are still messed up, please fix this version so they fit
+    /// normally"): in every style its cape over its upper back (from three
+    /// quarters of the way from its hips to its shoulders up), which as
+    /// placed stood further behind its back, height for height, than on a
+    /// man's by more than the most `settle` moves a cape out (`SWAY`'s last)
+    /// on average, now lies within that of where it lies on a man
+    /// (`to_the_back`, then `settle`, which still moves it out where the body
+    /// comes through: the knight's cape from 0.13 to 0.05 of its height, Dread's
+    /// from 0.12 to 0.02, Magnus Jaeger's collar round the neck from 0.09 to
+    /// 0.07); and its hem, which went a tenth and more of its height into
+    /// the ground, is out of it as the ratman stands (`off_the_ground`; the
+    /// settle's swing on the tail leaves it within a fiftieth). The control: on a man every
+    /// style is as it was (`a_cape_fits_every_player_body_and_the_races`).
+    #[test]
+    fn a_ratmans_cape_lies_down_its_hunched_back() {
+        let Some(lib) = char_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let id = 0xBADC_25C9;
+        let (cs, body) = sprite(&lib, id);
+        let to = Bones::of(&cs);
+        let f = Frame::of(&to, &body).unwrap();
+        let h = f.shoulder_y - f.ground;
+        let back = Back::of(&f, &to, &body).unwrap();
+        let hips = to.bind[f.root].y;
+        let rest = &palettes(&lib, id)[0];
+        let ground = posed_lowest(&body, rest).unwrap();
+        for s in STYLES {
+            let src = source(&lib, s).unwrap();
+            let man = src.behind.as_ref().unwrap();
+            // on average over its places from three quarters of the way from
+            // the hips to the shoulders up, of the height
+            let upper = hips + 0.75 * (f.shoulder_y - hips);
+            let off = |m: &esf::Model| {
+                let d: Vec<f32> = m.pos.iter().zip(man).filter(|&(p, &w)| p[1] >= upper && w >= 0.0).map(|(p, &w)| (back.at(p[1]) - p[2]) / h - w).collect();
+                d.iter().sum::<f32>() / d.len().max(1) as f32
+            };
+            let (as_placed, fitted) = (placed(&src, &to, Some(&f), Vec3::ONE, false).unwrap(), model(&lib, Cape { style: s.id, color: 0 }, id, &cs).unwrap());
+            let (before, after) = (off(&as_placed), off(&fitted));
+            eprintln!("style {}: further behind its back than on a man by {before:.3} as placed, {after:.3} fitted", s.id);
+            assert!(before > SWAY.2, "the control: style {} stood off its back ({before:.3})", s.id);
+            assert!(after < SWAY.2, "style {}: {after:.3} further off its back than on a man ({before:.3} as placed)", s.id);
+            let (was, hem) = (posed_lowest(&as_placed, rest).unwrap() - ground, posed_lowest(&fitted, rest).unwrap() - ground);
+            assert!(was < -0.1 * h, "the control: style {}'s hem {was:.3} into the ground as placed", s.id);
+            assert!(hem > -0.02 * h, "style {}: its hem {hem:.3} over the ground", s.id);
         }
     }
 

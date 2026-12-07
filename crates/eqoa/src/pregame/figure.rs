@@ -541,7 +541,7 @@ mod tests {
         }
         let cape = net::cape::Cape { style: 1, color: 0 };
         let bodies = crate::cape::bodies([&cape]);
-        assert_eq!(bodies, [0xD130_0BD3], "the knight's body");
+        assert_eq!(bodies, [0x70D8_98C6, 0xD130_0BD3], "the knight's body, and the human capes are measured on");
         lib.add(crate::pregame::res::BODIES, crate::pregame::res::cut_bodies(iso.read("CHAR.ESF").unwrap(), &bodies).expect("the knight's body"));
         let human = vi::hash::hash_resource_id("HumanMale");
         let look = vi::cust::Look { hair: [1, 2, 3], face: 1, robe: -1, ..Default::default() };

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Capes on hunched races
+
+- **Capes now lie down a hunched back.** On a race whose back leans forward to its shoulders (most of all the ratman), a cape used to stand up behind it like a board, its collar well off the shoulders. It now comes down the back as it does on a human.
+- **Capes no longer sink into the ground** on races with low hips (the ratman, the kobold, the aviaks): the bottom of the cape now ends at the feet.
+
 ## 2026-12-07 · Buy all available ranks of a mastery
 
 - **New choice when you buy a mastery rank: Buy all available ranks.** In Class Mastery, open a rank you can buy and press Buy: when the mastery has more ranks after it and your points pay for at least two, you get three choices, **Yes**, **Buy all available ranks** and **No**. Buy all buys that rank and then the ranks after it, one at a time, while the window shows "Buying mastery...".
