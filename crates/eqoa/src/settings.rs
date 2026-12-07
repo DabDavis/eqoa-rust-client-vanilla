@@ -1318,6 +1318,13 @@ pub struct ClientOptions {
     /// pressed again (0x0022's swap-back byte, `gear::use_message`). Off by
     /// default.
     pub weapon_swap_back: bool,
+    /// Auto Weapon Swap (jibrish, 2026-12-07: "automatically equip a weapon of
+    /// the type required by the ability, if its on one of their ... equipment
+    /// hot bars"): an ability used asks the server to take up the first weapon
+    /// set that holds the weapon it needs when the hands do not (0x0032's Auto
+    /// Weapon Swap byte, `Play::send_0032`; go-eqoa-server's `gearauto.go`).
+    /// Off by default.
+    pub auto_weapon_swap: bool,
     /// Auto Loot (Heirloom petition 3008, Cucumber: "when you open the loot
     /// window and auto loot is selected it auto loots everything. Probably
     /// have it not auto loot NO TRADE stuff"): a corpse opened takes each of
@@ -1996,6 +2003,7 @@ impl Default for ClientOptions {
             bank_sort: crate::bank::Sort::Bank,
             compare_gear: CompareGear::Bags,
             weapon_swap_back: false,
+            auto_weapon_swap: false,
             auto_loot: false,
             attack_abilities: false,
             chat_always: false,
@@ -2301,6 +2309,10 @@ impl ClientOptions {
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
             s.push_str("weapon_swap_back=on\n");
+        }
+        // Auto Weapon Swap only when on
+        if self.auto_weapon_swap {
+            s.push_str("auto_weapon_swap=on\n");
         }
         // Auto Loot only when on
         if self.auto_loot {
@@ -2741,6 +2753,8 @@ impl ClientOptions {
                 ("auto_target_swap", "off") => c.auto_target_swap = false,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
+                ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,
+                ("auto_weapon_swap", "off") => c.auto_weapon_swap = false,
                 ("auto_loot", "on") => c.auto_loot = true,
                 ("auto_loot", "off") => c.auto_loot = false,
                 ("attack_abilities", "on") => c.attack_abilities = true,
@@ -4006,6 +4020,11 @@ pub fn auto_target_swap() -> bool {
 /// Weapon Swap Back (work board 1581).
 pub fn weapon_swap_back() -> bool {
     client().weapon_swap_back
+}
+
+/// Auto Weapon Swap (jibrish, 2026-12-07).
+pub fn auto_weapon_swap() -> bool {
+    client().auto_weapon_swap
 }
 
 /// Auto Loot (Heirloom petition 3008), off where the server turns
@@ -6191,6 +6210,21 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
         assert!(!ClientOptions::from_text("weapon_swap_back=off").weapon_swap_back);
         assert!(!ClientOptions::from_text("weapon_swap_back=maybe").weapon_swap_back, "the default");
+    }
+
+    /// Auto Weapon Swap: off by default, written only when on, read back, an
+    /// unknown value left at the default.
+    #[test]
+    fn auto_weapon_swap_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.auto_weapon_swap, "off by default");
+        assert!(!d.to_text().contains("auto_weapon_swap"));
+        let c = ClientOptions { auto_weapon_swap: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_weapon_swap=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("auto_weapon_swap=off").auto_weapon_swap);
+        assert!(!ClientOptions::from_text("auto_weapon_swap=maybe").auto_weapon_swap, "the default");
     }
 
     /// Auto-Cast Group Heals (petition 3915): on by default, written only
