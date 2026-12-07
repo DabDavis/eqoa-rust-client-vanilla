@@ -1813,11 +1813,12 @@ pub struct ClientOptions {
     /// is told again at each login (`Play::tell_shouts`) and any shout it
     /// still sends is dropped (`chat::is_shout`). Each window its own.
     pub shouts: bool,
-    /// Update Notices, one setting for every window: on, the game asks in
-    /// its own window to restart into a newer build once one is in place
-    /// (`update::Offer`); off, it never asks, and the newer build starts the
-    /// next time the game does (`update`'s check before the title, as ever).
-    /// A page's Reload notice the same (`web/main.js`).
+    /// Update Notices, one setting for every window: on, the game tells the
+    /// player in a notice at the top of the screen once a newer build is in
+    /// place, Restart now or Later (`update::Offer`); off, it never does, and
+    /// the newer build starts the next time the game does (`update`'s check
+    /// before the title, as ever). A page's Reload notice the same
+    /// (`web/main.js`).
     pub update_notices: bool,
     /// Mipmaps: on, the textures' mip levels sampled as the GS samples them
     /// (`render::gs_lod_k`: the level by depth, blended), which is how the
