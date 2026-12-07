@@ -152,6 +152,11 @@ fn shade(i: LitOut, baked: bool) -> vec3<f32> {
         n = i.nrm / len;
     }
     light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * i.base.w;
+    // HDR Lighting: the light that stays (the vertex's, the sun's) full at
+    // most, as ever, and the scene's lights' over it past full (`lit_range`)
+    if (hdr_on()) {
+        light = min(light, vec3<f32>(1.0));
+    }
     for (var j = 0u; j < min(lights.count.x, 16u) && mask != 0u; j++) {
         if ((mask & (1u << j)) == 0u) {
             continue;
@@ -164,25 +169,44 @@ fn shade(i: LitOut, baked: bool) -> vec3<f32> {
             continue;
         }
         light += p.color.rgb * listed_term(l, d2, abs(p.color.w), n);
+        // HDR Lighting: the personal light (the list's first while the
+        // frame has one, `lit::listed`) full at most with the rest that
+        // stays, as ever; the scene's lights and spells' past it
+        if (j == 0u && frame.point.w > 0.0 && hdr_on()) {
+            light = min(light, vec3<f32>(1.0));
+        }
+    }
+    return lit_range(light);
+}
+
+// The light's range: the strip programs' 0 to 1, or with HDR Lighting
+// (shader.wgsl's `hdr_on`) up to HDR_MOST, what is past full added to the
+// colour softly (`lit_fragment`, shader.wgsl's `hdr_add`).
+fn lit_range(light: vec3<f32>) -> vec3<f32> {
+    if (hdr_on()) {
+        return clamp(light, vec3<f32>(0.0), vec3<f32>(HDR_MOST));
     }
     return clamp(light, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // fs_main's texel, alpha test and fog, over the light `shade` makes.
 fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
+    let dx = dpdx(i.uv);
+    let dy = dpdy(i.uv);
     var texel = vec4<f32>(1.0);
     if (layer.flags.x > 0.5) {
-        var lod = -16.0;
-        if (frame.eye.w > 0.5) {
-            lod = log2(max(i.misc.y, 1e-6)) + layer.flags.z;
-        }
-        texel = textureSampleLevel(tex, samp, i.uv, lod);
+        texel = gs_texel(i.uv, i.misc.y, dx, dy);
     }
     let alpha = texel.a * layer.tint.a * i.misc.z;
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    var rgb = tinted(texel.rgb) * shade(i, baked);
+    let t = tinted(texel.rgb);
+    let light = shade(i, baked);
+    var rgb = t * min(light, vec3<f32>(1.0));
+    if (hdr_on()) {
+        rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
+    }
     if (frame.fog_color.w > 0.5) {
         rgb = mix(frame.fog_color.rgb, rgb, storm_fog(i.misc.x, i.rel));
     }

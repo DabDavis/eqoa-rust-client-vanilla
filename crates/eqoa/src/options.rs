@@ -1254,6 +1254,20 @@ impl WndOptions {
                     // Ambient Occlusion: its passes over the world from the
                     // next frame (`viewer`, `render::ao`)
                     54 => c.ambient_occlusion = !c.ambient_occlusion,
+                    // Texture Filtering: Off, 2x, 4x, 8x, 16x round, from the
+                    // next frame (`viewer`, `render::set_anisotropy`)
+                    TEXTURE_FILTERING => {
+                        let all = render::ANISOTROPY_STEPS;
+                        let at = all.iter().position(|&k| k == c.texture_filtering).unwrap_or(0);
+                        c.texture_filtering = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()];
+                    }
+                    // Edge Smoothing and Glow: their passes from the next
+                    // frame (`viewer`, `render::finish`)
+                    EDGE_SMOOTHING => c.edge_smoothing = !c.edge_smoothing,
+                    GLOW => c.glow = !c.glow,
+                    // HDR Lighting: Dynamic Lighting's range from the next
+                    // frame (`viewer`, `render::set_hdr`)
+                    HDR_LIGHTING => c.hdr_lighting = !c.hdr_lighting,
                     // Particles: their blend from the next frame (`viewer`,
                     // `render::Renderer::set_ps2_particles`)
                     63 => c.ps2_particles = !c.ps2_particles,
@@ -2108,10 +2122,15 @@ impl WndOptions {
         match CATEGORIES[c].note {
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
-            Note::Scale => {
-                let asked = crate::settings::client().render_scale as u32;
-                scale_note(asked, render::scale::would_draw(asked)).filter(|_| self.item == 39)
-            }
+            Note::Scale => match self.item {
+                39 => {
+                    let asked = crate::settings::client().render_scale as u32;
+                    scale_note(asked, render::scale::would_draw(asked))
+                }
+                TEXTURE_FILTERING => Some("Less shimmer at a slant".to_string()),
+                EDGE_SMOOTHING => Some("Smooths jagged edges".to_string()),
+                _ => None,
+            },
             Note::Output | Note::Textures if cfg!(target_arch = "wasm32") => None,
             Note::Textures => crate::texpack::note(self.item),
             Note::Output => Some(match crate::audio::playing() {
@@ -2122,6 +2141,8 @@ impl WndOptions {
                 53 => sun_note(&crate::settings::client()),
                 56 => light_note(&crate::settings::client()),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
+                HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
+                GLOW => Some("Fires and spells glow".to_string()),
                 _ => None,
             },
             Note::Meter => match self.item {
@@ -2196,6 +2217,12 @@ fn sun_note(c: &ClientOptions) -> Option<String> {
 /// And while Light Shadows are chosen: the same of them.
 fn light_note(c: &ClientOptions) -> Option<String> {
     (c.light_shadows && !c.dynamic_lighting).then(|| "Light Shadows need Dynamic Lighting".to_string())
+}
+
+/// And while HDR Lighting is chosen: that it needs Dynamic Lighting, when it
+/// is on and that is off; otherwise what it does.
+fn hdr_note(c: &ClientOptions) -> String {
+    if c.hdr_lighting && !c.dynamic_lighting { "Needs Dynamic Lighting".to_string() } else { "Lights shine past full".to_string() }
 }
 
 /// And while Spell Effects is chosen: what its number means.
@@ -2399,6 +2426,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (AUTO_TARGET_SWAP, "Auto Target Swap"),
     (SPELL_EFFECTS, "Spell Effects"),
     (IMPROVED_WATER, "Improved Water"),
+    (TEXTURE_FILTERING, "Texture Filtering"),
+    (EDGE_SMOOTHING, "Edge Smoothing"),
+    (GLOW, "Glow"),
+    (HDR_LIGHTING, "HDR Lighting"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2498,6 +2529,16 @@ pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
 /// on Graphics' Lighting page after Particles. 390, not the next free, as
 /// Auto-Cast Group Heals' 380.
 pub(crate) const SPELL_EFFECTS: i32 = 390;
+/// The picture's finish (the owner, 2026-12-07: "build all ... as optional
+/// toggles"), each off by default: Texture Filtering (Off, 2x .. 16x) and
+/// Edge Smoothing on Graphics' Video page after Render Scale, HDR Lighting
+/// on its Lighting page after Shadow Distance and Glow at that page's foot.
+/// 397 on, past Settings Preset's 395 and Improved Water's 396 (their own
+/// branches) and the mode box's 400 and 401.
+pub(crate) const TEXTURE_FILTERING: i32 = 397;
+pub(crate) const EDGE_SMOOTHING: i32 = 398;
+pub(crate) const GLOW: i32 = 399;
+pub(crate) const HDR_LIGHTING: i32 = 402;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -2713,7 +2754,9 @@ const ALL_CATEGORIES: [Category; 31] = [
     // Improved Water (2026-12-07, the owner's) at the foot
     Category { name: "World", items: &[20, 35, 36, 37, 47, 25, IMPROVED_WATER], note: Note::None, group: Group::Graphics },
     // Spell Effects (2026-12-06) after Particles, the other of the spells' looks
-    Category { name: "Lighting", items: &[52, 53, 56, 57, 54, 63, SPELL_EFFECTS], note: Note::Lighting, group: Group::Graphics },
+    // HDR Lighting (2026-12-07) with the rows Dynamic Lighting carries, Glow
+    // at the foot
+    Category { name: "Lighting", items: &[52, 53, 56, 57, HDR_LIGHTING, 54, 63, SPELL_EFFECTS, GLOW], note: Note::Lighting, group: Group::Graphics },
     Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
     Category { name: "Textures", items: TEXTURES, note: Note::Textures, group: Group::Graphics },
     Category { name: "HUD", items: &[22, ITEM_QUICKBARS, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
@@ -2818,9 +2861,9 @@ fn lone_category(g: usize) -> Option<usize> {
 /// HUD when Render Scale came (2026-10-27); Loading Screens to Other's
 /// General (2026-11-11).
 #[cfg(not(target_arch = "wasm32"))]
-const VIDEO: &[i32] = &[33, 13, 14, 26, 39, FIELD_OF_VIEW];
+const VIDEO: &[i32] = &[33, 13, 14, 26, 39, TEXTURE_FILTERING, EDGE_SMOOTHING, FIELD_OF_VIEW];
 #[cfg(target_arch = "wasm32")]
-const VIDEO: &[i32] = &[13, 14, SHOW_FPS, 26, 39, FIELD_OF_VIEW];
+const VIDEO: &[i32] = &[13, 14, SHOW_FPS, 26, 39, TEXTURE_FILTERING, EDGE_SMOOTHING, FIELD_OF_VIEW];
 
 /// Sound's rows: Master Volume (petition 3261), then natively Output Device
 /// (a page's output is the browser's).
@@ -3014,6 +3057,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
         54 => on_off(c.ambient_occlusion),
+        TEXTURE_FILTERING if c.texture_filtering > 1 => wide(&format!("{}x", c.texture_filtering)),
+        TEXTURE_FILTERING => on_off(false),
+        EDGE_SMOOTHING => on_off(c.edge_smoothing),
+        GLOW => on_off(c.glow),
+        HDR_LIGHTING => on_off(c.hdr_lighting),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
         70 => on_off(c.dps_meter),
@@ -3890,6 +3938,27 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(settings::client().render_scale, 1);
+        // Texture Filtering: Off (the GS's one sample), then 2x to 16x round
+        goto!(TEXTURE_FILTERING);
+        assert_eq!(w.item, TEXTURE_FILTERING, "Texture Filtering, after Render Scale");
+        assert_eq!((settings::client().texture_filtering, value_text(&vui, TEXTURE_FILTERING)), (1, Some(wide(vui.words.get(552, vui.language)))), "Off, the game's picture");
+        for want in [2u8, 4, 8, 16, 1] {
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            assert_eq!((settings::client().texture_filtering, cues.last()), (want, Some(&11)));
+        }
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!((settings::client().texture_filtering, value_text(&vui, TEXTURE_FILTERING)), (16, Some(wide("16x"))), "and the other way");
+        assert_eq!(w.page_note(w.cat.unwrap()), Some("Less shimmer at a slant".to_string()));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::client().texture_filtering, 1);
+        // Edge Smoothing: Off, then On
+        goto!(EDGE_SMOOTHING);
+        assert_eq!(w.item, EDGE_SMOOTHING, "Edge Smoothing");
+        assert!(!settings::client().edge_smoothing, "off, the game's picture");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().edge_smoothing, cues.last()), (true, Some(&11)), "on");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().edge_smoothing, "and back: two values");
         // Field of View: a slider and its number, the game's 55 two steps
         // from the left (45), 5 degrees a press, 95 at the right
         goto!(FIELD_OF_VIEW);
@@ -4091,6 +4160,23 @@ mod tests {
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::spell_effects(), 72, "or the eight above");
         settings::set_client(settings::ClientOptions { spell_effects: 64, ..settings::client() });
+        // HDR Lighting after Shadow Distance and Glow at the foot: off, the
+        // game's picture, then on; HDR says it needs Dynamic Lighting
+        goto!(HDR_LIGHTING);
+        assert_eq!(w.item, HDR_LIGHTING, "HDR Lighting");
+        assert!(!settings::client().hdr_lighting, "off, the game's picture");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().hdr_lighting, settings::client().dynamic_lighting, cues.last()), (true, false, Some(&11)), "on, Dynamic Lighting still off");
+        assert_eq!(w.page_note(w.cat.unwrap()), Some("Needs Dynamic Lighting".to_string()));
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().hdr_lighting, "and back: two values");
+        goto!(GLOW);
+        assert_eq!(w.item, GLOW, "Glow, at Lighting's foot");
+        assert!(!settings::client().glow, "off, the game's picture");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().glow, cues.last()), (true, Some(&11)), "on");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().glow, "and back: two values");
         // UI: Ability Bars, Update Notices, Text, HUD, Raid List, Pet Effects
         goto!(22);
         assert_eq!(w.item, 22, "UI, Ability Bars");
@@ -5066,9 +5152,9 @@ mod tests {
         assert_eq!(
             of(0),
             vec![
-                ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Field of View"]),
+                ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Texture Filtering", "Edge Smoothing", "Field of View"]),
                 ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art", "Improved Water"]),
-                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "Ambient Occlusion", "Particles", "Spell Effects"]),
+                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Ambient Occlusion", "Particles", "Spell Effects", "Glow"]),
                 ("Characters", vec!["Level of Detail", "NPC/PC Display", "NPC/PC Distance", "Shadows", "Feet on Slopes"]),
                 ("Textures", textures),
                 ("Weather", vec!["Weather"]),

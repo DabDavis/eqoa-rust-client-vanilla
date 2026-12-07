@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Four new picture options
+
+All four are off unless you turn them on, and with them off the game looks exactly as before.
+
+- **Texture Filtering** (Extended → Graphics → Video, after Render Scale): Off, 2x, 4x, 8x or 16x. Ground, roads and floors seen at a slant stop shimmering and crawling as you move. Surfaces you face straight on look as they always have. Higher numbers smooth steeper slants and cost a little more.
+- **Edge Smoothing** (Video, after Texture Filtering): softens the jagged stair-step edges on walls, trees, fences and characters, for much less than Render Scale costs. Names over heads stay sharp.
+- **HDR Lighting** (Extended → Graphics → Lighting, after Shadow Distance): needs Dynamic Lighting on. Spells, glowing weapons and fires can now light characters and things brighter than their own colour, fading softly toward white instead of stopping flat. Sunlight and your own light stay as they were, and anywhere no light is that strong looks the same as before.
+- **Glow** (Lighting, the last row): the brightest things on screen (fires, spells, the sun, brightly lit spots) give off a soft glow. Names over heads don't glow. With Edge Smoothing or Glow on, names are drawn over spell effects instead of under them.
+
 ## 2026-12-07 · Buy all available ranks of a mastery
 
 - **New choice when you buy a mastery rank: Buy all available ranks.** In Class Mastery, open a rank you can buy and press Buy: when the mastery has more ranks after it and your points pay for at least two, you get three choices, **Yes**, **Buy all available ranks** and **No**. Buy all buys that rank and then the ranks after it, one at a time, while the window shows "Buying mastery...".
