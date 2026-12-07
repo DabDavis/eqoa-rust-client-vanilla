@@ -1134,6 +1134,10 @@ mod login_world {
 /// the auto-attack (Attack With Abilities, petition 3015).
 const ABILITY_ATTACK_WAIT_MS: u32 = 3000;
 
+/// 0x0032's byte after the target with Auto Weapon Swap on (`send_0032`), bit
+/// 0: go-eqoa-server's `useSkillAutoSwap`.
+const AUTO_WEAPON_SWAP: u8 = 1;
+
 /// Whether ability `a` starts the auto-attack with Attack With Abilities on
 /// (petition 3015): one cast at a target that harms it (`autocast::guess`'s
 /// Attack: a nuke, a strike, a taunt), or a melee art named so (a kick, a
@@ -10133,7 +10137,11 @@ impl Play {
 
     /// `Send0032`: use an ability, by its slot, on the target; on a server
     /// whose patch has it, with S2's record of the pad after (the live S2's
-    /// cave before SendRaw: 11 bytes).
+    /// cave before SendRaw: 11 bytes). Else, with Auto Weapon Swap on (Extended
+    /// > Other > Combat; jibrish, 2026-12-07), one byte more, `AUTO_WEAPON_SWAP`:
+    /// the server takes up the first weapon set that holds the weapon the
+    /// ability needs when the hands do not (go-eqoa-server's `gearauto.go`);
+    /// an old server reads the ability alone.
     fn send_0032(&mut self, id: i64) {
         if self.carried_gem() == Some(id) {
             return;
@@ -10157,6 +10165,8 @@ impl Play {
         w.u32(self.ability_token).u8(slot as u8).u32(at);
         if crate::s2::get().use_skill_record {
             w.bytes(&self.presses.tail());
+        } else if crate::settings::auto_weapon_swap() {
+            w.u8(AUTO_WEAPON_SWAP);
         }
         self.session.send(&w.data);
     }
@@ -15939,6 +15949,51 @@ mod commands {
         assert_eq!(live.len(), 22);
         assert_eq!(live[..11], retail[..]);
         assert_eq!(live[21] & !1, 0x76, "circle, the pad read, pressed this frame");
+    }
+
+    /// Auto Weapon Swap (jibrish, 2026-12-07): on, 0x0032 is the game's with
+    /// one byte more, 1, after the target; off, the game's alone (the
+    /// control). On a patch whose 0x0032 carries S2's record of the pad, the
+    /// record alone follows the target: that server's bytes are never moved.
+    #[test]
+    fn use_skill_asks_for_auto_weapon_swap_when_on() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        crate::settings::testing::reset(false);
+        // each use on a session of its own, as a login's first
+        let used = |on: bool, r: crate::s2::Rules| -> Vec<u8> {
+            crate::settings::set_client(crate::settings::ClientOptions { auto_weapon_swap: on, ..crate::settings::client() });
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+            s.self_id = Some(0x100);
+            let mut p = Play::new(s, Player::default(), Box::default());
+            p.abilities.insert(7, net::dump::Ability { slot: 3, scope: 1, name: "Arrow Art".into(), ..Default::default() });
+            p.ability_token = 0x55;
+            p.target = 0x4242;
+            crate::s2::with_rules(r, || {
+                p.session.flush();
+                sent.borrow_mut().clear();
+                p.send_0032(7);
+                p.session.flush();
+            });
+            let found = guaranteed(&sent.borrow()).into_iter().find(|m| m.starts_with(&[0x32, 0x00]));
+            found.expect("0x0032 sent")
+        };
+        let game = [0x32, 0x00, 0x55, 0, 0, 0, 3, 0x42, 0x42, 0, 0];
+        assert!(!crate::settings::ClientOptions::default().auto_weapon_swap, "off by default");
+        assert_eq!(used(false, crate::s2::Rules::retail()), game, "the control: off, the game's");
+        let on = used(true, crate::s2::Rules::retail());
+        assert_eq!(on[..11], game[..], "the game's bytes first");
+        assert_eq!(on[11..], [AUTO_WEAPON_SWAP], "then the byte");
+        let record = used(true, crate::s2::Rules { use_skill_record: true, ..crate::s2::Rules::retail() });
+        assert_eq!((record.len(), &record[..11]), (22, &game[..]), "the record alone after the target");
     }
 
     /// A key put on a bar's slot (the server owner, 2026-11-18: "When players

@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Auto Weapon Swap
+
+- **New option: Auto Weapon Swap** (Extended → Other → Combat, under Weapon Swap Back). Off by default.
+- **On, an ability picks up its own weapon from your weapon sets.** Use a bow ability while holding your blades and the first weapon set with a bow is taken up, then the ability goes off; use a blade ability next and the first set holding that kind of blade comes back. The earliest set on the bar wins (set 1 before set 2, and so on). An ability that needs empty hands uses Bare Hands.
+- Only your weapon sets are used, never other weapons in your bags. If no set holds the right weapon, the ability is refused as before.
+- With Weapon Swap Back on too, pressing the set the ability took up puts back what you were holding.
+- Weapon sets can change at most once every quarter second, by a press or an ability.
+- Needs a server update; until the server has it, the option does nothing.
+
 ## 2026-12-07 · Four new picture options
 
 All four are off unless you turn them on, and with them off the game looks exactly as before.

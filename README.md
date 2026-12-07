@@ -178,7 +178,7 @@ or a browser (each described where it lives below):
   (Texture Packs, Dump Textures, and on a computer Texture Folder), Map (Map,
   Minimap, Map Markers, Quest Helper, Quest Tracker), Number Colors (Your Damage,
   Your Procs, Your Heals, Pet Damage, Pet Procs, Pet Heals) and Combat (DPS Meter, DPS
-  Meter Shows, Reset DPS Meter, Auto-Cast, Auto Target, Weapon Swap Back), Chat (Item Links, Chat Always
+  Meter Shows, Reset DPS Meter, Auto-Cast, Auto Target, Weapon Swap Back, Auto Weapon Swap), Chat (Item Links, Chat Always
   Shown, R2 Channel Switch), and the rows below.
 - **The map and the quest helper** (the user's of 2026-11-09: "also add the map and
   quest helper we had in a former update"; they were taken out on 2026-10-27 with the
@@ -778,6 +778,16 @@ or a browser (each described where it lives below):
   took off when the same set is used again while the hands are as it left them; bare hands
   sheathes and draws. The server moves rows, never copies them: one sold, banked or traded
   since is left out. An old server reads the set alone.
+- **Auto Weapon Swap** (jibrish, 2026-12-07: "automatically equip a weapon of the type
+  required by the ability, if its on one of their ... equipment hot bars"; `Play::send_0032`):
+  with Extended > Other > Combat > Auto Weapon Swap on (off by default), an ability used sends
+  0x0032 with one more byte after the target, `0x01`, and when the hands do not hold the weapon
+  the ability needs, the server (go-eqoa-server's `gearauto.go`) takes up the first weapon set
+  on the bar (set 1 to 4, then bare hands for an ability that wants empty hands) that holds it,
+  as pressing that set does, and the ability goes on. Never an item that is in no set; with no
+  set that fits, the ability is refused as before. The server changes sets a quarter second
+  apart at most, a press's or an ability's. On a patch whose 0x0032 carries S2's record of the
+  pad, the byte is not sent. An old server reads the ability alone.
 - **R2 Channel Switch** (the server owner's of 2026-11-18, "for switching chat channels hold r2 then dpad
   left/right can switch channels if players have that on"; `Play::chat_channel_step`): with Extended > UI >
   Chat > R2 Channel Switch on (off by default), R2 held (the chat box's history, mode 33) with the d-pad's

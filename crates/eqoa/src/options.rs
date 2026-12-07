@@ -253,7 +253,9 @@
 //!   none) and Auto Target (Off by default; On: with no target or a dead one,
 //!   the nearest creature fighting the player targeted); Weapon Swap Back (Off
 //!   by default; On: a weapon set used again puts back what it took off, the
-//!   server's, work board 1581: `gear::use_message`);
+//!   server's, work board 1581: `gear::use_message`); Auto Weapon Swap (Off by
+//!   default; On: an ability whose weapon the hands do not hold has the server
+//!   take up the first weapon set that holds it, `Play::send_0032`);
 //! - Chat (2026-11-10, a GM's petition 1463: "This should be off by
 //!   default for ps2 players and a toggle option"): Item Links (On by default:
 //!   items linked from the inventory into the chat line, drawn purple in the
@@ -1414,6 +1416,9 @@ impl WndOptions {
                     // Weapon Swap Back (work board 1581): a weapon set's next
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
+                    // Auto Weapon Swap (jibrish, 2026-12-07): the next
+                    // ability's 0x0032 (`Play::send_0032`)
+                    AUTO_WEAPON_SWAP => c.auto_weapon_swap = !c.auto_weapon_swap,
                     // Auto Loot (petition 3008): the next corpse opened
                     // (`Play::auto_loot`)
                     AUTO_LOOT => c.auto_loot = !c.auto_loot,
@@ -2430,6 +2435,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2471,6 +2477,9 @@ const WEATHER: i32 = 130;
 /// Weapon Swap Back's item (a GM, 2026-11-16, work board 1581). 140, not
 /// the next free, as Weather's 130.
 const WEAPON_SWAP_BACK: i32 = 140;
+/// Auto Weapon Swap's item (jibrish, 2026-12-07), under Weapon Swap Back. 420,
+/// not the next free, as Weapon Swap Back's 140 (402 onward are Picture's).
+const AUTO_WEAPON_SWAP: i32 = 420;
 /// R2 Channel Switch's item (the server owner, 2026-11-18). 150, not the next
 /// free, as Weapon Swap Back's 140.
 const R2_CHANNELS: i32 = 150;
@@ -2779,7 +2788,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, group: Group::Ui },
     Category { name: "Chat", items: &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY], note: Note::Links, group: Group::Ui },
     Category { name: "General", items: &[29, 38, 84, SHARED_SHORTCUTS, AUTO_SAVE, AUTO_LOOT], note: Note::Shortcuts, group: Group::Other },
-    Category { name: "Combat", items: &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
+    Category { name: "Combat", items: &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
     Category { name: "Camera", items: &[15, 17, 18, AD_KEYS], note: Note::None, group: Group::Other },
     Category { name: "Size & Look", items: &[59, 60, 61, 62], note: Note::Reads, group: Group::Touch },
     Category { name: "Sound", items: SOUND, note: Note::Output, group: Group::Other },
@@ -2834,7 +2843,7 @@ fn category(i: usize) -> Category {
         (false, "Chat") => &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS],
         (false, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT],
         // Mouseover Casting is the mouse's (petition 2960)
-        (false, "Combat") => &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, ATTACK_ABILITIES],
+        (false, "Combat") => &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP, ATTACK_ABILITIES],
         (true, "Chat") => &[73, 89, CHAT_TEXT_SIZE, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
         (true, "HUD") => &[22, ITEM_QUICKBARS, 30, 40, 58, 83],
         (true, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, UTILITY_LAYOUT, SPELL_BAR_SIZE],
@@ -3105,6 +3114,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         AUTO_HEAL_GROUP => on_off(c.auto_heal_group),
         AUTO_TARGET_SWAP => on_off(c.auto_target_swap),
         WEAPON_SWAP_BACK => on_off(c.weapon_swap_back),
+        AUTO_WEAPON_SWAP => on_off(c.auto_weapon_swap),
         AUTO_LOOT => on_off(c.auto_loot),
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
@@ -4786,6 +4796,15 @@ mod tests {
         assert_eq!((settings::weapon_swap_back(), cues.last()), (true, Some(&11)), "on");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::weapon_swap_back(), "and back");
+        // Auto Weapon Swap Off by default (jibrish, 2026-12-07), two values
+        goto!(AUTO_WEAPON_SWAP);
+        assert_eq!(w.item, AUTO_WEAPON_SWAP, "Auto Weapon Swap");
+        assert!(!settings::auto_weapon_swap(), "off by default");
+        assert_eq!(value_text(&vui, AUTO_WEAPON_SWAP), Some(wide(vui.words.get(552, vui.language))));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::auto_weapon_swap(), cues.last()), (true, Some(&11)), "on");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::auto_weapon_swap(), "and back");
         // Auto Loot Off by default (petition 3008), two values
         goto!(AUTO_LOOT);
         assert_eq!(w.item, AUTO_LOOT, "Auto Loot");
@@ -5189,7 +5208,7 @@ mod tests {
             of(2),
             vec![
                 ("General", vec!["Update Notices", "Loading Screens", "Loading Tips", "Same Shortcuts", "Auto Save Options", "Auto Loot"]),
-                ("Combat", vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto Target", "Auto Target Swap", "Pets Pass Through", "Weapon Swap Back", "Attack With Abilities"]),
+                ("Combat", vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto Target", "Auto Target Swap", "Pets Pass Through", "Weapon Swap Back", "Auto Weapon Swap", "Attack With Abilities"]),
                 ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "A/D Keys"]),
                 ("Sound", vec!["Master Volume", "Output Device"]),
                 ("Movement", vec!["Strafe Speed", "Coach Talk on Arrival"]),
