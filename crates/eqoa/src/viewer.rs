@@ -7382,6 +7382,7 @@ impl App {
                         || g.renderer.traced_light_set() != traced
                         || g.renderer.traced_reflections_set() != reflect
                     {
+                        let set_up = Instant::now();
                         g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
@@ -7418,7 +7419,7 @@ impl App {
                             (true, false, true) => "on, NOT made",
                         };
                         crate::say(&format!(
-                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {})",
+                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {}; {:.0?} to set up)",
                             if dynamic { "on" } else { "off" },
                             made(sun_shadows, g.renderer.sun_shadow_drawn().is_some()),
                             // traced (Ray Tracing with Sun Shadows traced): no map
@@ -7444,6 +7445,7 @@ impl App {
                             },
                             render::device_info(&g.device).backend,
                             render::device_info(&g.device).name,
+                            set_up.elapsed(),
                         ));
                     }
                     // the particles' blend as the options have it (Particles:
