@@ -6817,6 +6817,11 @@ impl Play {
         if matches!(c, Click::Target(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.focus_point(local(Piece::Focus)) {
             return true;
         }
+        // the Target of Target bar (`hud::draw_target_of_target`): a left click
+        // or tap on it targets the creature it shows
+        if matches!(c, Click::Target(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.target_of_target_point(f) {
+            return true;
+        }
         // the item links' windows (`itemlink`): a click on one is theirs, on
         // its X it closes
         if matches!(c, Click::Target(..) | Click::Interact(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
@@ -13189,6 +13194,14 @@ impl Play {
 
     /// Follow the selected creature's target ID in this session's entity stream.
     fn target_of_target(&self, target: Option<&net::entity::Entity>) -> Option<(&str, u8)> {
+        let entity = self.target_of_target_entity(target)?;
+        let name = entity.creature.as_ref()?.name.as_str();
+        Some((name, entity.p19))
+    }
+
+    /// The creature the Target of Target bar shows (`target_of_target`): the
+    /// living target's own target, in its world and in view.
+    fn target_of_target_entity(&self, target: Option<&net::entity::Entity>) -> Option<&net::entity::Entity> {
         let target = target?;
         if target.id == u32::MAX || target.p19 == 0 || target.p18 & 2 != 0 || i64::from(target.world) != self.player.world {
             return None;
@@ -13197,9 +13210,27 @@ impl Play {
         if matches!(id, 0 | u32::MAX) {
             return None;
         }
-        let entity = self.entities.slots.iter().flatten().find(|e| e.id == id && e.world == target.world)?;
-        let name = entity.creature.as_ref()?.name.as_str();
-        Some((name, entity.p19))
+        self.entities.slots.iter().flatten().find(|e| e.id == id && e.world == target.world)
+    }
+
+    /// A left click or tap at frame point `f` on the Target of Target bar as
+    /// last drawn (wherever the player moved it, at its size): the creature it
+    /// shows targeted, as a member's bar targets its member, and the click the
+    /// bar's own. The bar not drawn (the option off, no target's target, the
+    /// HUD being moved), the click is the world's.
+    fn target_of_target_point(&mut self, f: [f32; 2]) -> bool {
+        if !crate::settings::target_of_target_bar() || self.hud_moving() {
+            return false;
+        }
+        let Some(r) = crate::hudlayout::drawn(crate::hudlayout::Piece::TargetOfTarget) else { return false };
+        if !(f[0] >= r[0] && f[0] < r[2] && f[1] >= r[1] && f[1] < r[3]) {
+            return false;
+        }
+        let target = self.entities.slots.iter().flatten().find(|e| e.id == self.target && self.target != u32::MAX);
+        if let Some(id) = self.target_of_target_entity(target).map(|e| e.id).filter(|&id| id != self.target) {
+            self.target_id(id);
+        }
+        true
     }
 
     fn drop_dead_target_info(&mut self) {
@@ -17810,6 +17841,52 @@ mod commands {
         p.target_id(0x600);
         assert!(!p.focus_point(inside), "gone: no window, the world's");
         assert_eq!(p.target, 0x600);
+    }
+
+    /// A left click on the Target of Target bar, where it was last drawn,
+    /// targets the creature it shows. The controls: the option off, off the
+    /// bar, the UI hidden, each the world's click; the bar's creature already
+    /// the target (its own target none), the bar's click and nothing changed.
+    #[test]
+    fn a_click_on_the_target_of_target_bar_targets_its_creature() {
+        use crate::hudlayout::{self, Piece};
+        use crate::mouse::Click;
+        use net::entity::{Creature, Entity, TYPE_CREATURE};
+
+        let mut p = play();
+        let world = p.player.world as i8;
+        let actor = |id, name: &str, target| Entity {
+            id, kind: TYPE_CREATURE, world, p19: 200,
+            creature: Some(Creature { name: name.into(), target, ..Default::default() }),
+            ..Default::default()
+        };
+        p.entities.slots[0] = Some(actor(0x100, "Adventurer", 0));
+        p.entities.slots[1] = Some(actor(0x200, "a gnoll", 0x100));
+        p.target = 0x200;
+        let size = (640, 480);
+        hudlayout::frame_begin();
+        hudlayout::note(Piece::TargetOfTarget, [60.0, 430.0, 180.0, 450.0], [0.0; 2]);
+        hudlayout::frame_end();
+        let at = |f: [f32; 2]| {
+            let w = render::ui::window_from_frame(size, f);
+            Click::Target(w[0].into(), w[1].into())
+        };
+        let (on, off) = (at([120.0, 440.0]), at([200.0, 440.0]));
+
+        assert!(!p.point(on, size, false), "the option off: the world's");
+        assert_eq!(p.target, 0x200);
+        crate::settings::set_client(crate::settings::ClientOptions { target_of_target_bar: true, ..crate::settings::client() });
+        assert!(!p.point(off, size, false), "off the bar: the world's");
+        assert_eq!(p.target, 0x200);
+        crate::hideui::toggle();
+        assert!(!p.point(on, size, false), "the UI hidden: the world's");
+        crate::hideui::toggle();
+        assert_eq!(p.target, 0x200);
+
+        assert!(p.point(on, size, false), "on the bar: its own");
+        assert_eq!(p.target, 0x100, "the gnoll's target is the target");
+        assert!(p.point(on, size, false), "again: the bar's, nothing to change");
+        assert_eq!(p.target, 0x100);
     }
 
     /// Hide UI (`hideui`): a click on the quick menu's title bar turns to the

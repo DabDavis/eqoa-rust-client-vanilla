@@ -850,7 +850,6 @@ pub fn frame_end() {
 }
 
 /// Where `piece` was drawn in the last HUD frame (frame pixels).
-#[cfg(test)]
 pub fn drawn(piece: Piece) -> Option<[f32; 4]> {
     with(|s| s.drawn[piece.index()])
 }

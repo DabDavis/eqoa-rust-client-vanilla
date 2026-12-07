@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Click Target of Target to target it
+
+- **Click the Target of Target bar to target what it shows.** A left click or a tap on the bar (Extended → UI → HUD Extras → Target of Target) targets your target's target: the player a monster is hitting, or the monster a friend is fighting. Where you moved or resized the bar, the click works there.
+- A click anywhere else works as before.
+
 ## 2026-12-07 · Take your settings to another device
 
 - **New: Settings Transfer** (Extended → Other → Settings Transfer). Move your options, HUD layouts, keys and macros between the computer, the browser and your phone, or to another account.

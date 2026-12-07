@@ -287,6 +287,15 @@ fn offline_target_of_target_moves_resizes_and_hides() {
         }), "health fill is visible, PC={pc}");
         crate::texpack::write_png(&out.join(format!("target-of-target-{mode}.png")), size.0, size.1, &pixels).unwrap();
 
+        // a left click on the bar as drawn targets the creature it shows
+        let [x, y] = pixel(size, in_rect(original, 0.5, 0.5));
+        assert!(p.point(crate::mouse::Click::Target(x.into(), y.into()), size, false), "the bar's click, PC={pc}");
+        assert_eq!(p.target, 0x100, "its creature targeted, PC={pc}");
+        p.target = target;
+        p.target_info = Some(1);
+        world.frame(&mut p, size);
+        assert_eq!(rect(piece), original, "the target back, the bar back, PC={pc}");
+
         p.target = u32::MAX;
         world.frame(&mut p, size);
         assert!(hudlayout::drawn(piece).is_none(), "no target in play");
