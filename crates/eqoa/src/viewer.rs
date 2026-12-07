@@ -1536,6 +1536,8 @@ pub fn shot_with(
     render::ui::set_text_filter(crate::settings::client().text);
     render::ui::set_hud_filter(crate::settings::client().hud);
     render::set_mipmaps(crate::settings::client().mipmaps);
+    // its Texture Filtering, HDR Lighting, Edge Smoothing and Glow
+    image_finish(&mut renderer, loading.is_none());
     // and its Ambient Occlusion, over the world (not the loading screen's gears)
     renderer.ao.set(if loading.is_none() { ambient_occlusion() } else { render::ao::Settings::OFF });
     // the minimap between the names and the HUD, as the window's frame has
@@ -1889,6 +1891,17 @@ fn fog_sequential() -> bool {
     return std::env::var("EQOA_FOG16").is_ok_and(|v| v == "sequential");
     #[cfg(target_arch = "wasm32")]
     false
+}
+
+/// The options' Texture Filtering and HDR Lighting (`render::set_anisotropy`,
+/// `render::set_hdr`), the world's from this frame, and its Edge Smoothing
+/// and Glow (`render::finish`) over the world's scene (`world`: not the
+/// loading screen's gears).
+fn image_finish(r: &mut render::Renderer, world: bool) {
+    let c = crate::settings::client();
+    render::set_anisotropy(c.texture_filtering);
+    render::set_hdr(c.hdr_lighting);
+    r.curve.finish.set(world && c.edge_smoothing, world && c.glow);
 }
 
 /// The options' Ambient Occlusion, unless `EQOA_AO` (in a page, `?ao=`)
@@ -4430,6 +4443,9 @@ impl App {
         render::ui::set_text_filter(crate::settings::client().text);
         render::ui::set_hud_filter(crate::settings::client().hud);
         render::set_mipmaps(crate::settings::client().mipmaps);
+        // Texture Filtering and HDR Lighting the world's (a window's 3D's
+        // here); Edge Smoothing and Glow only over a world's scene
+        image_finish(&mut g.renderer, false);
         g.renderer.scale.set(crate::settings::client().render_scale as u32);
         let f = g.renderer.scale.targets(&g.device, &target, &g.depth, size);
         // the frame cleared black (`SetClearColor(0, 0, 0, 1)`), with CLIENT's
@@ -7561,6 +7577,8 @@ impl App {
                 render::ui::set_text_filter(crate::settings::client().text);
                 render::ui::set_hud_filter(crate::settings::client().hud);
                 render::set_mipmaps(crate::settings::client().mipmaps);
+                // its Texture Filtering and HDR Lighting, the world's
+                image_finish(&mut g.renderer, loading.is_none());
                 // its Texture Pack Memory: a pack's budget from the next
                 // texture made (`render::packmem`)
                 render::set_pack_memory(u64::from(crate::settings::client().pack_memory));
@@ -7621,14 +7639,23 @@ impl App {
                 }
                 // the effect volumes' fans, then the particles over them,
                 // all in the scene (the Brightness curve takes them too)
+                let finishing = g.renderer.curve.finishing();
                 if loading.is_none() {
                     g.renderer.draw_fans(&g.device, &g.queue, &mut enc, st, &f.depth, &view);
                     // the name plates where VIScene::Render draws them: the
-                    // particles and the rest after, over them
-                    g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                    // particles and the rest after, over them; with Edge
+                    // Smoothing or Glow after their passes, over the
+                    // particles, so a name is neither blurred nor glows
+                    if !finishing {
+                        g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                    }
                 }
                 if let Some((v, p)) = bb_view {
                     g.renderer.draw_billboards_and_shadows(&g.device, &g.queue, &mut enc, st, &f.depth, v, p, &self.batches, &textures, &view);
+                }
+                if finishing {
+                    g.renderer.curve.finish_scene(&g.queue, &mut enc);
+                    g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
                 }
                 g.renderer.curve.apply(&g.queue, &mut enc, &f.color);
                 // the names, then the minimap (`map::mini`: over the names,

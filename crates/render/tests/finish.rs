@@ -1,0 +1,314 @@
+//! The options' picture finish (the owner's of 2026-12-07), each off by
+//! default and the picture then exactly as before:
+//!
+//! - Edge Smoothing (`render::finish`): a hard stair edge comes out with
+//!   steps between its two sides; a flat picture is kept byte for byte.
+//! - Glow (`render::finish`): a bright patch lights the dark round it and the
+//!   far corner stays dark; a picture with nothing bright is kept; the
+//!   Brightness table still takes every pixel.
+//! - Texture Filtering (`render::set_anisotropy`, shader.wgsl's `gs_texel`):
+//!   a surface faced square takes the GS's level at every depth as with it
+//!   off; a floor of fine stripes running away from the camera shimmers much
+//!   less (its far rows nearer their average).
+//! - HDR Lighting (`render::set_hdr`, lit.wgsl): a light that takes a grey
+//!   floor past full brightens it past the grey, toward white and never
+//!   past it; with no light past full the picture is as with it off.
+//!
+//! Needs a graphics adapter (any backend); without one it says so and passes.
+
+use glam::Vec3;
+use render::{Draw, Lights, PointLight, Renderer, TextureSource, View};
+
+/// The global switches (`set_anisotropy`, `set_hdr`, `set_mipmaps`) are the
+/// process's: one test at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        eprintln!("SKIP: no graphics adapter");
+        return None;
+    };
+    Some(pollster::block_on(adapter.request_device(&Default::default())).unwrap())
+}
+
+/// A texture's bytes, row after row.
+fn read(device: &wgpu::Device, queue: &wgpu::Queue, t: &wgpu::Texture, (w, h): (u32, u32)) -> Vec<u8> {
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        t.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([enc.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = buf.slice(..).get_mapped_range().unwrap();
+    (0..h as usize).flat_map(|y| data[y * row as usize..y * row as usize + w as usize * 4].to_vec()).collect()
+}
+
+const W: u32 = 32;
+
+/// `px` (W x W RGBA) as the scene, through the curve's passes: Edge Smoothing
+/// and Glow as asked, then the table (`table`, or none) into a target; that
+/// target's bytes.
+fn finished(device: &wgpu::Device, queue: &wgpu::Queue, px: &[u8], fxaa: bool, glow: bool, table: Option<[u8; 256]>) -> Vec<u8> {
+    let mut r = Renderer::new(device, queue, render::TARGET_FORMAT);
+    r.curve.set(table);
+    r.curve.finish.set(fxaa, glow);
+    let scene = r.curve.scene_target(device, (W, W)).expect("the scene's texture");
+    drop(scene);
+    queue.write_texture(
+        r.curve.scene_texture().unwrap().as_image_copy(),
+        px,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(W) },
+        wgpu::Extent3d { width: W, height: W, depth_or_array_layers: 1 },
+    );
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: W, height: W, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render::TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    assert!(r.curve.finishing(), "either on: the passes wait for the plates");
+    r.curve.finish_scene(queue, &mut enc);
+    r.curve.apply(queue, &mut enc, &target.create_view(&Default::default()));
+    queue.submit([enc.finish()]);
+    read(device, queue, &target, (W, W))
+}
+
+fn picture(f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let f = &f;
+    (0..W).flat_map(|y| (0..W).flat_map(move |x| f(x, y)).collect::<Vec<_>>()).collect()
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+#[test]
+fn off_there_is_no_pass() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    assert!(r.curve.scene_target(&device, (W, W)).is_none(), "no table, Edge Smoothing and Glow off: the target itself");
+    assert!(!r.curve.finishing());
+    r.curve.finish.set(true, false);
+    assert!(r.curve.scene_target(&device, (W, W)).is_some(), "Edge Smoothing: the scene in the curve's texture");
+    r.curve.finish.set(false, false);
+    assert!(r.curve.scene_target(&device, (W, W)).is_none(), "and off again: none");
+}
+
+#[test]
+fn edge_smoothing_steps_a_stair_and_keeps_the_flat() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    // a stair: white below a line two pixels across for one down
+    let stair = picture(|x, y| if 2 * y > x + 8 { [255, 255, 255, 255] } else { [0, 0, 0, 255] });
+    let out = finished(&device, &queue, &stair, true, false, None);
+    let between = out.chunks(4).filter(|p| p[0] > 20 && p[0] < 235).count();
+    assert!(between >= 8, "steps between black and white along the stair: {between}");
+    for (x, y) in [(28, 2), (2, 28)] {
+        assert_eq!(at(&out, x, y), at(&stair, x, y), "away from the edge as it was at ({x}, {y})");
+    }
+    let flat = picture(|x, y| [(x * 3) as u8, (y * 2) as u8, 90, 255]);
+    let gentle = finished(&device, &queue, &flat, true, false, None);
+    assert_eq!(gentle, flat, "a gentle picture, no edges: byte for byte");
+}
+
+#[test]
+fn glow_lights_the_dark_round_a_bright_patch() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let patch = picture(|x, y| if (14..18).contains(&x) && (14..18).contains(&y) { [255, 240, 200, 255] } else { [10, 10, 10, 255] });
+    let out = finished(&device, &queue, &patch, false, true, None);
+    let near = at(&out, 20, 16);
+    assert!(near[0] > 20, "four pixels off the patch, lit by it: {near:?}");
+    assert!(at(&out, 16, 16)[0] >= 254, "the patch itself still full: {:?}", at(&out, 16, 16));
+    assert_eq!(at(&out, 0, 0), [10, 10, 10, 255], "the far corner as it was");
+    let dim = picture(|x, y| [(60 + x * 3) as u8, (50 + y * 3) as u8, 100, 255]);
+    assert_eq!(finished(&device, &queue, &dim, false, true, None), dim, "nothing bright: byte for byte");
+    // the Brightness table over the scene and its glow
+    let turned: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+    let through = finished(&device, &queue, &patch, false, true, Some(turned));
+    assert_eq!(at(&through, 0, 0), [245, 245, 245, 255], "the corner through the table");
+    assert!(at(&through, 20, 16)[0] < 235, "the glow through it too: {:?}", at(&through, 20, 16));
+    // both: the stair smoothed and the glow over it
+    let both = finished(&device, &queue, &patch, true, true, None);
+    assert!(at(&both, 20, 16)[0] > 20, "Glow with Edge Smoothing: {:?}", at(&both, 20, 16));
+}
+
+/// Texture 7: three levels, 64 red, 32 green, 16 blue (tests/mipmaps.rs's);
+/// texture 9: 64 rows, black and white in turn, its levels averaged.
+struct Textures;
+
+impl TextureSource for Textures {
+    fn image(&self, id: i32) -> Option<esf::Image> {
+        self.levels(id).into_iter().next()
+    }
+    fn levels(&self, id: i32) -> Vec<esf::Image> {
+        match id {
+            7 => [(64u32, [255u8, 0, 0, 255]), (32, [0, 255, 0, 255]), (16, [0, 0, 255, 255])]
+                .iter()
+                .map(|&(side, c)| esf::Image { width: side, height: side, rgba: c.repeat((side * side) as usize), alpha: false })
+                .collect(),
+            9 => {
+                let base: Vec<u8> = (0..64u32).flat_map(|y| (0..64u32).flat_map(move |_| if y % 2 == 0 { [255u8, 255, 255, 255] } else { [0, 0, 0, 255] })).collect();
+                let mut levels = vec![esf::Image { width: 64, height: 64, rgba: base, alpha: false }];
+                for side in [32u32, 16, 8, 4, 2, 1] {
+                    levels.push(esf::Image { width: side, height: side, rgba: [128u8, 128, 128, 255].repeat((side * side) as usize), alpha: false });
+                }
+                levels
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn layer(texture: i32) -> esf::Layer {
+    esf::Layer { flags: 0, texture, wrap: 0, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] }
+}
+
+/// The centre pixel of texture 7's square on at depth `d` (tests/mipmaps.rs's).
+fn square(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer, d: f32) -> [u8; 3] {
+    let s = d * 2.0;
+    let model = esf::Model {
+        pos: vec![[-s, -s, -d], [s, -s, -d], [s, s, -d], [-s, -s, -d], [s, s, -d], [-s, s, -d]],
+        uv: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        normal: vec![[0.0, 0.0, 1.0]; 6],
+        color: vec![[1.0, 1.0, 1.0, 1.0]; 6],
+        batches: vec![esf::Batch { material: 0, layers: vec![layer(7)], indices: vec![0, 1, 2, 3, 4, 5], lod: None }],
+        ..Default::default()
+    };
+    let m = r.upload(device, queue, &model, &[render::IDENTITY], &Textures);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.5, 100_000.0);
+    let view = View { sun: Vec3::ZERO, ambient: Vec3::ONE, ..View::daylight(proj) };
+    let px = render::capture(device, queue, r, 4, 4, &view, &[Draw::Model(&m)], None);
+    let i = (2 * 4 + 2) * 4;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+/// A floor of texture 9 one unit under the eye, running 400 units ahead, its
+/// stripes across the view; the picture 64 x 64.
+fn floor(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer) -> Vec<u8> {
+    let (w, near, far) = (40.0f32, 1.0f32, 400.0f32);
+    // a stripe a quarter of a unit: the texture's 64 rows over 16 units
+    let v = |z: f32| z / 16.0;
+    let model = esf::Model {
+        pos: vec![[-w, -1.0, -near], [w, -1.0, -near], [w, -1.0, -far], [-w, -1.0, -near], [w, -1.0, -far], [-w, -1.0, -far]],
+        uv: vec![[0.0, v(near)], [1.0, v(near)], [1.0, v(far)], [0.0, v(near)], [1.0, v(far)], [0.0, v(far)]],
+        normal: vec![[0.0, 1.0, 0.0]; 6],
+        color: vec![[1.0, 1.0, 1.0, 1.0]; 6],
+        batches: vec![esf::Batch { material: 0, layers: vec![layer(9)], indices: vec![0, 1, 2, 3, 4, 5, 0, 2, 1, 3, 5, 4], lod: None }],
+        ..Default::default()
+    };
+    let m = r.upload(device, queue, &model, &[render::IDENTITY], &Textures);
+    let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.5, 100_000.0);
+    let view = View { sun: Vec3::ZERO, ambient: Vec3::ONE, ..View::daylight(proj) };
+    render::capture(device, queue, r, 64, 64, &view, &[Draw::Model(&m)], None)
+}
+
+/// How far a band of the floor's rows strays from mid grey, on average.
+fn shimmer(px: &[u8], rows: std::ops::Range<u32>) -> f32 {
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for y in rows {
+        for x in 8..56u32 {
+            sum += (px[((y * 64 + x) * 4) as usize] as f32 - 128.0).abs();
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+#[test]
+fn texture_filtering_keeps_the_gs_level_and_calms_a_slant() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    render::set_mipmaps(true);
+    let one = 2f32.powf(1.0 - render::gs_lod_k(0.8));
+    for n in [1u8, 16] {
+        render::set_anisotropy(n);
+        assert_eq!(render::texel_mode(), n as f32);
+        for (d, want) in [(40.0, [255, 0, 0]), (one, [0, 255, 0]), (one * 2.0, [0, 0, 255])] {
+            let got = square(&device, &queue, &mut r, d);
+            assert!(got.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() <= 3), "Texture Filtering {n}x, a square on at {d}: {got:?}, want {want:?}");
+        }
+    }
+    render::set_anisotropy(1);
+    let off = floor(&device, &queue, &mut r);
+    render::set_anisotropy(16);
+    let on = floor(&device, &queue, &mut r);
+    render::set_anisotropy(1);
+    // the rows below the horizon, where the stripes are finer than a pixel
+    let band = 33..44;
+    let (a, b) = (shimmer(&off, band.clone()), shimmer(&on, band.clone()));
+    eprintln!("shimmer off {a:.1}, 16x {b:.1}");
+    assert!(b < a * 0.6, "16x calmer than off: {b:.1} against {a:.1}");
+    assert_eq!(floor(&device, &queue, &mut r), off, "off again: as before");
+    render::set_mipmaps(false);
+    render::set_anisotropy(16);
+    assert_eq!(render::texel_mode(), 0.0, "Mipmaps off: the base, Texture Filtering or not");
+    render::set_anisotropy(1);
+    render::set_mipmaps(true);
+}
+
+/// A grey floor 20 under the eye, looking down, lit by `lights` and the
+/// personal light `personal` (the ambient 0.5); the centre pixel's red.
+fn lit_floor(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer, lights: &[PointLight], personal: Option<(Vec3, f32, Vec3)>) -> (u8, Vec<u8>) {
+    let s = 20.0;
+    let model = esf::Model {
+        pos: vec![[-s, 0.0, -s], [-s, 0.0, s], [s, 0.0, s], [s, 0.0, -s]],
+        uv: vec![[0.0, 0.0]; 4],
+        normal: vec![[0.0, 1.0, 0.0]; 4],
+        color: vec![[0.0, 0.0, 0.0, 1.0]; 4],
+        batches: vec![esf::Batch { material: 0, layers: vec![esf::Layer { color: [160, 160, 160, 255], ..layer(0) }], indices: vec![0, 1, 2, 0, 2, 3], lod: None }],
+        ..Default::default()
+    };
+    let none = |_: i32| None;
+    let m = r.upload(device, queue, &model, &[render::IDENTITY], &none);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 1000.0);
+    let eye = Vec3::new(0.0, 20.0, 0.0);
+    let v = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
+    let view = View { eye, sun: Vec3::ZERO, ambient: Vec3::splat(0.5), sun_dir: Vec3::new(0.0, -1.0, 0.0), clear: Vec3::ZERO, lights: Some(Lights::new(lights)), point: personal, ..View::daylight(proj * v) };
+    let px = render::capture(device, queue, r, 32, 32, &view, &[Draw::Model(&m)], None);
+    (px[((16 * 32 + 16) * 4) as usize], px)
+}
+
+#[test]
+fn hdr_lighting_brightens_past_the_colour_and_never_past_white() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    r.set_dynamic_lighting(&device, true);
+    let lamp = [PointLight { at: Vec3::new(0.0, 1.0, 0.0), range: 30.0, color: Vec3::splat(2.0), fixed: false, key: 0 }];
+    // the same lamp as the personal light: it stays full at most, as ever
+    let own = Some((Vec3::new(0.0, 1.0, 0.0), 30.0, Vec3::splat(2.0)));
+    render::set_hdr(false);
+    let (plain, _) = lit_floor(&device, &queue, &mut r, &lamp, None);
+    let (dark_off, dark_off_px) = lit_floor(&device, &queue, &mut r, &[], None);
+    let (own_off, own_off_px) = lit_floor(&device, &queue, &mut r, &[], own);
+    render::set_hdr(true);
+    let (bright, _) = lit_floor(&device, &queue, &mut r, &lamp, None);
+    let (dark_on, dark_on_px) = lit_floor(&device, &queue, &mut r, &[], None);
+    let (own_on, own_on_px) = lit_floor(&device, &queue, &mut r, &[], own);
+    let (both, _) = lit_floor(&device, &queue, &mut r, &lamp, own);
+    render::set_hdr(false);
+    // the layer's grey is 160: lit to full at most, the grey
+    assert!((plain as i32 - 160).abs() <= 2, "off: the grey at full: {plain}");
+    assert!(bright > plain + 40 && bright < 255, "on: past the grey toward white, not clipped: {bright}");
+    assert!((dark_off as i32 - 80).abs() <= 2, "the ambient alone, half the grey: {dark_off}");
+    assert_eq!(dark_on_px, dark_off_px, "no light past full: as off, byte for byte ({dark_on})");
+    assert!((own_off as i32 - 160).abs() <= 2, "the personal light, off: the grey at full: {own_off}");
+    assert_eq!(own_on_px, own_off_px, "the personal light never past full: as off, byte for byte ({own_on})");
+    assert!(both > plain + 40 && both < 255, "a scene light past the personal one: {both}");
+}

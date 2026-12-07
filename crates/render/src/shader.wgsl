@@ -90,6 +90,78 @@ struct Layer {
 @group(1) @binding(1) var samp: sampler;
 @group(1) @binding(2) var<uniform> layer: Layer;
 
+// A texel as the GS takes it (TEX1, above): at the level `lod` of the depth
+// before the camera, the base always with the options' Mipmaps off
+// (frame.eye.w 0). The GS's level goes by depth alone, so on a surface seen
+// at a slant (a road, a floor far ahead) a pixel's footprint stretches along
+// the slant over many of the level's texels, and one sample of them
+// shimmers as the camera moves. With the options' Texture Filtering (eye.w
+// past 1: at most that many samples, 2 to 16) the footprint is gathered: as
+// many samples as it is the level's texels long, spread along it at the
+// GS's level, and past that many a level up so they still cover it. The
+// footprint is the GS's across the slant (`exp2(lod)` texels of the base)
+// and that times the pixel's own stretch (its texture coordinates' change a
+// pixel across and down, `dx`, `dy`) along it; a surface faced square, or
+// within a texel, is the one sample as before. Explicit levels only, so the
+// same on every GPU, WebGL2's included.
+fn gs_texel(uv: vec2<f32>, depth: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    if (frame.eye.w < 0.5) {
+        return textureSampleLevel(tex, samp, uv, -16.0);
+    }
+    let lod = log2(max(depth, 1e-6)) + layer.flags.z;
+    if (frame.eye.w < 1.5) {
+        return textureSampleLevel(tex, samp, uv, lod);
+    }
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let gx = dx * size;
+    let gy = dy * size;
+    let lx = length(gx);
+    let ly = length(gy);
+    let major = max(lx, ly);
+    let minor = max(min(lx, ly), 1e-6);
+    // the footprint along the slant, in texels of the base and of the level
+    // sampled (the base's when the GS magnifies it)
+    let along = exp2(lod) * (major / minor);
+    let span = along / exp2(max(lod, 0.0));
+    if (span <= 1.0) {
+        return textureSampleLevel(tex, samp, uv, lod);
+    }
+    let most = frame.eye.w;
+    let n = min(ceil(span), most);
+    let level = lod + log2(max(span / most, 1.0));
+    // the footprint's length along the slant, in texture coordinates
+    var axis = gy / max(ly, 1e-6);
+    if (lx >= ly) {
+        axis = gx / max(lx, 1e-6);
+    }
+    let reach = axis * along / size;
+    var sum = vec4<f32>(0.0);
+    for (var k = 0.0; k < n; k += 1.0) {
+        sum += textureSampleLevel(tex, samp, uv + reach * ((k + 0.5) / n - 0.5), level);
+    }
+    return sum / n;
+}
+
+// HDR Lighting (frame.sun_dir.w 1, lit.wgsl's `lit_range`): Dynamic
+// Lighting's scene lights (fires, placed lights, spells, glowing weapons; not
+// the sun nor the personal light) may light a surface past full, to
+// HDR_MOST, and what they
+// add past full brightens its colour toward white (a channel's 1), softly,
+// instead of being cut off; the colour as the PS2 lights it is kept as it is,
+// so a surface no light takes past full is drawn exactly as without.
+const HDR_MOST: f32 = 4.0;
+
+fn hdr_on() -> bool {
+    return frame.sun_dir.w > 0.5;
+}
+
+// `c`, the colour lit to full at most, with `extra` (the texel times the
+// light past full) added: as much at first, then less and less, never past 1.
+fn hdr_add(c: vec3<f32>, extra: vec3<f32>) -> vec3<f32> {
+    let room = max(vec3<f32>(1.0) - c, vec3<f32>(1e-4));
+    return c + room * (vec3<f32>(1.0) - exp(-extra / room));
+}
+
 // The skin palette, `VIRStrip4`'s: four node matrices per vertex, weighted.
 // Unskinned models carry identities and bone 255 (unused). Its size is
 // `MAX_BONES` (lib.rs), which tests/skin_palette.rs holds this to.
@@ -213,13 +285,11 @@ fn tinted(t: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(i.uv);
+    let dy = dpdy(i.uv);
     var texel = vec4<f32>(1.0);
     if (layer.flags.x > 0.5) {
-        var lod = -16.0;
-        if (frame.eye.w > 0.5) {
-            lod = log2(max(i.depth, 1e-6)) + layer.flags.z;
-        }
-        texel = textureSampleLevel(tex, samp, i.uv, lod);
+        texel = gs_texel(i.uv, i.depth, dx, dy);
     }
     let alpha = texel.a * layer.tint.a * i.fade;
     if (layer.flags.y < 0.5 && alpha < 0.5) {

@@ -1664,6 +1664,22 @@ pub struct ClientOptions {
     /// scene's creases, corners and contacts darkened per pixel
     /// (`render::ao`). Off by default.
     pub ambient_occlusion: bool,
+    /// Texture Filtering (Extended > Graphics > Video; the owner's of
+    /// 2026-12-07, "build all ... as optional toggles"): how many samples a
+    /// texel of a surface seen at a slant takes along it, one of
+    /// `render::ANISOTROPY_STEPS`; 1, Off (the GS's one), by default
+    /// (`render::set_anisotropy`).
+    pub texture_filtering: u8,
+    /// Edge Smoothing (Video, the same day's): the scene's jagged edges
+    /// smoothed in one pass a frame (`render::finish`). Off by default.
+    pub edge_smoothing: bool,
+    /// Glow (Lighting, the same day's): the scene's brightest pixels give
+    /// off a soft light (`render::finish`). Off by default.
+    pub glow: bool,
+    /// HDR Lighting (Lighting, the same day's): with Dynamic Lighting, its
+    /// lights brighten a surface past its colour and the brightest pixels
+    /// roll off softly (`render::set_hdr`). Off by default.
+    pub hdr_lighting: bool,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -2064,6 +2080,10 @@ impl Default for ClientOptions {
             ps2_particles: true,
             spell_effects: SPELL_FX_DEFAULT,
             ambient_occlusion: false,
+            texture_filtering: 1,
+            edge_smoothing: false,
+            glow: false,
+            hdr_lighting: false,
             sun_shadows: false,
             light_shadows: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
@@ -2510,6 +2530,19 @@ impl ClientOptions {
         if self.ambient_occlusion {
             s.push_str("ambient_occlusion=on\n");
         }
+        // Texture Filtering, Edge Smoothing, Glow and HDR Lighting only when on
+        if self.texture_filtering > 1 {
+            s.push_str(&format!("texture_filtering={}\n", self.texture_filtering));
+        }
+        if self.edge_smoothing {
+            s.push_str("edge_smoothing=on\n");
+        }
+        if self.glow {
+            s.push_str("glow=on\n");
+        }
+        if self.hdr_lighting {
+            s.push_str("hdr_lighting=on\n");
+        }
         // Sun Shadows only when on
         if self.sun_shadows {
             s.push_str("sun_shadows=on\n");
@@ -2914,6 +2947,17 @@ impl ClientOptions {
                 }
                 ("ambient_occlusion", "on") => c.ambient_occlusion = true,
                 ("ambient_occlusion", "off") => c.ambient_occlusion = false,
+                ("texture_filtering", v) => {
+                    if let Some(n) = v.parse::<u8>().ok().filter(|n| render::ANISOTROPY_STEPS.contains(n)) {
+                        c.texture_filtering = n;
+                    }
+                }
+                ("edge_smoothing", "on") => c.edge_smoothing = true,
+                ("edge_smoothing", "off") => c.edge_smoothing = false,
+                ("glow", "on") => c.glow = true,
+                ("glow", "off") => c.glow = false,
+                ("hdr_lighting", "on") => c.hdr_lighting = true,
+                ("hdr_lighting", "off") => c.hdr_lighting = false,
                 ("sun_shadows", "on") => c.sun_shadows = true,
                 ("sun_shadows", "off") => c.sun_shadows = false,
                 ("light_shadows", "on") => c.light_shadows = true,
@@ -5217,6 +5261,27 @@ mod tests {
 
     /// Spell Effects, 64 by default and not written then, kept from the
     /// PS2's 24 to 96; anything else leaves the default.
+    #[test]
+    fn image_finish_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert_eq!((d.texture_filtering, d.edge_smoothing, d.glow, d.hdr_lighting), (1, false, false, false), "all off, the game's picture");
+        for key in ["texture_filtering", "edge_smoothing", "glow", "hdr_lighting"] {
+            assert!(!d.to_text().contains(key), "{key}: the default not written");
+        }
+        let on = ClientOptions { texture_filtering: 16, edge_smoothing: true, glow: true, hdr_lighting: true, ..Default::default() };
+        let text = on.to_text();
+        for line in ["texture_filtering=16\n", "edge_smoothing=on\n", "glow=on\n", "hdr_lighting=on\n"] {
+            assert!(text.contains(line), "{line:?} written");
+        }
+        assert!(ClientOptions::from_text(&text) == on, "and read back");
+        for n in [2u8, 4, 8, 16] {
+            assert_eq!(ClientOptions::from_text(&format!("texture_filtering={n}")).texture_filtering, n);
+        }
+        for bad in ["texture_filtering=3", "texture_filtering=0", "texture_filtering=32", "texture_filtering=", "edge_smoothing=1", "glow=On", "hdr_lighting=yes"] {
+            assert!(ClientOptions::from_text(bad) == d, "{bad}: the default");
+        }
+    }
+
     #[test]
     fn spell_effects_kept_when_moved() {
         let d = ClientOptions::default();

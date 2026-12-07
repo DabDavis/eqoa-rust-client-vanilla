@@ -15,7 +15,14 @@ fn lit_water_fragment(i: LitOut, baked: bool) -> vec4<f32> {
     if (i.rel.y <= 0.02) {
         j.nrm = water_normal(i.nrm, ripples.slope);
     }
-    var rgb = tinted(texel.rgb) * shade(j, baked);
+    // the light full at most, and with HDR Lighting what is past full added
+    // softly (lit.wgsl's `lit_fragment`)
+    let t = tinted(texel.rgb);
+    let light = shade(j, baked);
+    var rgb = t * min(light, vec3<f32>(1.0));
+    if (hdr_on()) {
+        rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
+    }
     rgb = water_colour(rgb, i.rel, i.nrm, ripples.slope, water_sun_seen(i, normalize(j.nrm + vec3<f32>(0.0, 0.00001, 0.0))), below, i.misc.x);
     if (frame.fog_color.w > 0.5) {
         rgb = mix(frame.fog_color.rgb, rgb, storm_fog(i.misc.x, i.rel));

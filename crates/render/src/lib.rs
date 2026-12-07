@@ -16,6 +16,7 @@ pub mod ao;
 pub mod billboard;
 pub mod curve;
 pub mod fans;
+pub mod finish;
 pub mod fog16;
 pub mod lightshadow;
 pub mod lit;
@@ -326,6 +327,45 @@ pub fn set_mipmaps(on: bool) {
 
 pub fn mipmaps() -> bool {
     MIPMAPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Texture Filtering (Options > Extended > Graphics > Video; the client's
+/// own): how many samples a texel of a surface seen at a slant takes along
+/// the slant, 1 (Off: the GS's one, the game's picture) to 16, while the mip
+/// levels are on (shader.wgsl's `gs_texel`).
+static ANISOTROPY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Texture Filtering's steps: Off, then 2x to 16x.
+pub const ANISOTROPY_STEPS: [u8; 5] = [1, 2, 4, 8, 16];
+
+pub fn set_anisotropy(n: u8) {
+    ANISOTROPY.store(n.clamp(1, 16), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn anisotropy() -> u8 {
+    ANISOTROPY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The frame's `eye.w` (shader.wgsl's `gs_texel`): 0 with the mip levels
+/// off (the base always), 1 the GS's level, more Texture Filtering's samples.
+pub fn texel_mode() -> f32 {
+    if mipmaps() { anisotropy().max(1) as f32 } else { 0.0 }
+}
+
+/// HDR Lighting (Options > Extended > Graphics > Lighting; the client's
+/// own): with Dynamic Lighting, its lights may light a surface past full,
+/// what is past full brightening its colour softly toward white instead of
+/// being cut off (lit.wgsl's `lit_range`, shader.wgsl's `hdr_add`); a
+/// surface lit to full at most is drawn as without. Off, the PS2's light,
+/// full at most.
+static HDR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_hdr(on: bool) {
+    HDR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn hdr() -> bool {
+    HDR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// K for a pass the game makes in code (`DEFAULT_LOD_BIAS`), or the base
@@ -2333,8 +2373,10 @@ impl Renderer {
         let rel = view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3());
         let uniform = FrameUniform {
             view_proj: rel.as_mat4().to_cols_array_2d(),
-            eye: view.eye.extend(mipmaps() as i32 as f32).to_array(),
-            sun_dir: view.sun_dir.normalize().extend(0.0).to_array(),
+            // w: the mip levels and Texture Filtering (`texel_mode`)
+            eye: view.eye.extend(texel_mode()).to_array(),
+            // w: 1 HDR Lighting (lit.wgsl's `lit_range`)
+            sun_dir: view.sun_dir.normalize().extend(hdr() as i32 as f32).to_array(),
             sun: view.sun.extend(self.scroll_time.unwrap_or_else(|| self.start.elapsed().as_secs_f32())).to_array(),
             ambient: view.ambient.extend(0.0).to_array(),
             fog_color: match view.fog {
@@ -3569,9 +3611,17 @@ pub fn capture_around(
         renderer.draw_decor(device, queue, &mut enc, st, &f.depth, v, p, textures);
     }
     renderer.draw_fans(device, queue, &mut enc, st, &f.depth, view);
-    renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
+    // with Edge Smoothing or Glow the plates after their passes (`finish`)
+    let finishing = renderer.curve.finishing();
+    if !finishing {
+        renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
+    }
     if let Some((v, p, batches, textures)) = particles {
         renderer.draw_billboards_and_shadows(device, queue, &mut enc, st, &f.depth, v, p, batches, textures, view);
+    }
+    if finishing {
+        renderer.curve.finish_scene(queue, &mut enc);
+        renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     renderer.curve.apply(queue, &mut enc, &f.color);
     renderer.draw_text_around(device, &mut enc, &f.color, &f.depth, f.size, |enc| between(enc, &f.color, &f.depth, f.size));

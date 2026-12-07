@@ -9,6 +9,10 @@
 //! table of no change (`set_through`), the scene's texture is a copy any pass
 //! may read, where the target cannot be copied (a page's canvas, a GL
 //! window): the ground fog a PS2 frame keeps reads the frame (`fog16`).
+//!
+//! Edge Smoothing and Glow (`finish`) put the scene in the texture too, and
+//! run over it there (`finish_scene`) before the name plates; with Glow on,
+//! `apply` adds its light as the scene goes through the table.
 
 /// The table, and the GPU's half once it is first wanted.
 pub struct Curve {
@@ -22,6 +26,11 @@ pub struct Curve {
     /// the scene drawn into the texture without a table, and through no
     /// change into the target (`set_through`)
     through: bool,
+    /// Edge Smoothing and Glow (`finish`): set from the options each frame
+    pub finish: crate::finish::Finish,
+    /// `finish_scene` ran its passes over this frame's scene: `apply` adds
+    /// the glow
+    finished: bool,
 }
 
 struct Gpu {
@@ -35,7 +44,7 @@ struct Gpu {
 
 impl Curve {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Curve { format, table: None, uploaded: None, gpu: None, pending: false, through: false }
+        Curve { format, table: None, uploaded: None, gpu: None, pending: false, through: false, finish: crate::finish::Finish::new(), finished: false }
     }
 
     /// The table a level goes through (`None`: none, the picture as drawn).
@@ -57,20 +66,22 @@ impl Curve {
     }
 
     /// The table the frame goes through: the one set, or with `set_through`
-    /// the one of no change.
+    /// or Edge Smoothing or Glow on the one of no change.
     fn table_now(&self) -> Option<[u8; 256]> {
-        self.table.or_else(|| self.through.then(|| std::array::from_fn(|k| k as u8)))
+        self.table.or_else(|| (self.through || self.finish.on()).then(|| std::array::from_fn(|k| k as u8)))
     }
 
     /// Where this frame's scene is drawn: with a table, the curve's texture
     /// of the target's `size` (made, or made again at a new size); without,
     /// `None`, the target itself.
     pub fn scene_target(&mut self, device: &wgpu::Device, size: (u32, u32)) -> Option<wgpu::TextureView> {
+        self.finished = false;
         // none wanted: the texture let go
         if self.table_now().is_none() {
             if let Some(g) = &mut self.gpu {
                 g.scene = None;
             }
+            self.finish.release();
             return None;
         }
         let format = self.format;
@@ -99,7 +110,28 @@ impl Curve {
             g.scene = Some((size, texture, view, bind));
         }
         self.pending = true;
-        g.scene.as_ref().map(|s| s.2.clone())
+        let view = g.scene.as_ref().map(|s| s.2.clone());
+        if let Some(v) = &view {
+            self.finish.prepare(device, format, size, v, &g.table_view);
+        }
+        view
+    }
+
+    /// Edge Smoothing or Glow runs over this frame's scene (`finish_scene`):
+    /// the name plates wait for it, drawn after the particles.
+    pub fn finishing(&self) -> bool {
+        self.pending && self.finish.on() && self.gpu.as_ref().is_some_and(|g| g.scene.is_some())
+    }
+
+    /// Glow's passes from the scene `scene_target` gave this frame, then Edge
+    /// Smoothing over it (`finish`); nothing unless `finishing`. Call it
+    /// after the particles and before the name plates.
+    pub fn finish_scene(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
+        if !self.finishing() {
+            return;
+        }
+        let Some((_, texture, _, _)) = self.gpu.as_ref().and_then(|g| g.scene.as_ref()) else { return };
+        self.finished = self.finish.run(queue, encoder, texture);
     }
 
     /// The scene's texture, while there is one (a test writes into it).
@@ -123,6 +155,10 @@ impl Curve {
                 wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
             );
             self.uploaded = Some(table);
+        }
+        // Glow: the scene and its light through the table (`finish`)
+        if std::mem::take(&mut self.finished) && self.finish.composite(encoder, target) {
+            return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("curve"),
