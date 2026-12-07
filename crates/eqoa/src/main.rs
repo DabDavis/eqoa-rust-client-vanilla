@@ -252,6 +252,7 @@ mod updatewnd;
 mod viewer;
 mod wndlist;
 mod walker;
+mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;

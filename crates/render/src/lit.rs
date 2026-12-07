@@ -187,10 +187,12 @@ pub(crate) struct Lit {
     pub(crate) pipelines: [Vec<wgpu::RenderPipeline>; 2],
     pub(crate) buf: wgpu::Buffer,
     pub(crate) bg: wgpu::BindGroup,
+    /// `bg`'s layout, which Improved Water's lit pipelines take too (`water`).
+    pub(crate) layout3: wgpu::BindGroupLayout,
 }
 
 /// shader.wgsl's structs and bindings, then the lit entry points over them.
-const LIT_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("lit.wgsl"));
+pub(crate) const LIT_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!("lit.wgsl"));
 
 impl Lit {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], format: wgpu::TextureFormat) -> Lit {
@@ -216,6 +218,6 @@ impl Lit {
             layout: &lights_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
-        Lit { pipelines: [make("fs_lit"), make("fs_lit_baked")], buf, bg }
+        Lit { pipelines: [make("fs_lit"), make("fs_lit_baked")], buf, bg, layout3: lights_layout }
     }
 }

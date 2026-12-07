@@ -7220,6 +7220,20 @@ impl App {
                     // the particles' blend as the options have it (Particles:
                     // PS2, the 16-bit frame's; Exact, eight bits a channel)
                     g.renderer.set_ps2_particles(crate::settings::client().ps2_particles);
+                    // Improved Water as the options have it (`render::water`):
+                    // its pipelines; the zones in built again with their
+                    // water as zones stream in (`stream`)
+                    let water = crate::settings::client().improved_water;
+                    if g.renderer.water() != water && !(water && g.renderer.water_refused()) {
+                        let made = Instant::now();
+                        g.renderer.set_water(&g.device, &g.queue, water);
+                        for r in g.renderer.refusals() {
+                            crate::say(&format!("water refused by the browser's WebGL2: {r}"));
+                            #[cfg(target_arch = "wasm32")]
+                            crate::web::problem("water", "Improved Water left off: this browser's graphics (WebGL2) would not take it. The rest of the game draws as before.");
+                        }
+                        crate::say(&format!("water: Improved Water {} ({:.0?} to set up)", if g.renderer.water() { "on" } else { "off" }, made.elapsed()));
+                    }
                     if let Some(s) = streamer.as_mut() {
                         // One zone a frame, as the game's loader takes them;
                         // under the loading screen all at once.
@@ -7537,18 +7551,6 @@ impl App {
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 // the loading screen in place of the scene: its gears through its own view
                 let loading = self.play.as_ref().and_then(|p| p.loading_scene((g.config.width, g.config.height)));
-                let refs: Vec<render::Draw> = match &loading {
-                    Some((_, gears)) => gears.iter().map(|&m| render::Draw::Model(m)).collect(),
-                    None => g
-                        .models
-                        .iter()
-                        .map(render::Draw::Model)
-                        .chain(self.streamer.iter().flat_map(|s| s.draws()))
-                        .chain(self.flora.iter().flat_map(|f| f.draws()))
-                        .chain(self.play.iter().flat_map(|p| p.models()).map(render::Draw::Model))
-                        .chain(self.fx.iter().filter(|_| crate::settings::client().environment > 0).flat_map(|f| f.models()).map(render::Draw::Model))
-                        .collect(),
-                };
                 // the options' Brightness: the scene through its curve (none
                 // at the default), the labels and the HUD after it as drawn;
                 // its Text and HUD, every texture of the 2D layer drawn this
@@ -7580,6 +7582,27 @@ impl App {
                 if loading.is_none() {
                     g.renderer.ao.prepare(&g.device, &f);
                 }
+                // Improved Water's opaque copy readied for this frame's scene
+                // (`render::water`), and the zones' runs with water in them
+                // recorded again where that, or the option, changed them
+                if loading.is_none() {
+                    g.renderer.prepare_water(&g.device, st, &f.depth);
+                }
+                if let Some(s) = self.streamer.as_mut() {
+                    s.rewater(&g.renderer, &g.device);
+                }
+                let refs: Vec<render::Draw> = match &loading {
+                    Some((_, gears)) => gears.iter().map(|&m| render::Draw::Model(m)).collect(),
+                    None => g
+                        .models
+                        .iter()
+                        .map(render::Draw::Model)
+                        .chain(self.streamer.iter().flat_map(|s| s.draws()))
+                        .chain(self.flora.iter().flat_map(|f| f.draws()))
+                        .chain(self.play.iter().flat_map(|p| p.models()).map(render::Draw::Model))
+                        .chain(self.fx.iter().filter(|_| crate::settings::client().environment > 0).flat_map(|f| f.models()).map(render::Draw::Model))
+                        .collect(),
+                };
                 g.renderer.draw(&g.queue, &mut enc, st, &f.depth, loading.as_ref().map_or(&view, |l| &l.0), &refs);
                 let textures = render::library_textures(&self.lib);
                 // under the loading screen no sky, volumes or particles
