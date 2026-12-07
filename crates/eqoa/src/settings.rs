@@ -1345,6 +1345,10 @@ pub struct ClientOptions {
     /// the others' plates are (`Play::plates`). Off by default: the game
     /// draws none.
     pub own_plate: bool,
+    /// Mercenary Names (Name Plates): whose mercs' plates are drawn
+    /// (`Play::plates`): every one's (the default), the player's own only, or
+    /// none.
+    pub merc_names: MercNames,
     /// Coach Talk on Arrival (Heirloom petition 3091): set down by a coach,
     /// the player talks to the coachman there at once, his menu open
     /// (`Play::coach_talk_frame`). Off by default; the server's
@@ -1991,6 +1995,7 @@ impl Default for ClientOptions {
             attack_abilities: false,
             chat_always: false,
             own_plate: false,
+            merc_names: MercNames::Show,
             coach_talk: false,
             strafe_match: false,
             minimap_colors: crate::minimapcolor::DEFAULTS,
@@ -2312,6 +2317,12 @@ impl ClientOptions {
         // row only when not as it came
         if self.own_plate {
             s.push_str("own_name_plate=on\n");
+        }
+        // Mercenary Names only when not Show
+        match self.merc_names {
+            MercNames::Show => {}
+            MercNames::Others => s.push_str("merc_names=others\n"),
+            MercNames::All => s.push_str("merc_names=hide\n"),
         }
         if self.coach_talk {
             s.push_str("coach_talk=on\n");
@@ -2726,6 +2737,9 @@ impl ClientOptions {
                 ("attack_abilities", "off") => c.attack_abilities = false,
                 ("chat_always", "on") => c.chat_always = true,
                 ("own_name_plate", v) => c.own_plate = v == "on",
+                ("merc_names", "show") => c.merc_names = MercNames::Show,
+                ("merc_names", "others") => c.merc_names = MercNames::Others,
+                ("merc_names", "hide") => c.merc_names = MercNames::All,
                 ("coach_talk", v) => c.coach_talk = v == "on",
                 ("strafe_speed", v) => c.strafe_match = v == "forward",
                 ("minimap_spells", v) => c.minimap_spells_mine = v == "mine",
@@ -3872,6 +3886,42 @@ pub fn loading_tips() -> bool {
 /// Own Name Plate now (petition 3081).
 pub fn own_plate() -> bool {
     client().own_plate
+}
+
+/// Mercenary Names now: whose mercs' name plates are drawn.
+pub fn merc_names() -> MercNames {
+    client().merc_names
+}
+
+/// Mercenary Names (Name Plates): which mercenaries' name plates (and the
+/// hirer's tag under them) are drawn. Only mercs the server names as mercs
+/// (0x7E5B); a merc's pet, an NPC or a player keeps its plate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MercNames {
+    /// every merc's, as before
+    #[default]
+    Show,
+    /// the player's own merc's only (the server names its hirer)
+    Others,
+    /// none
+    All,
+}
+
+impl MercNames {
+    pub fn name(self) -> &'static str {
+        match self {
+            MercNames::Show => "Show",
+            MercNames::Others => "Hide Others",
+            MercNames::All => "Hide All",
+        }
+    }
+
+    /// The next (`d` > 0) or the one before.
+    pub fn step(self, d: i32) -> Self {
+        let all = [MercNames::Show, MercNames::Others, MercNames::All];
+        let i = all.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        all[(i + d.signum()).rem_euclid(3) as usize]
+    }
 }
 
 /// Coach Talk on Arrival now (petition 3091): off where the server turns the
@@ -6271,6 +6321,25 @@ mod tests {
         let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp");
         assert_eq!(odd.minimap_colors, crate::minimapcolor::DEFAULTS);
         assert!(!odd.strafe_match);
+    }
+
+    /// Mercenary Names: Show by default and not written; Hide Others and
+    /// Hide All kept by their keys and read back; a value not understood
+    /// leaves Show.
+    #[test]
+    fn mercenary_names_are_kept_only_when_hidden() {
+        assert_eq!(ClientOptions::default().merc_names, MercNames::Show);
+        assert!(!ClientOptions::default().to_text().contains("merc_names"));
+        for (m, line) in [(MercNames::Others, "merc_names=others\n"), (MercNames::All, "merc_names=hide\n")] {
+            let t = ClientOptions { merc_names: m, ..Default::default() }.to_text();
+            assert!(t.contains(line), "{t}");
+            assert_eq!(ClientOptions::from_text(&t).merc_names, m, "read back");
+        }
+        assert_eq!(ClientOptions::from_text("merc_names=show").merc_names, MercNames::Show);
+        assert_eq!(ClientOptions::from_text("merc_names=maybe").merc_names, MercNames::Show, "the default");
+        assert_eq!(ClientOptions::from_text("merc_numbers=off").merc_names, MercNames::Show, "the control: Mercenary Numbers' key is not this");
+        assert_eq!(MercNames::Show.step(-1), MercNames::All, "round: three values");
+        assert_eq!(MercNames::All.step(1), MercNames::Show);
     }
 
     /// Number Colors: every row Default by default and written not at all; a

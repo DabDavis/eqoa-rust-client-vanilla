@@ -109,6 +109,20 @@ impl Play {
         Some(format!("<{owner}'s Mercenary>"))
     }
 
+    /// Whether Mercenary Names (Name Plates) hides the creature's plate: a
+    /// creature whose name is drawn as a merc's (`Play::name_color`), on Hide
+    /// All, or on Hide Others when it is not the player's own (`own_merc`).
+    /// Never a merc's pet, an NPC or a player of a merc's name, and nothing
+    /// on a server that names no mercs.
+    pub(super) fn merc_name_hidden(&self, c: &net::entity::Creature) -> bool {
+        use crate::settings::MercNames;
+        let hide = crate::settings::merc_names();
+        if hide == MercNames::Show || self.name_color(c) != super::MERC_COLOR {
+            return false;
+        }
+        hide == MercNames::All || !self.own_merc(&c.name)
+    }
+
     /// Whether a creature of that name is the player's own merc: a merc
     /// whose hirer the server names as the player (0x7E5B's layout 2 or 3).
     pub(super) fn own_merc(&self, name: &str) -> bool {
@@ -505,6 +519,37 @@ mod tests {
         p.session.mercs = Some(Mercs { own: false, names: vec!["Ralthas".into()], owners: vec!["Lonewulf".into()], ..Default::default() });
         assert_eq!(p.merc_tag(&merc).as_deref(), Some("<Lonewulf's Mercenary>"));
         assert_eq!((p.merc_tag(&pet), p.merc_tag(&npc)), (None, None));
+    }
+
+    /// Mercenary Names (Name Plates): Show hides no merc's plate; Hide
+    /// Others hides another's merc's and keeps the player's own; Hide All
+    /// hides both. The controls: a merc's pet, an NPC of a merc's name and a
+    /// player keep theirs throughout, and with no word from the server
+    /// nothing is a merc.
+    #[test]
+    fn mercenary_names_hides_the_mercs_plates() {
+        use crate::settings::MercNames;
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        p.player.name = "Lonewulf".into();
+        let who = |name: &str, p256: u8| net::entity::Creature { name: name.into(), p256, ..Default::default() };
+        let (mine, theirs, pet, npc, player) = (who("Ralthas", 3), who("Brann", 3), who("Fire Elemental", 3), who("Kel", 0), who("Groupmate", 2));
+        let set = |m: MercNames| {
+            let mut c = crate::settings::client();
+            c.merc_names = m;
+            crate::settings::set_client(c);
+        };
+        let hidden = |p: &Play| [&mine, &theirs, &pet, &npc, &player].map(|c| p.merc_name_hidden(c));
+        set(MercNames::All);
+        assert_eq!(hidden(&p), [false; 5], "the control: no word from the server, no mercs");
+        p.session.mercs = Some(Mercs { own: true, names: vec!["Ralthas".into(), "Brann".into(), "Kel".into()], owners: vec!["Lonewulf".into(), "Groupmate".into(), "Someone".into()], ..Default::default() });
+        set(MercNames::Show);
+        assert_eq!(hidden(&p), [false; 5], "Show: every one drawn");
+        set(MercNames::Others);
+        assert_eq!(hidden(&p), [false, true, false, false, false], "Hide Others: the player's own merc stays");
+        set(MercNames::All);
+        assert_eq!(hidden(&p), [true, true, false, false, false], "Hide All: no merc's");
+        crate::settings::testing::reset(false);
     }
 
     /// □ on a merc (the owner, 2026-11-12): its details box shows its class
