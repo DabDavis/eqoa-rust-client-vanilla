@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Buy all available ranks of a mastery
+
+- **New choice when you buy a mastery rank: Buy all available ranks.** In Class Mastery, open a rank you can buy and press Buy: when the mastery has more ranks after it and your points pay for at least two, you get three choices, **Yes**, **Buy all available ranks** and **No**. Buy all buys that rank and then the ranks after it, one at a time, while the window shows "Buying mastery...".
+- It buys only the ranks whose requirements you met when you made the choice. If the ranks it buys raise a stat (or your points spent) enough to open a further rank, that rank is left for you to buy yourself. Example: 100 base CHA meets Beauty 1 and 2, so it buys those two, even if they raise your CHA to what Beauty 3 needs.
+- It stops at the first rank you can't buy or can't pay for. Master Classes and removing a mastery keep the usual Yes/No question.
+
 ## 2026-12-07 · Hide mercenary names
 
 - **New option: Mercenary Names** (Extended → UI → Name Plates, the last row). **Show** draws every mercenary's name as before. **Hide Others** hides other players' mercenaries' names and keeps your own's. **Hide All** hides every mercenary's name, yours too. The "<Name's Mercenary>" tag under the name goes with it.
