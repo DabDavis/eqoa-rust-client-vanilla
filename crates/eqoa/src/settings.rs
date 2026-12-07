@@ -47,6 +47,11 @@
 //! The frame cap the Extended page's Frame Rate sets is kept here too
 //! (`frame_due`, `frame_wait`): a page's animation frames and the native
 //! window's redraws both go through it.
+//!
+//! Settings Transfer (`transfer`, `acctsettings`; jibrish, 2026-12-07) takes
+//! these settings to another device or account: a set of them, kept on a
+//! server that offers it or copied as a code, never the login, the home shard
+//! or the device's own graphics, and put in place where each is kept here.
 
 use crate::options::GameOptions;
 use std::cell::Cell;
@@ -169,12 +174,7 @@ pub fn game_options() -> GameOptions {
 /// the keys and buttons when its Controls page changed them. Whether all were
 /// kept; a failure is said and play goes on (the game's `m_saveFailed`).
 pub fn save(o: &GameOptions) -> bool {
-    let mut card = with_login(o.to_card());
-    // the home shard the server list keeps there stays (`set_home_shard`)
-    if let Some(b) = game_card() {
-        card[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].copy_from_slice(&b[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN]);
-    }
-    let game = write_game(&card).and(account_write("game", &o.to_card()));
+    let game = keep_game(o);
     let client = save_client();
     let keys = save_binds();
     for (what, r) in [("the options", &game), ("the client's options", &client), ("the keys and buttons", &keys)] {
@@ -183,6 +183,17 @@ pub fn save(o: &GameOptions) -> bool {
         }
     }
     game.is_ok() && client.is_ok() && keys.is_ok()
+}
+
+/// Save Changes' half for game.opt (`save`; and a set loaded,
+/// `transfer::load`): this window's, the login and the home shard the server
+/// list keeps there staying (`set_home_shard`), and the account's.
+fn keep_game(o: &GameOptions) -> Result<(), String> {
+    let mut card = with_login(o.to_card());
+    if let Some(b) = game_card() {
+        card[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].copy_from_slice(&b[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN]);
+    }
+    write_game(&card).and(account_write("game", &o.to_card()))
 }
 
 /// The Fx and Music Volume kept the moment the Options window changes them
@@ -622,6 +633,230 @@ mod account_state {
     }
 }
 use account_state::{account_now, bump_generation, generation, noticed, set_account_now, set_noticed};
+
+// ---- Settings Transfer's set (`acctsettings`) --------------------------------------
+
+/// Settings Transfer's set (`acctsettings`; jibrish, 2026-12-07: "would it be
+/// possible to give players the option to import UI settings between clients
+/// / characters?", then "Build both"): what a set holds of this device's
+/// settings (`entries`), and a set put in place (`load`), each entry where
+/// Save Changes, a drag, `/hud save` or the Controls page keep it.
+///
+/// A set holds, each only where something is kept: `game`, the Options
+/// window's settings as the game holds them now (`GameOptions::to_card`,
+/// never the saved login or the home shard: it writes neither); `client`, the
+/// Extended rows as kept (`kept_client`, not what the server turns off,
+/// `qol`), less every window's own lines (`rows_text`: Controller Focus,
+/// Capture Controller, Sound in Background, Update Notices, Slow When Not
+/// Focused), less the graphics (`GRAPHICS_KEYS`) and the Output Device
+/// (`DEVICE_KEYS`); `hud` and `hud-pc`, both
+/// interfaces' HUD layouts (the one played, as it is now); `windows-pc`,
+/// `interface-pc` and `interface-controller`, the account's files of those
+/// names; `hud-profiles` and `hud-profiles-pc`, the named HUD layouts; and
+/// `keys`, the keys, buttons and macros now (`binds`). Never a login, the home
+/// shard, a window's place or size, `account.opt`, the waypoints, the quest
+/// guide, the quick bars or auto slots, a server list or a disc's file.
+///
+/// Loaded, each entry is read with its own reader first (one that does not
+/// read is left out, the rest kept); the graphics stay this device's, and so
+/// do its Output Device (`DEVICE_KEYS`) and the lines every window keeps for
+/// itself; the named HUD layouts are
+/// merged by name (the set's win, the others stay). Then everything is read
+/// again (`bump_generation`: the Extended rows, the HUD's layout, the PC's
+/// windows), and the keys are the set's at once (`set_binds`); the game's
+/// options are play's to read again (`Play::options`, `acctplay`).
+pub mod transfer {
+    use super::{ClientOptions, GameOptions, own_file, place, store};
+
+    /// The Extended rows of Graphics' categories (`options::CATEGORIES`:
+    /// Video, World, Lighting, Characters, Textures, Weather, Texture Cache,
+    /// Foliage) by the keys `ClientOptions::to_text` writes them under: the
+    /// device's own, never in a set, and kept as they are when one is loaded
+    /// (a phone never gets a gaming PC's shadows). Display is the window's,
+    /// not client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
+    pub const GRAPHICS_KEYS: [&str; 38] = [
+        "lod", "brightness", "frame_rate", "show_fps", "vsync", "render_scale", "texture_filtering", "edge_smoothing", "fov",
+        "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "weather",
+        "foliage_density", "foliage_reacts", "foliage_distance",
+        "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "entity_slots", "entity_view", "shadows", "feet_on_slopes",
+        "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
+    ];
+
+    /// The other rows that name this device's own hardware, kept as they are
+    /// as the graphics are: Output Device (Other > Sound), a sound device by
+    /// its name, which another computer does not have.
+    pub const DEVICE_KEYS: [&str; 1] = ["output"];
+
+    /// A line of `ClientOptions::to_text` that is a graphics row's, or a
+    /// `DEVICE_KEYS` row's.
+    fn graphics_line(line: &str) -> bool {
+        line.split_once('=').is_some_and(|(k, _)| GRAPHICS_KEYS.contains(&k) || DEVICE_KEYS.contains(&k))
+    }
+
+    /// `ClientOptions::to_text`'s text with no graphics row's line (nor a
+    /// `DEVICE_KEYS` row's).
+    pub fn without_graphics(text: &str) -> String {
+        text.lines().filter(|l| !graphics_line(l)).map(|l| format!("{l}\n")).collect()
+    }
+
+    impl ClientOptions {
+        /// These settings with `device`'s graphics: every field a
+        /// `GRAPHICS_KEYS` line is written from, `device`'s.
+        pub(crate) fn with_graphics(self, d: ClientOptions) -> ClientOptions {
+            ClientOptions {
+                lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync, render_scale: d.render_scale,
+                texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
+                fog: d.fog, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, weather: d.weather,
+                foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
+                dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
+                ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
+                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
+                texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
+                ..self
+            }
+        }
+
+        /// These settings with the lines every window keeps for itself
+        /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
+        fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, output: d.output, ..self }
+        }
+    }
+
+    /// The named HUD layouts' file of entry `hud-profiles` or
+    /// `hud-profiles-pc` (`super::hud_profiles`).
+    fn profiles_file(entry: &str) -> &'static str {
+        if entry == "hud-profiles-pc" { "hud-profiles-pc.opt" } else { "hud-profiles.opt" }
+    }
+
+    /// This device's set's entries now, `o` the Options window's settings as
+    /// the game holds them.
+    pub fn entries(o: &GameOptions) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = vec![("game", o.to_card().to_vec()), ("client", without_graphics(&super::kept_client().rows_text()).into_bytes())];
+        let pc = super::pc_mode();
+        for (name, played) in [("hud", !pc), ("hud-pc", pc)] {
+            let kept = super::account_read(name).or_else(|| store::read(&own_file(name, place())));
+            // the interface played: its layout as it is, once one is kept or moved
+            let b = if played {
+                let now = crate::hudlayout::layout_text();
+                (kept.is_some() || !now.is_empty()).then(|| now.into_bytes())
+            } else {
+                kept
+            };
+            if let Some(b) = b {
+                out.push((name, b));
+            }
+        }
+        for name in ["windows-pc", "interface-pc", "interface-controller"] {
+            if let Some(b) = super::read_interface_file(name) {
+                out.push((name, b));
+            }
+        }
+        for name in ["hud-profiles", "hud-profiles-pc"] {
+            if let Some(b) = store::read(profiles_file(name)).filter(|b| !b.is_empty()) {
+                out.push((name, b));
+            }
+        }
+        let keys = super::binds().to_text();
+        if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
+            out.push(("keys", keys.into_bytes()));
+        }
+        out
+    }
+
+    /// This device's set now, packed (`acctsettings::pack`).
+    pub fn build(o: &GameOptions) -> Vec<u8> {
+        crate::acctsettings::pack(&entries(o))
+    }
+
+    /// What a set loaded put in place, and which of its entries did not read.
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Loaded {
+        pub kept: Vec<String>,
+        pub unread: Vec<String>,
+    }
+
+    /// An entry read, to be kept.
+    enum Keep {
+        Game(GameOptions),
+        Client(ClientOptions),
+        /// a file of the window's and of the account's, its text
+        Both(&'static str, String),
+        /// a file of every window's and account's
+        Shared(&'static str, String),
+        Keys(crate::binds::Binds),
+    }
+
+    /// Set `set` put in place of this device's settings: each entry read
+    /// first, then kept where its own path keeps it; the graphics and the
+    /// window's own lines this device's. Nothing changes when the set does
+    /// not read (what to say), nor when not one of its entries does.
+    pub fn load(set: &[u8]) -> Result<Loaded, &'static str> {
+        let entries = crate::acctsettings::unpack(set)?;
+        let device = super::kept_client();
+        let mut loaded = Loaded::default();
+        let mut keeps = Vec::new();
+        for (name, b) in &entries {
+            let text = std::str::from_utf8(b).ok();
+            let keep = match (name.as_str(), text) {
+                ("game", _) => GameOptions::from_card(b).map(Keep::Game),
+                ("client", Some(t)) => Some(Keep::Client(ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device))),
+                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
+                ("interface-pc", Some(t)) => Some(Keep::Both("interface-pc", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
+                ("interface-controller", Some(t)) => Some(Keep::Both("interface-controller", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
+                (n @ ("hud-profiles" | "hud-profiles-pc"), Some(t)) => {
+                    let file = profiles_file(n);
+                    let here = store::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    Some(Keep::Shared(file, crate::hudlayout::merge_profiles(&here, t)))
+                }
+                ("keys", Some(t)) => Some(Keep::Keys(crate::binds::Binds::from_text(t))),
+                // a later client's entry: left as this client cannot read it
+                (n, _) if !ENTRIES.contains(&n) => continue,
+                _ => None,
+            };
+            match keep {
+                Some(k) => {
+                    keeps.push(k);
+                    loaded.kept.push(name.clone());
+                }
+                None => loaded.unread.push(name.clone()),
+            }
+        }
+        if keeps.is_empty() {
+            return Err(crate::acctsettings::UNREADABLE);
+        }
+        let was_pc = super::pc_mode();
+        for k in keeps {
+            let r = match k {
+                Keep::Game(o) => super::keep_game(&o),
+                Keep::Client(c) => super::write_client(c),
+                Keep::Both(name, text) => store::write(&own_file(name, place()), text.as_bytes()).and_then(|_| super::account_write(name, text.as_bytes())),
+                Keep::Shared(file, text) => store::write(file, text.as_bytes()),
+                Keep::Keys(b) => store::write(super::KEYS_FILE, b.to_text().as_bytes()).map(|_| {
+                    super::BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
+                    super::set_binds(b);
+                }),
+            };
+            if let Err(e) = r {
+                crate::say(&format!("settings loaded: not all were kept: {e}"));
+            }
+        }
+        // everything read again: the Extended rows, the HUD, the PC's windows
+        super::bump_generation();
+        #[cfg(target_arch = "wasm32")]
+        if super::pc_mode() != was_pc {
+            crate::web::keyboard_profile(super::pc_mode());
+        }
+        let _ = was_pc;
+        Ok(loaded)
+    }
+
+    /// The entries a set holds, in a set's order.
+    pub const ENTRIES: [&str; 10] = ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
+}
 
 // ---- game.opt's home shard (`VIGameOptions::m_homeShard`) ---------------------------
 
@@ -7228,5 +7463,140 @@ mod tests {
     fn account_names() {
         assert_eq!(account_name("EQOAclassic.com:9735", " Dab "), "eqoaclassic.com_9735+dab");
         assert_eq!(account_name("a/b", "..\\x"), "a_b+.._x");
+    }
+
+    /// Settings Transfer's graphics (`transfer::GRAPHICS_KEYS`) are the
+    /// fields `with_graphics` takes: every graphics field changed writes a
+    /// line of each key and no other line, so the device's graphics put over
+    /// a set's settings are the device's lines. The control: a settings line
+    /// (Chat Always Shown) is not one.
+    #[test]
+    fn the_graphics_keys_are_the_graphics_fields() {
+        use transfer::{GRAPHICS_KEYS, without_graphics};
+        let d = ClientOptions::default();
+        let g = ClientOptions {
+            lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync, render_scale: 2,
+            texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
+            fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, weather: 50,
+            foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
+            dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: true,
+            spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
+            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
+            texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
+            ..d
+        };
+        let keys: Vec<String> = g.to_text().lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_string())).collect();
+        for k in GRAPHICS_KEYS {
+            assert!(keys.iter().any(|w| w == k), "{k} written");
+        }
+        assert_eq!(without_graphics(&g.to_text()), without_graphics(&d.to_text()), "the graphics alone differ");
+        assert_eq!(d.with_graphics(g), g, "every one of them taken");
+        assert_eq!(g.with_graphics(d), d);
+        let chat = ClientOptions { chat_always: true, ..d };
+        assert!(without_graphics(&chat.to_text()).contains("chat_always=on"), "the control");
+        assert_eq!(d.with_graphics(chat), d, "not a graphics field");
+    }
+
+    /// A set (`transfer`): this device's settings, never its login, home
+    /// shard, graphics or a window's own lines; loaded on another device the
+    /// settings are the set's, each kept where its own path keeps it, while
+    /// that device's login, home shard, graphics and window lines stay; the
+    /// named HUD layouts merged by name (the set's win, the others stay); a
+    /// later client's entry left, one that does not read skipped. The
+    /// control: a set that does not read changes nothing.
+    #[test]
+    fn a_set_carries_the_settings_and_not_the_devices_own() {
+        use crate::multibox::testing::set_place;
+        use transfer::{GRAPHICS_KEYS, build, entries, load};
+        testing::reset(false);
+        set_place(Some(0));
+        // device A: a login and a home shard on the card, an account's files
+        let a = GameOptions { battle: 4, ..changed() };
+        let mut card = a.to_card();
+        card[0x10..0x13].copy_from_slice(b"dab");
+        card[0x50..0x54].copy_from_slice(b"pass");
+        testing::put(GAME_FILE, &card);
+        set_home_shard("Hodstock").unwrap();
+        set_account("eqoaclassic.com", "dab");
+        let mut c = client();
+        (c.brightness, c.dynamic_lighting, c.shadow_distance) = (9, true, SHADOW_DISTANCE_MAX);
+        (c.chat_always, c.auto_loot, c.profanity_filter) = (true, true, Profanity::Off);
+        c.capture = true;
+        c.output = Some(DeviceName::new("A's speakers"));
+        set_client(c);
+        let mut keys = crate::binds::Binds::default();
+        keys.bind_key(crate::binds::row_named("autorun").unwrap(), "wheelup");
+        set_binds(keys.clone());
+        assert!(save(&a));
+        let acct = |what: &str| account_file("eqoaclassic.com+dab", what);
+        testing::put(&acct("hud"), b"chat l 1 t 1\n");
+        testing::put(&acct("hud-pc"), b"chat r 2 b 3\n");
+        testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3\nnot a frame\n");
+        testing::put(&acct("interface-pc"), b"ui_mode=pc\nhud_scale=90\n");
+        testing::put("hud-profiles.opt", b"profile Raid\nchat l 5 t 5\nhudscale 90\nprofile Solo\nchat r 1 b 1\nprofile bad!name\nchat l 9 t 9\n");
+        testing::put("waypoints.opt", b"3 10 20\n");
+        bump_generation();
+        crate::hudlayout::testing_reset();
+        let e = entries(&a);
+        let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
+        assert!(e[0].1[0x10..0x91].iter().all(|&b| b == 0) && e[0].1[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].iter().all(|&b| b == 0), "never the login or the home shard");
+        let client_text = String::from_utf8(e[1].1.clone()).unwrap();
+        assert!(client_text.lines().all(|l| !GRAPHICS_KEYS.iter().any(|k| l.starts_with(&format!("{k}=")))), "no graphics: {client_text}");
+        assert!(client_text.contains("chat_always=on") && client_text.contains("auto_loot=on") && !client_text.contains("capture_controller"), "{client_text}");
+        assert!(!client_text.contains("output="), "never the Output Device: {client_text}");
+        assert_eq!(e[2].1, b"chat l 1 t 1\n", "the HUD as it is");
+        let set = build(&a);
+        // device B: its own login, shard, graphics, window lines and layouts
+        testing::reset(false);
+        set_place(Some(0));
+        let b_game = GameOptions { battle: 1, ..GameOptions::default() };
+        let mut card = b_game.to_card();
+        card[0x10..0x13].copy_from_slice(b"jib");
+        testing::put(GAME_FILE, &card);
+        set_home_shard("Castle").unwrap();
+        set_account("eqoaclassic.com", "jib");
+        let mut c = client();
+        (c.brightness, c.fov) = (2, FOV_GAME + 20);
+        c.controller[0] = Focus::Off;
+        c.output = Some(DeviceName::new("B's TV"));
+        set_client(c);
+        assert!(save(&b_game));
+        testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
+        bump_generation();
+        let before: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
+        assert_eq!(load(b"not a set"), Err(crate::acctsettings::UNREADABLE), "the control");
+        let after: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
+        assert_eq!(before, after, "nothing changed");
+        let l = load(&set).unwrap();
+        assert_eq!((l.kept.len(), l.unread.len()), (8, 0), "{l:?}");
+        // the set's settings
+        assert_eq!(GameOptions { compact: 0, ..game_options() }, GameOptions { compact: 0, ..a }, "the game's options");
+        let c = client();
+        assert!(c.chat_always && c.auto_loot && c.profanity_filter == Profanity::Off, "the set's rows");
+        assert_eq!(binds(), keys, "the set's keys");
+        assert_eq!(testing::kept(KEYS_FILE), Some(keys.to_text().into_bytes()), "and kept");
+        let jib = |what: &str| account_file("eqoaclassic.com+jib", what);
+        for (what, text) in [("hud", "chat l 1 t 1\n"), ("hud-pc", "chat r 2 b 3\n"), ("windows-pc", "3 0.5 0.25 300 200 100 1 3\n")] {
+            assert_eq!(testing::kept(&jib(what)).as_deref(), Some(text.as_bytes()), "the account's {what}");
+            assert_eq!(testing::kept(&format!("{what}.opt")).as_deref(), Some(text.as_bytes()), "the window's {what}");
+        }
+        assert_eq!(crate::hudlayout::layout_text(), "chat l 1 t 1\n", "the HUD read again");
+        assert!(String::from_utf8(testing::kept(&jib("interface-pc")).unwrap()).unwrap().contains("hud_scale=90"));
+        assert_eq!(String::from_utf8(testing::kept("hud-profiles.opt").unwrap()).unwrap(), "profile Raid\nchat l 5 t 5\nhudscale 90\nprofile Mine\nchat l 3 t 3\nprofile Solo\nchat r 1 b 1\n", "merged by name");
+        // the device's own
+        assert_eq!((c.brightness, c.fov, c.dynamic_lighting, c.shadow_distance), (2, FOV_GAME + 20, false, SHADOW_DISTANCE_GAME), "this device's graphics");
+        assert_eq!((c.capture, c.controller[0]), (false, Focus::Off), "this window's lines");
+        assert_eq!(c.output, Some(DeviceName::new("B's TV")), "this computer's Output Device");
+        assert_eq!(saved_login().0, "jib", "the login");
+        assert_eq!(home_shard().as_deref(), Some("Castle"), "the home shard");
+        assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");
+        // a later client's entry left, one that does not read skipped
+        let odd = crate::acctsettings::pack(&[("later", b"x".to_vec()), ("game", vec![1; 10]), ("client", b"chat_always=off\n".to_vec())]);
+        let l = load(&odd).unwrap();
+        assert_eq!((l.kept, l.unread), (vec!["client".to_string()], vec!["game".to_string()]));
+        assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
+        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])])), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        testing::reset(false);
     }
 }

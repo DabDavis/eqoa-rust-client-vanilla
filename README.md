@@ -179,7 +179,8 @@ or a browser (each described where it lives below):
   Minimap, Map Markers, Quest Helper, Quest Tracker), Number Colors (Your Damage,
   Your Procs, Your Heals, Pet Damage, Pet Procs, Pet Heals) and Combat (DPS Meter, DPS
   Meter Shows, Reset DPS Meter, Auto-Cast, Auto Target, Weapon Swap Back, Auto Weapon Swap), Chat (Item Links, Chat Always
-  Shown, R2 Channel Switch), and the rows below.
+  Shown, R2 Channel Switch), Settings Transfer (Save to Account, Load from Account, Copy Settings Code, Paste
+  Settings Code), and the rows below.
 - **The map and the quest helper** (the user's of 2026-11-09: "also add the map and
   quest helper we had in a former update"; they were taken out on 2026-10-27 with the
   others below that are not the game's, and only these two came back): Extended > Map,
@@ -788,6 +789,29 @@ or a browser (each described where it lives below):
   set that fits, the ability is refused as before. The server changes sets a quarter second
   apart at most, a press's or an ability's. On a patch whose 0x0032 carries S2's record of the
   pad, the byte is not sent. An old server reads the ability alone.
+- **Settings Transfer** (jibrish, 2026-12-07: "would it be possible to give players the option to import UI
+  settings between clients / characters?", then "Build both"; `acctsettings`, `settings::transfer`,
+  `acctplay`): Extended > Other > Settings Transfer takes a player's settings to another device or account,
+  as a set: `EQS`, a version byte (1) and named entries, the whole raw deflate. It holds the Options window's
+  settings (`GameOptions::to_card`, never the login or the home shard), the Extended rows as kept (not the
+  server's `qol` mask) less each window's own lines and less every Graphics row (`transfer::GRAPHICS_KEYS`),
+  both interfaces' HUD layouts, the account's `windows-pc`, `interface-pc` and `interface-controller`, the named
+  HUD layouts and the keys, buttons and macros; never a window's place, the waypoints, the quest guide, the quick
+  bars, the auto slots, a server list or a disc's file. Save to Account keeps it on a server that offers it
+  (go-eqoa-server's 0x7EB8 at every world entry, `net::session::OP_ACCOUNT_SETTINGS`: up to 4 sets of 12,000
+  bytes an account, by name) as `pc`, `pad` or `touch` (the device: a touch-first page or Android, else the
+  interface played); Load from Account steps round the account's list ("PC - Dec 7") and loads at a second ✕;
+  Copy Settings Code puts it on the clipboard as `EQOA:` and base64url (natively `clipboard`, in a page
+  `window.eqoaCopyText`; Android has none), Paste Settings Code reads one from the game's edit box. Loaded,
+  every entry is read by its own reader first (one that does not read is skipped), kept where its own path
+  keeps it (the account's files and the window's), the graphics and the window's own lines staying the
+  device's and the named layouts merged by name; everything is read again (the options' generation, the keys,
+  `Play::options` with its volumes and camera) and the Options window's Triangle made what was loaded. A server
+  that never offers it is asked nothing (Save and Load say "Not on this server"); a PS2 ignores the offer.
+  Proof: `acctsettings`', `settings`' (`a_set_carries_the_settings_and_not_the_devices_own`,
+  `the_graphics_keys_are_the_graphics_fields`), `options`' (`the_settings_transfer_rows`,
+  `graphics_rows_are_the_transfers_graphics_keys`), `acctplay`'s and `net::session`'s unit tests, each with its
+  control.
 - **R2 Channel Switch** (the server owner's of 2026-11-18, "for switching chat channels hold r2 then dpad
   left/right can switch channels if players have that on"; `Play::chat_channel_step`): with Extended > UI >
   Chat > R2 Channel Switch on (off by default), R2 held (the chat box's history, mode 33) with the d-pad's

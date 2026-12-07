@@ -1097,8 +1097,13 @@ const PROFILE_NAME_MOST: usize = 24;
 /// line, then the layout's lines (`Layout::to_text`, and `hudscale <n>`) up
 /// to the next; in the order they were first saved.
 fn profiles() -> Vec<(String, String)> {
+    profiles_in(&crate::settings::hud_profiles())
+}
+
+/// A profiles file's text read (`profiles`).
+fn profiles_in(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for line in crate::settings::hud_profiles().lines() {
+    for line in text.lines() {
         if let Some(name) = line.strip_prefix("profile ") {
             out.push((name.trim().to_string(), String::new()));
         } else if let Some((_, body)) = out.last_mut() {
@@ -1109,9 +1114,39 @@ fn profiles() -> Vec<(String, String)> {
     out
 }
 
+/// A profiles file's text (`keep_profiles`).
+fn profiles_text(list: &[(String, String)]) -> String {
+    list.iter().map(|(n, b)| format!("profile {n}\n{b}")).collect()
+}
+
 fn keep_profiles(list: &[(String, String)]) -> bool {
-    let text: String = list.iter().map(|(n, b)| format!("profile {n}\n{b}")).collect();
-    crate::settings::save_hud_profiles(&text)
+    crate::settings::save_hud_profiles(&profiles_text(list))
+}
+
+/// The layout now as `hud.opt` keeps it (`Layout::to_text`): a set's of
+/// Settings Transfer (`settings::transfer`).
+pub fn layout_text() -> String {
+    with(|s| s.layout.to_text())
+}
+
+/// Settings Transfer's named layouts (`settings::transfer::load`): a set's
+/// profiles file (`incoming`) merged into this device's (`kept`), the text to
+/// keep. Each of the set's whose name reads (`profile_name`) goes in, its
+/// layout as `Layout` reads it and its HUD Scale where it is one, over one of
+/// the name (any case) where it stands; the device's others stay, in their
+/// order, and the set's new ones follow them.
+pub fn merge_profiles(kept: &str, incoming: &str) -> String {
+    let mut list = profiles_in(kept);
+    for (name, body) in profiles_in(incoming) {
+        let Some(name) = profile_name(&name) else { continue };
+        let scale = body.lines().find_map(|l| l.strip_prefix("hudscale ")).and_then(|v| v.trim().parse::<u8>().ok()).filter(|v| (crate::settings::HUD_SCALE_MIN..=crate::settings::HUD_SCALE_MAX).contains(v));
+        let body = format!("{}{}", Layout::from_text(&body).to_text(), scale.map_or_else(String::new, |v| format!("hudscale {v}\n")));
+        match find(&list, &name) {
+            Some(i) => list[i] = (name, body),
+            None => list.push((name, body)),
+        }
+    }
+    profiles_text(&list)
 }
 
 /// A profile's name as typed: its words, one space between, letters,

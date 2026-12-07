@@ -283,6 +283,95 @@ pub const OP_HARDCORE_CHARS: u16 = 0x7EB1;
 pub const OP_HARDCORE_FALL: u16 = 0x7EB2;
 /// The most bytes of a crash report this client sends, whatever an offer says.
 pub const CRASH_REPORT_MOST: usize = 12_000;
+/// go-eqoa-server's own, no retail message either: the account's settings
+/// kept on the server, a few sets by name that it never reads inside
+/// (`eqoa::acctsettings`; jibrish, 2026-12-07: "would it be possible to give
+/// players the option to import UI settings between clients / characters?",
+/// then "Build both"). Both ways, a sub-op u8 first; a name is a u8 length
+/// and that many ASCII bytes. The server's: 0 its offer at every world entry
+/// (a u8 version, 1; a u32, the most bytes of a set it keeps; a u8, the most
+/// sets an account keeps: [`Session::account_settings`]); 1 the account's
+/// list (a u8 count, each a name, a u32 size and a u32 time saved, Unix
+/// seconds, newest first: [`Session::account_list`]); 2 a set asked for (a
+/// name, a u32 length and that many bytes, none when nothing is kept under
+/// it: [`Session::account_sets_got`]); 3 a save's or a delete's result (its
+/// sub-op, the name and an [`AccountSetResult`] status:
+/// [`Session::account_results`]), the list after it. This client's: 1 the
+/// list, 2 a set by its name, 3 a save (a name, a u32 length and the bytes,
+/// at most the offer's most), 4 a delete (a name). A PS2 ignores the offer; a
+/// server that never makes one (the reference server's, eqoa.live's, an older
+/// go-eqoa-server) is asked nothing and sends nothing.
+pub const OP_ACCOUNT_SETTINGS: u16 = 0x7EB8;
+/// [`OP_ACCOUNT_SETTINGS`]'s sub-ops: the server's offer, the list both
+/// ways, a set asked for and sent, a save and its result, a delete.
+pub const ACCOUNT_SETTINGS_OFFER: u8 = 0;
+pub const ACCOUNT_SETTINGS_LIST: u8 = 1;
+pub const ACCOUNT_SETTINGS_GET: u8 = 2;
+pub const ACCOUNT_SETTINGS_SAVE: u8 = 3;
+pub const ACCOUNT_SETTINGS_DELETE: u8 = 4;
+/// The most bytes of a set this client sends, whatever an offer says (the
+/// server's `AccountSettingsMost`).
+pub const ACCOUNT_SET_MOST: usize = 12_000;
+/// A set's name's longest (`[a-z0-9_-]`, 1 to 16 characters).
+pub const ACCOUNT_SET_NAME_MOST: usize = 16;
+
+/// The server's offer to keep the account's settings
+/// ([`OP_ACCOUNT_SETTINGS`]'s 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountSettingsOffer {
+    pub version: u8,
+    /// the most bytes of one set it keeps, at most [`ACCOUNT_SET_MOST`]
+    pub most: usize,
+    /// the most sets an account keeps
+    pub sets: u8,
+}
+
+/// A set the account keeps, as the server's list names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSet {
+    pub name: String,
+    pub bytes: u32,
+    /// when it was saved, Unix seconds (UTC)
+    pub saved_at: u32,
+}
+
+/// What the server said of a save or a delete: the request's sub-op
+/// ([`ACCOUNT_SETTINGS_SAVE`] or [`ACCOUNT_SETTINGS_DELETE`]), the name as it
+/// read it (empty where it read none) and the status, one of the consts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSetResult {
+    pub op: u8,
+    pub name: String,
+    pub status: u8,
+}
+
+impl AccountSetResult {
+    pub const DONE: u8 = 0;
+    /// too big, or empty
+    pub const TOO_BIG: u8 = 1;
+    /// a save under a new name with the account keeping its most sets
+    /// (saving over a name kept is always taken)
+    pub const FULL: u8 = 2;
+    /// too many requests this hour
+    pub const BUSY: u8 = 3;
+    pub const BAD_NAME: u8 = 4;
+    /// not kept: no account, the store's error, a delete of a name not kept
+    pub const NOT_KEPT: u8 = 5;
+}
+
+/// A set's name as the server takes it: 1 to [`ACCOUNT_SET_NAME_MOST`] of
+/// `a-z`, `0-9`, `_` and `-`.
+pub fn account_set_name_ok(name: &str) -> bool {
+    (1..=ACCOUNT_SET_NAME_MOST).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+/// A name ([`OP_ACCOUNT_SETTINGS`]'s): a u8 length and that many ASCII bytes;
+/// none cut short or past ASCII.
+fn read_name8(r: &mut Reader) -> Option<String> {
+    let n = r.u8() as usize;
+    let b = r.bytes(n);
+    (!r.error && b.is_ascii()).then(|| String::from_utf8_lossy(b).into_owned())
+}
 /// go-eqoa-server's own, no retail message either: any member of a group may
 /// invite into it there, a u32 after the opcode (1), from the server once the
 /// player is in the world; no answer. CLIENT lets only the leader invite
@@ -1790,6 +1879,21 @@ pub struct Session {
     /// The server's answers to the crash reports sent ([`OP_CRASH_FILED`]):
     /// each report's number and its ticket (0 not kept), for the game.
     pub crash_filed: Vec<(u32, u32)>,
+    /// The server keeps the account's settings ([`OP_ACCOUNT_SETTINGS`]'s
+    /// offer), kept for the session; none from a server that never offers it,
+    /// which is then asked nothing.
+    pub account_settings: Option<AccountSettingsOffer>,
+    /// An offer came since the game last looked: it asks for the list
+    /// (`eqoa::acctsettings`).
+    pub account_list_due: bool,
+    /// The account's sets as the server last listed them, until the game
+    /// takes the list.
+    pub account_list: Option<Vec<AccountSet>>,
+    /// The sets the server sent as asked (a name and its bytes, none where
+    /// nothing is kept under it), until the game takes them.
+    pub account_sets_got: Vec<(String, Vec<u8>)>,
+    /// What the server said of each save and delete, until the game takes them.
+    pub account_results: Vec<AccountSetResult>,
     /// The server lets any member of a group invite into it
     /// ([`OP_MEMBER_INVITES`]). Kept for the session.
     pub member_invites: bool,
@@ -2181,6 +2285,11 @@ impl Session {
             petition_text: PETITION_TEXT_DISC,
             crash_offer: None,
             crash_filed: Vec::new(),
+            account_settings: None,
+            account_list_due: false,
+            account_list: None,
+            account_sets_got: Vec::new(),
+            account_results: Vec::new(),
             member_invites: false,
             mercs: None,
             merc_windows: false,
@@ -2522,6 +2631,110 @@ impl Session {
         let mut w = Writer::op(OP_CRASH_REPORT);
         w.u32(1).u32(number).u32(b.len() as u32).bytes(b);
         self.send(&w.data);
+    }
+
+    /// [`OP_ACCOUNT_SETTINGS`] with sub-op `sub`, then a name: whether it went
+    /// (not to a server that made no offer, nor with a name the server would
+    /// refuse).
+    fn account_settings_named(&mut self, sub: u8, name: &str, data: Option<&[u8]>) -> bool {
+        if self.account_settings.is_none() || !account_set_name_ok(name) {
+            return false;
+        }
+        let mut w = Writer::op(OP_ACCOUNT_SETTINGS);
+        w.u8(sub).u8(name.len() as u8).bytes(name.as_bytes());
+        if let Some(d) = data {
+            w.u32(d.len() as u32).bytes(d);
+        }
+        self.send(&w.data);
+        true
+    }
+
+    /// [`OP_ACCOUNT_SETTINGS`]'s list asked for: whether it was (a server that
+    /// made no offer is asked nothing).
+    pub fn ask_account_sets(&mut self) -> bool {
+        if self.account_settings.is_none() {
+            return false;
+        }
+        let mut w = Writer::op(OP_ACCOUNT_SETTINGS);
+        w.u8(ACCOUNT_SETTINGS_LIST);
+        self.send(&w.data);
+        true
+    }
+
+    /// The set kept under `name` asked for; it comes in
+    /// [`Session::account_sets_got`].
+    pub fn get_account_set(&mut self, name: &str) -> bool {
+        self.account_settings_named(ACCOUNT_SETTINGS_GET, name, None)
+    }
+
+    /// A set kept under `name`: not one empty, nor past the offer's most (and
+    /// [`ACCOUNT_SET_MOST`]); the result comes in [`Session::account_results`].
+    pub fn save_account_set(&mut self, name: &str, data: &[u8]) -> bool {
+        let most = self.account_settings.map_or(0, |o| o.most.min(ACCOUNT_SET_MOST));
+        if data.is_empty() || data.len() > most {
+            return false;
+        }
+        self.account_settings_named(ACCOUNT_SETTINGS_SAVE, name, Some(data))
+    }
+
+    /// The set kept under `name` let go; the result comes in
+    /// [`Session::account_results`].
+    pub fn delete_account_set(&mut self, name: &str) -> bool {
+        self.account_settings_named(ACCOUNT_SETTINGS_DELETE, name, None)
+    }
+
+    /// [`OP_ACCOUNT_SETTINGS`] from the server: the offer (kept, the list
+    /// then due), the list, a set and a result, each taken only whole and
+    /// only after an offer; anything short, a name that does not read, or a
+    /// sub-op this client does not know changes nothing.
+    fn account_settings_message(&mut self, r: &mut Reader) {
+        let sub = r.u8();
+        if r.error {
+            return;
+        }
+        if sub == ACCOUNT_SETTINGS_OFFER {
+            let (version, most, sets) = (r.u8(), r.u32(), r.u8());
+            if !r.error && version != 0 && most > 0 {
+                self.account_settings = Some(AccountSettingsOffer { version, most: (most as usize).min(ACCOUNT_SET_MOST), sets });
+                self.account_list_due = true;
+            }
+            return;
+        }
+        if self.account_settings.is_none() {
+            return;
+        }
+        match sub {
+            ACCOUNT_SETTINGS_LIST => {
+                let n = r.u8();
+                let mut list = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let Some(name) = read_name8(r).filter(|n| account_set_name_ok(n)) else { return };
+                    let (bytes, saved_at) = (r.u32(), r.u32());
+                    if r.error {
+                        return;
+                    }
+                    list.push(AccountSet { name, bytes, saved_at });
+                }
+                self.account_list = Some(list);
+            }
+            ACCOUNT_SETTINGS_GET => {
+                let Some(name) = read_name8(r) else { return };
+                let n = r.u32() as usize;
+                let b = r.bytes(n);
+                if !r.error {
+                    self.account_sets_got.push((name, b.to_vec()));
+                }
+            }
+            ACCOUNT_SETTINGS_SAVE => {
+                let op = r.u8();
+                let Some(name) = read_name8(r) else { return };
+                let status = r.u8();
+                if !r.error {
+                    self.account_results.push(AccountSetResult { op, name, status });
+                }
+            }
+            _ => {}
+        }
     }
 
     /// [`OP_ENTITY_VIEW`] to the server: how many entity slots this client
@@ -3518,6 +3731,8 @@ impl Session {
                     self.crash_filed.push((number, ticket));
                 }
             }
+            // the account's settings kept on the server (`acctsettings`)
+            OP_ACCOUNT_SETTINGS => self.account_settings_message(&mut r),
             // a race's own words offered: taken (`racelabel`)
             OP_RACE_LABELS => {
                 if r.u32() != 0 && !r.error {
@@ -5393,6 +5608,99 @@ mod tests {
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x66, 0x7E, 7, 0, 0, 0, 0xE8, 0x03, 0, 0]);
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x66, 0x7E, 8, 0, 0, 0]);
         assert_eq!(s.crash_filed, [(7, 1000)], "an answer cut short is not kept");
+    }
+
+    // The account's settings (0x7EB8): before an offer nothing is asked or
+    // sent and nothing the server sends is taken (the control, a server that
+    // never offers it); a short offer is not taken, a whole one is, its most
+    // held to this client's, the list then due. The list, a set and a result
+    // each taken whole, newest first as sent; one cut short, a list name the
+    // server would refuse, a name past ASCII or an unknown sub-op changes
+    // nothing (the list before it kept). The four requests as the wire has
+    // them; a save empty, past the offer's most or under a bad name not sent.
+    #[test]
+    fn account_settings_offer_list_get_save_and_delete() {
+        let mut s = session();
+        s.record = Some(Vec::new());
+        let sent = |s: &mut Session| -> Vec<Vec<u8>> { s.record.replace(Vec::new()).unwrap().into_iter().map(|(_, m)| m).collect() };
+        let msg = |sub: u8, body: &[u8]| -> Vec<u8> { [&[0xB8, 0x7E, sub][..], body].concat() };
+        let list = |entries: &[(&str, u32, u32)]| -> Vec<u8> {
+            let mut b = vec![entries.len() as u8];
+            for (n, bytes, at) in entries {
+                b.push(n.len() as u8);
+                b.extend(n.as_bytes());
+                b.extend(bytes.to_le_bytes());
+                b.extend(at.to_le_bytes());
+            }
+            b
+        };
+        // the control: no offer
+        assert!(!s.ask_account_sets() && !s.get_account_set("pc") && !s.save_account_set("pc", b"set") && !s.delete_account_set("pc"));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("pc", 10, 20)])));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 3, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c', 0]));
+        assert_eq!((s.account_settings, s.account_list_due, &s.account_list, s.account_sets_got.len(), s.account_results.len()), (None, false, &None, 0, 0), "nothing before an offer");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "nothing sent to a server that made no offer");
+        // the offer: short, then whole, then past this client's most
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xE0, 0x2E, 0, 0]));
+        assert_eq!(s.account_settings, None, "a short offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[0, 0xE0, 0x2E, 0, 0, 4]));
+        assert_eq!(s.account_settings, None, "version 0");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xE0, 0x2E, 0, 0, 4]));
+        assert_eq!(s.account_settings, Some(AccountSettingsOffer { version: 1, most: 12_000, sets: 4 }));
+        assert!(std::mem::take(&mut s.account_list_due), "the list due");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xFF, 0xFF, 0xFF, 0, 4]));
+        assert_eq!(s.account_settings.map(|o| o.most), Some(ACCOUNT_SET_MOST), "at most this client's");
+        assert!(s.account_list_due, "due again at the next world entry's offer");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "the offer is not answered by the session");
+        // the requests
+        assert!(s.ask_account_sets());
+        assert!(s.get_account_set("touch"));
+        assert!(s.save_account_set("pc", b"EQS"));
+        assert!(s.delete_account_set("pad"));
+        assert_eq!(sent(&mut s), [
+            vec![0xB8, 0x7E, 1],
+            vec![0xB8, 0x7E, 2, 5, b't', b'o', b'u', b'c', b'h'],
+            vec![0xB8, 0x7E, 3, 2, b'p', b'c', 3, 0, 0, 0, b'E', b'Q', b'S'],
+            vec![0xB8, 0x7E, 4, 3, b'p', b'a', b'd'],
+        ]);
+        assert!(!s.save_account_set("pc", b""), "an empty set");
+        assert!(s.save_account_set("pc", &[7; ACCOUNT_SET_MOST]), "the most");
+        assert!(!s.save_account_set("pc", &[7; ACCOUNT_SET_MOST + 1]), "past the most");
+        for bad in ["", "PC", "my set", "seventeen-letters", "pé"] {
+            assert!(!s.get_account_set(bad) && !s.save_account_set(bad, b"x") && !s.delete_account_set(bad), "{bad:?}");
+        }
+        assert_eq!(sent(&mut s).len(), 1, "only the whole most went");
+        // the list
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("pc", 2100, 1_796_601_600), ("touch", 900, 1_796_500_000)])));
+        let two = vec![AccountSet { name: "pc".into(), bytes: 2100, saved_at: 1_796_601_600 }, AccountSet { name: "touch".into(), bytes: 900, saved_at: 1_796_500_000 }];
+        assert_eq!(s.account_list.as_ref(), Some(&two));
+        let whole = msg(1, &list(&[("pad", 1, 2)]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, whole[..whole.len() - 1].to_vec());
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("Bad Name", 1, 2)])));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &[2, 2, b'p', b'c', 1, 0, 0, 0, 2, 0, 0, 0]));
+        assert_eq!(s.account_list.as_ref(), Some(&two), "a list cut short or with a bad name changes nothing");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &[0]));
+        assert_eq!(s.account_list.take(), Some(Vec::new()), "none kept");
+        // a set, and none
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 3, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[3, b'p', b'a', b'd', 0, 0, 0, 0]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 4, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, 0xE9, b'c', 0, 0, 0, 0]));
+        assert_eq!(s.account_sets_got, [("pc".to_string(), vec![1, 2, 3]), ("pad".to_string(), Vec::new())], "a set cut short or past ASCII not kept");
+        // results
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c', AccountSetResult::FULL]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[4, 0, AccountSetResult::NOT_KEPT]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c']));
+        assert_eq!(s.account_results, [
+            AccountSetResult { op: 3, name: "pc".into(), status: AccountSetResult::FULL },
+            AccountSetResult { op: 4, name: String::new(), status: AccountSetResult::NOT_KEPT },
+        ], "a result cut short not kept");
+        // an unknown sub-op, and an empty message
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(9, &[1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xB8, 0x7E]);
+        assert_eq!((s.account_sets_got.len(), s.account_results.len(), s.account_list.is_none()), (2, 2, true), "nothing changed");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "nothing answered");
     }
 
     // The most of a petition's text: a PS2's 511 from an offer that says

@@ -467,6 +467,35 @@ addEventListener('keyup', (e) => {
   copyKey = null;
   e.stopImmediatePropagation();
 }, true);
+// Settings Transfer's Copy Settings Code (`acctsettings`, `web::copy_text`): the
+// code on the clipboard, by navigator.clipboard where the page has one (https),
+// else a hidden text area's selection copied (`execCommand`, which a page over
+// http still has), the focus then back where it was. Whether it went.
+window.eqoaCopyText = (text) => {
+  const t = String(text);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).catch((err) => console.log(`copy: ${err && err.message ? err.message : err}`));
+    return true;
+  }
+  const back = document.activeElement;
+  const area = document.createElement('textarea');
+  area.value = t;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.left = '-9999px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (err) {
+    console.log(`copy: ${err && err.message ? err.message : err}`);
+  }
+  area.remove();
+  if (back && back.focus) back.focus({ preventScroll: true });
+  return ok;
+};
 typed.addEventListener('paste', (e) => {
   const text = e.clipboardData && e.clipboardData.getData('text/plain');
   if (text === undefined || text === null || !clientReady) return;

@@ -91,8 +91,10 @@ pub fn typable(c: char) -> bool {
     c.is_ascii_alphanumeric() || " !\"#%'()*+,-./:;=?@_~".contains(c)
 }
 
-/// The most of a clipboard read: past any editor's length (512).
-const PASTE_MOST: usize = 4096;
+/// The most of a clipboard read: past any editor's length (512), and a
+/// settings code's longest (`acctsettings::CODE_MOST`, Settings Transfer's
+/// paste box).
+pub const PASTE_MOST: usize = 16_384;
 
 /// A clipboard's text as an edit box takes it: a line end a space (a Windows
 /// `\r\n` one), or itself where the box has lines (`lines`: a mail's body and a

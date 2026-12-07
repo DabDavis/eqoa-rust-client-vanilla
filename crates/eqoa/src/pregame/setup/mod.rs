@@ -368,6 +368,9 @@ impl Setup {
                     self.focus = Some(Focus::Title);
                     cx.music.push(Music::StopBgm { slot: 0 });
                 }
+                // Settings Transfer's: nothing before the world (its rows say so,
+                // `acctsettings::Rows`, and ask for nothing here)
+                OptionsUp::Transfer(_) => {}
             }
         }
     }

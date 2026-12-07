@@ -29,7 +29,7 @@
 //! 2026-11-11: `GROUPS`): Graphics (Video, World, Lighting, Characters,
 //! natively Textures, Weather), UI (HUD, HUD Layout, Name Plates, Map, Number Colors,
 //! Merc Colors, DPS Meter, Chat, Chat Tabs, Minimap Colors), Other (General, Combat,
-//! Camera, natively Sound, Movement), Touch Controls (Size & Look, Layout: every row of the touch
+//! Camera, natively Sound, Movement, Settings Transfer), Touch Controls (Size & Look, Layout: every row of the touch
 //! screen's pad, a GM's petition 2084) and the Multi-boxing
 //! settings. A group opens a menu of its
 //! categories in the place of the groups' (`CATEGORIES`), the Multi-boxing
@@ -267,6 +267,19 @@
 //!   R2 Channel Switch (2026-11-18, the server owner's, Off by default: On,
 //!   with R2 held the d-pad's left and right step the chat channel, Say,
 //!   Group, Shout, Guild, `Play::chat_channel_step`, not the item links).
+//! - Settings Transfer (2026-12-07, jibrish: "would it be possible to give
+//!   players the option to import UI settings between clients / characters?",
+//!   then "Build both"; `acctsettings`, Other's): Save to Account (this
+//!   device's settings kept on the server for the account as PC, Controller or
+//!   Touch, by ✕, left or right), Load from Account (left and right pick
+//!   among the sets the account keeps, "PC - Dec 7"; ✕ once asks, ✕ again
+//!   puts the set in place of the settings here, the graphics staying this
+//!   device's), both "Not on this server" where no server offers it (a PS2's
+//!   server, the title); Copy Settings Code (the same set as text on the
+//!   clipboard, natively the system's, in a page the browser's; Android has
+//!   none, which the page says) and Paste Settings Code (the game's edit box
+//!   for a code, Enter loading it), in the world on any server. What was
+//!   loaded is what Triangle on the menu puts back (`WndOptions::loaded`).
 //! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow When Not
 //!   Focused (Off by default: a window covered or minimised takes its frames
 //!   at its Frame Rate as in front; On: at the game's 30 a second, as every
@@ -380,6 +393,9 @@ pub enum OptionsUp {
     PreviewEnd,
     /// `SetVisible(false)` and `ApplyOptions`
     Apply,
+    /// Settings Transfer's row's ✕ (`acctsettings`): play's to do (in the
+    /// world; nothing before it)
+    Transfer(crate::acctsettings::Row),
 }
 
 /// `VIWndMessage`: a titled box of text and its choices, Yes/No here.
@@ -573,6 +589,9 @@ pub struct WndOptions {
     /// what Save or Load HUD Layout's ✕ said, on that row's page note
     /// until the row is left or turned (petition 3266)
     hud_said: Option<(i32, String)>,
+    /// Settings Transfer's rows (`acctsettings`): what the server offers and
+    /// lists, Load's pick, what a ✕ said; play keeps it current
+    pub transfer: crate::acctsettings::Rows,
 }
 
 impl WndOptions {
@@ -649,9 +668,24 @@ impl WndOptions {
         self.cat_sel = 0;
         self.item = -1;
         self.save_count = 0;
+        self.transfer.disarm();
+        self.transfer.said = None;
         // a preview still playing is left for `draw`, which ends it (the
         // menu's page wants none): forgetting it here kept it playing
         // (petition 2129)
+    }
+
+    /// Settings Transfer put a set in place (`acctsettings`, `o` the game's
+    /// options read again): what Triangle on the menu puts back made what was
+    /// loaded, so it cannot undo the load, and the four settings only Save
+    /// commits held as loaded, so Save does not put the old ones back.
+    pub fn loaded(&mut self, o: &GameOptions) {
+        self.saved = *o;
+        self.saved_client = crate::settings::client();
+        self.saved_binds = crate::settings::binds();
+        self.saved_spell_bar_scale = crate::hudlayout::piece_scale_percent(crate::hudlayout::Piece::SpellBars);
+        self.spell_bar_scale_edited = false;
+        self.edit = [(o.no_faction == 0) as u8, (o.no_loot == 0) as u8, o.auto_attack, o.vibration];
     }
 
     /// The Sound page's preview, if one is playing, let go of: whether it
@@ -666,7 +700,7 @@ impl WndOptions {
     pub fn open_controls(&mut self, vui: &Vui, r: &dyn Raster, o: &GameOptions) {
         self.open(vui, r, o);
         self.sel = 4;
-        self.select(vui, r, &mut Vec::new());
+        self.select(vui, r, &mut Vec::new(), &mut Vec::new());
     }
 
     /// A key let go: the Controls or Macros page's held direction ends.
@@ -781,7 +815,7 @@ impl WndOptions {
             17 | 136 => self.change(o, -1, cues, ups),
             18 | 137 => self.change(o, 1, cues, ups),
             13 | 134 => {
-                if self.select(vui, r, cues) {
+                if self.select(vui, r, cues, ups) {
                     let w = |id: i32| wide(vui.words.get(id, vui.language));
                     // the account's options (petition 1621): said in the box until a Yes
                     let mut text = w(1634);
@@ -940,7 +974,10 @@ impl WndOptions {
     /// Output Device (32) goes round the system default and the devices
     /// listed (`step_output`); Display (33) turns the window over (`display`);
     /// the Number Colors rows (64 to 69) go round Default and
-    /// `numcolor::PALETTE`. A slider (`slider_at`) makes its own
+    /// `numcolor::PALETTE`; Settings Transfer's Load from Account (431) goes
+    /// round the account's sets, and its Save to Account (430), Copy Settings
+    /// Code (432) and Paste Settings Code (433) do what their ✕ does
+    /// (`transfer_act`). A slider (`slider_at`) makes its own
     /// sound, as a volume does; every other row sound 11.
     fn change(&mut self, o: &mut GameOptions, d: i32, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>) {
         if self.page == -1 && self.sel == MODE_ROW {
@@ -1003,6 +1040,15 @@ impl WndOptions {
                 let all = Focus::ALL;
                 let at = all.iter().position(|&f| f == crate::settings::focus()).unwrap_or(0);
                 crate::settings::set_focus(all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()]);
+            }
+            // Settings Transfer: Load from Account steps round the account's
+            // sets (nothing before the server's list); the others' left and
+            // right are their ✕, as Texture Folder's are (`select`)
+            TRANSFER_LOAD => cues.push(if self.transfer.offered && self.transfer.step(d) { 11 } else { 9 }),
+            item if transfer_row(item).is_some() => {
+                if let Some(row) = transfer_row(item) {
+                    self.transfer_act(row, cues, ups);
+                }
             }
             item if extended(item) => {
                 let mut c = crate::settings::client();
@@ -1520,8 +1566,9 @@ impl WndOptions {
             }
             _ => {}
         }
-        // (Texture Folder and Reset DPS Meter make their own sound)
-        let inert = (self.item == 26 && cfg!(target_arch = "wasm32")) || self.item == MASTER_VOLUME || self.item == 55 || self.item == 72 || self.item == 77 || self.item == RESET_TOUCH || self.item == CHAT_FADE_DELAY;
+        // (Texture Folder, Reset DPS Meter and Settings Transfer's rows make
+        // their own sound)
+        let inert = (self.item == 26 && cfg!(target_arch = "wasm32")) || self.item == MASTER_VOLUME || self.item == 55 || self.item == 72 || self.item == 77 || self.item == RESET_TOUCH || self.item == CHAT_FADE_DELAY || transfer_row(self.item).is_some();
         let slides = matches!(self.item, 3 | 4) || slider_at(self.item).is_some();
         if !slides && !inert && ((0..=11).contains(&self.item) || extended(self.item)) {
             cues.push(11);
@@ -1567,7 +1614,7 @@ impl WndOptions {
     /// Extended its menu of categories (a window as the menu's, titled
     /// Extended, over it) and X there a category's page (`page_window`), or
     /// on Save Changes asks (true).
-    fn select(&mut self, vui: &Vui, r: &dyn Raster, cues: &mut Vec<i32>) -> bool {
+    fn select(&mut self, vui: &Vui, r: &dyn Raster, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>) -> bool {
         if self.page == -1 && self.sel == MODE_ROW {
             self.choose_ui(!crate::settings::pc_mode(), cues);
             return false;
@@ -1628,6 +1675,14 @@ impl WndOptions {
                 crate::settings::toggle_dps_merc_rows();
                 cues.push(11);
             }
+            return false;
+        }
+        // Settings Transfer's rows: play's to do, where they can be done
+        if self.page == 3
+            && self.cat.is_some()
+            && let Some(row) = transfer_row(self.item)
+        {
+            self.transfer_act(row, cues, ups);
             return false;
         }
         // Load HUD Layout: the one shown loaded (petition 2947)
@@ -1880,6 +1935,39 @@ impl WndOptions {
         }
     }
 
+    /// A Settings Transfer row's ✕ (and Save's, Copy's and Paste's left and
+    /// right): asked of play (sound 8) where it can be done, Load from
+    /// Account's at its second ✕ (the first asks, sound 11); else the page
+    /// says why (sound 9): Save and Load where no server offers them, Load
+    /// with nothing saved, Copy on Android, the code rows before the world.
+    fn transfer_act(&mut self, row: crate::acctsettings::Row, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>) {
+        use crate::acctsettings::{NOT_HERE, Row};
+        let t = &mut self.transfer;
+        let refused = match row {
+            Row::Save | Row::Load if !t.offered => Some(NOT_HERE),
+            Row::Load if t.picked().is_none() => Some("None saved on this account"),
+            Row::Copy if cfg!(target_os = "android") => Some("Use Save to Account"),
+            Row::Copy | Row::Paste if !t.in_world => Some("Only in the world"),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            t.said = Some((row, why.to_string()));
+            cues.push(9);
+            return;
+        }
+        if row == Row::Load && !t.arm() {
+            cues.push(11);
+            return;
+        }
+        t.said = match row {
+            Row::Save => Some((row, "Saving...".to_string())),
+            Row::Load => Some((row, "Loading...".to_string())),
+            Row::Copy | Row::Paste => None,
+        };
+        ups.push(OptionsUp::Transfer(row));
+        cues.push(8);
+    }
+
     /// `DrawMenu`: UI Mode, Game, Interface, Sound, Extended, Controls
     /// and Macros, Save Changes, the selected one lit, and the legend two
     /// rows under the last.
@@ -2075,6 +2163,10 @@ impl WndOptions {
     fn draw_category(&mut self, vui: &Vui, r: &mut dyn Raster, c: usize) {
         let cat = category(c);
         self.item = cat.items.get(self.row as usize).copied().unwrap_or(self.item);
+        // Load from Account's first ✕ is forgotten once its row is left
+        if self.item != TRANSFER_LOAD {
+            self.transfer.disarm();
+        }
         // Output Device's round: the system's devices listed while it shows
         if cat.items.contains(&32) {
             crate::audio::want_listing();
@@ -2082,7 +2174,7 @@ impl WndOptions {
         let labels: Vec<Vec<u16>> = cat.items.iter().map(|&i| {
             wide(if i == 22 && crate::settings::pc_mode() { "Spell Bar Rows" } else { label_of(i) })
         }).collect();
-        let values: Vec<Option<Vec<u16>>> = cat.items.iter().map(|&i| value_text(vui, i)).collect();
+        let values: Vec<Option<Vec<u16>>> = cat.items.iter().map(|&i| transfer_row(i).map_or_else(|| value_text(vui, i), |row| Some(wide(&self.transfer.value(row))))).collect();
         let paints: Vec<Option<[f32; 4]>> = cat.items.iter().map(|&i| value_paint(i)).collect();
         self.draw_rows_painted(vui, r, &labels, &values, &paints);
         let width = self.window2.size[0];
@@ -2186,6 +2278,7 @@ impl WndOptions {
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
                 _ => None,
             },
+            Note::Transfer => transfer_row(self.item).map(|row| self.transfer.note(row)),
             Note::None => None,
         }
     }
@@ -2436,6 +2529,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
+    (TRANSFER_SAVE, "Save to Account"),
+    (TRANSFER_LOAD, "Load from Account"),
+    (TRANSFER_COPY, "Copy Settings Code"),
+    (TRANSFER_PASTE, "Paste Settings Code"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -2480,6 +2577,25 @@ const WEAPON_SWAP_BACK: i32 = 140;
 /// Auto Weapon Swap's item (jibrish, 2026-12-07), under Weapon Swap Back. 420,
 /// not the next free, as Weapon Swap Back's 140 (402 onward are Picture's).
 const AUTO_WEAPON_SWAP: i32 = 420;
+/// Settings Transfer's rows (jibrish, 2026-12-07, `acctsettings`): Save to
+/// Account, Load from Account, Copy Settings Code and Paste Settings Code,
+/// Other's last category. 430 on, not the next free, as Auto Weapon Swap's 420.
+const TRANSFER_SAVE: i32 = 430;
+const TRANSFER_LOAD: i32 = 431;
+const TRANSFER_COPY: i32 = 432;
+const TRANSFER_PASTE: i32 = 433;
+
+/// The Settings Transfer row of an item, if it is one.
+fn transfer_row(item: i32) -> Option<crate::acctsettings::Row> {
+    use crate::acctsettings::Row;
+    Some(match item {
+        TRANSFER_SAVE => Row::Save,
+        TRANSFER_LOAD => Row::Load,
+        TRANSFER_COPY => Row::Copy,
+        TRANSFER_PASTE => Row::Paste,
+        _ => return None,
+    })
+}
 /// R2 Channel Switch's item (the server owner, 2026-11-18). 150, not the next
 /// free, as Weapon Swap Back's 140.
 const R2_CHANNELS: i32 = 150;
@@ -2716,6 +2832,9 @@ enum Note {
     TouchLayout,
     /// what Same Shortcuts does, while it is chosen
     Shortcuts,
+    /// what a Settings Transfer row does, or what its ✕ said
+    /// (`acctsettings::Rows::note`)
+    Transfer,
 }
 
 /// One of Extended's categories: its name, its rows (their items, in the
@@ -2758,7 +2877,7 @@ const GROUPS: [(Group, &str); 5] = [(Group::Graphics, "Graphics"), (Group::Ui, "
 /// Capture Controller and Sound in Background the Multi-boxing settings',
 /// Controller's touch rows Other's Touch; petition 2084, 2026-11-14: Touch a
 /// group of its own, Touch Controls, its rows Size & Look and Layout).
-const ALL_CATEGORIES: [Category; 31] = [
+const ALL_CATEGORIES: [Category; 32] = [
     Category { name: "Video", items: VIDEO, note: Note::Scale, group: Group::Graphics },
     // Improved Water (2026-12-07, the owner's) at the foot
     Category { name: "World", items: &[20, 35, 36, 37, 47, 25, IMPROVED_WATER], note: Note::None, group: Group::Graphics },
@@ -2822,6 +2941,9 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "Foliage", items: &[FOLIAGE_DENSITY, FOLIAGE_REACTS, FOLIAGE_DISTANCE], note: Note::None, group: Group::Graphics },
     // one faction's standing on the HUD (petition 3216), picked in the faction window
     Category { name: "Faction Tracker", items: &[FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, group: Group::Ui },
+    // the settings taken to another device (jibrish, 2026-12-07,
+    // `acctsettings`): kept on the server for the account, or a code
+    Category { name: "Settings Transfer", items: &[TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_PASTE], note: Note::Transfer, group: Group::Other },
 ];
 #[cfg(not(target_arch = "wasm32"))]
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
@@ -2830,7 +2952,7 @@ const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 #[cfg(target_arch = "wasm32")]
 const CATEGORIES: &[Category] = &{
     let a = ALL_CATEGORIES;
-    [a[0], a[1], a[2], a[3], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[24], a[25], a[26], a[27], a[28], a[29], a[30]]
+    [a[0], a[1], a[2], a[3], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31]]
 };
 
 /// The categories group `g` lists, by their place in `CATEGORIES`.
@@ -5212,6 +5334,7 @@ mod tests {
                 ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "A/D Keys"]),
                 ("Sound", vec!["Master Volume", "Output Device"]),
                 ("Movement", vec!["Strafe Speed", "Coach Talk on Arrival"]),
+                ("Settings Transfer", vec!["Save to Account", "Load from Account", "Copy Settings Code", "Paste Settings Code"]),
             ],
             "Other: the rest"
         );
@@ -5616,7 +5739,8 @@ mod tests {
         assert_eq!(CATEGORIES[by_name("Chat Tabs")].note, Note::ChatTabs);
         assert_eq!(CATEGORIES[by_name("HUD Layout")].note, Note::Hud);
         assert_eq!(CATEGORIES[by_name("Faction Tracker")].note, Note::Faction);
-        assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), if cfg!(target_arch = "wasm32") { 12 } else { 15 }, "the notes only");
+        assert_eq!(CATEGORIES[by_name("Settings Transfer")].note, Note::Transfer);
+        assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), if cfg!(target_arch = "wasm32") { 13 } else { 16 }, "the notes only");
         assert_eq!(CATEGORIES.iter().find(|c| c.name == "Texture Cache").map(|c| c.note), if cfg!(target_arch = "wasm32") { None } else { Some(Note::Textures) });
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -5890,6 +6014,161 @@ mod tests {
             assert!(plain.iter().any(|d| d.2 == *p), "{p}'s label on the page");
         }
         crate::settings::testing::reset(false);
+    }
+
+    /// Settings Transfer's graphics (`settings::transfer::GRAPHICS_KEYS`)
+    /// are Graphics' rows (the spec's list checked against `CATEGORIES`):
+    /// each row of a Graphics category moved left and right changes lines of
+    /// those keys alone, and every key is some row's (but Show FPS, a
+    /// page's). Display (the window's), Texture Folder and Rebuild Pack Cache
+    /// keep nothing. The control: a UI row's line is not a graphics key.
+    #[test]
+    fn graphics_rows_are_the_transfers_graphics_keys() {
+        use crate::settings::{self, testing, transfer::GRAPHICS_KEYS};
+        use std::collections::BTreeSet;
+        let lines = |t: String| -> BTreeSet<String> { t.lines().map(str::to_string).collect() };
+        let changed_keys = |item: i32| -> BTreeSet<String> {
+            let mut keys = BTreeSet::new();
+            let c = CATEGORIES.iter().position(|c| c.items.contains(&item)).unwrap();
+            for d in [1, -1] {
+                testing::reset(false);
+                let mut w = WndOptions { page: 3, cat: Some(c), row: CATEGORIES[c].items.iter().position(|&i| i == item).unwrap() as i32, item, ..Default::default() };
+                let mut o = GameOptions::default();
+                let before = lines(settings::client().to_text());
+                w.change(&mut o, d, &mut Vec::new(), &mut Vec::new());
+                let after = lines(settings::client().to_text());
+                keys.extend(before.symmetric_difference(&after).map(|l| l.split_once('=').map_or(l.clone(), |(k, _)| k.to_string())));
+            }
+            keys
+        };
+        let mut seen = BTreeSet::new();
+        for c in CATEGORIES.iter().filter(|c| c.group == Group::Graphics) {
+            for &item in c.items.iter().filter(|&&i| !matches!(i, 33 | 55 | PACK_REBUILD)) {
+                let keys = changed_keys(item);
+                assert!(!keys.is_empty(), "{}'s row {item} changes a line", c.name);
+                for k in &keys {
+                    assert!(GRAPHICS_KEYS.contains(&k.as_str()), "{}'s row {item}: {k} is not a graphics key", c.name);
+                }
+                seen.extend(keys);
+            }
+        }
+        let want: BTreeSet<String> = GRAPHICS_KEYS.iter().filter(|&&k| cfg!(target_arch = "wasm32") || k != "show_fps").map(|k| k.to_string()).collect();
+        assert_eq!(seen, want, "every graphics key a Graphics row's");
+        let ui = changed_keys(89);
+        assert!(ui.iter().all(|k| !GRAPHICS_KEYS.contains(&k.as_str())) && !ui.is_empty(), "the control: Chat Always Shown, {ui:?}");
+        testing::reset(false);
+    }
+
+    /// Settings Transfer's rows (`acctsettings`). On the title (nothing
+    /// offered, not in the world) Save and Load say "Not on this server" and
+    /// every row's ✕ (and Save's, Copy's and Paste's left and right) is
+    /// refused, sound 9, saying why and asking play for nothing: the control.
+    /// Offered and in the world: Save's ✕, left and right ask play to save;
+    /// Load says None saved until the list comes, then steps round it, its
+    /// first ✕ asks first, the second asks play to load, a step or the row
+    /// left starts over; Copy and Paste ask play. What was loaded
+    /// (`loaded`) is what Triangle on the menu puts back, a change after it
+    /// put back as ever.
+    #[test]
+    fn the_settings_transfer_rows() {
+        use crate::acctsettings::{NOT_HERE, Row};
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{self, testing};
+        testing::reset(false);
+        let vui = vui();
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        let press = |w: &mut WndOptions, o: &mut GameOptions, k: i32, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>| {
+            w.key(&vui, &mut NullRaster, o, k, 0, cues, ups);
+            w.draw(&vui, &mut NullRaster, o, ups);
+        };
+        w.open(&vui, &NullRaster, &o);
+        w.draw(&vui, &mut NullRaster, &o, &mut ups);
+        for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
+            press(&mut w, &mut o, k, &mut cues, &mut ups);
+        }
+        for k in path_to(&w, TRANSFER_SAVE) {
+            press(&mut w, &mut o, k, &mut cues, &mut ups);
+        }
+        let note = |w: &WndOptions| w.page_note(w.cat.unwrap()).unwrap_or_default();
+        assert_eq!((w.item, CATEGORIES[w.cat.unwrap()].name, CATEGORIES[w.cat.unwrap()].group), (TRANSFER_SAVE, "Settings Transfer", Group::Other));
+        ups.clear();
+        // the title's: refused, said
+        for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
+            assert_eq!(w.item, item);
+            if matches!(row, Row::Save | Row::Load) {
+                assert_eq!(w.transfer.value(row), NOT_HERE);
+            }
+            for k in [key::CROSS, key::RIGHT, key::LEFT] {
+                cues.clear();
+                press(&mut w, &mut o, k, &mut cues, &mut ups);
+                assert_eq!(cues, [9], "{row:?} {k}");
+            }
+            press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+            assert_eq!(note(&w), why, "{row:?}");
+            press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+        }
+        assert!(ups.is_empty(), "nothing asked of play on the title: {ups:?}");
+        // offered, in the world
+        w.transfer.offered = true;
+        w.transfer.in_world = true;
+        for k in path_to(&w, TRANSFER_SAVE) {
+            press(&mut w, &mut o, k, &mut cues, &mut ups);
+        }
+        assert_eq!((w.item, w.transfer.value(Row::Save)), (TRANSFER_SAVE, "Controller".to_string()));
+        for k in [key::CROSS, key::RIGHT] {
+            cues.clear();
+            press(&mut w, &mut o, k, &mut cues, &mut ups);
+            assert_eq!((cues.as_slice(), ups.as_slice(), note(&w).as_str()), (&[8][..], &[OptionsUp::Transfer(Row::Save)][..], "Saving..."));
+            ups.clear();
+        }
+        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+        assert_eq!((w.item, w.transfer.value(Row::Load)), (TRANSFER_LOAD, "None saved".to_string()));
+        cues.clear();
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::RIGHT, &mut cues, &mut ups);
+        assert_eq!((cues.as_slice(), note(&w).as_str()), (&[9, 9][..], "None saved on this account"));
+        let set = |name: &str| net::session::AccountSet { name: name.into(), bytes: 1000, saved_at: 1_796_601_600 };
+        w.transfer.set_list(vec![set("pc"), set("touch")]);
+        assert!(w.transfer.value(Row::Load).starts_with("PC - "));
+        cues.clear();
+        press(&mut w, &mut o, key::RIGHT, &mut cues, &mut ups);
+        assert!(w.transfer.value(Row::Load).starts_with("Touch - ") && cues == [11], "a step");
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        assert_eq!((cues.last(), note(&w).as_str(), ups.len()), (Some(&11), "|x again to load it", 0), "the first ✕ asks");
+        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::UP, &mut cues, &mut ups);
+        assert_eq!(note(&w), "Keeps your graphics", "the row left: over");
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::LEFT, &mut cues, &mut ups);
+        assert!(w.transfer.value(Row::Load).starts_with("PC - ") && ups.is_empty(), "a step: over");
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        cues.clear();
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        assert_eq!((cues.as_slice(), ups.as_slice(), note(&w).as_str()), (&[8][..], &[OptionsUp::Transfer(Row::Load)][..], "Loading..."), "the second loads");
+        ups.clear();
+        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+        press(&mut w, &mut o, key::LEFT, &mut cues, &mut ups);
+        assert_eq!(ups, [OptionsUp::Transfer(Row::Copy), OptionsUp::Transfer(Row::Paste)]);
+        // a set loaded is Triangle's baseline; a change after it is put back
+        let mut c = settings::client();
+        c.chat_always = true;
+        settings::set_client(c);
+        o.battle = 7;
+        w.loaded(&o);
+        let mut c = settings::client();
+        c.auto_loot = true;
+        settings::set_client(c);
+        while w.page != -1 {
+            press(&mut w, &mut o, key::TRIANGLE, &mut cues, &mut ups);
+        }
+        press(&mut w, &mut o, key::TRIANGLE, &mut cues, &mut ups);
+        assert!(ups.contains(&OptionsUp::Apply));
+        assert_eq!((o.battle, settings::client().chat_always, settings::client().auto_loot), (7, true, false), "what was loaded stays, what came after does not");
+        testing::reset(false);
     }
 
     /// Every Extended row is one item, and each category's rows are rows:

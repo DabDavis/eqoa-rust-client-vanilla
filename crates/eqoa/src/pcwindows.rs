@@ -95,6 +95,28 @@ fn layouts(text: &str) -> BTreeMap<i32, Layout> {
     }).collect()
 }
 
+/// The frames' file as `layouts` reads it back (`Windows::save`).
+fn layouts_text(saved: &BTreeMap<i32, Layout>) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for (key, layout) in saved {
+        let [x, y] = layout.position.unwrap_or([-1.0; 2]);
+        let [w, h] = layout.size.unwrap_or([-1.0; 2]);
+        write!(text, "{key} {x} {y} {w} {h} {} {}", layout.zoom, u8::from(layout.pinned)).unwrap();
+        if let Some([width, height]) = layout.resized {
+            write!(text, " {}", u8::from(width) + 2 * u8::from(height)).unwrap();
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// A frames' file (`windows-pc.opt`) as it is kept again: only its lines
+/// that read (Settings Transfer's, `settings::transfer::load`).
+pub(crate) fn kept_text(text: &str) -> String {
+    layouts_text(&layouts(text))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct View {
     key: i32,
@@ -227,24 +249,13 @@ pub(crate) fn begin(r: &mut UiRaster) -> Layer {
 
 impl Windows {
     fn save(&self, key: i32) {
-        use std::fmt::Write;
         // Inventory and two simultaneous item comparisons can each hold a
         // frame. Keep the most recent choices made by the other open frames.
         let mut saved = layouts(&crate::settings::pc_window_layout());
         if saved.get(&key) == self.saved.get(&key) { return; }
         if let Some(&layout) = self.saved.get(&key) { saved.insert(key, layout); }
         else { saved.remove(&key); }
-        let mut text = String::new();
-        for (key, layout) in saved {
-            let [x, y] = layout.position.unwrap_or([-1.0; 2]);
-            let [w, h] = layout.size.unwrap_or([-1.0; 2]);
-            write!(text, "{key} {x} {y} {w} {h} {} {}", layout.zoom, u8::from(layout.pinned)).unwrap();
-            if let Some([width, height]) = layout.resized {
-                write!(text, " {}", u8::from(width) + 2 * u8::from(height)).unwrap();
-            }
-            text.push('\n');
-        }
-        crate::settings::save_pc_window_layout(&text);
+        crate::settings::save_pc_window_layout(&layouts_text(&saved));
     }
     pub fn clear(&mut self) {
         self.release();

@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Take your settings to another device
+
+- **New: Settings Transfer** (Extended → Other → Settings Transfer). Move your options, HUD layouts, keys and macros between the computer, the browser and your phone, or to another account.
+- **Save to Account** keeps this device's settings on the server, under PC, Controller or Touch. **Load from Account** picks one of the saved ones ("PC - Dec 7"): press ✕ once, then ✕ again to replace your settings with it. Each kind of device keeps one save, and saving again replaces it.
+- **Copy Settings Code** puts the same settings on the clipboard as a code. **Paste Settings Code** opens a box: paste a code and press Enter to load it. Codes work on any server. Android can paste a code but not copy one: use Save to Account there.
+- **Your graphics stay as they are.** Loading never changes this device's Graphics settings (shadows, lighting, frame rate, fog and the rest), so a phone never gets a gaming PC's shadows. Your sound output device stays too. Your login, server, character quick bars and map waypoints never move either.
+- Save to Account and Load from Account need a server update; until the server has it, they say "Not on this server".
+
 ## 2026-12-07 · Auto-cast keeps long buffs for their whole length
 
 - **Fixed: auto-cast recast a long buff every minute** (for example Panther's Alacrity, 30 minutes). If the buff had once dropped early, for example at a zone change, auto-cast took that short time as the buff's length. Every early recast then stopped it from ever seeing the full length, so it kept recasting every minute.
