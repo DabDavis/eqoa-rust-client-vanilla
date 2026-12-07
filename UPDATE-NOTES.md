@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Auto-cast keeps long buffs for their whole length
+
+- **Fixed: auto-cast recast a long buff every minute** (for example Panther's Alacrity, 30 minutes). If the buff had once dropped early, for example at a zone change, auto-cast took that short time as the buff's length. Every early recast then stopped it from ever seeing the full length, so it kept recasting every minute.
+- With the Buff Window on, auto-cast now goes by the time left that the server reports, and recasts a buff only in its last 6 seconds. With it off, auto-cast works as before.
 ## 2026-12-07 · Auto Weapon Swap
 
 - **New option: Auto Weapon Swap** (Extended → Other → Combat, under Weapon Swap Back). Off by default.

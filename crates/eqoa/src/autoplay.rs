@@ -28,6 +28,12 @@ fn effect_names(mut channel: Vec<String>, set: Option<&[net::buffs::Line]>) -> V
     channel
 }
 
+/// The ms left of each of the player's effects as the buff window's set says,
+/// those with an end kept (`net::buffs::NO_END` none).
+fn effect_left(set: Option<&[net::buffs::Line]>) -> Vec<(String, i64)> {
+    set.unwrap_or_default().iter().filter(|l| l.whose == net::buffs::ON_PLAYER && !l.name.is_empty() && l.left_ms != net::buffs::NO_END).map(|l| (l.name.clone(), l.left_ms as i64)).collect()
+}
+
 impl Play {
     /// The player's side besides itself: its pet, its group, its raid.
     fn auto_friends(&self) -> Vec<u32> {
@@ -141,6 +147,7 @@ impl Play {
         let channel: Vec<String> = (0..self.effects.count.clamp(0, 8) as usize).map(|i| String::from_utf16_lossy(&self.effects.name[i])).collect();
         let set = self.session.buffs_on().then(|| self.session.buffs_left(self.session.now()));
         let names = effect_names(channel, set.as_deref());
+        let left = effect_left(set.as_deref());
         self.autocast.effects(&names, ms);
         self.hud_menus.auto = if crate::settings::auto_cast() { self.autocast.on.keys().copied().collect() } else { Vec::new() };
         if let Some(id) = self.autocast.held_long(ms)
@@ -204,6 +211,7 @@ impl Play {
             attacking: self.auto_attack,
             foe,
             effects: names,
+            left,
             bars: self.pc_slot_capacity().map_or_else(|| self.ability_bars(), |slots| slots / 5),
             carried: self.carried_gem(),
             group_heals: self.autocast.group_heals,

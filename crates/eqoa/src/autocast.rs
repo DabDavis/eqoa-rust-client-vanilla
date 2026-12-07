@@ -492,6 +492,9 @@ pub struct Now {
     pub foe: Option<Foe>,
     /// the player's effects' names
     pub effects: Vec<String>,
+    /// the ms left of each of the player's effects the server says (the Buff
+    /// Window's set, 0x7E58; empty: no set, or no end kept)
+    pub left: Vec<(String, i64)>,
     /// the ability bars shown (`Play::ability_bars`)
     pub bars: i32,
     /// the spell gem attached to the PC cursor
@@ -666,8 +669,15 @@ impl AutoCast {
     }
 
     /// Whether the buff named `name` is on the player and not near its end.
-    fn buff_held(&self, name: &str, effects: &[String], ms: i64) -> bool {
+    fn buff_held(&self, name: &str, effects: &[String], left: &[(String, i64)], ms: i64) -> bool {
         let Some(e) = effects.iter().find(|e| effect_is(e, name)) else { return false };
+        // the server's time left, when it says it: a length learned from a run
+        // cut short (a zone, a relog) refreshed the buff every lasted-6 s, and
+        // each early recast kept it from ever being learned longer (Heirloom
+        // petition 4196: Panther's Alacrity, 30 minutes, recast every minute)
+        if let Some(&(_, left)) = left.iter().find(|(n, _)| effect_is(n, name)) {
+            return left > REFRESH_BEFORE;
+        }
         match (self.since.get(e).copied().flatten(), self.lasted.get(e).copied()) {
             (Some(s), Some(l)) if l >= REFRESH_LONGER => ms < s + l - REFRESH_BEFORE,
             _ => true,
@@ -683,7 +693,7 @@ impl AutoCast {
     /// Whether buff `a` is up and not near its end: on the player
     /// (`buff_held`), or on the pet with more than `REFRESH_BEFORE` left.
     fn buff_up(&self, a: &Ability, now: &Now) -> bool {
-        self.buff_held(&a.name, &now.effects, now.ms) || (a.scope == 3 && now.pet_effects.as_ref().is_some_and(|l| l.iter().any(|(e, left)| effect_is(e, &a.name) && *left > REFRESH_BEFORE)))
+        self.buff_held(&a.name, &now.effects, &now.left, now.ms) || (a.scope == 3 && now.pet_effects.as_ref().is_some_and(|l| l.iter().any(|(e, left)| effect_is(e, &a.name) && *left > REFRESH_BEFORE)))
     }
 
     /// Buff `a`'s length: as the client saw it run on the player, else as its
@@ -1442,6 +1452,33 @@ mod tests {
         // and that cast began it again: not again right after
         now.ms = 330_000;
         assert_eq!(c.choose(&list, &now), None, "begun again by the cast");
+    }
+
+    #[test]
+    fn a_long_buff_goes_by_the_servers_time_left_over_a_length_learned_short() {
+        // Heirloom petition 4196: Panther's Alacrity (30 minutes) cut off after
+        // 66 s once (a zone), then recast every minute, each recast keeping the
+        // learned length from ever growing
+        let list = book(&[ab(3, 1, "Panther's Alacrity", "Self Buff AGI and DEX, 30min", 3)]);
+        let mut c = auto(&[(3, Kind::Buff)]);
+        let on = vec!["Panther's Alacrity".to_string()];
+        c.effects(&[], 0);
+        c.effects(&on, 1000);
+        c.effects(&[], 67_000);
+        assert_eq!(c.lasted.get("Panther's Alacrity"), Some(&66_000));
+        c.effects(&on, 100_000);
+        let mut now = calm(161_000);
+        now.effects = on.clone();
+        assert!(c.choose(&list, &now).is_some(), "the control: the learned 66 s alone recasts it at a minute");
+        let mut c = auto(&[(3, Kind::Buff)]);
+        c.effects(&[], 0);
+        c.effects(&on, 1000);
+        c.effects(&[], 67_000);
+        c.effects(&on, 100_000);
+        now.left = vec![("Panther's Alacrity".into(), 1_740_000)];
+        assert_eq!(c.choose(&list, &now), None, "29 minutes left by the server's word: held");
+        now.left = vec![("Panther's Alacrity".into(), REFRESH_BEFORE - 1000)];
+        assert!(c.choose(&list, &now).is_some(), "5 s left by the server's word: again");
     }
 
     #[test]
