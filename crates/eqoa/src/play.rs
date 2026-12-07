@@ -5703,6 +5703,11 @@ impl Play {
             if c.name.is_empty() || !p.shown {
                 continue;
             }
+            // Mercenary Names (Name Plates): a merc's, hidden on Hide All, or
+            // on Hide Others when not the player's own (`merc_name_hidden`)
+            if self.merc_name_hidden(c) {
+                continue;
+            }
             // a quest mark over it from a server that sends them, while
             // Extended's Quest Markers is on (`net::headmarks`)
             let mark = crate::settings::head_marks().then(|| self.session.head_mark(e.id)).flatten();

@@ -1101,6 +1101,9 @@ impl WndOptions {
                     // Own Name Plate: the player's plate from the next frame
                     // (`Play::plates`)
                     OWN_PLATE => c.own_plate = !c.own_plate,
+                    // Mercenary Names: Show, Hide Others, Hide All round, the
+                    // plates from the next frame (`Play::plates`)
+                    MERC_NAMES => c.merc_names = c.merc_names.step(d),
                     // Coach Talk on Arrival: from the next coach's arrival
                     // (`Play::coach_talk_frame`)
                     COACH_TALK => c.coach_talk = !c.coach_talk,
@@ -2090,6 +2093,11 @@ impl WndOptions {
         if crate::settings::qol::item_default_off(self.item) && CATEGORIES[c].items.contains(&self.item) {
             return Some(DEFAULT_OFF_HERE.to_string());
         }
+        // Mercenary Names: what Hide Others keeps, or that this server has
+        // no mercs to hide (it sent no 0x7E5B)
+        if self.item == MERC_NAMES && CATEGORIES[c].items.contains(&self.item) {
+            return Some(if self.mercs { "Hide Others keeps your own merc's name" } else { "No mercenaries on this server" }.to_string());
+        }
         match CATEGORIES[c].note {
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
@@ -2375,6 +2383,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TOWN_MAP, "Town Map First"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
+    (MERC_NAMES, "Mercenary Names"),
     (crate::numsize::ITEMS[0], crate::numsize::LABELS[0]),
     (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
     (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
@@ -2494,6 +2503,9 @@ const SHOW_FPS: i32 = 274;
 /// Own Name Plate's item (Heirloom petition 3081), with Name Plates' rows.
 /// 291, not the next free, as Damage Taken's 290 (`numcolor::TAKEN_ITEM`).
 const OWN_PLATE: i32 = 291;
+/// Mercenary Names' item, with Name Plates' rows. 365, beside Mercenary
+/// Numbers' 360, not the next free (sibling lanes take the next ones).
+const MERC_NAMES: i32 = 365;
 /// Coach Talk on Arrival's (Heirloom petition 3091) and Strafe Speed's (Live
 /// petition 5633) items, on Other's Movement page; the server's
 /// `qol::AUTO_CAST` turns them off with the automation.
@@ -2705,7 +2717,7 @@ const ALL_CATEGORIES: [Category; 31] = [
     Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT], note: Note::Hud, group: Group::Ui },
     // Debuff Icons (petition 2997) with the other things drawn at a plate
     // Own Name Plate (petition 3081) with the plates' rows
-    Category { name: "Name Plates", items: &[27, 34, 85, TARGET_LEVEL, NPC_DEBUFFS, OWN_PLATE], note: Note::None, group: Group::Ui },
+    Category { name: "Name Plates", items: &[27, 34, 85, TARGET_LEVEL, NPC_DEBUFFS, OWN_PLATE, MERC_NAMES], note: Note::None, group: Group::Ui },
     // Town Map First (Live petition 5650) at the foot
     Category { name: "Map", items: &[41, 42, 87, 43, 44, 45, TOWN_MAP], note: Note::None, group: Group::Ui },
     Category { name: "Number Colors", items: &crate::numcolor::NUMBER_ITEMS, note: Note::None, group: Group::Ui },
@@ -2960,6 +2972,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TARGET_LEVEL => on_off(c.target_level),
         TARGET_OF_TARGET => on_off(c.target_of_target_bar),
         OWN_PLATE => on_off(c.own_plate),
+        MERC_NAMES => wide(c.merc_names.name()),
         COACH_TALK => on_off(c.coach_talk),
         STRAFE_SPEED => wide(if c.strafe_match { "Match Forward" } else { "Retail" }),
         MASTER_VOLUME => wide(&format!("{}%", c.master_volume.min(100))),
@@ -4155,6 +4168,23 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(settings::debuff_icons(), settings::DebuffIcons::Target);
+        goto!(MERC_NAMES);
+        assert_eq!(w.item, MERC_NAMES, "Mercenary Names");
+        assert_eq!(settings::merc_names(), settings::MercNames::Show, "every merc's by default");
+        assert_eq!(value_text(&vui, MERC_NAMES), Some(wide("Show")));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::merc_names(), cues.last()), (settings::MercNames::Others, Some(&11)), "then the player's own only");
+        assert_eq!(value_text(&vui, MERC_NAMES), Some(wide("Hide Others")));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::merc_names(), settings::MercNames::All, "then none");
+        assert_eq!(value_text(&vui, MERC_NAMES), Some(wide("Hide All")));
+        assert_eq!(settings::debuff_icons(), settings::DebuffIcons::Target, "moving no other row");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::merc_names(), settings::MercNames::Show, "round: three values");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::merc_names(), settings::MercNames::All, "and back");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::merc_names(), settings::MercNames::Show);
         goto!(88);
         assert_eq!(w.item, 88, "Raid Mercenaries");
         assert_eq!((settings::raid_mercs(), value_text(&vui, 88)), (false, Some(wide("Hidden"))), "Hidden by default");
@@ -5034,7 +5064,7 @@ mod tests {
                 ("HUD", vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Text", "HUD", "Pet Effects", "Buff Window"]),
                 ("Group & Raid", vec!["Raid List", "Power Bars", "Health Numbers", "Group Effects", "Raid Mercenaries"]),
                 ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD", "Minimap Scroll Frame", "Spell Bar Opacity", "Spell Bar Layout", "Utility Bar Layout"]),
-                ("Name Plates", vec!["Name Distance", "Overlapping Names", "Quest Markers", "Target Level", "Debuff Icons", "Own Name Plate"]),
+                ("Name Plates", vec!["Name Distance", "Overlapping Names", "Quest Markers", "Target Level", "Debuff Icons", "Own Name Plate", "Mercenary Names"]),
                 ("Map", vec!["Map", "Minimap", "Map Pointer", "Map Markers", "Quest Helper", "Quest Tracker", "Town Map First"]),
                 ("Number Colors", [&n[..6], &n[8..]].concat()),
                 ("Merc Colors", n[6..8].to_vec()),

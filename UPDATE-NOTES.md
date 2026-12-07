@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · Hide mercenary names
+
+- **New option: Mercenary Names** (Extended → UI → Name Plates, the last row). **Show** draws every mercenary's name as before. **Hide Others** hides other players' mercenaries' names and keeps your own's. **Hide All** hides every mercenary's name, yours too. The "<Name's Mercenary>" tag under the name goes with it.
+- Pets, players and creatures keep their names whatever you pick. You can still target a mercenary, and the target window still shows its name.
+
 ## 2026-12-07 · No crash when the graphics card refuses a piece of the world
 
 - **The game no longer stops with "Buffer with 'group vertices' label is invalid" (or 'group indices').** When the graphics card turns down a piece of the world (most often short of memory, around a texture pack or just after the game got its graphics back), the game now makes its graphics again in place, as it does after a driver reset, and goes on. If it happens again within a minute, the game handles it as it already handles a driver that keeps resetting.
