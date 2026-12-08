@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · R2 Changes Channel shows the new channel right away
+
+- **Fixed: with R2 Changes Channel on, changing the channel looked like it did nothing**, most of all with chat tabs. Hold **R2** and press **right** or **left** on the D-pad to step through Say, Group, Shout and Guild. The "Chat Mode" line now shows at once in the chat box you're looking at, even while R2 is still held. Before, it stayed hidden until you let go of R2, and with chat tabs it went to the tab that gets Say lines. Turn the option on in Options > Extended > UI > Chat > **R2 Changes Channel**.
+
 ## 2026-12-08 · Multiboxing is much lighter: windows in the back draw at 30
 
 - On PC, a game window that isn't the one you're playing in now draws **30 frames a second**, the game's own pace, instead of your screen's full refresh (144 or more on many laptops and handhelds). Three boxes on a handheld's built-in graphics went from pegging the graphics chip to using a small part of it each, so the machine stays cool and quiet. The window you're playing in is unchanged.

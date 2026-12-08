@@ -1153,6 +1153,39 @@ impl WndChat {
         }
     }
 
+    /// A line for the box the player is looking at, whatever tab its kind
+    /// goes to: the pane holding the history (`cycle_history` took R2's hold
+    /// there), else the tab shown. A held history the player has not scrolled
+    /// back (only lines that came in since lie past its view) moves on to the
+    /// newest lines and shows it; one scrolled back stays where it is. The
+    /// chat mode's word, an answer to a key pressed with R2 held
+    /// (`Play::group_changed`, Heirloom petition 4282: R2 Channel Switch did
+    /// "nothing" with tabs on, its word sent to Say's tab, and under R2's
+    /// held view out of sight until R2 was let go).
+    pub fn add_line_here(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let here = self.history_mut();
+        here.activity(now);
+        let follow = here.scroll == 1 && here.rows_below() <= here.arrived;
+        let seq = here.text.seq;
+        here.text.add_text_named(&wide, c, now, width, links, name);
+        if follow && !here.selecting() {
+            here.set_scroll(1);
+        } else if here.scroll == 1 {
+            here.arrived += (here.text.seq - seq) as usize;
+        }
+    }
+
+    /// The rows past the held history's view (0 on its newest lines).
+    fn rows_below(&self) -> usize {
+        let (mut n, mut i) = (0, self.bottom);
+        while i != self.text.end() && n < LINES {
+            n += 1;
+            i = ChatText::next(i);
+        }
+        n
+    }
+
     /// The tab shown (0 Main).
     pub fn tab(&self) -> usize {
         self.tabs.active
@@ -2187,6 +2220,63 @@ mod tests {
         c.set_tabs([0; KINDS], names);
         assert_eq!(c.tab(), 0);
         assert_eq!(c.tab_names().len(), 1);
+    }
+
+    /// Heirloom petition 4282: the chat mode's word (R2 Channel Switch's
+    /// answer) goes to the box the player is looking at, whatever tab its kind
+    /// goes to, and a held history on its newest lines moves on to show it;
+    /// one scrolled back stays put. A detached pane holding the history gets
+    /// it. The control: routed as any other line, "Chat Mode: Say." (a say to
+    /// `kind_of`) went to Say's tab, and under the held view a line for the tab
+    /// shown stayed out of sight.
+    #[test]
+    fn the_chat_modes_word_shows_in_the_box_looked_at() {
+        let last = |t: &ChatText| plain(&t.line(ChatText::prev(t.end())).unwrap().text);
+        let tell = [1.0, 127.0 / 255.0, 1.0, 1.0];
+        let mut c = WndChat::new();
+        let mut routes = [0u8; KINDS];
+        routes[Kind::Tells.index()] = 1;
+        routes[Kind::Say.index()] = 2;
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        assert_eq!(kind_of("Chat Mode: Shout.", [1.0; 4]), Kind::Say, "the word reads as a say");
+        for k in 0..8 {
+            c.add_line(&format!("Ann tells you, 'line {k}'"), tell, 0, width, &[]);
+        }
+        assert!(c.show_tab(1));
+        // a pad in the Controller interface: R2 holds the tab shown
+        c.begin_history(false);
+        assert_eq!((c.tab(), c.scroll), (1, 1));
+        // the control: routed
+        c.add_line("Chat Mode: Say.", [1.0; 4], 0, width, &[]);
+        assert!(c.tabs.unread[2], "routed to Say's tab");
+        c.add_line("Bob tells you, 'meanwhile'", tell, 0, width, &[]);
+        assert_ne!(c.bottom, c.text.end(), "a line for the tab shown stays under the held view");
+        // for the box looked at: in the tab shown, the view on the newest lines
+        c.add_line_here("Chat Mode: Shout.", [1.0; 4], 0, width, &[], None);
+        assert_eq!(last(&c.text), "Chat Mode: Shout.");
+        assert_eq!((c.bottom == c.text.end(), c.arrived), (true, 0), "shown under R2's hold");
+        assert_eq!(c.tabs.parked[2].as_ref().map(|t| t.count()), Some(1), "Say's tab has the control's line alone");
+        // scrolled back two rows: the view stays, the word below it
+        for _ in 0..2 {
+            c.key_down(138);
+            c.key_up(138);
+        }
+        let bottom = c.bottom;
+        c.add_line_here("Chat Mode: Guild.", [1.0; 4], 0, width, &[], None);
+        assert_eq!(last(&c.text), "Chat Mode: Guild.");
+        assert_eq!((c.bottom, c.arrived), (bottom, 1), "scrolled back: left where it is");
+        c.end_history();
+        // not held: the tab shown's line as it comes
+        c.add_line_here("Chat Mode: Say.", [1.0; 4], 0, width, &[], None);
+        assert_eq!((c.tab(), last(&c.text)), (1, "Chat Mode: Say.".to_string()));
+        // a detached pane holding the history
+        assert!(c.show_tab(0));
+        assert!(c.set_detached(1, true));
+        c.pane_mut(1).unwrap().hold_history();
+        c.add_line_here("Chat Mode: Shout.", [1.0; 4], 0, width, &[], None);
+        let pane = c.pane(1).unwrap();
+        assert_eq!((last(&pane.text), pane.bottom == pane.text.end()), ("Chat Mode: Shout.".to_string(), true));
+        assert_eq!(c.text.count(), 0, "not Main's");
     }
 
     /// What `solid` drew: each quad's colour and corners (the red dot's).
