@@ -10,6 +10,9 @@
 //!   steadily, with no pixel sparkling from one frame to the next.
 //! - Bounce Light on a plant (the radial flora, no normal): the sun on it
 //!   alike above the eye's height and below it.
+//! - Bounce Light as the camera turns: what a quick turn brings into view
+//!   (outside the frame before, nothing traced for it yet) lit as the rest of
+//!   the frame has it, by night in the open and in a closed room.
 //! - Dark Places (`rt::Dark`): Painted Fill lights the floor under a roof
 //!   with its painted light and leaves the open floor as Bounce Light has
 //!   it; Torches Only takes the lamp past its reach there and changes
@@ -334,4 +337,149 @@ fn dark_places_shares_see_a_roof_and_a_boxs_foot_and_the_eye_goes_indoors() {
     assert!(o[0] > 230 && o[1] > 230 && o[2] < 25, "the open floor clear, under the sky, the eye outdoors: {o:?}");
     assert!(r[1] < 25 && r[2] > 230, "under the roof no sky, the eye indoors: {r:?}");
     assert!((open[foot] as f32) < o[0] as f32 - 30.0, "a box's foot less clear: {} against {}", open[foot], o[0]);
+}
+
+/// A closed room, `h` its half size round `c`: its six faces toward its
+/// middle, pale.
+fn room(c: Vec3, h: Vec3) -> Vec<esf::Model> {
+    let mut faces = Vec::new();
+    for axis in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let corner = |sa: f32, sb: f32| {
+                let mut p = c;
+                p[axis] += sign * h[axis];
+                p[a] += sa * h[a];
+                p[b] += sb * h[b];
+                p
+            };
+            let mut n = Vec3::ZERO;
+            n[axis] = -sign;
+            faces.push(quad([corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0)], n, layer([200, 190, 170, 255])));
+        }
+    }
+    faces
+}
+
+/// Each 8-column band's mean (of the three channels) over the picture's rows
+/// `rows` (fractions of its height).
+fn bands(px: &[u8], rows: (f32, f32)) -> Vec<f32> {
+    let (y0, y1) = ((SIZE as f32 * rows.0) as u32, (SIZE as f32 * rows.1) as u32);
+    (0..SIZE / 8)
+        .map(|k| {
+            let mut sum = 0.0;
+            let mut n = 0.0;
+            for y in y0..y1 {
+                for x in k * 8..k * 8 + 8 {
+                    let i = ((y * SIZE + x) * 4) as usize;
+                    sum += (px[i] as f32 + px[i + 1] as f32 + px[i + 2] as f32) / 3.0;
+                    n += 1.0;
+                }
+            }
+            sum / n
+        })
+        .collect()
+}
+
+/// The scene drawn from `look(0)` until its light has gathered, then turned
+/// at once by `yaw` degrees (a quick turn at a low frame rate): the bands of
+/// the first frame after the turn, the next, and the turned view settled.
+#[allow(clippy::type_complexity)]
+fn turned(d: &wgpu::Device, q: &wgpu::Queue, r: &mut Renderer, look: &dyn Fn(f32) -> View, draws: &[Draw], yaw: f32, rows: (f32, f32)) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    frames(d, q, r, &look(0.0), draws, 30);
+    let first = frames(d, q, r, &look(yaw), draws, 1);
+    let next = frames(d, q, r, &look(yaw), draws, 1);
+    let settled = frames(d, q, r, &look(yaw), draws, 30);
+    (bands(&first, rows), bands(&next, rows), bands(&settled, rows))
+}
+
+/// The worst band's difference from the settled view's, as its share.
+fn worst(a: &[f32], settled: &[f32]) -> f32 {
+    a.iter().zip(settled).map(|(a, b)| (a - b).abs() / b.max(1.0)).fold(0.0f32, f32::max)
+}
+
+fn show(v: &[f32]) -> String {
+    v.iter().map(|x| format!("{x:.0}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Freeport's docks by night (jibrish, 2026-12-08: "the full right or left
+/// half when turning", a dark side coming in with every turn): open sand
+/// under a night sky, a lamp to one side, no sun. The camera turns half its
+/// view at once, as a quick turn does at twenty frames a second; the half
+/// that comes into view has nothing traced for it. The sky's light overhead
+/// stood in for it, dimmed to less than half of what the open sand gathers
+/// from the whole sky, so the new half came in dark for a frame each time.
+/// It takes the frame's light for a surface facing its way.
+#[test]
+fn bounce_light_lights_what_a_quick_turn_brings_into_view_by_night() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let Some((d, q, mut r)) = setup(Some(Gi::with(GiMode::Bounce))) else { return };
+    let sand = layer([210, 180, 130, 255]);
+    let s = 200.0;
+    let ground = quad([Vec3::new(-s, 0.0, -s), Vec3::new(-s, 0.0, s), Vec3::new(s, 0.0, s), Vec3::new(s, 0.0, -s)], Vec3::Y, sand);
+    let mut models = vec![ground];
+    // a few crates and a wall about, as the docks have
+    for (x, z) in [(-6.0, -10.0), (5.0, -14.0), (12.0, -6.0), (-12.0, -4.0), (9.0, 2.0)] {
+        models.push(cube(Vec3::new(x, 1.0, z), 1.0));
+    }
+    models.push(quad([Vec3::new(-20.0, 0.0, -24.0), Vec3::new(-20.0, 5.0, -24.0), Vec3::new(20.0, 5.0, -24.0), Vec3::new(20.0, 0.0, -24.0)], Vec3::Z, layer([180, 160, 140, 255])));
+    let uploaded: Vec<_> = models.iter().map(|m| r.upload(&d, &q, m, &[Mat4::IDENTITY.to_cols_array_2d()], &none)).collect();
+    let draws: Vec<Draw> = uploaded.iter().map(Draw::Model).collect();
+    let lamp = render::PointLight { at: Vec3::new(-5.0, 2.5, -3.0), range: 9.0, color: Vec3::new(1.0, 0.75, 0.45), fixed: true, over_bake: false, key: 1 };
+    let eye = Vec3::new(0.0, 4.0, 6.0);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+    // looking −z and down 25°, turned `yaw` degrees to the right (+x)
+    let look = |yaw: f32| {
+        let (s, c) = yaw.to_radians().sin_cos();
+        let (ds, dc) = 25f32.to_radians().sin_cos();
+        let v = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(s * dc, -ds, -c * dc), Vec3::Y);
+        View {
+            view_proj: proj * v,
+            eye,
+            sun: Vec3::ZERO,
+            sun_dir: Vec3::new(0.3, 0.9, 0.2).normalize(),
+            ambient: Vec3::new(0.32, 0.3, 0.42),
+            clear: Vec3::new(0.25, 0.18, 0.55),
+            lights: Some(Lights::new(&[lamp])),
+            ..View::daylight(proj * v)
+        }
+    };
+    // the rows of the ground (the top quarter is the sky and the far wall)
+    let (first, next, settled) = turned(&d, &q, &mut r, &look, &draws, 45.0, (0.3, 1.0));
+    eprintln!("turned  {}\nnext    {}\nsettled {}", show(&first), show(&next), show(&settled));
+    assert!(settled.iter().all(|&x| x > 6.0), "the sand lit by the night sky: {}", show(&settled));
+    let (w1, w2) = (worst(&first, &settled), worst(&next, &settled));
+    assert!(w1 < 0.15, "the turned frame against the settled: off by {:.0}% in a band\nturned  {}\nsettled {}", w1 * 100.0, show(&first), show(&settled));
+    assert!(w2 < 0.15, "the frame after the turn against the settled: off by {:.0}% in a band\nnext    {}\nsettled {}", w2 * 100.0, show(&next), show(&settled));
+}
+
+/// Klick'Anon's halls (jibrish, 2026-12-08: in first person "a big square
+/// shadow moving around" as he turned): a closed room lit by a dim lamp, the
+/// day outside. The camera turns half its view at once; the sky's light
+/// overhead, many times the room's own, lit the half that came into view.
+/// It takes the room's light for a surface facing its way.
+#[test]
+fn bounce_light_lights_what_a_quick_turn_brings_into_view_in_a_closed_room() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let Some((d, q, mut r)) = setup(Some(Gi::with(GiMode::Bounce))) else { return };
+    let faces: Vec<_> = room(Vec3::new(0.0, 3.0, 0.0), Vec3::new(8.0, 3.0, 8.0)).iter().map(|m| r.upload(&d, &q, m, &[Mat4::IDENTITY.to_cols_array_2d()], &none)).collect();
+    let draws: Vec<Draw> = faces.iter().map(Draw::Model).collect();
+    let lamp = render::PointLight { at: Vec3::new(0.0, 4.5, -2.0), range: 14.0, color: Vec3::new(0.45, 0.36, 0.25), fixed: true, over_bake: false, key: 1 };
+    let eye = Vec3::new(0.0, 2.0, 4.0);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+    let look = |yaw: f32| {
+        let (s, c) = yaw.to_radians().sin_cos();
+        let v = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(s, 0.0, -c), Vec3::Y);
+        let mut v = View { view_proj: proj * v, eye, ..view(Vec3::splat(0.6), 0.5) };
+        v.lights = Some(Lights::new(&[lamp]));
+        v
+    };
+    let (first, next, settled) = turned(&d, &q, &mut r, &look, &draws, 45.0, (0.25, 0.75));
+    eprintln!("turned  {}\nnext    {}\nsettled {}", show(&first), show(&next), show(&settled));
+    assert!(settled.iter().all(|&x| x > 8.0), "the room lit by its lamp: {}", show(&settled));
+    let (w1, w2) = (worst(&first, &settled), worst(&next, &settled));
+    assert!(w1 < 0.2, "the turned frame against the settled: off by {:.0}% in a band\nturned  {}\nsettled {}", w1 * 100.0, show(&first), show(&settled));
+    assert!(w2 < 0.2, "the frame after the turn against the settled: off by {:.0}% in a band\nnext    {}\nsettled {}", w2 * 100.0, show(&next), show(&settled));
 }

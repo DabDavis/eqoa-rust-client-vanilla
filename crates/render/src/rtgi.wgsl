@@ -24,6 +24,12 @@
 // surface is), into the receivers' second texture. Before the last blur
 // `adapt` reads the shares at a grid of the frame's places and moves the
 // eye a step toward how much of it sees no sky (`EYE_ROW`).
+//
+// `adapt` also keeps the frame's light round the eye by the way its surfaces
+// face (`ROUND`): the light and the shares of the surfaces at a finer grid,
+// each weighed toward the six ways a surface can face, and all alike. The
+// next frame's receivers take it where they have nothing of their own to
+// read: what a turn brings into view (`gi.wgsl`'s `gi_round`).
 
 enable wgpu_ray_query;
 enable wgpu_ray_query_vertex_return;
@@ -104,6 +110,14 @@ const NEAR: f32 = 6.0;
 const EYE_ROW: i32 = 1152;
 // the eye's step toward the frame's darkness each frame
 const ADAPT: f32 = 0.03;
+// the eye's texels (`rtgi::EYE_TEXELS`), copied into the receivers' eye row:
+// 0 the eye; from 1 the light round it by the way a surface faces (+x, −x,
+// +y, −y, +z, −z, then all alike), from 1 + ROUND the shares the same way
+const ROUND: i32 = 7;
+const EYE_TEXELS: i32 = 15;
+// the grid of the frame's places `adapt` reads the light round the eye at
+const ROUND_W: u32 = 32u;
+const ROUND_H: u32 = 18u;
 
 var<private> seed: u32;
 
@@ -592,11 +606,12 @@ fn key_of(v: vec3<f32>) -> f32 {
 // and a box's foot came out 3% hidden for 40%).
 // `last`: w the middle's depth (what the receivers read), else its history.
 // The dark places' shares (`shares`) blurred by the same weights into out1;
-// the last pass also copies this frame's eye (`tb`, `adapt`'s) into its row.
+// the last pass also copies this frame's eye (`tb`, `adapt`'s: the eye and
+// the light round it) into its row.
 fn atrous(id: vec3<u32>, step: i32, last: bool) {
     let h = vec2<i32>(id.xy);
-    if (last && all(id.xy == vec2<u32>(0u))) {
-        textureStore(out1, vec2<i32>(0, EYE_ROW), textureLoad(tb, vec2<i32>(0), 0));
+    if (last && id.y == 0u && id.x < u32(EYE_TEXELS)) {
+        textureStore(out1, vec2<i32>(i32(id.x), EYE_ROW), textureLoad(tb, vec2<i32>(i32(id.x), 0), 0));
     }
     if (any(vec2<f32>(id.xy) >= u.size.zw)) {
         return;
@@ -709,6 +724,81 @@ fn adapt(@builtin(local_invocation_index) li: u32) {
         let dark = select(was.r, now, first);
         let seen = select(was.b, light, first);
         textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, ADAPT), now, mix(seen, light, ADAPT), 1.0));
+    }
+    light_round(li);
+}
+
+var<workgroup> round_part: array<vec4<f32>, 64>;
+var<workgroup> round_sum: array<vec4<f32>, 14>;
+
+// How far a surface facing `n` faces the way `k` (0 +x, 1 −x, 2 +y, 3 −y,
+// 4 +z, 5 −z; the six add up to 1), and 1 for all alike (6).
+fn facing(n: vec3<f32>, k: u32) -> f32 {
+    if (k >= 6u) {
+        return 1.0;
+    }
+    let a = select(n[k / 2u], -n[k / 2u], (k & 1u) == 1u);
+    return max(a, 0.0) * max(a, 0.0);
+}
+
+// The frame's light round the eye by the way its surfaces face, at a grid of
+// ROUND_W × ROUND_H places (`gprev` here the surfaces' normals and depths,
+// `gnow` the light blurred twice, `ta` the shares): each way's mean, the
+// light from texel 1 and the shares from 1 + ROUND of `adapt`'s eye (w 1;
+// 0 where no surface was read, the sky alone). A way few surfaces face (no
+// ceiling in an open street) leans on all of them alike.
+fn light_round(li: u32) {
+    var mine: array<vec4<f32>, 14>;
+    for (var c = li; c < ROUND_W * ROUND_H; c += 64u) {
+        let cell = vec2<f32>(f32(c % ROUND_W), f32(c / ROUND_W));
+        let t = vec2<i32>((cell + 0.5) / vec2<f32>(f32(ROUND_W), f32(ROUND_H)) * u.size.zw);
+        let g = textureLoad(gprev, t, 0);
+        if (g.w <= 0.0) {
+            continue;
+        }
+        let n = normalize(g.xyz);
+        let l = textureLoad(gnow, t, 0).rgb;
+        let s = textureLoad(ta, t, 0).rgb;
+        for (var k = 0u; k < 7u; k++) {
+            let wt = facing(n, k);
+            mine[k] += vec4<f32>(l * wt, wt);
+            mine[k + 7u] += vec4<f32>(s * wt, wt);
+        }
+    }
+    for (var k = 0u; k < 14u; k++) {
+        round_part[li] = mine[k];
+        workgroupBarrier();
+        for (var s = 32u; s > 0u; s >>= 1u) {
+            if (li < s) {
+                round_part[li] += round_part[li + s];
+            }
+            workgroupBarrier();
+        }
+        if (li == 0u) {
+            round_sum[k] = round_part[0];
+        }
+        workgroupBarrier();
+    }
+    if (li != 0u) {
+        return;
+    }
+    let all_l = round_sum[6];
+    let all_s = round_sum[13];
+    for (var k = 0u; k < 7u; k++) {
+        var l = vec4<f32>(0.0);
+        var s = vec4<f32>(0.0);
+        if (all_l.w > 0.0) {
+            let la = all_l.rgb / all_l.w;
+            let sa = all_s.rgb / all_s.w;
+            let own = round_sum[k];
+            let own_s = round_sum[k + 7u];
+            // a way four places' worth of surfaces face is its own
+            let sure = clamp(own.w / 4.0, 0.0, 1.0);
+            l = vec4<f32>(mix(la, own.rgb / max(own.w, 1e-6), sure), 1.0);
+            s = vec4<f32>(mix(sa, own_s.rgb / max(own_s.w, 1e-6), sure), 1.0);
+        }
+        textureStore(out0, vec2<i32>(1 + i32(k), 0), l);
+        textureStore(out0, vec2<i32>(1 + ROUND + i32(k), 0), s);
     }
 }
 
