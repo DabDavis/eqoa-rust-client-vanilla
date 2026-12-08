@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Render Scale taken out
+
+The Render Scale option (x2 and x4) is gone from Graphics > Image Quality: it was too heavy for most machines. If you had it on, the game now draws at its normal size, which is much faster. For smoother edges, use Edge Smoothing and Texture Filtering on the same page.
+
 ## 2026-12-08 · The Extended menu, reorganised
 
 Every option is still there and keeps what you set; many are in a new place, sorted by what they change, and some have clearer names.

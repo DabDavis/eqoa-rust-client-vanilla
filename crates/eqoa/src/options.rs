@@ -43,10 +43,7 @@
 //!   slider, `settings::curve`), Frame Rate (30, 60 or the display's,
 //!   `settings::frame_due`), VSync (natively: a frame shown only at the
 //!   display's refresh, or at once; `settings::vsync`, the surface's present
-//!   mode in `viewer`), Render Scale (x1, the game's picture at the window's
-//!   size; x2 or x4: the whole frame drawn that many times larger each way
-//!   and averaged down, `render::scale`, at less where the window is too
-//!   large for it, which beside Back it then says) and Loading Screens
+//!   mode in `viewer`) and Loading Screens
 //!   (Longer: a long trip's loading screen up at least a second, as a PS2's
 //!   disc read keeps it; Instant: down as soon as the place is in,
 //!   `loading::Screen::hold_far`); Field of View (2026-11-27, Heirloom
@@ -1269,13 +1266,6 @@ impl WndOptions {
                     30 => c.text = c.text.other(),
                     // Loading Screens: the next long trip's (`loading`)
                     38 => c.loading_longer = !c.loading_longer,
-                    // Render Scale: the frame from the next one (`viewer`,
-                    // `render::scale`), round 1, 2 and 4
-                    39 => {
-                        let all = crate::settings::RENDER_SCALES;
-                        let at = all.iter().position(|&k| k == c.render_scale).unwrap_or(0);
-                        c.render_scale = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()];
-                    }
                     // HUD: every texture of the 2D layer but the fonts from
                     // the next frame (`viewer`, `render::ui::set_hud_filter`)
                     40 => c.hud = c.hud.other(),
@@ -2375,10 +2365,6 @@ impl WndOptions {
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
             Note::Scale => match self.item {
-                39 => {
-                    let asked = crate::settings::client().render_scale as u32;
-                    scale_note(asked, render::scale::would_draw(asked))
-                }
                 TEXTURE_FILTERING => Some("Less shimmer at a slant".to_string()),
                 EDGE_SMOOTHING => Some("Smooths jagged edges".to_string()),
                 _ => None,
@@ -2601,7 +2587,6 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (36, "Foliage Shown"),
     (37, "Ambient Effects"),
     (38, "Loading Screens"),
-    (39, "Render Scale"),
     (40, "HUD Art Filter"),
     (41, "Map"),
     (42, "Minimap"),
@@ -2878,7 +2863,7 @@ pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
 pub(crate) const SPELL_EFFECTS: i32 = 390;
 /// The picture's finish (the owner, 2026-12-07: "build all ... as optional
 /// toggles"), each off by default: Texture Filtering (Off, 2x .. 16x) and
-/// Edge Smoothing on Graphics' Video page after Render Scale, HDR Lighting
+/// Edge Smoothing on Graphics' Image Quality page, HDR Lighting
 /// on its Lighting page after Shadow Distance and Glow at that page's foot.
 /// 397 on, past Settings Preset's 395 and Improved Water's 396 (their own
 /// branches) and the mode box's 400 and 401.
@@ -3039,8 +3024,7 @@ enum Note {
     /// what this server gives (`WndOptions::server_note`), while NPC/PC
     /// Display or Distance is chosen
     Server,
-    /// the scale the frame is drawn at, while Render Scale is chosen and the
-    /// window is too large for the one asked (`render::scale::fit`)
+    /// what Texture Filtering or Edge Smoothing does, while it is chosen
     Scale,
     /// how many replacements the packs hold and where, how many textures
     /// have been dumped while Dump Textures is chosen, or where the folder
@@ -3114,7 +3098,7 @@ const ALL_CATEGORIES: [Category; 34] = [
     // row Dynamic Lighting carries under it, the effects, the world, its
     // plants, the characters, and (natively) the texture packs
     Category { name: "Display", items: DISPLAY, note: Note::None, folder: F_GRAPHICS },
-    Category { name: "Image Quality", items: &[39, TEXTURE_FILTERING, EDGE_SMOOTHING, 35], note: Note::Scale, folder: F_GRAPHICS },
+    Category { name: "Image Quality", items: &[TEXTURE_FILTERING, EDGE_SMOOTHING, 35], note: Note::Scale, folder: F_GRAPHICS },
     // the lights (jibrish, 2026-12-07: "make sure the new lighting settings
     // we are working on right now go into the right places, such as glow"):
     // Dynamic Lighting, the shadows it draws, then how bright light gets,
@@ -3624,7 +3608,6 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         R2_CHANNELS => on_off(c.r2_channels),
         52 => on_off(c.dynamic_lighting),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
-        39 => wide(&format!("x{}", c.render_scale)),
         40 => wide(match c.hud {
             render::ui::HudFilter::Nearest => "Nearest",
             render::ui::HudFilter::Sharp => "Sharp",
@@ -3648,13 +3631,6 @@ fn value_paint(item: i32) -> Option<[f32; 4]> {
     }
     let row = crate::numcolor::row_of_item(item)?;
     crate::numcolor::swatch(crate::settings::client().number_colors[row])
-}
-
-/// What Video's page says beside Back while Render Scale is chosen: the
-/// scale the frame is drawn at, when that is less than the one asked (the
-/// window too large for it, `render::scale::fit`).
-fn scale_note(asked: u32, drawn: u32) -> Option<String> {
-    (drawn < asked).then(|| format!("Drawn at x{drawn} at this size"))
 }
 
 /// Output Device's value for the system's default ("System Default" is too
@@ -4535,22 +4511,9 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::vsync(), "and back: two values");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        goto!(39);
-        assert_eq!(w.item, 39, "Render Scale");
-        assert_eq!((settings::client().render_scale, value_text(&vui, 39)), (1, Some(wide("x1"))), "x1, the game's picture as drawn");
-        for want in [2, 4, 1] {
-            press(&mut w, &mut o, key::RIGHT, &mut cues);
-            assert_eq!((settings::client().render_scale, cues.last()), (want, Some(&11)), "round 1, 2 and 4");
-        }
-        press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!((settings::client().render_scale, value_text(&vui, 39)), (4, Some(wide("x4"))), "and the other way");
-        assert_eq!(w.page_note(w.cat.unwrap()), None, "drawn at the scale asked: nothing said");
-        press(&mut w, &mut o, key::LEFT, &mut cues);
-        press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(settings::client().render_scale, 1);
         // Texture Filtering: Off (the GS's one sample), then 2x to 16x round
         goto!(TEXTURE_FILTERING);
-        assert_eq!(w.item, TEXTURE_FILTERING, "Texture Filtering, after Render Scale");
+        assert_eq!(w.item, TEXTURE_FILTERING, "Texture Filtering, Image Quality's first row since Render Scale went (2026-12-08)");
         assert_eq!((settings::client().texture_filtering, value_text(&vui, TEXTURE_FILTERING)), (1, Some(wide(vui.words.get(552, vui.language)))), "Off, the game's picture");
         for want in [2u8, 4, 8, 16, 1] {
             press(&mut w, &mut o, key::RIGHT, &mut cues);
@@ -4807,7 +4770,7 @@ mod tests {
         assert!(settings::update_notices(), "and back: two values");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         goto!(30);
-        assert_eq!(w.item, 30, "Text, back on UI since Render Scale took its place on Video");
+        assert_eq!(w.item, 30, "Text, on UI");
         assert_eq!(settings::client().text, render::ui::TextFilter::Sharp, "Sharp, the default");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!((settings::client().text, cues.last()), (render::ui::TextFilter::Smooth, Some(&11)), "Smooth");
@@ -5633,17 +5596,6 @@ mod tests {
         testing::reset(false);
     }
 
-    /// Video's note while Render Scale is chosen: the scale the frame is
-    /// drawn at only when it is less than the one asked; the control, drawn
-    /// as asked (or nothing asked), says nothing.
-    #[test]
-    fn render_scale_says_when_it_is_drawn_at_less() {
-        assert_eq!(scale_note(4, 3), Some("Drawn at x3 at this size".to_string()));
-        assert_eq!(scale_note(2, 1), Some("Drawn at x1 at this size".to_string()));
-        assert_eq!(scale_note(4, 4), None);
-        assert_eq!(scale_note(1, 1), None);
-    }
-
     /// Output Device goes round the system default and the devices the
     /// system lists, either way; a device chosen but not listed now (not
     /// connected) stays in the round while it is the choice, after them, so
@@ -5828,7 +5780,7 @@ mod tests {
                 of(&["Graphics"]).into_iter().filter(|p| p.0 != "Ray Tracing").collect::<Vec<_>>(),
                 vec![
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
-                    ("Image Quality", vec!["Render Scale", "Texture Filtering", "Edge Smoothing", "Mipmaps"]),
+                    ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
                     ("World", vec!["Fog", "Improved Water", "World Art"]),

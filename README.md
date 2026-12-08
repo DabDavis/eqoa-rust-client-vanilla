@@ -833,8 +833,8 @@ or a browser (each described where it lives below):
   round, as the quick chat's entries set it (0x000E, its "Chat Mode" line in the box); left and right then
   walk no item links. A loot roll's or a ready check's strip up keeps right as it was (the strip's). On a
   keyboard: C held and the arrows. Off, R2 is the game's.
-- **A render scale and a sharp HUD**: Render Scale (off unless chosen) x2 or
-  x4 draws the whole picture, the world and everything over it, two or
+- **A render scale and a sharp HUD**: Render Scale was taken out on 2026-12-08
+  (the owner: too heavy; a kept `render_scale=` is read and ignored). It drew the whole picture, the world and everything over it, two or
   four times the window's size each way and averages it down, which smooths
   every edge, leaf and fence and changes nothing else (the game's texture
   levels go by distance, not by pixels), at the most the graphics card allows

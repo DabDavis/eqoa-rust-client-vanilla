@@ -1556,10 +1556,9 @@ pub fn shot_with(
     let textures = render::library_textures(lib);
     let particles = billboard_view.filter(|_| loading.is_none()).map(|(v, p)| (v, p, batches.as_slice(), &textures as &render::Textures));
     let sky = sky_billboards.as_ref().filter(|_| loading.is_none()).map(|(v, p, b)| (*v, *p, b.as_slice(), &textures as &render::Textures));
-    // the options' Brightness, Render Scale, Text, HUD and Mipmaps (kept only
+    // the options' Brightness, Text, HUD and Mipmaps (kept only
     // under `$EQOA_CONFIG` for a shot)
     renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
-    renderer.scale.set(crate::settings::client().render_scale as u32);
     render::ui::set_text_filter(crate::settings::client().text);
     render::ui::set_hud_filter(crate::settings::client().hud);
     render::set_mipmaps(crate::settings::client().mipmaps);
@@ -1568,7 +1567,7 @@ pub fn shot_with(
     // and its Ambient Occlusion, over the world (not the loading screen's gears)
     renderer.ao.set(if loading.is_none() { ambient_occlusion() } else { render::ao::Settings::OFF });
     // the minimap between the names and the HUD, as the window's frame has
-    // it: laid out on the window, drawn into the frame at its Render Scale
+    // it: laid out on the window, drawn into the frame
     let mini = play.as_ref();
     let mut rgba = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |enc, tv, depth, size| {
         if let Some(p) = mini {
@@ -4609,14 +4608,13 @@ impl App {
         };
         let mut enc = g.device.create_command_encoder(&Default::default());
         // the options' Text and HUD, every texture of the 2D layer drawn this
-        // frame, and its Render Scale: the frame drawn that much larger
+        // frame
         render::ui::set_text_filter(crate::settings::client().text);
         render::ui::set_hud_filter(crate::settings::client().hud);
         render::set_mipmaps(crate::settings::client().mipmaps);
         // Texture Filtering and HDR Lighting the world's (a window's 3D's
         // here); Edge Smoothing and Glow only over a world's scene
         image_finish(&mut g.renderer, false);
-        g.renderer.scale.set(crate::settings::client().render_scale as u32);
         let f = g.renderer.scale.targets(&g.device, &target, &g.depth, size);
         // the frame cleared black (`SetClearColor(0, 0, 0, 1)`), with CLIENT's
         // loading screen's gears in its corner while it is up
@@ -7800,9 +7798,7 @@ impl App {
                 // the options' Brightness: the scene through its curve (none
                 // at the default), the labels and the HUD after it as drawn;
                 // its Text and HUD, every texture of the 2D layer drawn this
-                // frame; its Mipmaps, the world's; and its Render Scale: the
-                // whole frame drawn that much larger, and averaged into the
-                // window's at the end
+                // frame; and its Mipmaps, the world's
                 g.renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
                 render::ui::set_text_filter(crate::settings::client().text);
                 render::ui::set_hud_filter(crate::settings::client().hud);
@@ -7812,7 +7808,6 @@ impl App {
                 // its Texture Pack Memory: a pack's budget from the next
                 // texture made (`render::packmem`)
                 render::set_pack_memory(u64::from(crate::settings::client().pack_memory));
-                g.renderer.scale.set(crate::settings::client().render_scale as u32);
                 let f = g.renderer.scale.targets(&g.device, &target, &g.depth, (g.config.width, g.config.height));
                 // the ground fog a PS2 frame keeps reads the frame: a target
                 // that cannot be copied (a page's canvas) draws the scene in
@@ -7894,7 +7889,7 @@ impl App {
                 g.renderer.curve.apply(&g.queue, &mut enc, &f.color);
                 // the names, then the minimap (`map::mini`: over the names,
                 // under the HUD and its windows; laid out on the window, drawn
-                // into the frame at its Render Scale), then the HUD
+                // into the frame), then the HUD
                 let window = (g.config.width, g.config.height);
                 let play = self.play.as_ref();
                 g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {

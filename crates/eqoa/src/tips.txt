@@ -72,7 +72,6 @@ all: You can type /hud to drag the pieces of your HUD wherever you like, and /hu
 # Features
 all: You can turn the graphics up in Options > Extended > Graphics.
 all: You can turn on Dynamic Lighting, Sun Shadows and Ambient Occlusion in Options > Extended > Graphics > Lighting.
-all: You can draw the game sharper with Render Scale in Options > Extended > Graphics > Video.
 all: You can use PCSX2 texture packs in Options > Extended > Graphics > Textures.
 all: You can press F9 to see the world in the art of the 2002 disc.
 all: You can play several characters at once, each in its own window, with a controller for each.

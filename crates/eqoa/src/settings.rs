@@ -675,8 +675,8 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 41] = [
-        "lod", "brightness", "frame_rate", "show_fps", "vsync", "render_scale", "texture_filtering", "edge_smoothing", "fov",
+    pub const GRAPHICS_KEYS: [&str; 40] = [
+        "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
@@ -707,7 +707,7 @@ pub mod transfer {
         /// `GRAPHICS_KEYS` line is written from, `device`'s.
         pub(crate) fn with_graphics(self, d: ClientOptions) -> ClientOptions {
             ClientOptions {
-                lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync, render_scale: d.render_scale,
+                lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
@@ -1992,13 +1992,6 @@ pub struct ClientOptions {
     /// PS2's own filtering (F3 20261024-200725: "smooth out the text as per
     /// live").
     pub text: render::ui::TextFilter,
-    /// Render Scale (`render::scale`; the user, 2026-10-27: "render scale
-    /// x2, x4"): the whole frame, the world and the 2D layer over it, drawn 1
-    /// (as ever), 2 or 4 times the window's size each way and averaged down to
-    /// it, which smooths every edge, cut-out and thin thing and changes
-    /// nothing else; at less where the window is too large for it
-    /// (`render::scale::fit`).
-    pub render_scale: u8,
     /// HUD: how the 2D layer's textures other than the fonts are drawn scaled
     /// to the window (`render::ui::HudFilter`): Nearest, as the GS samples
     /// them, by default (the user, 2026-10-28: "make nearest the default ...
@@ -2076,9 +2069,6 @@ pub struct ClientOptions {
 
 /// Texture Pack Memory's steps in MB, Auto (0) first.
 pub const PACK_MEMORIES: [u16; 5] = [0, 512, 1024, 2048, 4096];
-
-/// Render Scale's steps, the first the game's picture as drawn.
-pub const RENDER_SCALES: [u8; 3] = [1, 2, 4];
 
 /// Touch Stick Size's and Touch Button Size's range (percent of the pad as
 /// it was, `TOUCH_SIZE_WAS`: `touch::layout`) and their step.
@@ -2360,7 +2350,6 @@ impl Default for ClientOptions {
             fov: FOV_GAME,
             dynamic_lighting: false,
             loading_longer: true,
-            render_scale: 1,
             hud: render::ui::HudFilter::Nearest,
             output: None,
             touch_stick: TOUCH_SIZE_WAS,
@@ -2392,8 +2381,7 @@ impl ClientOptions {
     /// shows only when Overall, the Map, Minimap, Map Markers, the map's town names, the Quest
     /// Helper, Quest Markers and Quest Tracker only when off, Art only when it
     /// is the 2002 disc's, VSync, Shouts and Update
-    /// Notices only when off, Text only when Smooth, Render Scale only above
-    /// 1, HUD only when Nearest, Output Device only when a device is
+    /// Notices only when off, Text only when Smooth, HUD only when Nearest, Output Device only when a device is
     /// chosen (by its name), Touch Stick Size, Touch Button Size, Touch
     /// Opacity and Touch Edge only when not the pad as it was (no Touch Pad
     /// Size, which they took over), and Texture Packs and Dump Textures only
@@ -2855,10 +2843,7 @@ impl ClientOptions {
         if !self.loading_longer {
             s.push_str("loading=instant\n");
         }
-        // Render Scale only above 1, HUD only when Sharp
-        if self.render_scale != 1 {
-            s.push_str(&format!("render_scale={}\n", self.render_scale));
-        }
+        // HUD only when Sharp
         if self.hud == render::ui::HudFilter::Sharp {
             s.push_str("hud=sharp\n");
         }
@@ -3273,11 +3258,9 @@ impl ClientOptions {
                 ("dynamic_lighting", "off") => c.dynamic_lighting = false,
                 ("loading", "longer") => c.loading_longer = true,
                 ("loading", "instant") => c.loading_longer = false,
-                ("render_scale", v) => {
-                    if let Some(k) = v.parse::<u8>().ok().filter(|k| RENDER_SCALES.contains(k)) {
-                        c.render_scale = k;
-                    }
-                }
+                // Render Scale (x2, x4) was taken out on 2026-12-08, too
+                // heavy: a kept line is read and the frame drawn at x1
+                ("render_scale", _) => {}
                 ("texture_packs", "on") => c.texture_packs = true,
                 ("texture_packs", "off") => c.texture_packs = false,
                 ("dump_textures", "on") => c.dump_textures = true,
@@ -5950,8 +5933,8 @@ mod tests {
         assert_eq!(foliage_distance_drawn(&ClientOptions::default()), 100);
     }
 
-    /// Render Scale, x1 by default, kept only above 1 and only as one of its
-    /// steps; HUD, Nearest by default (since 2026-10-28; Sharp the day
+    /// Render Scale, taken out on 2026-12-08: a kept `render_scale=` line of
+    /// any value is read and changes nothing; HUD, Nearest by default (since 2026-10-28; Sharp the day
     /// before), kept only when Sharp, and a file from the builds that wrote
     /// `hud=nearest` (Sharp their default) reads the same; neither moves the
     /// other, and anything else leaves each at its default.
@@ -5959,20 +5942,17 @@ mod tests {
     fn render_scale_and_hud_kept_only_off_their_defaults() {
         use render::ui::HudFilter;
         let d = ClientOptions::default();
-        assert_eq!((d.render_scale, d.hud, d.text), (1, HudFilter::Nearest, render::ui::TextFilter::Sharp), "x1; the HUD Nearest, the game's");
+        assert_eq!((d.hud, d.text), (HudFilter::Nearest, render::ui::TextFilter::Sharp), "the HUD Nearest, the game's");
         let head = "lod=on\nbrightness=5\ncamera_distance=11\n";
         assert_eq!(d.to_text(), head, "none written at their defaults");
-        assert_eq!(ClientOptions { render_scale: 2, ..d }.to_text(), format!("{head}render_scale=2\n"));
-        assert_eq!(ClientOptions { render_scale: 4, ..d }.to_text(), format!("{head}render_scale=4\n"));
         assert_eq!(ClientOptions { hud: HudFilter::Sharp, ..d }.to_text(), format!("{head}hud=sharp\n"));
         for k in [1, 2, 4] {
-            assert_eq!(ClientOptions::from_text(&format!("render_scale={k}")).render_scale, k);
+            assert_eq!(ClientOptions::from_text(&format!("render_scale={k}")), d, "a kept Render Scale x{k}: nothing");
         }
         let c = ClientOptions::from_text("render_scale=4\nhud=sharp\n");
-        assert_eq!((c.render_scale, c.hud), (4, HudFilter::Sharp));
+        assert_eq!(c, ClientOptions { hud: HudFilter::Sharp, ..d }, "the HUD kept, the old scale dropped");
+        assert_eq!(c.to_text(), format!("{head}hud=sharp\n"), "and never written again");
         assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
-        let c = ClientOptions::from_text("hud=sharp");
-        assert_eq!((c.render_scale, c.hud), (1, HudFilter::Sharp), "HUD alone");
         assert_eq!(ClientOptions::from_text("hud=nearest\nrender_scale=1"), d, "the earlier builds' hud=nearest: the default");
         for bad in ["render_scale=3", "render_scale=8", "render_scale=0", "render_scale=x2", "hud=smooth", "hud="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}: the defaults");
@@ -6034,11 +6014,11 @@ mod tests {
     /// no more. The control: the lines beside it are read.
     #[test]
     fn options_with_textures_crisp_still_load() {
-        let c = ClientOptions::from_text("textures=crisp\nhud=sharp\nrender_scale=2\n");
-        assert_eq!((c.render_scale, c.hud), (2, render::ui::HudFilter::Sharp), "the lines beside it read");
+        let c = ClientOptions::from_text("textures=crisp\nhud=sharp\nframe_rate=30\n");
+        assert_eq!((c.frame_rate, c.hud), (Some(FrameRate::Thirty), render::ui::HudFilter::Sharp), "the lines beside it read");
         let text = c.to_text();
         assert!(!text.contains("textures"), "{text}");
-        assert!(text.contains("render_scale=2\n") && text.contains("hud=sharp\n"), "{text}");
+        assert!(text.contains("hud=sharp\n"), "{text}");
     }
 
     /// The options kept by a build with voice chat (voice chat was only a
@@ -7572,7 +7552,7 @@ mod tests {
         use transfer::{GRAPHICS_KEYS, without_graphics};
         let d = ClientOptions::default();
         let g = ClientOptions {
-            lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync, render_scale: 2,
+            lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
