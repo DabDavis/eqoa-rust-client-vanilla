@@ -931,6 +931,12 @@ struct Member {
     /// casters, culled instance by instance (`lightshadow`).
     moves: bool,
     posed: std::cell::Cell<Option<(Vec3, Vec3)>>,
+    /// And, for one that moves, each instance's box as last set (its own
+    /// model's box placed, and `CHUNK_PAD` more): an animated prop's
+    /// instances are all its kind's in the zone, its `posed` box the zone's,
+    /// and Light Shadows' faces take it instance by instance
+    /// (`lightshadow`). Empty for one that does not move.
+    posed_each: std::cell::RefCell<Vec<(Vec3, Vec3)>>,
     own: Option<(Vec3, Vec3)>,
     boxes: Vec<(Vec3, Vec3)>,
     /// On a device that traces rays: its instances as last set, and each
@@ -938,6 +944,65 @@ struct Member {
     mats: std::cell::RefCell<Vec<[[f32; 4]; 4]>>,
     cut: Vec<Option<rt::Cut>>,
     look: Vec<rt::Surface>,
+    /// A member of one instance wider than [`CHUNK_SPAN`] that does not move
+    /// (a zone's terrain, whose box is the zone's): each batch's triangles in
+    /// [`CHUNK_TRIS`] runs, in their order, each with the box its vertices
+    /// cover in the world (`chunks_of`), so a shadow map's face or cascade
+    /// draws only the runs that can land in it (`Chunk::visible`). Empty
+    /// for any other member; else one list a batch, as `batches`.
+    chunks: Vec<Vec<Chunk>>,
+}
+
+/// Triangles a terrain's chunk (`Member::chunks`).
+const CHUNK_TRIS: usize = 128;
+
+/// How wide a member of one instance must be to be cut into chunks.
+const CHUNK_SPAN: f32 = 64.0;
+
+/// How far a chunk's box reaches past its vertices: past what the GPU's
+/// rounding of a position relative to the eye (2 mm at Freeport's 25,000)
+/// could move one, so a chunk is never left out of a face or cascade one of
+/// its triangles reaches.
+const CHUNK_PAD: f32 = 0.05;
+
+/// A run of a batch's triangles and the box they cover in the world.
+pub(crate) struct Chunk {
+    pub(crate) range: std::ops::Range<u32>,
+    pub(crate) lo: Vec3,
+    pub(crate) hi: Vec3,
+}
+
+impl Chunk {
+    /// The index ranges of `chunks` that `keep` keeps, neighbours drawn as
+    /// one: the same triangles in the same order as the whole batch, less
+    /// those in runs `keep` refuses.
+    pub(crate) fn visible(chunks: &[Chunk], keep: impl Fn(&Chunk) -> bool) -> Vec<std::ops::Range<u32>> {
+        let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+        for c in chunks.iter().filter(|c| keep(c)) {
+            match out.last_mut() {
+                Some(r) if r.end == c.range.start => r.end = c.range.end,
+                _ => out.push(c.range.clone()),
+            }
+        }
+        out
+    }
+}
+
+/// A batch's chunks (`Member::chunks`): its `indices` (into `verts`), which
+/// start at `first` in the group's index buffer, in runs of [`CHUNK_TRIS`]
+/// triangles, each with its vertices' box under the instance's matrix `m`.
+fn chunks_of(indices: &[u32], verts: &[Vertex], first: u32, m: &[[f32; 4]; 4]) -> Vec<Chunk> {
+    let m = Mat4::from_cols_array_2d(m);
+    let pad = Vec3::splat(CHUNK_PAD);
+    indices
+        .chunks(CHUNK_TRIS * 3)
+        .enumerate()
+        .map(|(k, run)| {
+            let (lo, hi) = run.iter().map(|&i| m.transform_point3(Vec3::from(verts[i as usize].pos))).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)));
+            let start = first + (k * CHUNK_TRIS * 3) as u32;
+            Chunk { range: start..start + run.len() as u32, lo: lo - pad, hi: hi + pad }
+        })
+        .collect()
 }
 
 /// A layer pass whose bind group (texture, sampler, uniform) every layer
@@ -978,6 +1043,14 @@ fn model_box(m: &esf::Model) -> Option<(Vec3, Vec3)> {
 fn instance_boxes(b: Option<(Vec3, Vec3)>, instances: &[[[f32; 4]; 4]]) -> Vec<(Vec3, Vec3)> {
     let Some(b) = b else { return Vec::new() };
     instances.iter().map(|m| sunshadow::world_box(b, false, std::slice::from_ref(m)).unwrap_or(b)).collect()
+}
+
+/// Each instance's box (`instance_boxes`), `CHUNK_PAD` more each way: past
+/// what the GPU's rounding of a position could move a vertex out of it
+/// (`Member::posed_each`). None for a model with no box.
+fn instance_boxes_padded(b: Option<(Vec3, Vec3)>, instances: &[[[f32; 4]; 4]]) -> Vec<(Vec3, Vec3)> {
+    let pad = Vec3::splat(CHUNK_PAD);
+    instance_boxes(b, instances).into_iter().map(|(lo, hi)| (lo - pad, hi + pad)).collect()
 }
 
 /// The world-space box a part's instances cover (`GpuGroup::bounds`).
@@ -2973,8 +3046,14 @@ impl Renderer {
             let mut water = Vec::new();
             let mut cut = Vec::new();
             let mut look = Vec::new();
+            // a zone's terrain: one instance the zone's size, in chunks
+            let chunked = !p.moves && p.instances.len() == 1 && model_box(p.model).is_some_and(|(lo, hi)| (hi - lo).max_element() > CHUNK_SPAN);
+            let mut chunks = Vec::new();
             for (bi, b) in p.model.batches.iter().enumerate().filter(|(_, b)| !b.indices.is_empty() && group_drawn(b)) {
                 let first = first_index + part_indices.len() as u32;
+                if chunked {
+                    chunks.push(chunks_of(&b.indices, &verts, first, &p.instances[0]));
+                }
                 // rebased here: WebGL2 has no base vertex
                 part_indices.extend(b.indices.iter().map(|&i| i + base));
                 let passes: Vec<Material> = layers_of(b).iter().map(|l| self.material(device, queue, l, textures)).collect();
@@ -3009,11 +3088,13 @@ impl Renderer {
                 bounds: part_bounds(p),
                 moves: p.moves,
                 posed: std::cell::Cell::new(if p.moves { own.and_then(|b| sunshadow::world_box(b, false, p.instances)) } else { None }),
+                posed_each: std::cell::RefCell::new(if p.moves { instance_boxes_padded(own, p.instances) } else { Vec::new() }),
                 own,
                 boxes: if p.moves { Vec::new() } else { instance_boxes(own, p.instances) },
                 mats: std::cell::RefCell::new(if self.rt_device { p.instances.to_vec() } else { Vec::new() }),
                 cut,
                 look,
+                chunks,
             });
             base += verts.len() as u32;
             first_index += part_indices.len() as u32;
@@ -3686,6 +3767,10 @@ impl Renderer {
         // where it is now, for Light Shadows' casters (an animated prop)
         if m.moves {
             m.posed.set(m.own.and_then(|b| sunshadow::world_box(b, false, &instances[..n])));
+            let mut each = m.posed_each.borrow_mut();
+            for (to, b) in each.iter_mut().zip(instance_boxes_padded(m.own, &instances[..n])) {
+                *to = b;
+            }
         }
     }
 }
@@ -4288,6 +4373,31 @@ pub fn library_textures(lib: &esf::Library) -> LibraryTextures<'_> {
 #[cfg(test)]
 mod tests {
     use super::level_drawn;
+
+    /// A terrain's chunks (`Member::chunks`): its batch's triangles in runs
+    /// of `CHUNK_TRIS`, in order, the last one short, each box round its own
+    /// vertices under the instance's matrix (and `CHUNK_PAD` more); the runs
+    /// kept drawn with their neighbours as one range, in order, the batch
+    /// whole when every run is kept.
+    #[test]
+    fn a_terrain_is_cut_into_runs_and_drawn_by_the_runs_kept() {
+        use super::{CHUNK_PAD, CHUNK_TRIS, Chunk, Vertex, chunks_of};
+        use glam::{Mat4, Vec3};
+        // a row of triangles along x, one a unit, at Freeport
+        let tris = 3 * CHUNK_TRIS + 5;
+        let verts: Vec<Vertex> = (0..=tris + 1).map(|k| Vertex { pos: [k as f32, (k % 2) as f32, 0.0], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], color: [0.0; 4], bones: [255; 4], weights: [0; 4] }).collect();
+        let indices: Vec<u32> = (0..tris as u32).flat_map(|t| [t, t + 1, t + 2]).collect();
+        let m = Mat4::from_translation(Vec3::new(25_300.0, 60.0, 15_700.0)).to_cols_array_2d();
+        let chunks = chunks_of(&indices, &verts, 1000, &m);
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks.iter().map(|c| c.range.clone()).collect::<Vec<_>>(), vec![1000..1384, 1384..1768, 1768..2152, 2152..2167]);
+        let pad = CHUNK_PAD;
+        assert!((chunks[1].lo - Vec3::new(25_300.0 + 128.0 - pad, 60.0 - pad, 15_700.0 - pad)).abs().max_element() < 1e-2, "{:?}", chunks[1].lo);
+        assert!((chunks[1].hi - Vec3::new(25_300.0 + 257.0 + pad, 61.0 + pad, 15_700.0 + pad)).abs().max_element() < 1e-2, "{:?}", chunks[1].hi);
+        assert_eq!(Chunk::visible(&chunks, |_| true), vec![1000..2167]);
+        assert_eq!(Chunk::visible(&chunks, |c| c.range.start != 1384), vec![1000..1384, 1768..2167]);
+        assert_eq!(Chunk::visible(&chunks, |_| false), Vec::<std::ops::Range<u32>>::new());
+    }
 
     /// A texture the device refuses (here one past its largest side; on
     /// Hoofbite's Iris Xe, one it had no memory for) is `None` from

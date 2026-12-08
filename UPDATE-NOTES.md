@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Faster Light Shadows and Sun Shadows, same picture
+
+- **Light Shadows and Sun Shadows now cost less to draw, and look exactly the same, to the pixel.** The gain is largest on laptops with built-in graphics.
+- **Walking with your lantern, or near moving spell lights**, each moving light's shadows were redrawing the whole zone's ground six times every frame. They now draw only the ground near the light: about five times less work. On a laptop's built-in graphics in Freeport at night, the lights' shadows went from about 6 ms of each frame to about 1 ms.
+- **Towns with swinging lanterns, flags and other moving props** (Neriak above all): every light redrew every such prop in the zone, every frame. Each light now draws only the props near it. In Neriak the lights' shadows went from over 1 ms of each frame to almost nothing.
+- **Sun Shadows** draw only the ground each shadow layer covers: 10 to 25% less sun-shadow work.
+- Nothing changes with these options off.
+
 ## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
 
 A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, Dark Places, World Art and texture packs are never changed.

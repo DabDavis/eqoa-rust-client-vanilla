@@ -21,6 +21,8 @@
 //!   byte a renderer's that never had them.
 //! - A model cleared of casting (`GpuModel::casts`: a Wisp's) casts nothing
 //!   for a fire or the personal light; the control, the same box casting.
+//! - A zone's terrain, cut into chunks a face draws only where they can land
+//!   in it, casts byte for byte as the same terrain drawn whole.
 //! Needs a graphics adapter (any backend); without one it says so and passes.
 
 use glam::{Mat4, Vec3};
@@ -776,5 +778,81 @@ fn a_body_taller_than_its_lantern_casts_its_form() {
     for (x, z) in [(0.0, 2.0), (0.0, -2.0), (1.6, 1.6), (-1.6, -1.6), (4.0, 0.0), (0.0, 4.0)] {
         let p = pixel(x, z);
         assert!((red(&on, p) - red(&off, p)).abs() <= 2.0 / 255.0, "lit at ({x}, {z}) as with Light Shadows off: {} against {}", red(&on, p), red(&off, p));
+    }
+}
+
+/// A zone's terrain as the game uploads it (`eqoa::scene`): one model of
+/// one instance, the zone's size, of thousands of triangles in patches;
+/// here a ground of unit cells `half` out each way at y 0 with a ridge along
+/// z at x 3, two high, which shadows the ground beyond it.
+fn terrain(half: i32) -> esf::Model {
+    let mut m = esf::Model::default();
+    let n = 2 * half + 1;
+    for z in -half..=half {
+        for x in -half..=half {
+            let y = if x == 3 { 2.0 } else { 0.0 };
+            m.pos.push([x as f32, y, z as f32]);
+            m.uv.push([0.0, 0.0]);
+            m.normal.push([0.0, 1.0, 0.0]);
+            m.color.push([0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    // in tiles of 8 by 8 cells, as a zone's terrain comes in patches: a
+    // chunk's triangles near one another
+    let mut indices = Vec::new();
+    for tz in (0..n - 1).step_by(8) {
+        for tx in (0..n - 1).step_by(8) {
+            for z in tz..(tz + 8).min(n - 1) {
+                for x in tx..(tx + 8).min(n - 1) {
+                    let k = (z * n + x) as u32;
+                    let (a, b, c, d) = (k, k + n as u32, k + n as u32 + 1, k + 1);
+                    // facing up (the floor's winding)
+                    indices.extend([a, b, c, a, c, d]);
+                }
+            }
+        }
+    }
+    m.batches = vec![esf::Batch { material: 0, layers: vec![layer(0, 0)], indices, lod: None }];
+    m
+}
+
+/// A zone's terrain is cut into chunks of triangles with their own boxes,
+/// and a map's face draws only those that can land in it
+/// (`render::lightshadow`, `Member::chunks`): every frame is byte for byte
+/// the one the same terrain kept whole draws (a second instance, far off,
+/// keeps a member whole), near the origin and out at Freeport's x 25,300,
+/// with the personal light moving (its map drawn whole every frame) and a
+/// fire standing still (its map from its cache once it has settled). The
+/// ridge's shadow is there in both.
+#[test]
+fn a_terrain_in_chunks_casts_as_the_whole_of_it() {
+    let Some(g) = gpu() else { return };
+    let none = |_: i32| None;
+    let ground = terrain(60);
+    for origin in [Vec3::ZERO, FREEPORT] {
+        let run = |instances: &[[[f32; 4]; 4]]| {
+            let mut r = renderer(&g, true, false, true);
+            let group = r.upload_group(&g.device, &g.queue, &[GroupPart { model: &ground, instances, statics: &[], moves: false, baked: false }], &none);
+            let lights = [fire(origin + Vec3::new(0.0, 3.0, 0.0), 20.0, 3)];
+            let mut cached = 0;
+            let frames: Vec<Vec<u8>> = (0..10)
+                .map(|k| {
+                    r.scroll_time = Some(k as f32 / 30.0);
+                    let lantern = (origin + Vec3::new(-2.0 + 0.3 * k as f32, 3.0, 1.0), 20.0, Vec3::new(0.0, 0.5, 0.0));
+                    let f = shot(&g, &mut r, &view(origin, &lights, Some(lantern)), &[Draw::Group(&group)]);
+                    cached += r.light_shadow_drawn().unwrap().cached;
+                    f
+                })
+                .collect();
+            assert!(cached > 0, "the fire's map drawn into its cache");
+            frames
+        };
+        let cut = run(&[at(origin)]);
+        let whole = run(&[at(origin), at(origin + Vec3::new(100_000.0, 0.0, 0.0))]);
+        for (k, (a, b)) in cut.iter().zip(&whole).enumerate() {
+            assert!(a == b, "at {origin}: frame {k} as the whole terrain draws it");
+        }
+        let last = &cut[cut.len() - 1];
+        assert!(red(last, pixel(6.0, 0.0)) + 0.05 < red(last, pixel(-6.0, 0.0)), "at {origin}: the ridge's shadow: {} against {}", red(last, pixel(6.0, 0.0)), red(last, pixel(-6.0, 0.0)));
     }
 }
