@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · A red dot on the chat tab with a tell waiting
+
+- **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
+
 ## 2026-12-08 · Dark Places: choose how caves and rooms look under Traced Light
 
 - **New option: Dark Places** (Extended → Graphics → Ray Tracing, under Traced Light; for its **Bounce** way). The game lit its caves, dungeons, Neriak and its rooms by painting light into their walls, which Bounce replaces with traced light. Choose how those places look: **Painted Fill** (the default) keeps the game's painted light there as a soft fill, dimmer in tight corners, with torches, braziers and your lantern traced over it, close to the colours you know; **Torches Only** lights them by their torches, braziers and your lantern alone, brighter and reaching farther, and your eyes adjust indoors: warm pools of light and real darkness between them. Under the open sky both look the same.
