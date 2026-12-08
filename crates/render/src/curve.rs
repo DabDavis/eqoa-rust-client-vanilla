@@ -204,7 +204,7 @@ impl Gpu {
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         let table = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("curve table"),

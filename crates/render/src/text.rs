@@ -144,7 +144,7 @@ impl Text {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         let (sharp, smooth) = (make("fs_sharp"), make("fs_smooth"));

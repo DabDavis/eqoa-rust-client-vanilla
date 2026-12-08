@@ -587,8 +587,10 @@ impl Streamer {
     /// Zone `z` uploaded, its parts and animated props as one group.
     fn upload(&mut self, z: usize, world: &mut World<Ee>, lib: &Library, g: &mut Gpu) {
         let Some((zf, zn)) = lib.zone(self.file, z) else { return };
+        let t0 = std::time::Instant::now();
         let textures = render::library_textures(lib);
         let mut s = scene::zones(lib, zf, &[zn], &format!("zone {z}"), true);
+        let t1 = t0.elapsed();
         // its water, only while Improved Water is on (`water_surfaces`):
         // the option's, as the zones round the spawn are built before the
         // renderer is told it (their water runs then recorded again,
@@ -597,6 +599,7 @@ impl Streamer {
         if water {
             crate::water_surfaces::annotate_scene(&mut s, world);
         }
+        let t2 = t0.elapsed();
         let props = AnimatedProps::new(world, lib, &s.hsprites);
         let prop_mats = props.matrices(world);
         let mut parts: Vec<GroupPart> =
@@ -604,6 +607,12 @@ impl Streamer {
         let props_at = parts.len();
         parts.extend(props.groups.iter().zip(&prop_mats).map(|(group, mats)| GroupPart { model: &group.model, instances: mats, statics: &[], moves: true, baked: false }));
         let group = g.renderer.upload_group(g.device, g.queue, &parts, &textures);
+        // a slow zone said, with where its time went (a device remade, Ray
+        // Tracing's or Traced Light's, uploads every zone in one frame)
+        let all = t0.elapsed();
+        if all.as_millis() >= 250 {
+            eprintln!("zone {z}: uploaded in {all:.0?} (built {t1:.0?}, water found {:.0?}, on the GPU {:.0?})", t2 - t1, all - t2);
+        }
         self.zones.insert(z, Loaded { group, props, props_at, textures: crate::texpack::generation(), water });
     }
 

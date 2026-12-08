@@ -672,13 +672,15 @@ pub mod transfer {
     /// Video, World, Lighting, Characters, Textures, Weather, Texture Cache,
     /// Foliage) by the keys `ClientOptions::to_text` writes them under: the
     /// device's own, never in a set, and kept as they are when one is loaded
-    /// (a phone never gets a gaming PC's shadows). Display is the window's,
-    /// not client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 38] = [
+    /// (a phone never gets a gaming PC's shadows, nor a card that cannot
+    /// trace rays another's Ray Tracing). Display is the window's, not
+    /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
+    pub const GRAPHICS_KEYS: [&str; 41] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "render_scale", "texture_filtering", "edge_smoothing", "fov",
         "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "ray_tracing", "traced_light", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
@@ -711,6 +713,7 @@ pub mod transfer {
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
+                ray_tracing: d.ray_tracing, traced_light: d.traced_light, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
@@ -1936,6 +1939,26 @@ pub struct ClientOptions {
     /// Shadows stop the sun's (`render::lightshadow`); off, those lights
     /// light through everything. Off by default.
     pub light_shadows: bool,
+    /// Ray Tracing (Extended > Lighting, 2026-12-07, the user's "build
+    /// raytracing for EQOA and optimize it to reduce draw on GPU"): on, and
+    /// with Sun Shadows and Dynamic Lighting on, on a graphics card that
+    /// traces rays, the sun's shadows traced instead of drawn into a map
+    /// (`render::rt`: no cascade drawn a frame); off, or on a card that
+    /// cannot, the map as before. Off by default.
+    pub ray_tracing: bool,
+    /// Traced Light (Extended > Lighting, 2026-12-07, the user's "Make it
+    /// happen" after the path-tracing look test): with Ray Tracing on, the
+    /// light that fills a scene traced too (`render::rt::Gi`, `render::rtgi`):
+    /// 1 Sky Light (the PS2's light kept, its painted part darkened where the
+    /// sky is hidden), 2 Bounce Light (the PS2's light replaced by the sun,
+    /// the sky and their bounce traced); 0 off, the default.
+    pub traced_light: u8,
+    /// Traced Reflections (Extended > Lighting, 2026-12-07): with Ray
+    /// Tracing and Improved Water on, the water's reflection a ray through
+    /// the world (`render::rt::reflect`, `waterrt.wgsl`) in place of its
+    /// short one across the screen: what stands off the screen or behind
+    /// something shows in it too. Off by default.
+    pub traced_reflections: bool,
     /// Shadow Distance (Extended > Lighting, 2026-11-09, the user's "the light
     /// shadows need a slider to raise to a greater distance"): how far out
     /// Sun Shadows and Light Shadows reach, from the game's
@@ -2330,6 +2353,9 @@ impl Default for ClientOptions {
             hdr_lighting: false,
             sun_shadows: false,
             light_shadows: false,
+            ray_tracing: false,
+            traced_light: 0,
+            traced_reflections: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             dynamic_lighting: false,
@@ -2799,6 +2825,20 @@ impl ClientOptions {
         if self.light_shadows {
             s.push_str("light_shadows=on\n");
         }
+        // Ray Tracing only when on
+        if self.ray_tracing {
+            s.push_str("ray_tracing=on\n");
+        }
+        // Traced Light only when on
+        match self.traced_light {
+            1 => s.push_str("traced_light=sky\n"),
+            2 => s.push_str("traced_light=bounce\n"),
+            _ => {}
+        }
+        // Traced Reflections only when on
+        if self.traced_reflections {
+            s.push_str("traced_reflections=on\n");
+        }
         // Shadow Distance only when not the game's
         if self.shadow_distance != SHADOW_DISTANCE_GAME {
             s.push_str(&format!("shadow_distance={}\n", self.shadow_distance));
@@ -3212,6 +3252,13 @@ impl ClientOptions {
                 ("sun_shadows", "off") => c.sun_shadows = false,
                 ("light_shadows", "on") => c.light_shadows = true,
                 ("light_shadows", "off") => c.light_shadows = false,
+                ("ray_tracing", "on") => c.ray_tracing = true,
+                ("ray_tracing", "off") => c.ray_tracing = false,
+                ("traced_light", "sky") => c.traced_light = 1,
+                ("traced_light", "bounce") => c.traced_light = 2,
+                ("traced_light", "off") => c.traced_light = 0,
+                ("traced_reflections", "on") => c.traced_reflections = true,
+                ("traced_reflections", "off") => c.traced_reflections = false,
                 ("shadow_distance", v) => {
                     if let Some(d) = v.parse::<u16>().ok().filter(|d| (SHADOW_DISTANCE_GAME..=SHADOW_DISTANCE_MAX).contains(d)) {
                         c.shadow_distance = d;
@@ -5478,6 +5525,55 @@ mod tests {
         }
     }
 
+    /// Traced Light: off by default and not written then, its two ways kept,
+    /// anything else off.
+    #[test]
+    fn traced_light_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(d.traced_light == 0 && !d.to_text().contains("traced_light"), "off by default, not written");
+        for (n, word) in [(1, "sky"), (2, "bounce")] {
+            let on = ClientOptions { traced_light: n, ..Default::default() };
+            assert!(on.to_text().contains(&format!("traced_light={word}\n")));
+            assert_eq!(ClientOptions::from_text(&on.to_text()).traced_light, n);
+        }
+        for bad in ["traced_light=on", "traced_light=2", "traced_light=Sky", "traced_light="] {
+            assert_eq!(ClientOptions::from_text(bad).traced_light, 0, "{bad}: off");
+        }
+    }
+
+    /// Traced Reflections: off by default and not written then, kept when
+    /// on, nothing else turned on with it; anything but on or off leaves it
+    /// off.
+    #[test]
+    fn traced_reflections_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.traced_reflections && !d.to_text().contains("traced_reflections"), "off by default, not written");
+        let on = ClientOptions { traced_reflections: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntraced_reflections=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("traced_reflections=on");
+        assert!(!it.ray_tracing && !it.improved_water && !it.sun_shadows, "nothing it needs turned on with it");
+        for bad in ["traced_reflections=yes", "traced_reflections=1", "traced_reflections=On", "traced_reflections="] {
+            assert!(!ClientOptions::from_text(bad).traced_reflections, "{bad}: off");
+        }
+    }
+
+    /// Ray Tracing: off by default and not written then, kept when on, and
+    /// nothing else turned on with it; anything but on or off leaves it off.
+    #[test]
+    fn ray_tracing_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.ray_tracing && !d.to_text().contains("ray_tracing"), "off by default, not written");
+        let on = ClientOptions { ray_tracing: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nray_tracing=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("ray_tracing=on");
+        assert!(!it.sun_shadows && !it.dynamic_lighting, "Sun Shadows and Dynamic Lighting not turned on with it");
+        for bad in ["ray_tracing=1", "ray_tracing=", "ray_tracing=On", "raytracing=on"] {
+            assert!(!ClientOptions::from_text(bad).ray_tracing, "{bad}: off, the default");
+        }
+    }
+
     /// Field of View: the game's 55 by default and not written then, kept
     /// from 45 to 95 and read back as kept; anything else leaves the game's.
     #[test]
@@ -7482,6 +7578,7 @@ mod tests {
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: true,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
+            ray_tracing: true, traced_light: 2, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d

@@ -45,6 +45,28 @@ pub(crate) fn lit_source(source: &str, sun: bool) -> String {
     [source, LIT_PART, if sun { SEEN_SHADOWED } else { SEEN }].join("\n")
 }
 
+/// The screen-space ray's call in `water_colour`, which Traced Reflections
+/// put their ray in place of (`traced_source`).
+const SCREEN_RAY: &str = "water_scene_reflection(rel, n, reflected, length(rel))";
+/// Where `water_colour` asks for the scene only where it would show.
+const GATE: &str = "if (share > 0.06 && fog > 0.02) {";
+
+/// A traced receivers' text `source` (`rt::receivers_wgsl_in(false)`, its
+/// structure giving a hit's vertices back: `rt::vertex_return`) with the
+/// water's entry points after it, its reflections traced
+/// (`waterrt.wgsl`'s `water_traced_reflection` for the screen's ray). `None`
+/// if the call or its gate is not there once.
+pub(crate) fn traced_source(source: &str) -> Option<String> {
+    (LIT_PART.matches(SCREEN_RAY).count() == 1 && LIT_PART.matches(GATE).count() == 1).then(|| {
+        // the debug view's second way (`rt::reflect_debug` 2): every
+        // fragment of the water sends its ray, past the gate
+        let part = LIT_PART
+            .replace(SCREEN_RAY, "water_traced_reflection(rel, n, reflected, length(rel))")
+            .replace(GATE, "if ((share > 0.06 && fog > 0.02) || sun.lamps.z == 2u) {");
+        [source, &part, SEEN_SHADOWED, include_str!("waterrt.wgsl")].join("\n")
+    })
+}
+
 /// water.wgsl's `Water`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
@@ -218,7 +240,7 @@ impl Water {
                 targets: &[target(format), target(wgpu::TextureFormat::Rgba8Unorm)],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         // until the first copy: a texel each
         let blank = crate::upload_rgba(device, queue, 1, 1, &[0; 4]);
@@ -262,7 +284,13 @@ impl Water {
     /// A lit module's two water pipelines (`[unbaked, baked]`) over its text
     /// `source` (with the sun's map when `sun`) and its group 3, `layout3`.
     pub(crate) fn lit_pipelines(&self, device: &wgpu::Device, source: &str, sun: bool, layouts: [&wgpu::BindGroupLayout; 2], layout3: &wgpu::BindGroupLayout) -> [wgpu::RenderPipeline; 2] {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit water"), source: wgpu::ShaderSource::Wgsl(lit_source(source, sun).into()) });
+        self.pipelines_over(device, &lit_source(source, sun), layouts, layout3)
+    }
+
+    /// `lit_pipelines` over a whole module's text `text` (the water's
+    /// entry points in it already: `lit_source`, `traced_source`).
+    pub(crate) fn pipelines_over(&self, device: &wgpu::Device, text: &str, layouts: [&wgpu::BindGroupLayout; 2], layout3: &wgpu::BindGroupLayout) -> [wgpu::RenderPipeline; 2] {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit water"), source: wgpu::ShaderSource::Wgsl(text.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("lit water"),
             bind_group_layouts: &[Some(&self.layout), Some(layouts[0]), Some(layouts[1]), Some(layout3)],
@@ -362,6 +390,33 @@ mod tests {
         assert_eq!(Capture::size_for((7680, 4320)), (1920, 1080));
         assert_eq!(Capture::size_for((0, 0)), (1, 1));
         assert_eq!(Capture::size_for((2561, 10)), (1281, 5));
+    }
+
+    /// Traced Reflections' module (the traced receivers' text, its
+    /// structure giving a hit's vertices back, the water's entry points
+    /// with the traced ray in place of the screen's) as naga takes it with
+    /// ray queries; and the plain traced one still calls the screen's ray.
+    #[test]
+    fn the_traced_reflections_module_validates() {
+        use wgpu::naga::{self, valid::Capabilities};
+        let receivers = crate::rt::receivers_wgsl_in(false).expect("the traced receivers");
+        let text = traced_source(&crate::rt::vertex_return(&receivers).expect("one structure")).expect("one call");
+        assert!(text.starts_with("enable wgpu_ray_query_vertex_return;"), "the directive first");
+        assert!(text.contains("water_traced_reflection(rel, n, reflected, length(rel))") && !text.contains(SCREEN_RAY), "the traced ray in its place");
+        assert!(text.contains("acceleration_structure<vertex_return>"));
+        let plain = lit_source(&receivers, true);
+        assert!(plain.contains(SCREEN_RAY) && !plain.contains("fn water_traced_reflection"));
+        for (name, src) in [("traced", text), ("plain", plain)] {
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), Capabilities::RAY_QUERY | Capabilities::RAY_HIT_VERTEX_POSITION)
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+        // the water's group 3: its top level gives the hit's vertices back
+        // only while the reflections are traced
+        let tlas = |rf| crate::rt::water_entries(rf).into_iter().find(|e| e.binding == 1).map(|e| e.ty);
+        assert_eq!(tlas(true), Some(wgpu::BindingType::AccelerationStructure { vertex_return: true }));
+        assert_eq!(tlas(false), Some(wgpu::BindingType::AccelerationStructure { vertex_return: false }));
     }
 
     /// Every water module as naga takes it, and as a page's WebGL2 is
