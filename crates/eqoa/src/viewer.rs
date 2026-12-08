@@ -2718,6 +2718,11 @@ struct App {
     /// The instance the window's device was made on, for a new device in
     /// place of a lost one (`recover`); none in a page (`web::remake`).
     instance: Option<wgpu::Instance>,
+    /// Ray Tracing's try of Vulkan (`look_at_vulkan`): Vulkan's instance,
+    /// whose adapter traces, for the planned remake to make the device on
+    /// (`recover`), and the try's marker (`gpustart::Retry`).
+    #[cfg(not(target_arch = "wasm32"))]
+    vulkan_try: Option<(wgpu::Instance, crate::gpustart::Retry)>,
     /// Where the sky's models start in `Gfx::models`.
     sky_at: Option<usize>,
     /// A world change under way: the world's file, the arrival, and its
@@ -2967,6 +2972,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         body_at: 0,
         body_model: None,
         instance: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        vulkan_try: None,
         sky_at: None,
         entering: None,
         swapping: None,
@@ -4341,6 +4348,26 @@ impl App {
             Some(Err(e)) => {
                 self.give_up_gfx(el, &e);
                 false
+            }
+        }
+        // Ray Tracing's try of Vulkan (`look_at_vulkan`): the new device on
+        // Vulkan's instance, kept for the next starts once it is on the
+        // window; failing, on the old instance as before, and the failure
+        // kept (`gpustart::Retry::failed`)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((vulkan, retry)) = self.vulkan_try.take() {
+            let old = self.instance.replace(vulkan);
+            match self.remake() {
+                Ok((surface, config, device, queue, ps2_sums, modes)) => {
+                    self.reattach(None, surface, config, device, queue, ps2_sums, modes);
+                    retry.done();
+                    return true;
+                }
+                Err(e) => {
+                    crate::say(&format!("graphics: Vulkan's device for Ray Tracing could not be made ({e}): made again on the API before"));
+                    retry.failed();
+                    self.instance = old;
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -6104,6 +6131,11 @@ impl ApplicationHandler for App {
     /// program stuck in that holds no other window's controller.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.winplace.flush(true);
+        // a try of Vulkan looked at but not made: no death to keep
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, retry)) = self.vulkan_try.take() {
+            retry.abandon();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::multibox::leave();
     }
@@ -7366,6 +7398,19 @@ impl App {
                     // without it, a device that does made in its place, once
                     // a run (`gpulost::planned`, the way after a loss)
                     let ray_tracing = crate::settings::client().ray_tracing && !apple;
+                    // where this device's API cannot trace (a DirectX 12 kept
+                    // from a start that stopped, `gpustart`) but the start
+                    // chose it: Vulkan looked at, and the device made again
+                    // on it where its adapter traces (`recover`), once a run
+                    // or when the player turns Ray Tracing on again
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if ray_tracing && !g.renderer.ray_traceable() && !render::rt::adapter_has() && self.vulkan_try.is_none() && crate::gpustart::try_now(render::rt::adapter_api()) {
+                        if let Some(t) = look_at_vulkan(&self.display, render::device_info(&g.device).backend) {
+                            self.vulkan_try = Some(t);
+                            render::rt::set_wanted(true);
+                            crate::gpulost::planned("Ray Tracing turned on: this API's device cannot trace, Vulkan's can: the device is made again on Vulkan");
+                        }
+                    }
                     if ray_tracing && !g.renderer.ray_traceable() && render::rt::adapter_has() && !RT_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         render::rt::set_wanted(true);
                         crate::gpulost::planned("Ray Tracing turned on: a device that traces rays is made in this one's place");
@@ -8141,6 +8186,36 @@ static GI_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 fn traced_reflect() -> bool {
     let c = crate::settings::client();
     c.traced_reflections && c.ray_tracing && c.improved_water
+}
+
+/// Ray Tracing's look at this machine's Vulkan, the game's device on `api`
+/// (`gpustart::try_now`): the window's marker names the try before Vulkan's
+/// instance is made (`gpustart::Retry`), so a driver that dies here is the
+/// next start's fallback; the faster of Vulkan's adapters (as the window's
+/// first device asks) found tracing or not (`gpustart::found`). Vulkan's
+/// instance and the try where it traces, for the device to be made on
+/// (`recover`); else nothing, the marker taken away.
+#[cfg(not(target_arch = "wasm32"))]
+fn look_at_vulkan(display: &winit::event_loop::OwnedDisplayHandle, api: wgpu::Backend) -> Option<(wgpu::Instance, crate::gpustart::Retry)> {
+    let looked = Instant::now();
+    crate::say(&format!("graphics: Ray Tracing on, this device ({api:?}) cannot trace: looking at Vulkan"));
+    let retry = crate::gpustart::Retry::begin();
+    let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone()));
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).ok();
+    let traces = adapter.as_ref().is_some_and(render::rt::supported);
+    crate::gpustart::found(traces, adapter.as_ref().is_some_and(render::rt::gi_adapter));
+    let name = adapter.as_ref().map(|a| a.get_info().name).unwrap_or_else(|| "no adapter".to_string());
+    if traces {
+        crate::say(&format!("graphics: Vulkan's {name} traces rays: the device is made again on Vulkan ({:.0?} to look)", looked.elapsed()));
+        Some((instance, retry))
+    } else {
+        crate::say(&format!("graphics: Vulkan here ({name}) cannot trace rays: Ray Tracing stays off ({:.0?} to look)", looked.elapsed()));
+        retry.abandon();
+        None
+    }
 }
 
 /// Traced Light as the options have it (`settings::ClientOptions::

@@ -1299,8 +1299,16 @@ impl WndOptions {
                     // Dynamic Lighting on (`viewer`, `render::lightshadow`)
                     56 => c.light_shadows = !c.light_shadows,
                     // Ray Tracing: Sun Shadows traced or drawn from the next
-                    // frame, on a card that traces (`viewer`, `render::rt`)
-                    RAY_TRACING => c.ray_tracing = !c.ray_tracing,
+                    // frame, on a card that traces (`viewer`, `render::rt`);
+                    // turned on, Vulkan tried again where a try failed
+                    // (`gpustart::turned_on`)
+                    RAY_TRACING => {
+                        c.ray_tracing = !c.ray_tracing;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if c.ray_tracing {
+                            crate::gpustart::turned_on();
+                        }
+                    }
                     // Traced Light: Off, Sky Light, Bounce Light in turn,
                     // from the next frame (`viewer`, `render::rtgi`)
                     TRACED_LIGHT => c.traced_light = (c.traced_light as i32 + d.signum()).rem_euclid(3) as u8,
@@ -2374,9 +2382,9 @@ impl WndOptions {
             Note::Lighting => match self.item {
                 53 => sun_note(&crate::settings::client()),
                 56 => light_note(&crate::settings::client()),
-                RAY_TRACING => Some(ray_note(&crate::settings::client(), render::rt::adapter_has())),
-                TRACED_LIGHT => Some(traced_note(&crate::settings::client(), render::rt::adapter_has())),
-                TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), render::rt::adapter_has_gi())),
+                RAY_TRACING => Some(ray_note(&crate::settings::client(), tracer(false))),
+                TRACED_LIGHT => Some(traced_note(&crate::settings::client(), tracer(true))),
+                TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some("Fires and spells glow".to_string()),
@@ -2474,32 +2482,99 @@ fn hdr_note(c: &ClientOptions) -> String {
     if c.hdr_lighting && !c.dynamic_lighting { "Needs Dynamic Lighting".to_string() } else { "Lights shine past full".to_string() }
 }
 
-/// And while Ray Tracing is chosen: what it does here, or why it cannot
-/// (`traces`: the graphics card can, `render::rt::adapter_has`). With Sun
-/// Shadows on it traces them, and Light Shadows too while they are on
-/// (`render::Renderer::lamps_traced`): no map drawn for either.
-fn ray_note(c: &ClientOptions, traces: bool) -> String {
+/// Where ray tracing stands here, for the Lighting page's notes (`tracer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum Tracer {
+    /// the game's adapter traces (for Traced Light and Traced Reflections:
+    /// and gives a ray's hit back)
+    Here,
+    /// it cannot on the API the game is on (DirectX 12, which here compiles
+    /// with FXC: no ray queries; OpenGL), where Vulkan's might: tried in play
+    /// once Ray Tracing is on (`gpustart::Vulkan::Tries`), or (`false`)
+    /// never, the API chosen by hand (`Needed`)
+    Vulkan(bool),
+    /// that try stopped the game or failed here before: tried again when the
+    /// player turns Ray Tracing on (`gpustart::Vulkan::Failed`)
+    VulkanFailed,
+    /// nothing here traces (a page's, a card without ray queries, Vulkan's
+    /// looked at and found unable)
+    No,
+}
+
+/// What `Tracer` the Lighting page's notes have now: the adapter's own
+/// (`render::rt::adapter_has`, with `gi` `adapter_has_gi`), else what Vulkan
+/// is to Ray Tracing here (`gpustart::vulkan`).
+fn tracer(gi: bool) -> Tracer {
+    if if gi { render::rt::adapter_has_gi() } else { render::rt::adapter_has() } {
+        return Tracer::Here;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::gpustart::Vulkan;
+        match crate::gpustart::vulkan(render::rt::adapter_api(), gi) {
+            Vulkan::Tries => Tracer::Vulkan(true),
+            Vulkan::Needed => Tracer::Vulkan(false),
+            Vulkan::Failed => Tracer::VulkanFailed,
+            Vulkan::None | Vulkan::Cannot => Tracer::No,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    Tracer::No
+}
+
+/// What the ray tracing rows say where this device cannot trace (`t`): why,
+/// or what it tries; none where it can.
+fn tracer_note(t: Tracer) -> Option<&'static str> {
     // short: the page's foot shows some 24 letters beside Back
     if cfg!(target_arch = "wasm32") {
-        "Needs the desktop game"
-    } else if !traces {
-        "This card cannot trace"
-    } else if c.ray_tracing && !(c.sun_shadows && c.dynamic_lighting) {
-        "Traces the Sun Shadows"
+        return Some("Needs the desktop game");
+    }
+    match t {
+        Tracer::Here => None,
+        Tracer::Vulkan(true) => Some("Needs Vulkan; tries it"),
+        Tracer::Vulkan(false) => Some("Needs Vulkan"),
+        Tracer::VulkanFailed => Some("Vulkan failed; Off, On retries"),
+        Tracer::No => Some("This card cannot trace"),
+    }
+}
+
+/// What ray tracing on needs of the options that it lacks, if anything: Sun
+/// Shadows (it traces theirs), drawn with Dynamic Lighting.
+fn tracing_needs(c: &ClientOptions) -> Option<&'static str> {
+    if !c.sun_shadows {
+        Some("Needs Sun Shadows on")
+    } else if !c.dynamic_lighting {
+        Some("Needs Dynamic Lighting")
+    } else {
+        None
+    }
+}
+
+/// And while Ray Tracing is chosen: what it does here, or why it cannot
+/// (`t`: where ray tracing stands here, `tracer`). With Sun Shadows on it
+/// traces them, and Light Shadows too while they are on
+/// (`render::Renderer::lamps_traced`): no map drawn for either.
+fn ray_note(c: &ClientOptions, t: Tracer) -> String {
+    if let Some(n) = tracer_note(t) {
+        n
+    } else if let Some(n) = tracing_needs(c).filter(|_| c.ray_tracing) {
+        n
     } else {
         "No shadow maps drawn"
     }
     .to_string()
 }
 
-/// And while Traced Light is chosen: what its way does, or what it needs.
-fn traced_note(c: &ClientOptions, traces: bool) -> String {
-    if cfg!(target_arch = "wasm32") {
-        "Needs the desktop game"
-    } else if !traces {
-        "This card cannot trace"
-    } else if c.traced_light > 0 && !(c.ray_tracing && c.sun_shadows && c.dynamic_lighting) {
+/// And while Traced Light is chosen: what its way does, or what it needs
+/// (`t` as Ray Tracing's, with a ray's hit given back).
+fn traced_note(c: &ClientOptions, t: Tracer) -> String {
+    if let Some(n) = tracer_note(t) {
+        n
+    } else if c.traced_light > 0 && !c.ray_tracing {
         "Needs Ray Tracing on"
+    } else if let Some(n) = tracing_needs(c).filter(|_| c.traced_light > 0) {
+        n
     } else {
         match c.traced_light {
             1 => "Shade where sky is hidden",
@@ -2511,15 +2586,14 @@ fn traced_note(c: &ClientOptions, traces: bool) -> String {
 }
 
 /// And while Traced Reflections is chosen: what it does, or what it needs
-/// (`returns`: the graphics card traces and gives a ray's hit back,
-/// `render::rt::adapter_has_gi`).
-fn reflect_note(c: &ClientOptions, returns: bool) -> String {
-    if cfg!(target_arch = "wasm32") {
-        "Needs the desktop game"
-    } else if !returns {
-        "This card cannot trace"
-    } else if c.traced_reflections && !(c.ray_tracing && c.sun_shadows && c.dynamic_lighting) {
+/// (`t` as Traced Light's).
+fn reflect_note(c: &ClientOptions, t: Tracer) -> String {
+    if let Some(n) = tracer_note(t) {
+        n
+    } else if c.traced_reflections && !c.ray_tracing {
         "Needs Ray Tracing on"
+    } else if let Some(n) = tracing_needs(c).filter(|_| c.traced_reflections) {
+        n
     } else if c.traced_reflections && !c.improved_water {
         "Needs Improved Water on"
     } else {
@@ -6286,6 +6360,40 @@ mod tests {
         assert_eq!(w.point([frame + 20.0, y(&w, focus as i32)]), first(focus, key::LEFT), "Controller Focus's value, left");
         assert_eq!(w.point([frame + 110.0, y(&w, focus as i32 + 1)]), down(focus + 1, key::RIGHT), "Capture Controller's, right");
         crate::settings::testing::reset(false);
+    }
+
+    /// The ray tracing rows' notes (Ray Tracing, Traced Light, Traced
+    /// Reflections). Where the game's DirectX 12 cannot trace (kept from a
+    /// start that stopped once), Vulkan is said to be needed and tried, never
+    /// the card unable; a try that failed says how to try again. Ray
+    /// Tracing on without Sun Shadows or Dynamic Lighting says which it
+    /// needs, and the other two say "Needs Ray Tracing on" only while it is
+    /// off. The controls: a card that cannot trace, and what each does
+    /// where all is on.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn the_ray_tracing_notes_say_what_is_needed() {
+        let all = ClientOptions { dynamic_lighting: true, sun_shadows: true, ray_tracing: true, traced_light: 2, traced_reflections: true, improved_water: true, ..ClientOptions::default() };
+        let notes = |c: &ClientOptions, t: Tracer| [ray_note(c, t), traced_note(c, t), reflect_note(c, t)];
+        assert_eq!(notes(&all, Tracer::Here), ["No shadow maps drawn", "Sun and sky light traced", "Water mirrors by a ray"], "all on, traced");
+        assert_eq!(notes(&all, Tracer::Vulkan(true)), ["Needs Vulkan; tries it"; 3], "DirectX 12 kept: Vulkan tried");
+        let off = ClientOptions { ray_tracing: false, ..all };
+        assert_eq!(notes(&off, Tracer::Vulkan(true)), ["Needs Vulkan; tries it"; 3], "and before Ray Tracing is on");
+        assert_eq!(notes(&all, Tracer::Vulkan(false)), ["Needs Vulkan"; 3], "an API chosen by hand: not tried");
+        assert_eq!(notes(&all, Tracer::VulkanFailed), ["Vulkan failed; Off, On retries"; 3]);
+        assert_eq!(notes(&all, Tracer::No), ["This card cannot trace"; 3], "the control: nothing here traces");
+        // what the options lack
+        let no_sun = ClientOptions { sun_shadows: false, ..all };
+        assert_eq!(notes(&no_sun, Tracer::Here), ["Needs Sun Shadows on"; 3], "Ray Tracing on, Sun Shadows off");
+        let no_dynamic = ClientOptions { dynamic_lighting: false, ..all };
+        assert_eq!(notes(&no_dynamic, Tracer::Here), ["Needs Dynamic Lighting"; 3]);
+        assert_eq!(notes(&off, Tracer::Here), ["No shadow maps drawn", "Needs Ray Tracing on", "Needs Ray Tracing on"], "Ray Tracing off");
+        let dry = ClientOptions { improved_water: false, ..all };
+        assert_eq!(reflect_note(&dry, Tracer::Here), "Needs Improved Water on");
+        // each off says what it does, needing nothing
+        let none = ClientOptions { ray_tracing: false, traced_light: 0, traced_reflections: false, sun_shadows: false, ..all };
+        assert_eq!(notes(&none, Tracer::Here), ["No shadow maps drawn", "Light traced, not painted", "Water mirrors by a ray"]);
+        assert_eq!(traced_note(&ClientOptions { traced_light: 1, ..all }, Tracer::Here), "Shade where sky is hidden");
     }
 
     /// The notes beside a page's Back legend: what this window reads on
