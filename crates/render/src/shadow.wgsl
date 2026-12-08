@@ -35,10 +35,15 @@ struct Frame {
 // distance from the eye, unlike the depth, is the same whichever way the
 // camera faces. The game's own fog (fog.w 0) stays the strip programs' value.
 fn storm_fog(per_vertex: f32, rel: vec3<f32>) -> f32 {
-    if (frame.fog.w > 0.5) {
-        return clamp((frame.fog.y - length(rel)) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+    // mixed with the game's per-vertex value by how much the fog is the
+    // storm's (fog.w, 0 to 1), so a storm's faint edge is barely any
+    // different from none (Heirloom petitions 4246 and 4247)
+    let w = clamp(frame.fog.w, 0.0, 1.0);
+    if (w <= 0.0) {
+        return per_vertex;
     }
-    return per_vertex;
+    let d = clamp((frame.fog.y - length(rel)) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+    return mix(per_vertex, d, w);
 }
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;

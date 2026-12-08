@@ -483,7 +483,8 @@ fn weathered(mut q: Vec<Quad>, k: usize, share: u8) -> Vec<Quad> {
 
 /// The stars (`star`, material 3) through a storm: each faded by the share
 /// of the storm's colour the sky takes where it stands (`render::
-/// storm_sky_share`: all of it low, the storm's share overhead), so none show
+/// storm_sky_share`: low its look, all of it in a storm, the storm's share
+/// overhead), so none show
 /// through a heavy one (the owner, 2026-11-17: "i can see the stars through
 /// the sandstorm"); the atmosphere draws them under a sandstorm as on a clear
 /// night (its retail byte is 0). They are placed round the eye.
@@ -492,11 +493,12 @@ fn storm_stars(sky: &mut Vec<Batch>, star: i32, regional: &crate::weather_zones:
         return;
     }
     let s = crate::weather_zones::sky_share(regional);
+    let look = crate::weather_zones::look(regional.intensity());
     for b in sky.iter_mut().filter(|b| b.texture == star) {
         b.quads.retain_mut(|q| {
             let [x, y, z] = q.center;
             let len = (x * x + y * y + z * z).sqrt();
-            let keep = 1.0 - render::storm_sky_share(s, if len > 0.0 { y / len } else { 1.0 });
+            let keep = 1.0 - render::storm_sky_share(look, s, if len > 0.0 { y / len } else { 1.0 });
             q.color = q.color.map(|c| c * keep);
             keep > 0.0
         });

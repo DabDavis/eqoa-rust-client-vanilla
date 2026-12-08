@@ -89,7 +89,7 @@ pub fn lit(
         clear: Vec3::new(0.18, 0.2, 0.24),
         sky_view_proj: None,
         sky_fog: 0.0,
-        storm_fog: false,
+        storm_fog: 0.0,
         lights: None,
     };
     let mut sky = None;
@@ -116,14 +116,18 @@ pub fn lit(
         if let Some((f, roof)) = storm {
             let (near, far) = crate::weather_zones::roofed(f.near, f.far, roof);
             let wc = Vec3::from(f.color);
-            v.fog = Some(match v.fog {
-                Some((n, fa, c)) => (n.min(near), fa.min(far), c.lerp(wc, f.intensity)),
-                None => (near, far, wc),
-            });
+            // as much as the storm's look (`weather_zones::look`: none at its
+            // faintest, all of it from a light storm): from the fog it
+            // replaces (none, with the Extended page's Fog off: a fog as far
+            // as the sky's) to the storm's, never farther than that one
+            let (n0, f0, c0) = v.fog.unwrap_or((crate::fog::SKY_FAR, crate::fog::SKY_FAR, wc));
+            let (n1, f1) = (n0.min(near), f0.min(far));
+            v.fog = Some((n0 + (n1 - n0) * f.look, f0 + (f1 - f0) * f.look, c0.lerp(wc, f.intensity)));
             // the far plane in to the storm's fog (`fog::set_storm_far`)
             storm_far = v.fog.map(|(_, fa, _)| fa);
-            // and measured from the eye, per fragment (`View::storm_fog`)
-            v.storm_fog = true;
+            // and measured from the eye, per fragment, as much as its look
+            // (`View::storm_fog`)
+            v.storm_fog = f.look;
             v.sun *= 1.0 - 0.8 * f.intensity;
             // the sky into the storm too: its horizon is not the world's,
             // past the far plane, and the distance fog leaves it be
@@ -141,8 +145,8 @@ pub fn lit(
         // in a storm, past the far plane its fog pulled in (a wall left out)
         // is fog, not sky: the clear is the fog's colour (the dome, drawn over
         // it, is all fog low: `render::storm_sky_share`)
-        if let (Some(_), Some((_, _, fc))) = (storm, v.fog) {
-            v.clear = fc;
+        if let (Some((f, _)), Some((_, _, fc))) = (storm, v.fog) {
+            v.clear = v.clear.lerp(fc, f.look);
         }
         // the sky through a far plane of its own: the world's is the fog's
         v.sky_view_proj = Some(crate::fog::with_far(proj, crate::fog::SKY_FAR) * rot);
@@ -1278,7 +1282,7 @@ pub fn shot_with(
             let e = walker.cam.walk.phys.position;
             weather.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), t);
             if let Some(p) = play.as_mut() {
-                p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far));
+                p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far, f.look));
             }
             weather.frame(&mut walker.scene, None, &walker.eye, &e, t, game_hour(play.as_ref(), Instant::now()));
             // the effect volumes, stepped as the scene rasters them
@@ -7562,7 +7566,7 @@ impl App {
                         let e = w.cam.walk.phys.position;
                         wx.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), now);
                         if let Some(p) = play.as_mut() {
-                            p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far));
+                            p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
                         }
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }

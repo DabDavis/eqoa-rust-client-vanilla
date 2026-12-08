@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · No more flickering sky at a storm's edge
+
+- **Fixed: the sky, the low sun and the far hills flickering between two looks** where a storm's area ends, for example on the shore north of Freeport at dusk while a sandstorm blew in the desert next door. Even a storm's faintest edge switched on its whole look (fog close in, the low sky all fog colour, the sun dulled), so a few steps back and forth flipped it on and off, and the water's reflections with it. It happened with every graphics setting, ray tracing on or off.
+- **A storm now comes in as it grows:** its fog, its low sky and its fading of name plates build up with its strength, the whole of it from a light storm. Light, moderate and heavy storms look as before; their edges and the first seconds of their fade-in are gentle now, and the Weather slider below 100% thins a light storm's look too.
+
 ## 2026-12-08 · Traced Light without the sparkles
 
 - **Fixed: with Traced Light on Bounce, the ground, walls and trees sparkled at night** wherever many lights were about (Freeport's holiday lights round the well, a crowd's glowing weapons, auras and strings of lights, a town's torches): small bright specks that came and went over every lit surface. The light the lamps bounce off the world is now gathered steadily: the same light, without the specks.

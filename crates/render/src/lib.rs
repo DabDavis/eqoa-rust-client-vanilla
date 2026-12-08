@@ -1318,12 +1318,18 @@ pub struct View {
     /// sandstorm that had turned everything else sand (the owner,
     /// 2026-11-16). 0: the sky as the distance fog leaves it, the game's.
     pub sky_fog: f32,
-    /// The fog is a storm's (the client's regional weather): measured per
-    /// fragment by the distance from the eye (the shaders' `storm_fog`), the
-    /// same whichever way the camera faces. A storm's is a few tens of units,
-    /// shorter than a ground triangle, and per vertex it came and went as the
-    /// camera turned. false: the game's, per vertex in view depth.
-    pub storm_fog: bool,
+    /// How much the fog is a storm's (the client's regional weather, 0 to 1,
+    /// `weather_zones::Fog::look`): at 1 measured per fragment by the
+    /// distance from the eye (the shaders' `storm_fog`), the same whichever
+    /// way the camera faces. A storm's is a few tens of units, shorter than a
+    /// ground triangle, and per vertex it came and went as the camera turned.
+    /// 0: the game's, per vertex in view depth; between, the two mixed, so a
+    /// storm's look comes in as its weight does. A flag (any storm all of
+    /// it) put the whole storm look on a frame for a storm's faintest edge,
+    /// and a player stepping across a square's edge saw it flip on and off
+    /// (Heirloom petitions 4246 and 4247). It also sets how much of the sky
+    /// low is fog (`storm_sky_share`).
+    pub storm_fog: f32,
     /// Dynamic Lighting's point lights (`lit`): with them (and it on), the
     /// models drawn lit per fragment; `None`, the PS2's way.
     pub lights: Option<Lights>,
@@ -1339,13 +1345,17 @@ pub const STORM_SKY_BAND: (f32, f32) = (0.34, 0.57);
 
 /// How much of a storm's fog colour the sky takes at a direction of sine
 /// `elevation` (its y over its length), for the storm's share `s` (0 to 1,
-/// `View::sky_fog`): all of it to the band's foot, `s` above its top, a
-/// smoothstep between (shader.wgsl's `storm_fog`, fog.w 2, computes the same).
-pub fn storm_sky_share(s: f32, elevation: f32) -> f32 {
+/// `View::sky_fog`) and `low`, how much the fog is the storm's
+/// (`View::storm_fog`; at least `s`): `low` to the band's foot (all of it in
+/// a storm), `s` above its top, a smoothstep between (shader.wgsl's
+/// `storm_fog`, fog.w 2 plus `low`, computes the same).
+pub fn storm_sky_share(low: f32, s: f32, elevation: f32) -> f32 {
     let (lo, hi) = STORM_SKY_BAND;
+    let s = s.clamp(0.0, 1.0);
+    let low = low.clamp(0.0, 1.0).max(s);
     let t = ((elevation - lo) / (hi - lo)).clamp(0.0, 1.0);
     let t = t * t * (3.0 - 2.0 * t);
-    1.0 + (s.clamp(0.0, 1.0) - 1.0) * t
+    low + (s - low) * t
 }
 
 /// The sky's fog (near, far) for `View::sky_fog` share `s`: a linear fog over
@@ -1371,7 +1381,7 @@ impl View {
             clear: Vec3::new(0.18, 0.2, 0.24),
             sky_view_proj: None,
             sky_fog: 0.0,
-            storm_fog: false,
+            storm_fog: 0.0,
             lights: None,
         }
     }
@@ -2475,7 +2485,7 @@ impl Renderer {
                 None => [0.0; 4],
             },
             fog: match view.fog {
-                Some((n, f, _)) => [n, f.max(n + 1e-3), 0.0, view.storm_fog as i32 as f32],
+                Some((n, f, _)) => [n, f.max(n + 1e-3), 0.0, view.storm_fog.clamp(0.0, 1.0)],
                 None => [0.0, 1.0, 0.0, 0.0],
             },
             point: match view.point {
@@ -2494,13 +2504,15 @@ impl Renderer {
             // the dome is fogged by its share below, never by its distance
             sky.fog[3] = 0.0;
             // a storm's share of the fog's colour by elevation (fog.w 2,
-            // `storm_sky_share`): the whole of it low, where what the storm's
-            // far plane left out stood, its share overhead; without a storm,
-            // a share at every depth (the linear fog over a span so long the
-            // dome's few units are nothing in it)
+            // `storm_sky_share`): low, where what the storm's far plane left
+            // out stood, as much as the fog is the storm's (all of it in a
+            // storm); its share overhead; without a storm, a share at every
+            // depth (the linear fog over a span so long the dome's few units
+            // are nothing in it)
             if let (Some((_, _, c)), s) = (view.fog, view.sky_fog.clamp(0.0, 1.0)) {
-                if view.storm_fog {
-                    sky.fog = [0.0, 1.0, s, 2.0];
+                let storm = view.storm_fog.clamp(0.0, 1.0);
+                if storm > 0.0 {
+                    sky.fog = [0.0, 1.0, s, 2.0 + storm.max(s)];
                     sky.fog_color = c.extend(1.0).to_array();
                 } else if s > 0.0 {
                     sky.fog = sky_fog_span(s);
@@ -4509,7 +4521,7 @@ mod sky_fog_tests {
     /// them rising smoothly; at a heavy storm's share (1) all fog everywhere.
     #[test]
     fn a_storms_sky_is_all_fog_low_and_its_share_overhead() {
-        let share = super::storm_sky_share;
+        let share = |s: f32, e: f32| super::storm_sky_share(1.0, s, e);
         for s in [0.0, 0.3, 1.0] {
             assert_eq!(share(s, -0.2), 1.0, "below the horizon at {s}");
             assert_eq!(share(s, 0.0), 1.0, "the horizon at {s}");
@@ -4524,5 +4536,27 @@ mod sky_fog_tests {
             last = v;
         }
         assert!((0..=10).all(|k| share(1.0, k as f32 / 10.0) == 1.0), "a heavy storm: all fog");
+    }
+
+    /// A storm's faintest edge (Heirloom petitions 4246 and 4247): its sky
+    /// low only as much fog as the storm's look, which comes in from 0 as the
+    /// storm does, not all of it; overhead its share. The control: a full
+    /// storm's look is the whole of it low, as above.
+    #[test]
+    fn a_faint_storms_sky_is_barely_fogged_low() {
+        let share = super::storm_sky_share;
+        for low in [0.0, 0.01, 0.2, 0.6] {
+            assert!((share(low, 0.0, 0.0) - low).abs() < 1e-6, "the horizon at look {low}");
+            assert!((share(low, 0.0, 0.3) - low).abs() < 1e-6, "a wall's height at look {low}");
+            assert!(share(low, 0.0, 0.9).abs() < 1e-6, "overhead: the share, none");
+        }
+        assert!((share(0.0, 0.3, 0.0) - 0.3).abs() < 1e-6, "low never under the share overhead");
+        assert_eq!(share(1.0, 0.0, 0.0), 1.0, "the control: a storm's whole look");
+        let mut last = 0.0;
+        for k in 0..=100 {
+            let v = share(k as f32 / 100.0, 0.0, 0.1);
+            assert!(v >= last && v - last <= 0.0101, "growing with the look, never in a step: {v} after {last}");
+            last = v;
+        }
     }
 }

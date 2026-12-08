@@ -319,7 +319,7 @@ pub struct Play {
     retail_weather: u8,
     /// the storms' fog this frame (near, far), which the name plates fade
     /// across (`labels`); set by the frame's caller (`viewer`)
-    pub weather_fog: Option<(f32, f32)>,
+    pub weather_fog: Option<(f32, f32, f32)>,
     /// Each creature's `m_walk`, made with it (`CreateEntity`: `Init` at the
     /// origin), keyed by the entity's id.
     walks: Vec<Option<(u32, WalkControl<Ee>)>>,
@@ -2132,9 +2132,9 @@ pub struct PlateView {
     /// Overlapping Names Show: every plate kept, a plate that meets a
     /// nearer one's included (the game's `RasterDeferred` drops it: Hide)
     pub overlap: bool,
-    /// The storms' fog (near, far; `weather_zones::fog`): a plate fades out
-    /// across it and is gone past it
-    pub fog: Option<(f32, f32)>,
+    /// The storms' fog (near, far and its look; `weather_zones::fog`): a
+    /// plate fades out across it and is gone past it, as much as its look
+    pub fog: Option<(f32, f32, f32)>,
 }
 
 impl PlateView {
