@@ -3,15 +3,21 @@
 //! into the 16-bit frame the game draws in, `C = clamp(C + ((S - C) * As >>
 //! 7) + d, 0, 255) & ~7` from the frame as five bits a channel, d each
 //! pixel's DIMX entry (a particle's material is `SetDither(0)`'s:
-//! 0x2031312020313120, 0 to 3), as `fog16` blends the ground fog. Equal
-//! particles are the GS exactly, every pixel; a faint particle's lift never
-//! shows where a blend of eight bits a channel lifts it every time, and many
-//! faint ones stop short of their colour, which eight bits a channel reaches
-//! (the Red Swarming Death's swarm: some fifty of its puffs on a pixel at
-//! alphas of a tenth to a quarter); particles of mixed strength come out
-//! within a few levels of the GS. The sequential reference
-//! (`set_ps2_sequential`, a particle at a time) is the GS exactly, mixed ones
-//! too. The controls: the same particles with the switch off, and on a
+//! 0x2031312020313120, 0 to 3), as `fog16` blends the ground fog, the four
+//! entries' frames averaged as a television showed them. Equal particles are
+//! the GS exactly, averaged over the entries, every pixel, and every pixel
+//! alike: the swarm leaves no pattern of the matrix on the screen, where the
+//! GS under each pixel's own entry draws a column a level brighter every
+//! other pixel (2026-12-08: a player's swarm and a weapon's glow, striped,
+//! once Render Scale x2, whose 2 by 2 blocks averaged them, was taken out);
+//! a faint particle's lift never shows where a blend of eight bits a channel
+//! lifts it every time, and many faint ones stop short of their colour,
+//! which eight bits a channel reaches (the Red Swarming Death's swarm: some
+//! fifty of its puffs on a pixel at alphas of a tenth to a quarter);
+//! particles of mixed strength come out within a few levels of the GS. The
+//! sequential reference (`set_ps2_sequential`, a particle at a time) is the
+//! GS exactly under each pixel's own entry, mixed ones too, and over the
+//! frame the level the sums draw. The controls: the same particles with the switch off, and on a
 //! renderer not told it can add the sums up (drawn as they are, eight bits a
 //! channel), an additive particle (drawn as it is, the switch on), and the
 //! pixels no particle covers, untouched. Needs a graphics adapter (any
@@ -101,8 +107,23 @@ fn close(got: [f32; 3], want: [f32; 3], by: f32, what: &str) {
     assert!((0..3).all(|k| (got[k] - want[k]).abs() <= by), "{what}: {got:?}, want {want:?}");
 }
 
-/// Every pixel of `got` against the GS under its own matrix entry.
+/// The GS under each of the matrix's four entries, the four averaged: what
+/// a television showed of a cell of the matrix.
+fn seen(c0: [f32; 3], alphas: &[f32]) -> [f32; 3] {
+    let all: Vec<[f32; 3]> = (0..4).map(|d| gs(c0, alphas, d)).collect();
+    mean(&all)
+}
+
+/// Every pixel of `got` against the GS averaged over the four entries.
 fn each_pixel(got: &[[f32; 3]], c0: [f32; 3], alphas: &[f32], by: f32, what: &str) {
+    let want = seen(c0, alphas);
+    for (i, px) in got.iter().enumerate() {
+        close(*px, want, by, &format!("{what}, pixel {i}"));
+    }
+}
+
+/// Every pixel of `got` against the GS under its own matrix entry.
+fn each_pixel_gs(got: &[[f32; 3]], c0: [f32; 3], alphas: &[f32], by: f32, what: &str) {
     for (i, px) in got.iter().enumerate() {
         close(*px, gs(c0, alphas, dither(i % W, i / W)), by, &format!("{what}, pixel {i}"));
     }
@@ -152,16 +173,28 @@ fn particles_are_blended_as_the_gs_blends_them_into_a_16_bit_frame() {
     assert!((eight[1] - TEXEL[1] as f32).abs() <= 2.0, "eight bits reach the colour: {eight:?}");
     assert!(mean(&ps2)[1] > eight[1] + 4.0 || mean(&ps2)[2] > eight[2] + 4.0, "the GS stops short of it: {:?}, {eight:?}", mean(&ps2));
 
+    // and every pixel alike: no pattern of the matrix on the screen, where
+    // the GS under each pixel's own entry (the reference) draws the swarm a
+    // level apart from entry to entry; over the frame the two are one level
+    assert!(ps2.iter().all(|p| p == &ps2[0]), "the swarm's pixels alike: {ps2:?}");
+    let entries: Vec<[f32; 3]> = (0..4).map(|d| gs(c0, &swarm, d)).collect();
+    assert!(entries.iter().any(|e| e != &entries[0]), "the control: the GS's entries differ for the swarm: {entries:?}");
+    let mut seq = renderer(&g, true);
+    seq.set_ps2_sequential(true);
+    let one_by_one = frame(&g, &mut seq, clear, &particles(&swarm, 3, false));
+    each_pixel_gs(&one_by_one, c0, &swarm, 1.0, "the reference, the swarm");
+    assert!(one_by_one.iter().any(|p| p != &one_by_one[0]), "the reference shows the matrix");
+    close(mean(&ps2), mean(&one_by_one), 1.0, "the swarm's level over the frame, the sums and the reference");
+
     // particles of mixed strength: within a few levels of the GS over the frame
     let mixed = [0.5, 0.125, 0.25, 0.125, 0.0625, 0.375];
     let want: Vec<[f32; 3]> = (0..W * W).map(|i| gs(c0, &mixed, dither(i % W, i / W))).collect();
     close(mean(&frame(&g, &mut r, clear, &particles(&mixed, 3, false))), mean(&want), 6.0, "mixed particles");
 
-    // the reference, a particle at a time: the GS exactly, mixed ones too
-    let mut seq = renderer(&g, true);
-    seq.set_ps2_sequential(true);
-    each_pixel(&frame(&g, &mut seq, clear, &particles(&mixed, 3, false)), c0, &mixed, 1.0, "the reference, mixed particles");
-    each_pixel(&frame(&g, &mut seq, clear, &particles(&faint, 3, false)), c0, &faint, 1.0, "the reference, faint particles");
+    // the reference, a particle at a time: the GS exactly under each pixel's
+    // own entry, mixed ones too
+    each_pixel_gs(&frame(&g, &mut seq, clear, &particles(&mixed, 3, false)), c0, &mixed, 1.0, "the reference, mixed particles");
+    each_pixel_gs(&frame(&g, &mut seq, clear, &particles(&faint, 3, false)), c0, &faint, 1.0, "the reference, faint particles");
 
     // the controls: the switch off, and a renderer that cannot add the sums
     // up, draw them as they are, eight bits a channel

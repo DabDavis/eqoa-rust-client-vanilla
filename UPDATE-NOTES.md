@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · No more stripes on the swarm and other faint effects
+
+- **Fixed: fine vertical stripes over the Red Swarming Death, weapon glows, dust, smoke and ground fog.** With Particle Style or Ground Fog Style at PS2 (the default), the game blends these faint effects the way the PlayStation 2 did, including its dither: a fixed grid that makes some pixels a shade brighter than the ones beside them. On a TV the picture's blur hid that grid. On a computer screen it showed as stripes, more so since Render Scale was taken out (its x2 smoothed them away). The grid is now smoothed the way a TV did: the effects keep the same dim PS2 look, without the stripes.
+
 ## 2026-12-08 · Traced Light without the sparkles
 
 - **Fixed: with Traced Light on Bounce, the ground, walls and trees sparkled at night** wherever many lights were about (Freeport's holiday lights round the well, a crowd's glowing weapons, auras and strings of lights, a town's torches): small bright specks that came and went over every lit surface. The light the lamps bounce off the world is now gathered steadily: the same light, without the specks.
