@@ -1405,6 +1405,12 @@ pub struct ClientOptions {
     /// client's A and D as they were. The keyboard's only: a controller's
     /// left stick is the game's.
     pub ad_turn: bool,
+    /// First Person Body (Heirloom ticket 4021: "see your arms and
+    /// weapons in first person"): in first person the player's own body
+    /// drawn, its head left out, with what its hands hold
+    /// (`play::fp_body_geometry`); a body that cannot be drawn so is first
+    /// person as the game has it. Off by default.
+    pub first_person_body: bool,
     /// Controller Focus, each window's by its place (`focus`)
     pub controller: [Focus; crate::multibox::PLACES],
     /// Slow When Not Focused (a GM's petition 1634), each window's
@@ -2363,6 +2369,7 @@ impl Default for ClientOptions {
             camera_turn: TURN_GAME,
             screen_shake: true,
             ad_turn: false,
+            first_person_body: false,
             controller: [Focus::Auto; crate::multibox::PLACES],
             slow_unfocused: [false; crate::multibox::PLACES],
             capture: false,
@@ -2561,6 +2568,9 @@ impl ClientOptions {
         // A/D Keys only when Turn
         if self.ad_turn {
             s.push_str("ad_keys=turn\n");
+        }
+        if self.first_person_body {
+            s.push_str("first_person_body=on\n");
         }
         for (k, f) in self.controller.iter().enumerate().filter(|(_, f)| **f != Focus::Auto) {
             s.push_str(&format!("controller.{}={}\n", k + 1, f.key()));
@@ -3118,6 +3128,8 @@ impl ClientOptions {
                 ("screen_shake", "off") => c.screen_shake = false,
                 ("ad_keys", "turn") => c.ad_turn = true,
                 ("ad_keys", "strafe") => c.ad_turn = false,
+                ("first_person_body", "on") => c.first_person_body = true,
+                ("first_person_body", "off") => c.first_person_body = false,
                 ("capture_controller", "on") => c.capture = true,
                 ("capture_controller", "off") => c.capture = false,
                 ("art", "2002") => c.art = esf::Era::Y2002,
@@ -7969,5 +7981,17 @@ mod tests {
         assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
         assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])])), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
         testing::reset(false);
+    }
+
+    /// First Person Body (ticket 4021): Off by default and not written
+    /// so; On kept and read back.
+    #[test]
+    fn first_person_body_is_off_by_default_and_can_be_saved() {
+        assert!(!ClientOptions::default().first_person_body);
+        assert!(!ClientOptions::default().to_text().contains("first_person_body"), "nothing kept at the default");
+        let opts = ClientOptions { first_person_body: true, ..Default::default() };
+        assert!(opts.to_text().contains("first_person_body=on\n"));
+        assert!(ClientOptions::from_text(&opts.to_text()).first_person_body);
+        assert!(!ClientOptions::from_text("first_person_body=off\n").first_person_body);
     }
 }

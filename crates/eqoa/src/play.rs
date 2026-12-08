@@ -83,6 +83,11 @@ struct Puppet {
     anims: AnimScene<Ee>,
     rand: Rand,
     gpu: GpuModel,
+    /// First Person Body (`fp_body_geometry`): whether it was asked
+    /// for when the body was built (another ask rebuilds it, `apply_view`),
+    /// and, where the body could be so, its face's place in the bind pose.
+    fp_body_requested: bool,
+    fp_body: Option<[f32; 3]>,
     /// Items and the helm, each on its node (`Attach`).
     attached: Vec<(i32, GpuModel)>,
     /// The items in hand as they were attached (`held_items`).
@@ -554,6 +559,12 @@ pub struct Play {
     /// The player's own name node this frame, where Own Name Plate is drawn
     /// (petition 3081): none without a body.
     self_name_at: Option<[f32; 3]>,
+    /// First Person Body's eye this frame (`fp_body_eye`): the player's
+    /// body drawn in first person and the eye at its face; none otherwise.
+    fp_body_eye: Option<glam::Vec3>,
+    /// Whether that body fitted the eye when it was last said in the log
+    /// (`self_visibility`); none outside first person or without one.
+    fp_body_said: Option<bool>,
     /// `VIWndMBox` (mode 14).
     mbox: crate::dialog::MBox,
     /// The player's death camera (`m_pC1B0`) and the screen's fade; the
@@ -1539,13 +1550,170 @@ fn petdye_of(e: &net::entity::Entity) -> Option<crate::petdye::PetDye> {
 /// (`raceemote::grant_swim`), and one in a body with no monk's moves of its
 /// own kicks and strikes as the human (`raceemote::grant_moves`).
 #[allow(clippy::too_many_arguments)]
-fn build_puppet(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, races: Option<&net::creation::Creation>, player: bool, jumps: bool) -> Option<Puppet> {
+fn build_puppet(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, races: Option<&net::creation::Creation>, player: bool, jumps: bool, body_wanted: bool) -> Option<Puppet> {
     let era = lib.view_for(e.drawn_model as i32);
-    lib.with_view(era, || build_puppet_in(lib, g, e, look, slot, game_ms, era, races, player, jumps))
+    lib.with_view(era, || build_puppet_in(lib, g, e, look, slot, game_ms, era, races, player, jumps, body_wanted))
+}
+
+/// First Person Body (Extended > Gameplay > Camera, Heirloom ticket
+/// 4021): the player's own body made fit to draw round the first person
+/// camera, its head left out. Every triangle with a corner on the head
+/// (`node_ids[7]`) or a node under it goes, and one on the neck above the
+/// head's joint (a face some bodies weight to the neck); the shoulders, arms,
+/// chest and legs stay. Batches keep their places (emptied, not removed:
+/// the shells and trims name them by index). What it gives is where the face
+/// was, in the body's bind pose: over the head's joint, as far ahead (+z) as
+/// the head went, the eye's place (`fp_body_eye`). None, and nothing taken
+/// out, for a body that is not skinned or names no head under a neck, or
+/// where nothing or everything would go: first person as the game has it.
+fn fp_body_geometry(model: &mut esf::Model, sprite: &CSprite<Ee>) -> Option<[f32; 3]> {
+    let head = usize::try_from(sprite.node_ids[7]).ok()?;
+    let head_node = sprite.h.nodes.get(head)?;
+    let neck = usize::try_from(head_node.parent).ok()?;
+    if head == neck || neck >= sprite.h.nodes.len() || !model.skinned {
+        return None;
+    }
+    let head_joint = glam::Mat4::from_cols_array_2d(&head_node.inv_bind_world.to_cols()).inverse().transform_point3(glam::Vec3::ZERO);
+    if !head_joint.is_finite() {
+        return None;
+    }
+
+    let in_head = |mut bone: usize| {
+        for _ in 0..sprite.h.nodes.len() {
+            if bone == head {
+                return true;
+            }
+            let Some(parent) = sprite.h.nodes.get(bone).and_then(|node| usize::try_from(node.parent).ok()) else { break };
+            if bone == parent {
+                break;
+            }
+            bone = parent;
+        }
+        false
+    };
+    let hidden_bones: Vec<_> = (0..sprite.h.nodes.len()).map(in_head).collect();
+    // In some bodies the face is weighted to the neck. Cut its triangles
+    // above the head joint too, while leaving shoulders and chest intact.
+    let hidden: Vec<_> = model.bones.iter().zip(&model.weights).zip(&model.pos).map(|((bones, weights), position)| {
+        let bone = bones[(0..4).max_by_key(|&i| weights[i]).unwrap()] as usize;
+        hidden_bones.get(bone).copied().unwrap_or(false) || bone == neck && position[1] > head_joint.y
+    }).collect();
+    let cut = |batches: &[esf::Batch]| -> Vec<Vec<u32>> {
+        batches.iter().map(|batch| batch.indices.chunks_exact(3).filter(|tri| !tri.iter().any(|&v| hidden.get(v as usize).copied().unwrap_or(false))).flatten().copied().collect()).collect()
+    };
+    let kept = cut(&model.batches);
+    let (before, after): (usize, usize) = (model.batches.iter().map(|b| b.indices.len()).sum(), kept.iter().map(Vec::len).sum());
+    if after == before || after == 0 {
+        return None;
+    }
+    // the face's front: the head's vertices' farthest ahead
+    let ahead = model.pos.iter().zip(&hidden).filter(|(_, h)| **h).map(|(p, _)| p[2]).fold(head_joint.z, f32::max);
+    for (batch, indices) in model.batches.iter_mut().zip(kept) {
+        batch.indices = indices;
+    }
+    model.triangles = model.triangles.saturating_sub(((before - after) / 3) as u32);
+    Some([head_joint.x, head_joint.y, ahead])
+}
+
+/// First Person Body's eye (`fp_body_geometry`): the game's first
+/// person eye (`eye`) moved to the body's face (`face`, the bind pose's point
+/// under the body's place, `body`: its walk and scale, not its animation, so
+/// the view does not bob): straight ahead along its heading (`fwd`, level)
+/// to the face's plane, and up or down to its height (the game's eye sits
+/// over a gnome's or a dwarf's face, and under a troll's), so what is left of the body is
+/// behind and below it, as a head's eyes would have it; and, looking down
+/// (`look`, the eye's direction), further on, up to a tenth of that height
+/// over the feet straight down, as a head bows over the chest: the chest and
+/// the legs seen from in front of them, not edge on. None where that face is
+/// far from the game's eye (`rise` its height over the feet): more than a
+/// third of it ahead, behind or aside, more than half of it lower, or more
+/// than two fifths higher (an illusion's body of another size), which keeps
+/// the game's first person.
+fn fp_body_eye(body: &Matrix44<Ee>, face: [f32; 3], eye: glam::Vec3, fwd: glam::Vec3, look: glam::Vec3, rise: f32) -> Option<glam::Vec3> {
+    let at = body.mul_point(&Vect3::of(face[0], face[1], face[2]));
+    let at = glam::Vec3::new(at.x.0, at.y.0, at.z.0);
+    let fwd = glam::Vec3::new(fwd.x, 0.0, fwd.z).try_normalize()?;
+    let d = at - eye;
+    let ahead = d.dot(fwd);
+    let aside = (d - fwd * ahead).with_y(0.0).length();
+    let rise = rise.abs();
+    let fits = aside <= rise / 3.0 && ahead.abs() <= rise / 3.0 && d.y >= -rise * 0.5 && d.y <= rise * 0.4;
+    let bow = (rise + d.y) * 0.1 * (-look.normalize_or_zero().y).max(0.0);
+    fits.then(|| eye + fwd * (ahead.max(0.0) + bow) + glam::Vec3::Y * d.y)
+}
+
+#[cfg(test)]
+#[test]
+fn fp_body_eye_goes_to_the_face_where_it_fits() {
+    let eye = glam::Vec3::new(10.0, 1.7, 5.0);
+    let fwd = glam::Vec3::new(0.0, 0.0, 2.0);
+    let level = glam::Vec3::new(0.0, 0.0, 1.0);
+    let at = |x: f32, y: f32, z: f32| Matrix44::<Ee>::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &Vect3::of(x, y, z));
+    // a face 0.2 ahead of the axis and 0.1 under the eye: the eye at it
+    let moved = fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 1.6, 0.2], eye, fwd, level, 1.7).unwrap();
+    assert!((moved - glam::Vec3::new(10.0, 1.6, 5.2)).length() < 1e-4, "{moved}");
+    // looking straight down: a tenth of the face's height further, half way down half that
+    let down = fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 1.6, 0.2], eye, fwd, glam::Vec3::new(0.0, -3.0, 0.0), 1.7).unwrap();
+    assert!((down - glam::Vec3::new(10.0, 1.6, 5.36)).length() < 1e-4, "{down}");
+    let half = fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 1.6, 0.2], eye, fwd, glam::Vec3::new(0.0, -1.0, 3f32.sqrt()), 1.7).unwrap();
+    assert!((half - glam::Vec3::new(10.0, 1.6, 5.28)).length() < 1e-4, "{half}");
+    // a face behind the eye: only its height taken
+    assert_eq!(fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 1.7, -0.1], eye, fwd, level, 1.7), Some(eye));
+    // a gnome's face well under the game's eye: the eye down to it
+    let low = fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 1.2, 0.2], eye, fwd, level, 1.7).unwrap();
+    assert!((low - glam::Vec3::new(10.0, 1.2, 5.2)).length() < 1e-4, "{low}");
+    // a body far shorter or taller (an illusion): first person as the game's
+    assert_eq!(fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 0.8, 0.2], eye, fwd, level, 1.7), None);
+    assert_eq!(fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 2.5, 0.2], eye, fwd, level, 1.7), None);
+    // a troll's face over the game's eye: the eye up to it
+    let high = fp_body_eye(&at(10.0, 0.0, 5.0), [0.0, 2.3, 0.3], eye, fwd, level, 1.7).unwrap();
+    assert!((high - glam::Vec3::new(10.0, 2.3, 5.3)).length() < 1e-4, "{high}");
+    // or a face off to the side
+    assert_eq!(fp_body_eye(&at(11.0, 0.0, 5.0), [0.0, 1.6, 0.2], eye, fwd, level, 1.7), None);
+}
+
+#[cfg(test)]
+#[test]
+fn fp_body_geometry_removes_head_and_keeps_body_triangles() {
+    use vi::hsprite::{HSprite, Node};
+
+    let mut h = HSprite::new(0);
+    h.nodes.push(Node::default());
+    h.nodes.push(Node { parent: 0, ..Default::default() });
+    h.nodes.push(Node { parent: 1, inv_bind_world: Matrix44::identity(), ..Default::default() });
+    let mut sprite = CSprite::<Ee>::new(h, 1, 0, 0, F::ONE, true);
+    sprite.node_ids[7] = 2;
+    let mut model = esf::Model {
+        skinned: true,
+        pos: vec![[0.0, -1.0, 0.0]; 6],
+        bones: vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0]],
+        weights: vec![[255, 0, 0, 0]; 6],
+        batches: vec![esf::Batch { material: 0, layers: Vec::new(), indices: vec![0, 1, 2, 3, 4, 5], lod: None }],
+        ..Default::default()
+    };
+    // the head's vertex 5 the face's front, 0.3 ahead of its joint
+    model.pos[5] = [0.0, 0.1, 0.3];
+    let mut whole = model.clone();
+    assert_eq!(fp_body_geometry(&mut model, &sprite), Some([0.0, 0.0, 0.3]), "the face's front over the head's joint");
+    assert_eq!(model.batches[0].indices, [0, 1, 2], "the root's and the neck's below the head kept");
+    // a batch all head: emptied in its place, not taken out
+    whole.batches.push(esf::Batch { material: 1, layers: Vec::new(), indices: vec![3, 4, 5], lod: None });
+    assert!(fp_body_geometry(&mut whole, &sprite).is_some());
+    assert_eq!(whole.batches.iter().map(|b| b.indices.len()).collect::<Vec<_>>(), [3, 0], "batch 1 kept, empty");
+    // a body all head: nothing to draw, so first person as the game's
+    let mut head = whole.clone();
+    head.batches = vec![esf::Batch { material: 0, layers: Vec::new(), indices: vec![3, 4, 5], lod: None }];
+    assert_eq!(fp_body_geometry(&mut head, &sprite), None);
+    sprite.node_ids[7] = -1;
+    assert_eq!(fp_body_geometry(&mut model, &sprite), None, "no head node");
+}
+
+fn keep_fp_body_attachments(attached: &mut Vec<(i32, GpuModel)>, held: Held) {
+    attached.retain(|(node, _)| held.iter().flatten().any(|(_, held_node)| held_node == node));
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, era: esf::Era, races: Option<&net::creation::Creation>, player: bool, jumps: bool) -> Option<Puppet> {
+fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, era: esf::Era, races: Option<&net::creation::Creation>, player: bool, jumps: bool, body_wanted: bool) -> Option<Puppet> {
     let textures = render::library_textures(lib);
     // a pet's look no zone of this world holds: off the decorations' assets
     // (`decorlights::pet_asset_model`: the catapult in Odus)
@@ -1576,7 +1744,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                         crate::raceemote::grant_swim(lib, cs, &mut anims, e.drawn_model, player, races);
                     }
                     let held = held_by(sprite.as_ref(), e.creature.as_ref());
-                    let (attached, weapons, helm_worn, helm_aura) = match (&sprite, &e.creature) {
+                    let (mut attached, weapons, helm_worn, helm_aura) = match (&sprite, &e.creature) {
                         (Some(cs), Some(c)) => attach(lib, g, cs, c, held, e.drawn_model, player),
                         _ => (Vec::new(), [None; 3], false, None),
                     };
@@ -1654,7 +1822,20 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                             }
                         }
                     }
-                    aura.extend(helm_aura);
+                    // First Person Body (`fp_body_geometry`): a body that
+                    // holds items, not a form's (a wolf, a mouse: `racebody`)
+                    let fp_body = if body_wanted && !wisp { sprite.as_ref().filter(|cs| cs.holds_items).and_then(|cs| fp_body_geometry(&mut model, cs)) } else { None };
+                    if body_wanted {
+                        crate::say(&match fp_body {
+                            Some(f) => format!("first person body: body {:08X} built without its head, its face at {:.2} {:.2} {:.2}", e.drawn_model, f[0], f[1], f[2]),
+                            None => format!("first person body: body {:08X} is drawn as the game's first person (a form, or no head to leave out)", e.drawn_model),
+                        });
+                    }
+                    if fp_body.is_some() {
+                        keep_fp_body_attachments(&mut attached, held);
+                    } else {
+                        aura.extend(helm_aura);
+                    }
                     let mut gpu = g.renderer.upload(g.device, g.queue, &model, &[render::IDENTITY], &textures);
                     if !shells.is_empty() {
                         g.renderer.set_shells(g.device, &mut gpu, &model, &shells);
@@ -1662,7 +1843,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
                     p.set_casts();
                     Some(p)
                 })
@@ -1933,6 +2114,11 @@ fn redo(was: (u32, u32, Option<vi::cust::Look>, Held), now: (u32, u32, Option<vi
 /// was made anew.
 #[allow(clippy::too_many_arguments)]
 fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, races: Option<&net::creation::Creation>, mercs: Option<&net::session::Mercs>, jumps: bool) -> Option<Option<Puppet>> {
+    apply_view(lib, g, p, e, look, slot, game_ms, races, mercs, jumps, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::Entity, look: Option<vi::cust::Look>, slot: usize, game_ms: i64, races: Option<&net::creation::Creation>, mercs: Option<&net::session::Mercs>, jumps: bool, body_wanted: bool) -> Option<Option<Puppet>> {
     let player = dressed_as_player(e, mercs);
     if let Some(p) = p.as_mut().filter(|p| (p.id, p.model, p.player) == (e.id, e.drawn_model, player))
         && let Some(cs) = p.sprite.as_mut()
@@ -1961,6 +2147,7 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
     };
     // Spread rebuilds that only change the texture pack across frames.
     let r = match p.as_ref() {
+        Some(p) if p.fp_body_requested != body_wanted => Redo::Build,
         Some(p) if p.era != lib.view_for(e.drawn_model as i32) => Redo::Build,
         // built on a device since lost: at once, never one a frame (Live crash report 5821)
         Some(p) if p.device != crate::gpulost::device() => Redo::Build,
@@ -1969,7 +2156,7 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
     };
     match r {
         Redo::Keep => None,
-        Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps))),
+        Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted))),
         Redo::Items => {
             if let Some(p) = p.as_mut()
                 && let (Some(cs), Some(c)) = (&p.sprite, &e.creature)
@@ -1980,7 +2167,11 @@ fn apply(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entity::En
                 (p.attached, p.weapons, _, helm_aura) = lib.with_view(p.era, || attach(lib, g, cs, c, p.held, p.model, player));
                 // the helm's aura's particles made again with it
                 p.aura.retain(|w| w.first != 64 * (crate::aura::HELM + 1));
-                p.aura.extend(helm_aura);
+                if p.fp_body.is_some() {
+                    keep_fp_body_attachments(&mut p.attached, p.held);
+                } else {
+                    p.aura.extend(helm_aura);
+                }
                 p.set_casts();
             }
             None
@@ -4140,7 +4331,7 @@ impl Play {
         // Msg000D reads `m_speed` out of the dump
         let speed = dump.speed;
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -5080,6 +5271,11 @@ impl Play {
         if self.has_self() {
             self.auto_attack_tick(walker, now);
             self.self_visibility(walker);
+            // First Person Body's eye, at the face (`fp_body_eye`):
+            // after the walker's frame put the game's, before it is drawn
+            if let Some(at) = self.fp_body_eye {
+                walker.eye.position = Vect3::of(at.x, at.y, at.z);
+            }
             self.options_tick();
             self.tell_shouts();
         }
@@ -5228,8 +5424,9 @@ impl Play {
                 let previewed = dyeplay::preview(&self.dyepick, e);
                 let e = previewed.as_ref().unwrap_or(e);
                 let look = e.creature.as_ref().map(look_of);
-                apply(lib, &mut g, &mut self.self_puppet, e, look, slot, game_ms, self.session.creation.as_ref(), self.session.mercs.as_ref(), self.session.jumps);
-                let want = cape_of(&self.session, e);
+                let body_wanted = self.first_person_body(walker);
+                apply_view(lib, &mut g, &mut self.self_puppet, e, look, slot, game_ms, self.session.creation.as_ref(), self.session.mercs.as_ref(), self.session.jumps, body_wanted);
+                let want = if body_wanted { None } else { cape_of(&self.session, e) };
                 if let Some(p) = self.self_puppet.as_mut() {
                     wear_cape(lib, &mut g, p, want);
                 }
@@ -5879,7 +6076,7 @@ impl Play {
     /// The player's own plate while Own Name Plate is on and its body drawn
     /// (`self_shown`): its name in its name's colour at its name node.
     fn own_plate(&self) -> Option<Plate> {
-        if !crate::settings::own_plate() || !self.self_shown {
+        if !crate::settings::own_plate() || !self.self_shown || self.fp_body_eye.is_some() {
             return None;
         }
         let at = self.self_name_at?;
@@ -8112,6 +8309,42 @@ impl Play {
         let manual_in = !freecam && self.mode == 38 && walker.cam.effect.manual_terp == F::ONE;
         let mode = if freecam { 3 } else { walker.cam.camera_mode };
         (self.self_shown, self.cam_inside) = own_actor_shown(self.self_shown, mode, self.death.is_some(), d.magnitude(), flags, manual_in);
+        // First Person Body: the body drawn where it fits the eye
+        // (`fp_body_eye`), the eye moved to its face (`frame`)
+        self.fp_body_eye = None;
+        let mut fits = None;
+        if self.first_person_body(walker)
+            && flags & 0x200 == 0
+            && let (Some(face), Some(cs)) = (self.self_puppet.as_ref().and_then(|p| p.fp_body), walker.sprite.as_ref())
+        {
+            // the body's place, its walk and scale: not its animation's root, so no bob
+            let centre = Matrix44::mul(&Matrix44::scale(cs.h.default_scale), &walker.actor());
+            let eye = glam::Vec3::from(walker.eye.position.to_array());
+            let fwd = walker.actor().to_cols()[2];
+            let rise = eye.y - walker.cam.walk.phys.smooth_location().y.0;
+            let look = glam::Vec3::from(walker.eye.direction.to_array());
+            self.fp_body_eye = fp_body_eye(&centre, face, eye, glam::Vec3::new(fwd[0], fwd[1], fwd[2]), look, rise);
+            if self.fp_body_eye.is_some() {
+                self.self_shown = true;
+            }
+            fits = Some(self.fp_body_eye.is_some());
+            if fits != self.fp_body_said {
+                let at = centre.mul_point(&Vect3::of(face[0], face[1], face[2]));
+                let d = glam::Vec3::new(at.x.0, at.y.0, at.z.0) - eye;
+                let how = if self.fp_body_eye.is_some() { "the body drawn, the eye at its face" } else { "the game's first person (the body does not fit the eye)" };
+                crate::say(&format!("first person body: {how}: the face {:.2} up, {:.2} level from the eye, its height {rise:.2}", d.y, d.with_y(0.0).length()));
+            }
+        }
+        self.fp_body_said = fits;
+    }
+
+    /// First Person Body (Extended > Gameplay > Camera, Heirloom ticket
+    /// 4021) wanted now: on, in first person (camera mode 0), alive, not
+    /// under the manual camera (mode 38) nor Freecam's view (which sees the
+    /// body whole from outside). The body is drawn so (`fp_body_geometry`)
+    /// where it can be; elsewhere first person is the game's.
+    fn first_person_body(&self, walker: &Walker) -> bool {
+        crate::settings::client().first_person_body && walker.cam.camera_mode == 0 && self.death.is_none() && self.mode != 38 && !walker.freecam_drawn()
     }
 
     /// `ToggleP74`: autorun on or off, and the line saying so ("%S: %S",
