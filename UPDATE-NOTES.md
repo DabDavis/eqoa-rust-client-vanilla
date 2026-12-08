@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · The browser page enters the world again
+
+- The browser page stopped as you entered the world after tonight's update ("time not implemented on this platform"). It enters as before now.
+
 ## 2026-12-08 · Ray tracing: sun and lamp shadows, Traced Light, Traced Reflections
 
 - **New option: Ray Tracing** (Extended → Graphics → Lighting, under Light Shadows). With Dynamic Lighting and Sun Shadows on, the sun's shadows are traced by your graphics card's ray tracing hardware instead of drawn into shadow maps: crisp at every distance out to the fog, no blocky or shimmering edges, and trees' leaves cast their shapes. With **Light Shadows** on too, fires, braziers, lanterns and your own light cast traced shadows as well: every light in reach (not only the nearest eight), and none of the six shadow maps a light used to draw.
