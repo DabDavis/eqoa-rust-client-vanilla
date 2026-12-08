@@ -1273,8 +1273,8 @@ or a browser (each described where it lives below):
   the same, the note first).
 - **Hide UI** (H): everything drawn over the world hidden until H again or a
   window opens.
-- **Streamer Mode** (F2, or `/streamer`; the server owner's of 2026-12-08, for
-  videos and screenshots; `streamcam`): the camera leaves the character and
+- **Freecam** (F2, or `/freecam`; the server owner's of 2026-12-08, for videos
+  and screenshots; `freecam`): the camera leaves the character and
   flies on its own within 28 of the head in every direction (it clears
   Freeport's walls by 4 to 5 bodies), never through a wall; the character
   stands where it is, the server hears nothing of it, and an attack on the

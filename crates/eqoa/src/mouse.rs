@@ -724,8 +724,8 @@ impl Mouse {
         look
     }
 
-    /// This frame's drag and the wheel's notches, taken (Streamer Mode's
-    /// look and push, `streamcam`).
+    /// This frame's drag and the wheel's notches, taken (Freecam's look
+    /// and push, `freecam`).
     pub fn take_drag(&mut self) -> ((f64, f64), f32) {
         let wheel = std::mem::take(&mut self.wheel);
         (self.take_look(), wheel)

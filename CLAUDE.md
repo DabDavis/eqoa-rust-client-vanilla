@@ -9,7 +9,7 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
 - Vanilla: nothing that changes the game's picture or play beyond what README "Vanilla" keeps (widescreen, the
   untethered frame rate, the mouse and the touch screen, the keyboard with WASD and the Controls page, 1,000 lines
   of chat, no green backdrop behind the start menu's windows, the Extended options, the updater, the 2002 disc's
-  art on F9, Hide UI on H, Streamer Mode on F2, names from farther and smaller zoomed out (and every one in a crowd, Overlapping Names
+  art on F9, Hide UI on H, Freecam on F2, names from farther and smaller zoomed out (and every one in a crowd, Overlapping Names
   Show), Ignore Shouts kept, Update Notices, Text Sharp or Smooth, Loading Screens Longer or Instant (Render Scale x2/x4
   taken out 2026-12-08, too heavy), HUD Nearest or Sharp (Nearest, the game's, by default: Sharp has a cost)).
   A new client-side addition is the maintainer's call: ask first. Sharp filtering is for the 2D layer and the text

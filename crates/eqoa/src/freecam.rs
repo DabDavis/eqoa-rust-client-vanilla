@@ -1,9 +1,9 @@
-//! Streamer Mode, the client's own (the server owner, 2026-12-08: "Let's add
-//! a streamer mode players can use ... purely for cinematic videos,
-//! screenshots"; the PS2 has no such thing): the camera leaves the
-//! character and flies on its own, as a GM's `#fly` moves a body, within
-//! `REACH` of the character's head in every direction and never through a
-//! wall.
+//! Freecam, the client's own (the server owner, 2026-12-08: "Let's add a
+//! streamer mode players can use ... purely for cinematic videos,
+//! screenshots", then "rename it to freecam"; the PS2 has no such thing):
+//! the camera leaves the character and flies on its own, as a GM's `#fly`
+//! moves a body, within `REACH` of the character's head in every direction
+//! and never through a wall.
 //!
 //! Nothing of the character changes: it stands where it stood, the server
 //! hears nothing of the mode (every message it gets is as before), and
@@ -13,8 +13,8 @@
 //!
 //! In and out (the owner: "a CLEAR means to enter and exit"): the Controls
 //! page's row (F2 by default, `binds::ROWS`; a controller's button can be
-//! put on it there) and `/streamer` (`on`, `off`, nothing to turn it over),
-//! each said in the chat (`Play::streamer_seen`). While it is on, a notice
+//! put on it there) and `/freecam` (`on`, `off`, nothing to turn it over),
+//! each said in the chat (`Play::freecam_seen`). While it is on, a notice
 //! at the top of the screen says how to leave (`draw`), unless Hide UI (H)
 //! has hidden what is over the world: it goes with the rest, for a clean
 //! picture. It ends by itself at a death, at a world entry (`Play::new`) or
@@ -31,7 +31,7 @@
 //! out (`EASE`), for a steady picture. The walk takes no move meanwhile, and
 //! the jump, autorun and follow do nothing: the body stands. The start
 //! menu's framing (camera style 1) shows the character as ever, and the
-//! streamer's view comes back as it closes.
+//! free camera's view comes back as it closes.
 //!
 //! Walls: the camera is a sphere of the game camera's size (`RADIUS`,
 //! `m_collisionRadius`), swept from where it is to where it goes through the
@@ -104,17 +104,17 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether Streamer Mode is on.
+/// Whether Freecam is on.
 pub fn on() -> bool {
     ON.with(|o| o.get())
 }
 
-/// Turned on or off (the key, `/streamer`, a death, a world entry).
+/// Turned on or off (the key, `/freecam`, a death, a world entry).
 pub fn set(on: bool) {
     ON.with(|o| o.set(on));
 }
 
-/// `/streamer`'s word: on, off, or turned over (nothing); anything else is
+/// `/freecam`'s word: on, off, or turned over (nothing); anything else is
 /// how to type it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -133,23 +133,23 @@ pub fn command(arg: &str) -> Command {
     }
 }
 
-/// What `/streamer` with no meant word says.
-pub const HELP: &str = "/streamer: Streamer Mode on or off; /streamer on, /streamer off";
+/// What `/freecam` with no meant word says.
+pub const HELP: &str = "/freecam: Freecam on or off; /freecam on, /freecam off";
 
 /// The chat's line as the mode comes on (`key`, the key that leaves it,
 /// `None` for no key), as it goes, and when it cannot come on.
 pub fn on_line(key: Option<&str>) -> String {
-    format!("Streamer Mode: on. The camera flies free of your character, which stands where it is and can still be attacked. {}.", leave_words(key))
+    format!("Freecam: on. The camera flies free of your character, which stands where it is and can still be attacked. {}.", leave_words(key))
 }
-pub const OFF_LINE: &str = "Streamer Mode: off. The camera is back on your character.";
-pub const DEAD_LINE: &str = "Streamer Mode: not while dead.";
+pub const OFF_LINE: &str = "Freecam: off. The camera is back on your character.";
+pub const DEAD_LINE: &str = "Freecam: not while dead.";
 
-/// How to leave: "Press F2 or type /streamer to bring the camera back", or
+/// How to leave: "Press F2 or type /freecam to bring the camera back", or
 /// only the command with no key on the row.
 fn leave_words(key: Option<&str>) -> String {
     match key {
-        Some(k) => format!("Press {k} or type /streamer to bring the camera back"),
-        None => "Type /streamer to bring the camera back".to_string(),
+        Some(k) => format!("Press {k} or type /freecam to bring the camera back"),
+        None => "Type /freecam to bring the camera back".to_string(),
     }
 }
 
@@ -175,7 +175,7 @@ pub struct Input {
     pub inverted: bool,
 }
 
-/// The camera while the mode is on (`Walker::streamer`).
+/// The camera while the mode is on (`Walker::freecam`).
 #[derive(Clone, Copy, Debug)]
 pub struct Cam {
     /// Where the eye is: the sphere's centre.
@@ -189,7 +189,7 @@ pub struct Cam {
     /// This frame's asks, taken by `step`.
     pub input: Input,
     /// The game camera's eye as it last was, under this one: the view put
-    /// back as the mode ends (`Walker::end_streamer`).
+    /// back as the mode ends (`Walker::end_freecam`).
     pub under: Eye<Ee>,
 }
 
@@ -329,7 +329,7 @@ pub fn draw(ui: &mut UiRaster, key: Option<&str>) {
 /// The notice's lines and their colours.
 pub fn notice_lines(key: Option<&str>) -> [(String, [f32; 4]); 3] {
     [
-        ("STREAMER MODE".to_string(), TITLE),
+        ("FREECAM".to_string(), TITLE),
         (leave_words(key), WHITE),
         ("Your character can still be attacked.  H hides this.".to_string(), WARN),
     ]
@@ -537,9 +537,9 @@ mod tests {
         assert_eq!(command(" ON "), Command::On);
         assert_eq!(command("off"), Command::Off);
         assert_eq!(command("maybe"), Command::Help);
-        assert!(on_line(Some("F2")).ends_with("Press F2 or type /streamer to bring the camera back."));
-        assert!(on_line(None).ends_with(" Type /streamer to bring the camera back."));
-        assert_eq!(notice_lines(Some("F2"))[1].0, "Press F2 or type /streamer to bring the camera back");
+        assert!(on_line(Some("F2")).ends_with("Press F2 or type /freecam to bring the camera back."));
+        assert!(on_line(None).ends_with(" Type /freecam to bring the camera back."));
+        assert_eq!(notice_lines(Some("F2"))[1].0, "Press F2 or type /freecam to bring the camera back");
         assert!(notice_lines(Some("F2"))[2].0.contains("H hides this"));
     }
 

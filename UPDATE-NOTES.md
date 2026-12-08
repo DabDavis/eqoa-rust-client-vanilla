@@ -5,12 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-08 · Streamer Mode: a free camera for videos and screenshots
+## 2026-12-08 · Freecam: fly the camera free for videos and screenshots
 
-- **Streamer Mode**: press **F2** (or type **/streamer**) and the camera leaves your character to fly on its own, for videos and screenshots. **W/S** fly along where you look, **A/D** to the side, **the mouse** (hold a button and drag), **I/J/K/L** or **the right stick** look round, **Page Up/Page Down** go straight up and down, **Shift** goes slower, and the **wheel** gives a nudge forward or back. A controller's left stick flies it too.
+- **Freecam**: press **F2** (or type **/freecam**) and the camera leaves your character to fly on its own, for videos and screenshots. **W/S** fly along where you look, **A/D** to the side, **the mouse** (hold a button and drag), **I/J/K/L** or **the right stick** look round, **Page Up/Page Down** go straight up and down, **Shift** goes slower, and the **wheel** gives a nudge forward or back. A controller's left stick flies it too.
 - It goes **28 away from your character in every direction**, enough to rise 4 to 5 bodies over Freeport's walls, and **never through a wall, a floor or a roof**.
 - **Your character is not protected**: it stands where you left it and anything that attacks it hits it as always. Keep an eye on it.
-- A notice at the top of the screen says how to leave: **F2 again or /streamer**. **H** (Hide UI) hides the notice with the rest of the screen for a clean picture. Dying, zoning or being moved away ends Streamer Mode and brings the camera back. F2 can be moved, or put on a controller button, on the Controls page (F1).
+- A notice at the top of the screen says how to leave: **F2 again or /freecam**. **H** (Hide UI) hides the notice with the rest of the screen for a clean picture. Dying, zoning or being moved away ends Freecam and brings the camera back. F2 can be moved, or put on a controller button, on the Controls page (F1).
 
 ## 2026-12-08 · Traced Light: no more line across the shrubs
 
