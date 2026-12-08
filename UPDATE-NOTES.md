@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Form of the Mauler can be auto-cast
+
+- The shaman's **Form of the Mauler** can now be set to auto-cast like the other forms. Its description ("Changes your appearance, raising your STR...") had it taken for an illusion, which auto-cast leaves alone.
+
 ## 2026-12-08 · First Person Body: see your own body in first person
 
 - **New option: First Person Body** (Extended → Gameplay → Camera, under Screen Shake; Off by default). In first person (**P**, or the wheel past the closest zoom) your own character is drawn round the camera, with what it holds: **look down** and you see your hands with your weapon and shield, your arms, your legs and your feet, and your legs stride under you as you walk; in a fight your arm and weapon swing up into the bottom of the view. Your head, hair and helm are left out, so nothing gets in the way, and your cape and your own name are hidden while you look out of your eyes.

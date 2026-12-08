@@ -201,9 +201,14 @@ fn has(s: &str, words: &[&str]) -> bool {
 /// Whether a "form of" ability is an illusion's form (no kind for auto-cast);
 /// one whose words name only a change kept up, no look, is a buff (Heirloom
 /// petition 3841: the monk's Form of the Master, "Increase STR/DEX/STA/AGI by
-/// 300, Increase AC by 1500, 30min", could not be made auto).
+/// 300, Increase AC by 1500, 30min", could not be made auto). A change of
+/// "appearance" that raises the caster's own stats is a buff's form too, as
+/// the other forms' "wolf form" is (Live petition 5945: the shaman's Form of
+/// the Mauler, "Changes your appearance, raising your STR by 95 and maximum HP
+/// by 350 for 30 minutes", could not be made auto, the only form so worded).
 fn an_illusions_form(a: &Ability, d: &str) -> bool {
-    d.contains("form of") && (!names_a_change(a) || has(d, &["illusion", "appearance", "look like", "turns you", "transform"]))
+    let raises = names_a_change(a) || has(d, &["raising your", "raises your"]);
+    d.contains("form of") && (!raises || has(d, &["illusion", "look like", "turns you", "transform"]) || (d.contains("appearance") && !has(d, &["raising your", "raises your"])))
 }
 
 /// Whether the words name a size change ("Grow", "growth"), which is no
@@ -1088,6 +1093,11 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Form of the Master", master, 0)), Some(Kind::Buff));
         assert_eq!(guess(&ab(1, 0, "Form of the Wolf", "Illusion: Wolf. Increase run speed", 0)), None);
         assert_eq!(guess(&ab(1, 0, "Form of the Bear", "You take the form of a bear", 0)), None);
+        // Live petition 5945: the shaman's Form of the Mauler raises stats with
+        // its change of appearance; a change of appearance alone is still none
+        let mauler = "Changes your appearance, raising your STR by 95 and maximum HP by 350 for 30 minutes. Heals you 350 HP.";
+        assert_eq!(guess(&ab(1, 0, "Form of the Mauler", mauler, 0)), Some(Kind::Buff));
+        assert_eq!(guess(&ab(1, 0, "Form of the Fox", "Changes your appearance to a fox for 30 minutes", 0)), None);
     }
 
     /// Heirloom petition 3930: the cleric's and necromancer's undead nukes
