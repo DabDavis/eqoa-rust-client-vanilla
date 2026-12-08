@@ -260,7 +260,7 @@
 //!   by default; On: a weapon set used again puts back what it took off, the
 //!   server's, work board 1581: `gear::use_message`); Auto Weapon Swap (Off by
 //!   default; On: an ability whose weapon the hands do not hold has the server
-//!   take up the first weapon set that holds it, `Play::send_0032`);
+//!   take up the first weapon set that holds it, `Play::use_skill_tail`);
 //! - Chat (2026-11-10, a GM's petition 1463: "This should be off by
 //!   default for ps2 players and a toggle option"): Item Links (On by default:
 //!   items linked from the inventory into the chat line, drawn purple in the
@@ -1527,7 +1527,7 @@ impl WndOptions {
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
                     // Auto Weapon Swap (jibrish, 2026-12-07): the next
-                    // ability's 0x0032 (`Play::send_0032`)
+                    // ability's 0x0032 (`Play::use_skill_tail`)
                     AUTO_WEAPON_SWAP => c.auto_weapon_swap = !c.auto_weapon_swap,
                     // Auto Loot (petition 3008): the next corpse opened
                     // (`Play::auto_loot`)

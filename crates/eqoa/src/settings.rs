@@ -1718,7 +1718,7 @@ pub struct ClientOptions {
     /// the type required by the ability, if its on one of their ... equipment
     /// hot bars"): an ability used asks the server to take up the first weapon
     /// set that holds the weapon it needs when the hands do not (0x0032's Auto
-    /// Weapon Swap byte, `Play::send_0032`; go-eqoa-server's `gearauto.go`).
+    /// Weapon Swap byte, `Play::use_skill_tail`; go-eqoa-server's `gearauto.go`).
     /// Off by default.
     pub auto_weapon_swap: bool,
     /// Auto Loot (Heirloom petition 3008, Cucumber: "when you open the loot

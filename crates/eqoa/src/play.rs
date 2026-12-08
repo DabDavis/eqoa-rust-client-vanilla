@@ -10622,13 +10622,8 @@ impl Play {
         self.session.send(&w.data);
     }
 
-    /// `Send0032`: use an ability, by its slot, on the target; on a server
-    /// whose patch has it, with S2's record of the pad after (the live S2's
-    /// cave before SendRaw: 11 bytes). Else, with Auto Weapon Swap on (Extended
-    /// > Other > Combat; jibrish, 2026-12-07), one byte more, `AUTO_WEAPON_SWAP`:
-    /// the server takes up the first weapon set that holds the weapon the
-    /// ability needs when the hands do not (go-eqoa-server's `gearauto.go`);
-    /// an old server reads the ability alone.
+    /// `Send0032`: use an ability, by its slot, on the target, with
+    /// `use_skill_tail`'s bytes after.
     fn send_0032(&mut self, id: i64) {
         if self.carried_gem() == Some(id) {
             return;
@@ -10650,12 +10645,26 @@ impl Play {
         self.attack.ability_sent = self.abilities.get(&id).filter(|a| crate::settings::attack_abilities() && !self.auto_attack && at == self.target && starts_attack(a) && self.hostile(at)).map(|_| (id, at, self.session.now()));
         let mut w = net::stream::Writer::op(0x0032);
         w.u32(self.ability_token).u8(slot as u8).u32(at);
+        self.use_skill_tail(&mut w);
+        self.session.send(&w.data);
+    }
+
+    /// 0x0032's bytes after the target, a press's and Auto-Cast's alike
+    /// (`autoplay`'s `auto_send`): on a server whose patch has it, S2's record
+    /// of the pad (the live S2's cave before SendRaw: 11 bytes). Else, with
+    /// Auto Weapon Swap on (Extended > Other > Combat; jibrish, 2026-12-07),
+    /// one byte, `AUTO_WEAPON_SWAP`: the server takes up the first weapon set
+    /// that holds the weapon the ability needs when the hands do not
+    /// (go-eqoa-server's `gearauto.go`); an old server reads the ability
+    /// alone. Auto-Cast once sent neither (jibrish, 2026-12-08: "It works
+    /// perfectly if manually hitting the ability, but does not work on
+    /// autocast").
+    fn use_skill_tail(&self, w: &mut net::stream::Writer) {
         if crate::s2::get().use_skill_record {
             w.bytes(&self.presses.tail());
         } else if crate::settings::auto_weapon_swap() {
             w.u8(AUTO_WEAPON_SWAP);
         }
-        self.session.send(&w.data);
     }
 
     /// A keyboard's or a pointer's key for the HUD's quick menus (the
