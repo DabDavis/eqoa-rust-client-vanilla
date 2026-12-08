@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Glowing black marble sorts as a gem
+
+- **Glowing black marble now counts as a gem** in the bank's and bags' Gems and Crafting filters and their sort, like the Zaoran Plateau's other glowing gems.
+
 ## 2026-12-08 · A red dot on the chat tab with a tell waiting
 
 - **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
