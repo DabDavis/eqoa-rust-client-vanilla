@@ -728,11 +728,11 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 43] = [
+    pub const GRAPHICS_KEYS: [&str; 44] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
-        "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
@@ -764,7 +764,7 @@ pub mod transfer {
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
-                dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
+                dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
@@ -2090,6 +2090,14 @@ pub struct ClientOptions {
     /// placed lights, spells and glowing weapons lighting what is round them
     /// (`lights`, `render::lit`). Off by default.
     pub dynamic_lighting: bool,
+    /// Personal Light (Extended > Graphics > Lighting & Shadows, 2026-12-08,
+    /// players' tickets: "toggle the player's natural lantern light on and
+    /// off", "blinding when in a snow biome"): on, the game's light round
+    /// the player's own character (`vi::tod::PersonalLight`, the view's
+    /// `point`) as ever; off, none, under every lighting (the PS2's, Dynamic
+    /// Lighting, Traced Light), the other lights as they are
+    /// (`Play::point_light`). On by default.
+    pub personal_light: bool,
     /// Loading Screens: Longer, a long trip (Return Home, a coach, a port of
     /// 200 or more with zones a PS2 would read, another world) keeps the
     /// loading screen up at least a second, as a PS2's disc read would
@@ -2462,6 +2470,7 @@ impl Default for ClientOptions {
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             dynamic_lighting: false,
+            personal_light: true,
             loading_longer: true,
             hud: render::ui::HudFilter::Nearest,
             output: None,
@@ -2966,6 +2975,10 @@ impl ClientOptions {
         if self.dynamic_lighting {
             s.push_str("dynamic_lighting=on\n");
         }
+        // Personal Light only when off
+        if !self.personal_light {
+            s.push_str("personal_light=off\n");
+        }
         // Loading Screens only when Instant
         if !self.loading_longer {
             s.push_str("loading=instant\n");
@@ -3393,6 +3406,8 @@ impl ClientOptions {
                 }
                 ("dynamic_lighting", "on") => c.dynamic_lighting = true,
                 ("dynamic_lighting", "off") => c.dynamic_lighting = false,
+                ("personal_light", "on") => c.personal_light = true,
+                ("personal_light", "off") => c.personal_light = false,
                 ("loading", "longer") => c.loading_longer = true,
                 ("loading", "instant") => c.loading_longer = false,
                 // Render Scale (x2, x4) was taken out on 2026-12-08, too
@@ -5809,6 +5824,25 @@ mod tests {
         }
     }
 
+    /// Personal Light, on by default (the game's light round the player),
+    /// kept only when off; anything but on or off leaves it on. The control:
+    /// Dynamic Lighting's line is not its.
+    #[test]
+    fn personal_light_kept_only_when_off() {
+        let d = ClientOptions::default();
+        assert!(d.personal_light, "on, the game's");
+        assert!(!d.to_text().contains("personal_light"), "the default not written");
+        let off = ClientOptions { personal_light: false, ..Default::default() };
+        assert_eq!(off.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\npersonal_light=off\n");
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+        assert!(ClientOptions::from_text("personal_light=on") == d);
+        let both = ClientOptions { personal_light: false, dynamic_lighting: true, ..Default::default() };
+        assert_eq!(ClientOptions::from_text(&both.to_text()), both);
+        for bad in ["personal_light=0", "personal_light=", "personal_light=Off", "light=off", "dynamic_lighting=off"] {
+            assert!(ClientOptions::from_text(bad).personal_light, "{bad}: on, the default");
+        }
+    }
+
     /// Particles, PS2 by default (the game's look), kept only when Exact;
     /// anything but ps2 or exact leaves it PS2. The control: Ground Fog's
     /// Exact is not the particles'.
@@ -7789,7 +7823,7 @@ mod tests {
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
-            dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
+            dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,

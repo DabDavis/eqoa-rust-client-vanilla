@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Personal Light: turn off the light round your own character
+
+- **New option: Personal Light** (Extended → Graphics → Lighting & Shadows, under Dynamic Lighting). The game hangs a warm light over your character at night and in storms, like a lantern. **On** (the default) keeps it as it has always been; **Off** turns it off, so the night, a dungeon or a snowstorm is lit only by the world's own light: the moon, torches, lamps and spells.
+- It works with every lighting: the game's own, Dynamic Lighting, and Traced Light (Sky and Bounce). It changes at once, and turned back on the light is there at once.
+- Only your own light goes. Torches, lamps, spells, glowing weapons and what other players wear still light as before.
+
 ## 2026-12-08 · Traced Light: no dark half of the screen when you turn
 
 - **Fixed: with Traced Light on Bounce, turning the camera quickly darkened the side you turned toward**, often half the screen, with a hard slanted edge, on every frame of the turn. It showed most by night outdoors. In a dark room the same side went bright instead. The game traces its light just after drawing each frame, so anything a turn brings into view has no light traced for it yet, and it got a rough guess. The lower your frame rate and the faster you turn, the more of the screen that was. Now it gets the light the rest of the screen has for surfaces facing the same way, blended smoothly from the edge of what was already traced, and it settles into its own traced light a frame later. Sky Light gets the same fix.

@@ -937,6 +937,56 @@ fn casting(w: (i64, i64), now: i64) -> bool {
     !(now < w.0) && now < w.1
 }
 
+/// The personal light `light` stepped at `now` and `hour` (`rain`,
+/// `outdoors`, overcast: the weather's, `vi::tod::PersonalLight::step`), as
+/// Personal Light (`ClientOptions::personal_light`) lets it be lit: stepped
+/// either way, so its radius ramps on as the game's and it comes back as it
+/// would be, but none while `on` is false. The view's `point` is the one
+/// place every lighting takes it from (the PS2's uniform, Dynamic Lighting's
+/// list and Light Shadows, Traced Light's: `render::lit::listed`), and it is
+/// only the player's own: no other player's character has one.
+type Fe = vi::fpu::F<vi::fpu::Ee>;
+fn personal_point(light: &mut vi::tod::PersonalLight<vi::fpu::Ee>, now: i64, hour: f32, (rain, outdoors, o): (Fe, Fe, Fe), on: bool) -> Option<(glam::Vec3, f32, glam::Vec3)> {
+    let (at, r, c) = light.step(now, vi::fpu::F::new(hour), rain, outdoors, o)?;
+    on.then(|| (glam::Vec3::new(at.x.0, at.y.0, at.z.0), r.0, glam::Vec3::new(c[0].0, c[1].0, c[2].0)))
+}
+
+#[cfg(test)]
+mod personal_light_tests {
+    use super::personal_point;
+    use render::lit::{Lights, PERSONAL_KEY, PointLight, listed};
+    use vi::fpu::F;
+
+    /// Personal Light: at night the light ramps to its full 20 and is the
+    /// first of the frame's list (`render::lit::listed`, which the PS2's
+    /// uniform, Dynamic Lighting and Traced Light all take), a fire beside
+    /// it; Off, none: the list holds the fire alone, and the light is still
+    /// stepped, so On again it is back at once, as it would be. By day it
+    /// goes either way (the control).
+    #[test]
+    fn personal_light_off_leaves_it_out_of_the_frames_lights() {
+        let fire = PointLight { at: glam::Vec3::new(10.0, 0.0, 0.0), range: 26.0, color: glam::Vec3::new(1.0, 0.5, 0.2), fixed: true, ..Default::default() };
+        let others = Lights::new(&[fire]);
+        let dry = (F::ZERO, F::ONE, F::ZERO);
+        let mut light = vi::tod::PersonalLight::default();
+        light.at = vi::vect::Vect3::new(F::new(1.0), F::new(3.0), F::new(2.0));
+        assert!(personal_point(&mut light, 0, 22.0, dry, true).is_none(), "radius 0 at the start");
+        let on = personal_point(&mut light, 10_000, 22.0, dry, true).expect("on: the light by night");
+        assert_eq!((on.0, on.1), (glam::Vec3::new(1.0, 3.0, 2.0), 20.0), "3 over the player, its full 20");
+        let l = listed(Some(on), &others);
+        assert_eq!((l.len(), l.as_slice()[0].key, l.as_slice()[1]), (2, PERSONAL_KEY, fire), "on: the personal light first, the fire kept");
+        let off = personal_point(&mut light, 20_000, 22.0, dry, false);
+        assert!(off.is_none(), "off: no light");
+        assert_eq!(listed(off, &others).as_slice(), &[fire], "off: the fire alone");
+        assert_eq!(light.radius, F::new(20.0), "still stepped while off");
+        assert_eq!(personal_point(&mut light, 20_033, 22.0, dry, true).map(|p| p.1), Some(20.0), "on again: back at once, at full");
+        // the control: by day it shrinks away, on or off
+        let mut day = light;
+        assert!(personal_point(&mut day, 40_000, 12.0, dry, true).is_none(), "day: none, on");
+        assert!(personal_point(&mut light, 40_000, 12.0, dry, false).is_none(), "day: none, off");
+    }
+}
+
 fn far_pose_every(far: u32) -> u32 {
     far.div_ceil(FAR_POSE_BUDGET).max(1)
 }
@@ -7909,14 +7959,14 @@ impl Play {
 
     /// The frame's point light: the personal light 3 above the player
     /// (`SetPersonalLight(int actor, ...)`: the actor's up axis × 3), its
-    /// radius stepped (`SetupTimeOfDayLights`) at `hour` under the weather.
+    /// radius stepped (`SetupTimeOfDayLights`) at `hour` under the weather;
+    /// none while Personal Light is off (`personal_point`).
     pub fn point_light(&mut self, walker: &Walker, now: i64, hour: f32, weather: Option<&crate::weather::Weather>) -> Option<(glam::Vec3, f32, glam::Vec3)> {
         use vi::fpu::F;
         let p = walker.cam.walk.phys.position;
         self.light.at = vi::vect::Vect3::new(p.x, p.y + F::new(3.0), p.z);
         let (rain, o, out) = weather.map_or((F::ZERO, F::ZERO, F::ONE), |w| (w.atm.intensity, w.atm.overcast_interp(), w.outdoors.intensity));
-        let (at, r, c) = self.light.step(now, F::new(hour), rain, out, o)?;
-        Some((glam::Vec3::new(at.x.0, at.y.0, at.z.0), r.0, glam::Vec3::new(c[0].0, c[1].0, c[2].0)))
+        personal_point(&mut self.light, now, hour, (rain, out, o), crate::settings::client().personal_light)
     }
 
     /// The P key in play (`InitCameraStyle`): first person and back.

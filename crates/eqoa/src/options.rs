@@ -76,7 +76,10 @@
 //! - Lighting (2026-11-08): Dynamic Lighting (Off, the PS2's: the strip
 //!   programs' light per vertex, the personal light the one point light;
 //!   On: the light per fragment, and the fires, placed lights, spells and
-//!   glowing weapons lighting what is round them, `lights`, `render::lit`)
+//!   glowing weapons lighting what is round them, `lights`, `render::lit`),
+//!   Personal Light (2026-12-08, players' tickets: On, the game's light
+//!   round the player's own character by night; Off, none under any
+//!   lighting, every other light as it is, `Play::point_light`)
 //!   and Sun Shadows (Off, the sun through everything as on a PS2; On, with
 //!   Dynamic Lighting on: walls, roofs, trees, characters and hills casting
 //!   shadows that move with the sun, `render::sunshadow`; on without it,
@@ -1348,6 +1351,9 @@ impl WndOptions {
                     // Ambient Occlusion: its passes over the world from the
                     // next frame (`viewer`, `render::ao`)
                     54 => c.ambient_occlusion = !c.ambient_occlusion,
+                    // Personal Light: the player's own light lit or not from
+                    // the next frame, under every lighting (`Play::point_light`)
+                    PERSONAL_LIGHT => c.personal_light = !c.personal_light,
                     // Texture Filtering: Off, 2x, 4x, 8x, 16x round, from the
                     // next frame (`viewer`, `render::set_anisotropy`)
                     TEXTURE_FILTERING => {
@@ -2455,6 +2461,7 @@ impl WndOptions {
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some(glow_note(crate::settings::client().glow).to_string()),
+                PERSONAL_LIGHT => Some(personal_note(crate::settings::client().personal_light).to_string()),
                 _ => None,
             },
             Note::Meter => match self.item {
@@ -2564,6 +2571,11 @@ fn glow_note(g: render::finish::GlowLook) -> &'static str {
         render::finish::GlowLook::Halo => "Glow round bright things",
         render::finish::GlowLook::Full => "Glow over bright things too",
     }
+}
+
+/// And while Personal Light is chosen: what it does.
+fn personal_note(on: bool) -> &'static str {
+    if on { "Your light round you by night" } else { "Others' lights stay on" }
 }
 
 /// And while HDR Lighting is chosen: that it needs Dynamic Lighting, when it
@@ -2916,6 +2928,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (PERSONAL_LIGHT, "Personal Light"),
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
     (TRACED_REFLECTIONS, "Traced Reflections"),
@@ -3153,6 +3166,10 @@ fn preset_of_row(item: i32) -> Option<crate::presets::Preset> {
 /// out to 1.5, 2 or 3 times the game's 900 (`stream::Radii`). 406 is Dark
 /// Places' (its branch).
 pub(crate) const WORLD_DISTANCE: i32 = 408;
+/// Personal Light (2026-12-08, Graphics > Lighting & Shadows, under Dynamic
+/// Lighting; `ClientOptions::personal_light`): the player's own light round
+/// them, On (the game's) or Off. 409 to 414 left to other branches' rows.
+pub(crate) const PERSONAL_LIGHT: i32 = 415;
 
 /// World Distance a step on (`d` > 0) or back, round this build's steps
 /// (`settings::world_distance_most`).
@@ -3355,8 +3372,9 @@ const ALL_CATEGORIES: [Category; 35] = [
     // Dynamic Lighting, the shadows it draws, then how bright light gets,
     // HDR Lighting with Glow beside it (a glow's strength or halo, when they
     // come, under Glow), Ambient Occlusion last; ray tracing's rows a page of
-    // their own after it (`lighting_rows_in_their_places`)
-    Category { name: "Lighting & Shadows", items: &[52, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    // their own after it (`lighting_rows_in_their_places`). Personal Light
+    // (2026-12-08) under Dynamic Lighting: a light, lit under every lighting
+    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
     // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
     // note says so), then what needs it; Dark Places (2026-12-07) under
     // Traced Light, whose Bounce Light it shapes
@@ -3869,6 +3887,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
         52 => on_off(c.dynamic_lighting),
+        PERSONAL_LIGHT => on_off(c.personal_light),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
         40 => wide(match c.hud {
             render::ui::HudFilter::Nearest => "Nearest",
@@ -4973,6 +4992,22 @@ mod tests {
         assert_eq!(value_text(&vui, 52), Some(wide(vui.words.get(551, vui.language))));
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::client().dynamic_lighting, "and back: two values");
+        // Personal Light, under it: On (the game's) by default, then Off, the
+        // page saying what each does; kept (written) only when off
+        goto!(PERSONAL_LIGHT);
+        assert_eq!((w.item, label_of(PERSONAL_LIGHT)), (PERSONAL_LIGHT, "Personal Light"), "Personal Light");
+        assert_eq!(CATEGORIES[w.cat.unwrap()].items[..2], [52, PERSONAL_LIGHT], "under Dynamic Lighting");
+        assert!(settings::client().personal_light, "on: the game's");
+        assert_eq!(value_text(&vui, PERSONAL_LIGHT), Some(wide(vui.words.get(551, vui.language))), "On");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Your light round you by night"));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().personal_light, settings::client().dynamic_lighting, cues.last()), (false, false, Some(&11)), "Off, Dynamic Lighting still off");
+        assert_eq!(value_text(&vui, PERSONAL_LIGHT), Some(wide(vui.words.get(552, vui.language))), "Off");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Others' lights stay on"));
+        assert!(settings::client().to_text().contains("personal_light=off\n"), "kept off");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(settings::client().personal_light, "and back: two values");
+        assert!(!settings::client().to_text().contains("personal_light"), "on: nothing written");
         // Sun Shadows: Off, then On, which without Dynamic Lighting the page
         // says they need
         goto!(53);
@@ -6130,7 +6165,7 @@ mod tests {
                     ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
-                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
+                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
