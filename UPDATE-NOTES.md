@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · R2 Changes Channel shows the new channel right away
+
+- **Fixed: with R2 Changes Channel on, changing the channel looked like it did nothing**, most of all with chat tabs. Hold **R2** and press **right** or **left** on the D-pad to step through Say, Group, Shout and Guild. The "Chat Mode" line now shows at once in the chat box you're looking at, even while R2 is still held. Before, it stayed hidden until you let go of R2, and with chat tabs it went to the tab that gets Say lines. Turn the option on in Options > Extended > UI > Chat > **R2 Changes Channel**.
+
 ## 2026-12-08 · Form of the Mauler can be auto-cast
 
 - The shaman's **Form of the Mauler** can now be set to auto-cast like the other forms. Its description ("Changes your appearance, raising your STR...") had it taken for an illusion, which auto-cast leaves alone.
