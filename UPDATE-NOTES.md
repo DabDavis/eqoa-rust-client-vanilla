@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Santa's sleigh stays on the sand
+
+- **Fixed: Santa's sleigh sometimes floated over Santa's head** by Freeport's Christmas tree, with Santa standing on the sand under it instead of at the reins. It could happen when you logged in, or came back from character select, near the tree: if the sleigh reached you a moment before the list of decorations did, the game treated it as a creature for that moment and stood it on top of itself, a step higher each frame. It then stayed up there until you walked away from it or closed the game.
+- The sleigh now stays where the server puts it, and Santa stays at the reins.
+
 ## 2026-12-08 · The browser page's heading
 
 - On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.
