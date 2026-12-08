@@ -3018,6 +3018,17 @@ fn reticle_step(alpha: F<Ee>, flash: bool) -> (F<Ee>, F<Ee>) {
     (a, if next < F::new(0.5) { F::new(0.5) } else { next })
 }
 
+/// `DrawFade`: black over the whole screen at the fade's alpha `a` (the
+/// game's spans the wide edges; here past the 4:3 frame's sides), nothing
+/// at 0.
+fn draw_fade(ui: &mut render::ui::Ui, tex: usize, a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    let (x0, y0, x1, y1) = (-2000.0, -1.0, 2640.0, 449.0);
+    ui.push_whole(render::ui::Quad { tex, blend: 3, pos: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], uv: [[0.5, 0.5]; 4], color: [0.0, 0.0, 0.0, a], clip: None });
+}
+
 /// `UpdateGame`'s `SetActorVisibility` for the player's own actor, from
 /// whether it was shown, the camera mode, whether the player is dead, the
 /// distance from the camera to the head and the creature's npc flags:
@@ -8300,6 +8311,11 @@ impl Play {
         if self.typing.is_some() || self.window_key(key, down) {
             return;
         }
+        // dead with a loot roll's or the ready check's strip up: their keys
+        // alone (`raidplay::dead_key`)
+        if self.dead_key(key, down) {
+            return;
+        }
         // a macro gem held (`macrogems`): △ or Escape (START's) lets it go,
         // one picked up back to its slot
         if down && matches!(key, 132 | 144) && matches!(self.mode, 0 | 38) && self.macro_let_go(true) {
@@ -12030,10 +12046,14 @@ impl Play {
             }
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
-            // a raid's loot rolls (`raidplay`), under every window
-            let mark = pc.then(|| crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::RaidPrompts));
-            self.run_rolls(vui, &mut r);
-            if let Some(m) = mark { crate::hudlayout::end(r.ui, m); }
+            // a raid's loot rolls (`raidplay`), under every window; while the
+            // player lies dead, over the death's fade instead (below)
+            let rolls_over_fade = self.rolls_over_fade();
+            if !rolls_over_fade {
+                let mark = pc.then(|| crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::RaidPrompts));
+                self.run_rolls(vui, &mut r);
+                if let Some(m) = mark { crate::hudlayout::end(r.ui, m); }
+            }
             // the item links' windows (`itemlink`), at the top middle
             let side = crate::ui::Layout::side(&r);
             self.run_links(vui, &mut r, side);
@@ -12301,6 +12321,23 @@ impl Play {
                 self.draw_buff_info(vui, &mut r);
                 (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
             }
+            // DrawFade's alpha (drawn last, below), stepped once a frame. While
+            // the player lies dead with a loot roll or the ready check up, its
+            // black goes here instead, under their strips, so the death's fade
+            // does not hide them (`raidplay::rolls_over_fade`)
+            let fade = self.fade.step(dt);
+            if rolls_over_fade {
+                if let Some(tex) = assets.white {
+                    draw_fade(r.ui, tex, fade);
+                }
+                let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+                r.ui.anchor = Anchor::Middle;
+                r.ui.vertical = Vertical::Middle;
+                let mark = pc.then(|| crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::RaidPrompts));
+                self.run_rolls(vui, &mut r);
+                if let Some(m) = mark { crate::hudlayout::end(r.ui, m); }
+                (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+            }
             // Move HUD (`hudlayout`): the pieces outlined and named, the bar
             // at the top with Lock and Reset, over everything but the fade
             crate::hudlayout::frame_end();
@@ -12320,12 +12357,10 @@ impl Play {
             // DrawFade, last, as `Process` draws it after every window: black
             // over the whole screen at the fade's alpha (the game's spans the
             // wide edges; here past the 4:3 frame's sides)
-            let a = self.fade.step(dt);
-            if a > 0.0
+            if !rolls_over_fade
                 && let Some(tex) = assets.white
             {
-                let (x0, y0, x1, y1) = (-2000.0, -1.0, 2640.0, 449.0);
-                r.ui.push_whole(render::ui::Quad { tex, blend: 3, pos: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], uv: [[0.5, 0.5]; 4], color: [0.0, 0.0, 0.0, a], clip: None });
+                draw_fade(r.ui, tex, fade);
             }
             // a Hardcore character's fall (`net::hardcore`), over the black:
             // its lines in the middle, the first in red
