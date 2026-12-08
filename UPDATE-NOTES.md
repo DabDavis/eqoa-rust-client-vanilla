@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Phones whose graphics chip has small textures start again
+
+- Some phones' graphics chips (a PowerVR GE8320, for one) refused to start the game: it asked them for textures larger than they can make. It now asks each chip for what it has, and everything it draws already fits. Nothing changes on any device that started before.
+
 ## 2026-12-08 · Personal Light: turn off the light round your own character
 
 - **New option: Personal Light** (Extended → Graphics → Lighting & Shadows, under Dynamic Lighting). The game hangs a warm light over your character at night and in storms, like a lantern. **On** (the default) keeps it as it has always been; **Off** turns it off, so the night, a dungeon or a snowstorm is lit only by the world's own light: the moon, torches, lamps and spells.

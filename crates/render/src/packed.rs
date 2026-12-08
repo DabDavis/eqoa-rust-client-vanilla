@@ -214,8 +214,16 @@ pub fn bc_supported(device: &wgpu::Device) -> bool {
 /// WebGL2 never has them, nor on most phones); ray queries where Ray
 /// Tracing is wanted and the adapter has them (`rt::ask`); and a pipeline
 /// cache where the game keeps one on the disk (`pipecache::wanted`: Vulkan).
+///
+/// The limits are the defaults lowered to the adapter's where it has less: a
+/// phone's PowerVR GE8320 has textures of 4096 at most against the defaults'
+/// 8192, and asking for more refused the device, so the game never started
+/// (crash reports 2026-12-04 and 12-08). Every size the renderer makes is
+/// read off the device's own limit (`scale`, `sunshadow`, `lightshadow`, the
+/// packs), and an adapter that has the defaults is asked for them as before.
 pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let mut d = wgpu::DeviceDescriptor::default();
+    d.required_limits = d.required_limits.clone().or_worse_values_from(&adapter.limits());
     if cfg!(not(target_arch = "wasm32")) && adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
         d.required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
     }
