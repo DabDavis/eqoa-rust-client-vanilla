@@ -1447,7 +1447,7 @@ mod tests {
         let held = leash(map, light, MOMENT_HOLD);
         assert!((held - Vec3::new(1.0, 2.0, 3.0 + 1.0 - MOMENT_HOLD)).length() < 1e-6, "past it: the hold behind the light, {held}");
         assert_eq!(leash(map, light, 0.0), light, "no hold: where the light is");
-        let moment = |range: f32| lit::PointLight { at: map, range, color: Vec3::ONE, fixed: false, key: (1 << 40) | 3 };
+        let moment = |range: f32| lit::PointLight { at: map, range, color: Vec3::ONE, fixed: false, over_bake: false, key: (1 << 40) | 3 };
         let drawn = map_range(&moment(10.0), None);
         assert_eq!(drawn, 10.0 * ROOM, "drawn with room");
         assert_eq!(map_range(&moment(10.5), Some(drawn)), drawn, "a reach eased a little: the map's");

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Blue lanterns light the stone round them
+
+- **The blue lanterns now cast blue light** (Guk's, the jungle camp's in Tunaria, the Archons' in the Rathe). With Dynamic Lighting on, each one lights the walls and floor round it in a deep blue. Before, their light was faint and hardly showed on the stone. With Traced Light on Bounce, Guk was black round its lanterns, with only the glass glowing. Nothing changes with Dynamic Lighting off, and torches, braziers and the bluish lamps of the north light as before.
+
 ## 2026-12-08 · Improved Sky
 
 A new option, **Improved Sky**, in Options > Extended > Graphics > World, off by default. It keeps the game's sky (its pictures, its colour for each hour and place, the sun, the moon and the stars) and shades it, so the sky no longer looks like a single flat colour:

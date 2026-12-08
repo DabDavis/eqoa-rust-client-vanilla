@@ -317,7 +317,7 @@ fn hdr_lighting_brightens_past_the_colour_and_never_past_white() {
     let Some((device, queue)) = gpu() else { return };
     let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
     r.set_dynamic_lighting(&device, true);
-    let lamp = [PointLight { at: Vec3::new(0.0, 1.0, 0.0), range: 30.0, color: Vec3::splat(2.0), fixed: false, key: 0 }];
+    let lamp = [PointLight { at: Vec3::new(0.0, 1.0, 0.0), range: 30.0, color: Vec3::splat(2.0), fixed: false, over_bake: false, key: 0 }];
     // the same lamp as the personal light: it stays full at most, as ever
     let own = Some((Vec3::new(0.0, 1.0, 0.0), 30.0, Vec3::splat(2.0)));
     render::set_hdr(false);

@@ -193,7 +193,7 @@ fn only_runs_with_water_are_recorded_again() {
 #[test]
 fn it_draws_with_dynamic_lighting_and_both_shadows() {
     let Some(g) = gpu() else { return };
-    let lights = Lights::new(&[PointLight { at: Vec3::new(2.0, 3.0, 1.0), range: 15.0, color: Vec3::new(0.6, 0.6, 0.3), fixed: false, key: 1 }]);
+    let lights = Lights::new(&[PointLight { at: Vec3::new(2.0, 3.0, 1.0), range: 15.0, color: Vec3::new(0.6, 0.6, 0.3), fixed: false, over_bake: false, key: 1 }]);
     let v = View { lights: Some(lights), sun: Vec3::splat(0.5), ..view() };
     let make = |water: bool| {
         let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);

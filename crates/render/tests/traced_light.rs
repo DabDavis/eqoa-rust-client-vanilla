@@ -228,8 +228,8 @@ fn bounce_light_by_lamps_holds_still_from_frame_to_frame() {
     let wall = quad([Vec3::new(3.0, 0.0, -12.0), Vec3::new(3.0, 8.0, -12.0), Vec3::new(3.0, 8.0, 12.0), Vec3::new(3.0, 0.0, 12.0)], Vec3::NEG_X, layer([220, 200, 180, 255]));
     let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
     let w = r.upload(&d, &q, &wall, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
-    let mut lamps = vec![render::PointLight { at: Vec3::new(1.5, 2.0, 0.0), range: 10.0, color: Vec3::new(1.0, 0.75, 0.45), fixed: true, key: 1 }];
-    lamps.extend((0..15).map(|k| render::PointLight { at: Vec3::new(-300.0 - 10.0 * k as f32, 2.0, 0.0), range: 8.0, color: Vec3::ONE, fixed: true, key: k + 2 }));
+    let mut lamps = vec![render::PointLight { at: Vec3::new(1.5, 2.0, 0.0), range: 10.0, color: Vec3::new(1.0, 0.75, 0.45), fixed: true, over_bake: false, key: 1 }];
+    lamps.extend((0..15).map(|k| render::PointLight { at: Vec3::new(-300.0 - 10.0 * k as f32, 2.0, 0.0), range: 8.0, color: Vec3::ONE, fixed: true, over_bake: false, key: k + 2 }));
     let mut v = view(Vec3::ZERO, 0.05);
     v.lights = Some(Lights::new(&lamps));
     let draws = [Draw::Model(&f), Draw::Model(&w)];

@@ -91,7 +91,7 @@ fn view(origin: Vec3, lights: &[PointLight], point: Option<(Vec3, f32, Vec3)>) -
 
 /// A fire's light (fixed), red, at `at`.
 fn fire(at: Vec3, range: f32, key: u64) -> PointLight {
-    PointLight { at, range, color: Vec3::X, fixed: true, key }
+    PointLight { at, range, color: Vec3::X, fixed: true, over_bake: false, key }
 }
 
 /// The pixel a floor point (x, z) (from the view's origin) is drawn at.
@@ -515,7 +515,7 @@ fn a_light_riding_a_body_does_not_flicker() {
             r.scroll_time = Some(k as f32 / 60.0);
             // just inside the body's side, then just outside, by turns
             let x = if k % 2 == 0 { 0.95 } else { 1.05 };
-            let light = PointLight { at: Vec3::new(x, 1.5, 0.0), range: 10.0, color: Vec3::X, fixed, key: if fixed { 5 } else { (1 << 40) | 5 } };
+            let light = PointLight { at: Vec3::new(x, 1.5, 0.0), range: 10.0, color: Vec3::X, fixed, over_bake: false, key: if fixed { 5 } else { (1 << 40) | 5 } };
             let px = shot(&g, &mut r, &view(Vec3::ZERO, &[light], None), &[Draw::Model(&f), Draw::Model(&body)]);
             seen.push(red(&px, behind));
         }
@@ -592,7 +592,7 @@ fn a_swaying_light_of_the_moment_holds_its_shadow() {
     let sway = |k: usize, fixed: bool| {
         let t = k as f32 / 60.0 * 0.7 * std::f32::consts::TAU;
         let at = Vec3::new(0.0, 3.0, 0.0) + Vec3::new(t.sin(), 0.6 * (2.0 * t).sin(), t.cos()) * 0.03;
-        PointLight { at, range: 20.0, color: Vec3::X, fixed, key: if fixed { 6 } else { (1 << 40) | 6 } }
+        PointLight { at, range: 20.0, color: Vec3::X, fixed, over_bake: false, key: if fixed { 6 } else { (1 << 40) | 6 } }
     };
     let (frames, worst) = moving_light_frames(&g, |k| sway(k, false), 60);
     assert!(worst <= 2, "a frame changed a pixel by {worst} as a light of the moment swayed");
