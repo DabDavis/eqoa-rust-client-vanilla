@@ -212,6 +212,8 @@ mod options;
 // a web page opened from the game (Station's Forgot Password on our server):
 // the system's browser, a page's new tab, Android's intent
 mod openurl;
+// Graphics Preset: Low, Medium, High, Ultra, and a new install's by its device
+mod presets;
 mod settings;
 mod texcache;
 mod texpack;

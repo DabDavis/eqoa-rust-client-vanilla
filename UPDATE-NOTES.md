@@ -9,6 +9,16 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
 
+## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
+
+A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, Dark Places, World Art and texture packs are never changed.
+
+- **Low:** everything off, for phones and built-in graphics: no plants, ambient effects or rain drops, the PS2's 24 characters and 24 spell effects.
+- **Medium:** Dynamic Lighting with sun and light shadows, Improved Sky, plants drawn twice as far that lean away as you pass, Texture Filtering 4x, 48 characters.
+- **High:** adds HDR Lighting, Glow (Halo), Ambient Occlusion, Edge Smoothing, Improved Water, twice the plants out to three times as far, 96 characters, and World Distance 1.5x.
+- **Ultra:** everything at its most: ray tracing with Bounce light and traced reflections (on a card that can trace rays), Texture Filtering 16x, shadows out to 1000, 204 characters out to 1000, every character at full detail, World Distance 3x (2x in a browser or on a phone).
+- **New installs start on a preset that suits the device:** Low on phones, built-in graphics and older browsers, Medium on other computers and browsers, High on strong graphics cards. Ultra is never picked for you. If you already play, nothing changes until you pick a preset.
+
 ## 2026-12-08 · Dark Places: choose how caves and rooms look under Traced Light
 
 - **New option: Dark Places** (Extended → Graphics → Ray Tracing, under Traced Light; for its **Bounce** way). The game lit its caves, dungeons, Neriak and its rooms by painting light into their walls, which Bounce replaces with traced light. Choose how those places look: **Painted Fill** (the default) keeps the game's painted light there as a soft fill, dimmer in tight corners, with torches, braziers and your lantern traced over it, close to the colours you know; **Torches Only** lights them by their torches, braziers and your lantern alone, brighter and reaching farther, and your eyes adjust indoors: warm pools of light and real darkness between them. Under the open sky both look the same.
