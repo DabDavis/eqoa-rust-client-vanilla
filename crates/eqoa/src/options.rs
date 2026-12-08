@@ -1299,6 +1299,10 @@ impl WndOptions {
                     // Improved Sky: the sky shaded so from the next frame
                     // (`sky::improved`, `render::skyglow`)
                     IMPROVED_SKY => c.improved_sky = !c.improved_sky,
+                    // World Distance: Retail, 1.5x, 2x, 3x round (2x the most
+                    // in a page and on a phone), the zones streamed in or let
+                    // go at the next frame (`stream::Streamer::update`)
+                    WORLD_DISTANCE => c.world_distance = world_distance_step(crate::settings::world_distance_drawn(&c), d),
                     // Ground Fog: the fog's fans from the next frame (`fx`,
                     // `render::fog16`)
                     47 => c.ps2_fog = !c.ps2_fog,
@@ -2889,6 +2893,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (PRESET_MEDIUM, "Medium"),
     (PRESET_HIGH, "High"),
     (PRESET_ULTRA, "Ultra"),
+    (WORLD_DISTANCE, "World Distance"),
     (TEXTURE_FILTERING, "Texture Filtering"),
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
@@ -3119,6 +3124,32 @@ fn preset_label(c: &ClientOptions) -> String {
 fn preset_of_row(item: i32) -> Option<crate::presets::Preset> {
     PRESET_ROWS.iter().position(|&i| i == item).map(|k| crate::presets::Preset::ALL[k])
 }
+
+/// World Distance (2026-12-08, Graphics > World, under Fog;
+/// `ClientOptions::world_distance`): the ground, trees and buildings drawn
+/// out to 1.5, 2 or 3 times the game's 900 (`stream::Radii`). 406 is Dark
+/// Places' (its branch).
+pub(crate) const WORLD_DISTANCE: i32 = 408;
+
+/// World Distance a step on (`d` > 0) or back, round this build's steps
+/// (`settings::world_distance_most`).
+pub(crate) fn world_distance_step(now: u16, d: i32) -> u16 {
+    let most = crate::settings::world_distance_most();
+    let steps: Vec<u16> = crate::settings::WORLD_DISTANCES.into_iter().filter(|&v| v <= most).collect();
+    let n = steps.len() as i32;
+    let at = steps.iter().position(|&v| v == now).unwrap_or(0) as i32;
+    steps[(at + d.signum() + n).rem_euclid(n) as usize]
+}
+
+/// World Distance's value as the row shows it.
+pub(crate) fn world_distance_name(v: u16) -> &'static str {
+    match v {
+        150 => "1.5x",
+        200 => "2x",
+        300 => "3x",
+        _ => "Retail",
+    }
+}
 pub(crate) const FOLIAGE_REACTS: i32 = 321;
 /// Foliage Distance's (Heirloom petition 3356, 2026-11-27): the plants drawn
 /// out to 1.5, 2 or 3 times the game's 40 units (`vi::flora::System::distance`),
@@ -3308,7 +3339,9 @@ const ALL_CATEGORIES: [Category; 35] = [
     Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
-    Category { name: "World", items: &[20, IMPROVED_WATER, IMPROVED_SKY, 25], note: Note::None, folder: F_GRAPHICS },
+    // World Distance under Fog: past the game's fog only Fog turned down
+    // shows the farther ground
+    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, IMPROVED_SKY, 25], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
@@ -3745,6 +3778,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         IMPROVED_SKY => on_off(c.improved_sky),
         // a Graphics Preset row: Current while the rows are its preset's
         item if preset_of_row(item).is_some() => wide(if crate::presets::Preset::of(&c) == preset_of_row(item) { "Current" } else { "Apply" }),
+        WORLD_DISTANCE => wide(world_distance_name(crate::settings::world_distance_drawn(&c))),
         47 => wide(if c.ps2_fog { "PS2" } else { "Exact" }),
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
@@ -4828,6 +4862,23 @@ mod tests {
         assert_eq!((settings::client().mipmaps, cues.last()), (false, Some(&11)), "off");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::client().mipmaps, "and back: two values");
+        // World Distance, under Fog: Retail, then 1.5x, 2x, 3x round (2x the
+        // most in a page and on a phone), and back
+        goto!(WORLD_DISTANCE);
+        assert_eq!(w.item, WORLD_DISTANCE, "World Distance");
+        assert_eq!(settings::world_distance(), 1.0, "Retail: the game's 900");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().world_distance, cues.last()), (150, Some(&11)), "1.5x");
+        assert_eq!(settings::world_distance(), 1.5);
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::client().world_distance, 200, "2x");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::world_distance(), 1.0, "and back to Retail");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().world_distance, settings::world_distance_most(), "back from Retail: the farthest");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::client().world_distance, 100, "round to Retail");
         // Improved Water, World's last row: Off, the game's water, or On
         goto!(IMPROVED_WATER);
         assert_eq!(w.item, IMPROVED_WATER, "Improved Water");
@@ -6056,7 +6107,7 @@ mod tests {
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
-                    ("World", vec!["Fog", "Improved Water", "Improved Sky", "World Art"]),
+                    ("World", vec!["Fog", "World Distance", "Improved Water", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
                     ("Texture Packs", textures.clone()),
@@ -7258,6 +7309,29 @@ mod tests {
         // the other settings' unsaved changes stay unsaved
         assert_eq!(GameOptions::from_card(&testing::kept("game.opt").unwrap()).unwrap().no_damage, GameOptions::default().no_damage);
         testing::reset(false);
+    }
+
+    /// World Distance's row: Retail, 1.5x, 2x, 3x round and back (2x the most
+    /// in a page and on a phone); a value off the steps steps from Retail.
+    /// The control: a step back from Retail is the farthest.
+    #[test]
+    fn world_distance_steps_round() {
+        let most = crate::settings::world_distance_most();
+        let mut v = 100u16;
+        let mut seen = vec![v];
+        loop {
+            v = world_distance_step(v, 1);
+            if v == 100 {
+                break;
+            }
+            seen.push(v);
+        }
+        let want: Vec<u16> = [100u16, 150, 200, 300].into_iter().filter(|&x| x <= most).collect();
+        assert_eq!(seen, want);
+        assert_eq!(world_distance_step(100, -1), most, "the control: back from Retail");
+        assert_eq!(world_distance_step(150, -1), 100);
+        assert_eq!(world_distance_step(123, 1), 150, "off the steps: from Retail");
+        assert_eq!(want.iter().map(|&x| world_distance_name(x)).collect::<Vec<_>>(), ["Retail", "1.5x", "2x", "3x"][..want.len()].to_vec());
     }
 
     /// Foliage Distance's row: Retail, 1.5x, 2x, 3x round and back (2x the

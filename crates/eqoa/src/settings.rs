@@ -728,9 +728,9 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 41] = [
+    pub const GRAPHICS_KEYS: [&str; 42] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
-        "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
+        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "traced_reflections",
@@ -762,7 +762,7 @@ pub mod transfer {
             ClientOptions {
                 lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
-                fog: d.fog, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, improved_sky: d.improved_sky, weather: d.weather,
+                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
@@ -965,6 +965,34 @@ pub fn foliage_distance_most() -> u16 {
 /// The Foliage Distance drawn: the option's, held to this build's most.
 pub fn foliage_distance_drawn(c: &ClientOptions) -> u16 {
     c.foliage_distance.clamp(vi::flora::DISTANCE_RETAIL, foliage_distance_most())
+}
+
+/// World Distance's Retail: the game's own radii, a zone drawn once its
+/// bounds come within 900 of the player and let go past 950
+/// (`vi::world::STREAM_INNER`, `STREAM_OUTER`).
+pub const WORLD_DISTANCE_RETAIL: u16 = 100;
+
+/// World Distance's steps, in percent of the game's radii: Retail, 1.5x, 2x,
+/// 3x (`stream::Streamer::update`).
+pub const WORLD_DISTANCES: [u16; 4] = [WORLD_DISTANCE_RETAIL, 150, 200, 300];
+
+/// The farthest World Distance this build draws: 3x on a computer; 2x in a
+/// page and on a phone, as Foliage Distance (a radius twice as far holds
+/// about four times the zones, each its ground, its trees and its buildings
+/// on the GPU, and a page reads each over the network). A file kept at 3x
+/// elsewhere is drawn at 2x here and kept as it was.
+pub fn world_distance_most() -> u16 {
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { 300 }
+}
+
+/// The World Distance drawn: the option's, held to this build's most.
+pub fn world_distance_drawn(c: &ClientOptions) -> u16 {
+    c.world_distance.clamp(WORLD_DISTANCE_RETAIL, world_distance_most())
+}
+
+/// World Distance now, as a scale of the game's radii (1: the game's).
+pub fn world_distance() -> f32 {
+    world_distance_drawn(&client()) as f32 / WORLD_DISTANCE_RETAIL as f32
 }
 
 pub const DEFAULT_SERVER: &str = "eqoaclassic.com";
@@ -1938,6 +1966,15 @@ pub struct ClientOptions {
     /// field growing in over its outer quarter (`vi::flora::System::distance`),
     /// held to `foliage_distance_most` on a page and a phone.
     pub foliage_distance: u16,
+    /// World Distance (jibrish, 2026-12-08: "the world itself kinda loads in
+    /// at a visible distance on my settings, i'd like to increase it - the
+    /// floor, the trees etc"; Graphics > World): 100, Retail, the game's
+    /// radii, a zone (its ground and everything placed on it, the trees, the
+    /// rocks, the buildings) drawn once its bounds come within 900 of the
+    /// player; 150, 200 or 300 (one of `WORLD_DISTANCES`), that many times as
+    /// far (`stream::Streamer::update`), held to `world_distance_most` on a
+    /// page and a phone. Seen past the fog with Fog turned down (`fog`).
+    pub world_distance: u16,
     /// Master Volume (Heirloom petition 3261: "the game's sound is loud even
     /// at the lowest setting"): the whole output, in percent of the game's,
     /// one of `MASTER_VOLUMES` (`audio::set_master`); 100, the game's.
@@ -2398,6 +2435,7 @@ impl Default for ClientOptions {
             improved_water: false,
             improved_sky: false,
             foliage_distance: vi::flora::DISTANCE_RETAIL,
+            world_distance: WORLD_DISTANCE_RETAIL,
             master_volume: 100,
             ps2_fog: true,
             ps2_particles: true,
@@ -2839,6 +2877,10 @@ impl ClientOptions {
         if self.foliage_distance != vi::flora::DISTANCE_RETAIL && FOLIAGE_DISTANCES.contains(&self.foliage_distance) {
             s.push_str(&format!("foliage_distance={}\n", self.foliage_distance));
         }
+        // World Distance only when farther than the game's
+        if self.world_distance != WORLD_DISTANCE_RETAIL && WORLD_DISTANCES.contains(&self.world_distance) {
+            s.push_str(&format!("world_distance={}\n", self.world_distance));
+        }
         // Master Volume only when turned down
         if self.master_volume < 100 {
             s.push_str(&format!("master_volume={}\n", self.master_volume));
@@ -3259,6 +3301,11 @@ impl ClientOptions {
                 ("foliage_distance", v) => {
                     if let Some(v) = v.parse::<u16>().ok().filter(|v| FOLIAGE_DISTANCES.contains(v)) {
                         c.foliage_distance = v;
+                    }
+                }
+                ("world_distance", v) => {
+                    if let Some(v) = v.parse::<u16>().ok().filter(|v| WORLD_DISTANCES.contains(v)) {
+                        c.world_distance = v;
                     }
                 }
                 ("master_volume", v) => {
@@ -5994,6 +6041,30 @@ mod tests {
         }
     }
 
+    /// World Distance (Retail): the game's by default and then not written;
+    /// each step kept and read back with Fog off beside it; anything not a
+    /// step is Retail; drawn at most 2x in a page or on a phone, 3x on a
+    /// computer, as a scale of the game's radii.
+    #[test]
+    fn world_distance_round_trips() {
+        let d = ClientOptions::default();
+        assert_eq!(d.world_distance, 100, "Retail");
+        assert!(!d.to_text().contains("world_distance"), "nothing kept at the game's");
+        for v in WORLD_DISTANCES {
+            let c = ClientOptions { world_distance: v, fog: 0, ..Default::default() };
+            let t = c.to_text();
+            assert_eq!(t.contains(&format!("world_distance={v}\n")), v != 100, "{t}");
+            assert!(ClientOptions::from_text(&t) == c, "{v}: read back");
+        }
+        for bad in ["world_distance=0", "world_distance=120", "world_distance=400", "world_distance=x", "world_distance=-150"] {
+            assert_eq!(ClientOptions::from_text(bad).world_distance, 100, "{bad}: Retail");
+        }
+        let far = ClientOptions { world_distance: 300, ..Default::default() };
+        assert_eq!(world_distance_drawn(&far), if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { 300 });
+        assert_eq!(world_distance_drawn(&ClientOptions { world_distance: 50, ..Default::default() }), 100, "never nearer than the game's");
+        assert_eq!(world_distance_drawn(&ClientOptions::default()), 100);
+    }
+
     /// Foliage Distance (Retail): the game's by default and then not
     /// written; each step kept and read back, beside the other Foliage rows;
     /// anything not a step is Retail; drawn at most 2x in a page or on a
@@ -7686,7 +7757,7 @@ mod tests {
         let g = ClientOptions {
             lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
-            fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, improved_sky: true, weather: 50,
+            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,

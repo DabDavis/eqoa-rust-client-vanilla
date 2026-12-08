@@ -7,13 +7,22 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
 
-A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, World Art and texture packs are never changed.
+A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, World Distance, the particle and ground fog styles, World Art and texture packs are never changed.
 
 - **Low:** everything off, for phones and built-in graphics: no plants, ambient effects or rain drops, the PS2's 24 characters and 24 spell effects.
 - **Medium:** Dynamic Lighting with sun and light shadows, Improved Sky, plants drawn twice as far that lean away as you pass, Texture Filtering 4x, 48 characters.
 - **High:** adds HDR Lighting, Glow (Halo), Ambient Occlusion, Edge Smoothing, Improved Water, twice the plants out to three times as far, and 96 characters.
 - **Ultra:** everything at its most: ray tracing with Bounce light and traced reflections (on a card that can trace rays), Texture Filtering 16x, shadows out to 1000, 204 characters out to 1000, every character at full detail.
 - **New installs start on a preset that suits the device:** Low on phones, built-in graphics and older browsers, Medium on other computers and browsers, High on strong graphics cards. Ultra is never picked for you. If you already play, nothing changes until you pick a preset.
+
+## 2026-12-08 · World Distance
+
+A new option, **World Distance**, in Options > Extended > Graphics > World, under Fog. Retail by default.
+
+- The game loads the world round you in pieces, and each piece's ground and everything on it (trees, rocks, buildings) appears once you come within a set distance of it. **Retail** keeps the game's distance. **1.5x, 2x and 3x** load the land that many times as far out, so far hills, trees and buildings are already there instead of popping in as you walk toward them.
+- It shows most with **Fog** turned down. At the game's fog, the fog hides most of the extra land.
+- Farther costs more: 2x loads about four times as much land as Retail and 3x about nine times, which takes more graphics memory and can lower the frame rate. In the browser and on phones it goes up to 2x.
+- Loading screens take no longer: the farther land comes in round you just after.
 
 ## 2026-12-08 · Freecam: fly the camera free for videos and screenshots
 

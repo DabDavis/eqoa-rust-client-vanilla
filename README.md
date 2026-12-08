@@ -177,8 +177,8 @@ or a browser (each described where it lives below):
   page's title, shown as "Graphics: Medium", or "Graphics: Custom" when the rows are none of
   them, `options::preset_label`): Low, Medium, High
   and Ultra, each row putting its preset's Graphics rows on at a second press (`arm`),
-  nothing else touched (Display's rows, Fog, the PS2 blends, World Art, the texture packs
-  are the player's). Low is everything off but Mipmaps and Level of Detail (off, each costs
+  nothing else touched (Display's rows, Fog, World Distance, the PS2 blends, World Art, the
+  texture packs are the player's). Low is everything off but Mipmaps and Level of Detail (off, each costs
   more), Medium Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
   Distance 2x, Texture Filtering 4x; High the rest of the lighting, Improved Water, 2x
   plants to 3x, 96 characters to 300; Ultra every row at its most, ray tracing on Bounce

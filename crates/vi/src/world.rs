@@ -217,6 +217,30 @@ static SCENES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 pub const STREAM_INNER: f32 = 900.0;
 pub const STREAM_OUTER: f32 = 950.0;
 
+/// `VIWorld::StreamLeaf`'s radial rule over the zones' `bounds` at `at`, at
+/// radii of the caller's (the game's [`STREAM_INNER`] and [`STREAM_OUTER`],
+/// or the client's World Distance times as far): which of those not in
+/// `loaded` to load (inside `inner`), nearest first, and which of those in it
+/// to let go (past `outer`, which is no nearer than `inner`).
+pub fn stream_rule<M: Model>(bounds: &[BBox<M>], at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>, inner: f32, outer: f32) -> (Vec<usize>, Vec<usize>) {
+    let (inner, outer) = (F::<M>::new(inner), F::<M>::new(outer.max(inner)));
+    let mut load = Vec::new();
+    let mut release = Vec::new();
+    for (z, b) in bounds.iter().enumerate() {
+        let d = b.distance_squared(at);
+        if loaded.contains(&z) {
+            if outer * outer < d {
+                release.push(z);
+            }
+        } else if d < inner * inner {
+            load.push(z);
+        }
+    }
+    // Nearest first, so a budgeted caller fills in around the player.
+    load.sort_by(|&a, &b| bounds[a].distance_squared(at).0.total_cmp(&bounds[b].distance_squared(at).0));
+    (load, release)
+}
+
 /// The world header's grid (record 0x8220) and the region bytes over it
 /// (0x8240, version 2 up): one terrain-profile index per sub-cell.
 #[derive(Clone, Debug)]
@@ -600,22 +624,13 @@ impl<M: Model> World<M> {
     /// those in it to let go (past the outer). Every zone is measured, where
     /// the game measures those its BSP walk reaches within 1,050.
     pub fn stream(&self, at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>) -> (Vec<usize>, Vec<usize>) {
-        let (inner, outer) = (F::<M>::new(STREAM_INNER), F::<M>::new(STREAM_OUTER));
-        let mut load = Vec::new();
-        let mut release = Vec::new();
-        for (z, b) in self.zone_bounds.iter().enumerate() {
-            let d = b.distance_squared(at);
-            if loaded.contains(&z) {
-                if outer * outer < d {
-                    release.push(z);
-                }
-            } else if d < inner * inner {
-                load.push(z);
-            }
-        }
-        // Nearest first, so a budgeted caller fills in around the player.
-        load.sort_by(|&a, &b| self.zone_bounds[a].distance_squared(at).0.total_cmp(&self.zone_bounds[b].distance_squared(at).0));
-        (load, release)
+        self.stream_within(at, loaded, STREAM_INNER, STREAM_OUTER)
+    }
+
+    /// [`World::stream`]'s rule with radii of the caller's (the client's
+    /// World Distance: the game's 900 and 950 times as far): [`stream_rule`].
+    pub fn stream_within(&self, at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>, inner: f32, outer: f32) -> (Vec<usize>, Vec<usize>) {
+        stream_rule(&self.zone_bounds, at, loaded, inner, outer)
     }
 
     fn zone_base(c: &Container, z: NodeId) -> Zone<M> {

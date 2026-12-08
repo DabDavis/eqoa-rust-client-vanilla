@@ -20,7 +20,8 @@
 //!
 //! A preset sets these rows only. What the screen or the player's taste
 //! decides is left as it is: Display, Frame Rate Limit, VSync, Brightness,
-//! Field of View, Fog, Particle Style and Ground Fog Style (a look, PS2 or
+//! Field of View, Fog, World Distance (it came after the values were
+//! reviewed), Particle Style and Ground Fog Style (a look, PS2 or
 //! Exact, not a cost), World Art, the texture packs, and every row outside
 //! Graphics. The rows a preset sets keep no preset of their own: the page
 //! shows the one they are (`Preset::of`), none when one was changed by hand
@@ -482,6 +483,7 @@ mod tests {
             art: esf::Era::Y2002,
             text: render::ui::TextFilter::Smooth,
             texture_packs: true,
+            world_distance: 200,
             ..ClientOptions::default()
         };
         for p in Preset::ALL {
@@ -489,8 +491,8 @@ mod tests {
             assert_eq!(Preset::of(&c), Some(p), "{p:?}");
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
-                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs),
-                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true),
+                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.world_distance),
+                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 200),
                 "{p:?} touches no other row"
             );
             // a row of the preset's moved by hand is Custom (the control)
