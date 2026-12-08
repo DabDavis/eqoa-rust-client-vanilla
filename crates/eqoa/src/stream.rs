@@ -587,7 +587,7 @@ impl Streamer {
     /// Zone `z` uploaded, its parts and animated props as one group.
     fn upload(&mut self, z: usize, world: &mut World<Ee>, lib: &Library, g: &mut Gpu) {
         let Some((zf, zn)) = lib.zone(self.file, z) else { return };
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let textures = render::library_textures(lib);
         let mut s = scene::zones(lib, zf, &[zn], &format!("zone {z}"), true);
         let t1 = t0.elapsed();
