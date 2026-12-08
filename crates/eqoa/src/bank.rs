@@ -874,7 +874,7 @@ impl Bank {
                     self.item.qty.draw(vui, r, cues);
                 }
             }
-            Page::Auction => self.sell.draw(vui, r, info, v.bank, icon, now, cues),
+            Page::Auction => self.sell.draw(vui, r, info, v.bank, icon, now, cues, self.item.player.1),
         }
     }
 

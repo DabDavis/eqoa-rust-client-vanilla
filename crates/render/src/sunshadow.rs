@@ -11,7 +11,10 @@
 //! frame the sun is up (`Sun::draw`), from what the frame draws
 //! (`suncast.wgsl`): the zones' groups from bundles recorded at their upload
 //! in clusters of members near one another (`GroupSun`, each culled against
-//! a cascade's box) and the models (characters, what they hold, the boids;
+//! a cascade's box), a zone's terrain (one instance the zone's size) by its
+//! chunks, each drawn only where it can land in the cascade's map
+//! (`Member::chunks`, `Cascade::reaches_chunk`: the map the same texel for
+//! texel), and the models (characters, what they hold, the boids;
 //! not one cleared of casting, `GpuModel::casts`: a Wisp's) by their world
 //! box, every opaque layer of a material whose first layer is
 //! opaque, both faces, a vertex turned from the sun put back a little
@@ -52,7 +55,7 @@
 //! of their own (lit.wgsl's text with its sun line changed, `receivers_wgsl`),
 //! so the lit pipelines Dynamic Lighting draws with alone are untouched.
 
-use crate::{DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
+use crate::{Chunk, DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
@@ -169,6 +172,23 @@ impl Cascade {
     /// sphere: its box short of the end toward the sun.
     pub fn reaches_casters(&self, b: (Vec3, Vec3)) -> bool {
         self.inside(b, self.casters_from)
+    }
+
+    /// Whether a terrain's chunk (`Member::chunks`) in the world box `b`
+    /// can land in the cascade's map: inside it across the light, and not
+    /// wholly short of its end toward the sun by more than a vertex turned
+    /// from the sun is put back (`suncast.wgsl`'s push, [`BACK_PUSH`]).
+    /// Past its far end is not ruled out: such a vertex is put back to the
+    /// far plane itself (its clip z at most 1), and drawn there.
+    pub fn reaches_chunk(&self, (lo, hi): (Vec3, Vec3)) -> bool {
+        let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+        let (c, e) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        (0..3).all(|k| {
+            let a = self.axes[k];
+            let mid = c.dot(a);
+            let r = e.x * a.x.abs() + e.y * a.y.abs() + e.z * a.z.abs();
+            if k == 2 { mid + r >= self.lo[2] - BACK_PUSH } else { mid + r >= self.lo[k] && mid - r <= self.hi[k] }
+        })
     }
 
     fn inside(&self, (lo, hi): (Vec3, Vec3), from: f64) -> bool {
@@ -369,6 +389,10 @@ const CAST_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!(
 /// run, Freeport's cascades drew three times the world's draws; by cluster,
 /// a cascade draws what its box reaches.
 pub(crate) struct GroupSun {
+    /// Its members cut into chunks (a zone's terrain, `Member::chunks`),
+    /// drawn into each cascade as far as they reach it (`draw_chunks`), not
+    /// in a cluster's bundles.
+    chunked: Vec<usize>,
     clusters: Vec<Cluster>,
     /// Its bottom levels instead, while Sun Shadows are traced (`rt`).
     pub(crate) rt: Option<rt::GroupRt>,
@@ -651,12 +675,17 @@ impl Sun {
     pub(crate) fn casters(&self, r: &Renderer, device: &wgpu::Device, g: &GpuGroup) -> GroupSun {
         // traced: its bottom levels, no cluster drawn
         if let Some(rt) = &self.rt {
-            return GroupSun { clusters: Vec::new(), rt: Some(rt.group(r, g)) };
+            return GroupSun { chunked: Vec::new(), clusters: Vec::new(), rt: Some(rt.group(r, g)) };
         }
         let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
         let mut keyed: Vec<(i64, usize)> = Vec::new();
+        let mut chunked = Vec::new();
         for (k, m) in g.members.iter().enumerate() {
             if m.instances == 0 || !m.batches.iter().any(|(_, p)| opaque(p)) {
+                continue;
+            }
+            if !m.chunks.is_empty() {
+                chunked.push(k);
                 continue;
             }
             let Some((lo, hi)) = m.bounds else { continue };
@@ -723,7 +752,58 @@ impl Sun {
                 clusters.push(Cluster { bounds, bundles, draws, wide: same[0].0 == i64::MAX });
             }
         }
-        GroupSun { clusters, rt: None }
+        GroupSun { chunked, clusters, rt: None }
+    }
+
+    /// A group's terrains (`GroupSun::chunked`) into cascade `c`: each opaque
+    /// layer of a batch whose first is opaque, as `casters` records them,
+    /// over the chunks that reach the cascade (`Cascade::reaches_chunk`).
+    /// Sets every state it draws with. Returns the draw calls.
+    fn draw_chunks(&self, r: &Renderer, pass: &mut wgpu::RenderPass<'_>, g: &GpuGroup, members: &[usize], c: usize, cascade: &Cascade) -> u32 {
+        let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
+        let mut draws = 0;
+        let mut bound = false;
+        let mut current: Option<bool> = None;
+        let mut layer_bound = false;
+        for &k in members {
+            let m = &g.members[k];
+            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
+                let ranges = match m.chunks.get(b) {
+                    Some(ch) => Chunk::visible(ch, |ch| cascade.reaches_chunk((ch.lo, ch.hi))),
+                    _ => vec![indices.clone()],
+                };
+                if ranges.is_empty() {
+                    continue;
+                }
+                if !bound {
+                    pass.set_bind_group(0, &r.frame_bg, &[]);
+                    pass.set_bind_group(2, &r.identity_palette, &[]);
+                    pass.set_bind_group(3, &self.cascades[c], &[]);
+                    pass.set_vertex_buffer(0, g.vertices.slice(..));
+                    pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                let (i0, n) = (m.instance0 as u64, m.instances as u64);
+                pass.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
+                pass.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
+                for p in passes.iter().filter(|p| p.blend == 0) {
+                    if current != Some(p.solid) {
+                        pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
+                        current = Some(p.solid);
+                    }
+                    // a solid layer's vertex reads no layer: any bound will do
+                    if !p.solid || !layer_bound {
+                        pass.set_bind_group(1, &p.bg, &[]);
+                        layer_bound = true;
+                    }
+                    for range in &ranges {
+                        pass.draw_indexed(range.clone(), 0, 0..m.instances);
+                        draws += 1;
+                    }
+                }
+            }
+        }
+        draws
     }
 
     /// Draws the frame's casters into the map for `view`, and sets the
@@ -810,6 +890,12 @@ impl Sun {
                         if !bundles.is_empty() {
                             runs += bundles.len() as u32;
                             pass.execute_bundles(bundles);
+                            bound = false;
+                            current = None;
+                        }
+                        // and its terrains, as far as they reach the cascade
+                        if let Some(s) = g.sun.as_ref().filter(|s| !s.chunked.is_empty()) {
+                            draws += self.draw_chunks(r, &mut pass, g, &s.chunked, c, cascade);
                             bound = false;
                             current = None;
                         }
@@ -914,6 +1000,49 @@ fn lamps_inside(view: &View, items: &[Draw]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terrain's chunk is left out of a cascade (`Sun::draw_chunks`,
+    /// `Cascade::reaches_chunk`) only where none of it lands in the
+    /// cascade's map: points round the eye, each as it is and as a vertex
+    /// turned from the sun is put back (`suncast.wgsl`: clip z plus
+    /// BACK_PUSH over the cascade's depth, at most 1); any the cascade's
+    /// matrix takes inside its map is reached by the test. Over noon, a low
+    /// sun and a sun across the view, some land in each cascade, some not.
+    #[test]
+    fn a_chunk_left_out_of_a_cascade_draws_nothing_in_it() {
+        let eye = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let proj = glam::camera::rh::proj::directx::perspective(55f32.to_radians(), 16.0 / 9.0, 0.3, 6000.0);
+        let mut seed = 0x85EB_CA6Bu32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        for sun in [Vec3::new(0.1, -1.0, 0.05), Vec3::new(1.0, -0.15, 0.3), Vec3::new(-0.3, -0.6, 1.0)] {
+            let view = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(1.0, -0.3, 0.4), Vec3::Y);
+            let cascades = fit(proj * view, eye, sun.normalize(), 2048, &mut Grid::default());
+            let mut landed = [0u32; CASCADES];
+            let mut out = [0u32; CASCADES];
+            for _ in 0..40_000 {
+                let rel = (Vec3::new(rand(), rand(), rand()) * 2.0 - 1.0) * Vec3::new(900.0, 300.0, 900.0) * rand();
+                let p = eye + rel;
+                for (c, cascade) in cascades.iter().enumerate() {
+                    let push = BACK_PUSH as f32 / cascade.depth;
+                    let k = cascade.m * rel.extend(1.0);
+                    for z in [k.z, (k.z + push).min(1.0)] {
+                        if k.x.abs() <= 1.0 - 1e-5 && k.y.abs() <= 1.0 - 1e-5 && (1e-6..=1.0).contains(&z) {
+                            landed[c] += 1;
+                            assert!(cascade.reaches_chunk((p, p)), "sun {sun}, cascade {c}: {p} lands in it at {k} (z {z})");
+                        } else {
+                            out[c] += 1;
+                        }
+                    }
+                }
+            }
+            assert!(landed.iter().all(|&n| n > 100) && out.iter().all(|&n| n > 100), "sun {sun}: landed {landed:?}, out {out:?}");
+        }
+    }
 
     /// lit.wgsl's sun line and a plant's return are there to change, once
     /// each: a change to either (another branch's) fails here, not as

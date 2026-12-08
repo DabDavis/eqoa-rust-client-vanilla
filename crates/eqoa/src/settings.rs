@@ -468,7 +468,9 @@ pub fn save_auto_cast_file(text: &str) -> bool {
 /// Controller Focus and the settings every window shares (client.opt), the
 /// window's place and size, the map's waypoints (the window's), and what
 /// is a character's own: its quick bars (the server's), its auto slots and
-/// its quest guide record (a line a character).
+/// its quest guide record (a line a character). The order the player put the
+/// characters in at character select is the account's too (`charorder`,
+/// `acct_<server>+<login>.charorder.opt`, a line a shard).
 ///
 /// A window remembers the account it last logged into (`account.opt`,
 /// window n's `account-<n>.opt`), so the title shows and keeps that
@@ -493,6 +495,28 @@ fn account_file(key: &str, what: &str) -> String {
 pub fn item_quickbar_file(character: i64, name: &str) -> String {
     let what = format!("item-quickbar.{}", account_name(&character.to_string(), name));
     account_key().map_or_else(|| format!("{what}.opt"), |key| account_file(&key, &what))
+}
+
+/// The account's own order of its characters at character select
+/// (`charorder`: a line a shard), as text; empty when none is kept or no
+/// account is known.
+pub fn char_order_text() -> String {
+    account_read("charorder").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// Keeps the account's character order (`charorder`): whether it was kept
+/// (nothing is with no account known).
+pub fn save_char_order_text(text: &str) -> bool {
+    if account_key().is_none() {
+        return false;
+    }
+    match account_write("charorder", text.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::say(&format!("the character order was not kept: {e}"));
+            false
+        }
+    }
 }
 
 /// The account's file `what`, when an account is known and it was kept.
@@ -728,11 +752,11 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 43] = [
+    pub const GRAPHICS_KEYS: [&str; 44] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
-        "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
@@ -764,7 +788,7 @@ pub mod transfer {
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
-                dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
+                dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
@@ -1381,6 +1405,12 @@ pub struct ClientOptions {
     /// client's A and D as they were. The keyboard's only: a controller's
     /// left stick is the game's.
     pub ad_turn: bool,
+    /// First Person Body (Heirloom ticket 4021: "see your arms and
+    /// weapons in first person"): in first person the player's own body
+    /// drawn, its head left out, with what its hands hold
+    /// (`play::fp_body_geometry`); a body that cannot be drawn so is first
+    /// person as the game has it. Off by default.
+    pub first_person_body: bool,
     /// Controller Focus, each window's by its place (`focus`)
     pub controller: [Focus; crate::multibox::PLACES],
     /// Slow When Not Focused (a GM's petition 1634), each window's
@@ -2090,6 +2120,14 @@ pub struct ClientOptions {
     /// placed lights, spells and glowing weapons lighting what is round them
     /// (`lights`, `render::lit`). Off by default.
     pub dynamic_lighting: bool,
+    /// Personal Light (Extended > Graphics > Lighting & Shadows, 2026-12-08,
+    /// players' tickets: "toggle the player's natural lantern light on and
+    /// off", "blinding when in a snow biome"): on, the game's light round
+    /// the player's own character (`vi::tod::PersonalLight`, the view's
+    /// `point`) as ever; off, none, under every lighting (the PS2's, Dynamic
+    /// Lighting, Traced Light), the other lights as they are
+    /// (`Play::point_light`). On by default.
+    pub personal_light: bool,
     /// Loading Screens: Longer, a long trip (Return Home, a coach, a port of
     /// 200 or more with zones a PS2 would read, another world) keeps the
     /// loading screen up at least a second, as a PS2's disc read would
@@ -2331,6 +2369,7 @@ impl Default for ClientOptions {
             camera_turn: TURN_GAME,
             screen_shake: true,
             ad_turn: false,
+            first_person_body: false,
             controller: [Focus::Auto; crate::multibox::PLACES],
             slow_unfocused: [false; crate::multibox::PLACES],
             capture: false,
@@ -2462,6 +2501,7 @@ impl Default for ClientOptions {
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             dynamic_lighting: false,
+            personal_light: true,
             loading_longer: true,
             hud: render::ui::HudFilter::Nearest,
             output: None,
@@ -2528,6 +2568,9 @@ impl ClientOptions {
         // A/D Keys only when Turn
         if self.ad_turn {
             s.push_str("ad_keys=turn\n");
+        }
+        if self.first_person_body {
+            s.push_str("first_person_body=on\n");
         }
         for (k, f) in self.controller.iter().enumerate().filter(|(_, f)| **f != Focus::Auto) {
             s.push_str(&format!("controller.{}={}\n", k + 1, f.key()));
@@ -2966,6 +3009,10 @@ impl ClientOptions {
         if self.dynamic_lighting {
             s.push_str("dynamic_lighting=on\n");
         }
+        // Personal Light only when off
+        if !self.personal_light {
+            s.push_str("personal_light=off\n");
+        }
         // Loading Screens only when Instant
         if !self.loading_longer {
             s.push_str("loading=instant\n");
@@ -3081,6 +3128,8 @@ impl ClientOptions {
                 ("screen_shake", "off") => c.screen_shake = false,
                 ("ad_keys", "turn") => c.ad_turn = true,
                 ("ad_keys", "strafe") => c.ad_turn = false,
+                ("first_person_body", "on") => c.first_person_body = true,
+                ("first_person_body", "off") => c.first_person_body = false,
                 ("capture_controller", "on") => c.capture = true,
                 ("capture_controller", "off") => c.capture = false,
                 ("art", "2002") => c.art = esf::Era::Y2002,
@@ -3393,6 +3442,8 @@ impl ClientOptions {
                 }
                 ("dynamic_lighting", "on") => c.dynamic_lighting = true,
                 ("dynamic_lighting", "off") => c.dynamic_lighting = false,
+                ("personal_light", "on") => c.personal_light = true,
+                ("personal_light", "off") => c.personal_light = false,
                 ("loading", "longer") => c.loading_longer = true,
                 ("loading", "instant") => c.loading_longer = false,
                 // Render Scale (x2, x4) was taken out on 2026-12-08, too
@@ -4178,7 +4229,9 @@ pub enum CompareGear {
     /// in the Bags grid only
     #[default]
     Bags,
-    /// in the Bags grid and the Retail List
+    /// in the Bags grid and the Retail List, and beside an item inspected
+    /// outside the pack: a chat link's, a merchant's, an auction's
+    /// (`compare::Inspection`, Heirloom ticket 4032)
     Always,
     Off,
 }
@@ -5806,6 +5859,25 @@ mod tests {
         assert!(ClientOptions::from_text("dynamic_lighting=off") == d);
         for bad in ["dynamic_lighting=1", "dynamic_lighting=", "dynamic_lighting=On", "lighting=on"] {
             assert!(!ClientOptions::from_text(bad).dynamic_lighting, "{bad}: off, the default");
+        }
+    }
+
+    /// Personal Light, on by default (the game's light round the player),
+    /// kept only when off; anything but on or off leaves it on. The control:
+    /// Dynamic Lighting's line is not its.
+    #[test]
+    fn personal_light_kept_only_when_off() {
+        let d = ClientOptions::default();
+        assert!(d.personal_light, "on, the game's");
+        assert!(!d.to_text().contains("personal_light"), "the default not written");
+        let off = ClientOptions { personal_light: false, ..Default::default() };
+        assert_eq!(off.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\npersonal_light=off\n");
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+        assert!(ClientOptions::from_text("personal_light=on") == d);
+        let both = ClientOptions { personal_light: false, dynamic_lighting: true, ..Default::default() };
+        assert_eq!(ClientOptions::from_text(&both.to_text()), both);
+        for bad in ["personal_light=0", "personal_light=", "personal_light=Off", "light=off", "dynamic_lighting=off"] {
+            assert!(ClientOptions::from_text(bad).personal_light, "{bad}: on, the default");
         }
     }
 
@@ -7789,7 +7861,7 @@ mod tests {
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
-            dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
+            dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
@@ -7909,5 +7981,17 @@ mod tests {
         assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
         assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])])), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
         testing::reset(false);
+    }
+
+    /// First Person Body (ticket 4021): Off by default and not written
+    /// so; On kept and read back.
+    #[test]
+    fn first_person_body_is_off_by_default_and_can_be_saved() {
+        assert!(!ClientOptions::default().first_person_body);
+        assert!(!ClientOptions::default().to_text().contains("first_person_body"), "nothing kept at the default");
+        let opts = ClientOptions { first_person_body: true, ..Default::default() };
+        assert!(opts.to_text().contains("first_person_body=on\n"));
+        assert!(ClientOptions::from_text(&opts.to_text()).first_person_body);
+        assert!(!ClientOptions::from_text("first_person_body=off\n").first_person_body);
     }
 }

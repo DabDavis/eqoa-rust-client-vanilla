@@ -10,8 +10,11 @@
 // last frame's view-projection, and the four nearest texels weighed by how
 // near their depth is to its own (a texel of another surface, the ground
 // behind a pillar, counts for nothing). Where none is its own (just come
-// into view) the four count alike; where there is none at all (the first
-// frame, the frame's edge) a guess stands in.
+// into view from behind something) the four count alike. Where the spot was
+// outside last frame's view (a turn brought it in) the frame's light round
+// the eye for a surface facing its way stands in (`gi_round`), blended from
+// the light at that view's nearest edge across the first part of the strip;
+// where there is nothing at all (the first frame) a guess stands in.
 //
 // Sky Light (mode 1): the PS2's light as it was, its painted part (the
 // bake, the ambient, the static light) times the share of the sky the spot
@@ -49,15 +52,76 @@ struct GiTaps {
     shares: vec4<f32>,
 };
 
-// Last frame's traced light at the fragment: rgb, and w 1 where it was found
-// (0: none to read).
+// The share of the frame across which a strip a turn brought into view goes
+// from the light at last frame's edge to the light round the eye.
+const GI_EDGE: f32 = 0.2;
+
+// Last frame's traced light at the fragment: rgb, and w 1 where it was found,
+// 0.5 where it stands in (`gi_taps`; 0: none to read).
 fn gi_fetch(i: LitOut) -> vec4<f32> {
-    return gi_taps(i, false).light;
+    return gi_taps(i, gi_facing(i), false).light;
 }
 
-// `gi_fetch`, and with `both` the dark places' shares by the same taps
-// (w 1 where found).
-fn gi_taps(i: LitOut, both: bool) -> GiTaps {
+// The way the fragment faces, toward the eye, for the light round it: its
+// normal; a plant's or none, up.
+fn gi_facing(i: LitOut) -> vec3<f32> {
+    let len = length(i.nrm);
+    if (layer.flags.w > 0.5 || len <= 0.0) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let n = i.nrm / len;
+    return select(n, -n, dot(n, -i.rel) < 0.0);
+}
+
+// Last frame's light round the eye for a surface facing `n` (`rtgi.wgsl`'s
+// `light_round`, in the eye's row from texel 1: each way a surface faces,
+// weighed by how far `n` faces it), and the dark places' shares the same
+// way; w 0.5, or 0 where it has none (no run yet, the sky alone).
+//
+// What a turn brings into view was outside last frame's view: nothing of its
+// own was traced. The sky's light overhead stood in, dimmed: in a closed room
+// many times its own light, by night outdoors a fraction of it, so the whole
+// side a quick turn brought in (at a low frame rate, half the screen) came in
+// bright, or dark, for a frame and the next frame each time (Klick'Anon's
+// halls and Freeport by night, players' videos of 2026-12-08). The light the
+// rest of the frame had, for a surface facing that way, is the light there
+// within a little.
+fn gi_round(n: vec3<f32>) -> GiTaps {
+    var out: GiTaps;
+    out.light = vec4<f32>(0.0);
+    out.shares = vec4<f32>(0.0);
+    if (sun.gi_size.w <= 0.0) {
+        return out;
+    }
+    let row = i32(sun.gi_size.w);
+    if (textureLoad(gi_dark, vec2<i32>(7, row), 0).w <= 0.0) {
+        return out;
+    }
+    let w = n * n / max(dot(n, n), 1e-6);
+    let at = vec3<i32>(select(1, 2, n.x < 0.0), select(3, 4, n.y < 0.0), select(5, 6, n.z < 0.0));
+    var l = vec3<f32>(0.0);
+    var s = vec3<f32>(0.0);
+    for (var k = 0; k < 3; k++) {
+        l += textureLoad(gi_dark, vec2<i32>(at[k], row), 0).rgb * w[k];
+        s += textureLoad(gi_dark, vec2<i32>(at[k] + 7, row), 0).rgb * w[k];
+    }
+    out.light = vec4<f32>(l, 0.5);
+    out.shares = vec4<f32>(s, 0.5);
+    return out;
+}
+
+// `gi_round`, its shares only with `both` (as `gi_taps`'s).
+fn gi_stand_in(n: vec3<f32>, both: bool) -> GiTaps {
+    var out = gi_round(n);
+    if (!both) {
+        out.shares = vec4<f32>(0.0);
+    }
+    return out;
+}
+
+// `gi_fetch` for a fragment facing `n`, and with `both` the dark places'
+// shares by the same taps (w 1 where found, 0.5 where they stand in).
+fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
     var out: GiTaps;
     out.light = vec4<f32>(0.0);
     out.shares = vec4<f32>(0.0);
@@ -66,12 +130,14 @@ fn gi_taps(i: LitOut, both: bool) -> GiTaps {
     }
     let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
     if (q.w <= 1e-4) {
-        return out;
+        // behind last frame's eye
+        return gi_stand_in(n, both);
     }
-    let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
-        return out;
-    }
+    let seen = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+    // how far past last frame's view, in frames (0 within it)
+    let past = max(max(-seen, seen - vec2<f32>(1.0)), vec2<f32>(0.0));
+    let outside = max(past.x, past.y);
+    let uv = clamp(seen, vec2<f32>(0.0), vec2<f32>(1.0));
     // a texel stands for the frame's pixel at its middle (`rtgi.wgsl`'s
     // `texel_at`): the frame's size, the pixels a texel
     let s = sun.gi_size.z;
@@ -109,12 +175,29 @@ fn gi_taps(i: LitOut, both: bool) -> GiTaps {
         own_s += s * wd;
         own_w += wd;
     }
+    if (outside > 0.0) {
+        // the light at last frame's nearest edge (another spot: any of the
+        // four), into the light round the eye across the first part of the
+        // strip, so no line stands where the traced part ends
+        let stand_in = gi_stand_in(n, both);
+        if (any_w <= 0.0) {
+            return stand_in;
+        }
+        let f = select(0.0, smoothstep(0.0, GI_EDGE, outside), stand_in.light.w > 0.0);
+        out.light = vec4<f32>(mix(any_ / any_w, stand_in.light.rgb, f), 0.5);
+        out.shares = vec4<f32>(mix(any_s / any_w, stand_in.shares.rgb, f), select(0.0, 0.5, both));
+        return out;
+    }
     if (own_w > 1e-5) {
         out.light = vec4<f32>(own / own_w, 1.0);
         out.shares = vec4<f32>(own_s / own_w, select(0.0, 1.0, both));
     } else if (any_w > 0.0) {
         out.light = vec4<f32>(any_ / any_w, 1.0);
         out.shares = vec4<f32>(any_s / any_w, select(0.0, 1.0, both));
+    } else {
+        // the sky all round where it was (it came out from behind a tree's
+        // edge against the sky)
+        return gi_stand_in(n, both);
     }
     return out;
 }
@@ -272,14 +355,15 @@ fn gi_tone(c: vec3<f32>) -> vec3<f32> {
 fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec3<f32> {
     let debug = u32(sun.gi.z);
     if (debug == 2u) {
-        // the trace's raw hits (`rtgi.wgsl`'s debug view 2)
+        // the trace's raw hits (`rtgi.wgsl`'s debug view 2); magenta where
+        // none was the fragment's (the light round the eye standing in too)
         let g = gi_fetch(i);
-        return select(vec3<f32>(1.0, 0.0, 1.0), clamp(g.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g.w > 0.0);
+        return select(vec3<f32>(1.0, 0.0, 1.0), clamp(g.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), g.w > 0.75);
     }
     if (sun.gi.x < 1.5) {
         if (debug == 1u) {
             let g = gi_fetch(i);
-            return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(gi_open(g)), g.w > 0.0);
+            return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(gi_open(g)), g.w > 0.75);
         }
         // lit.wgsl's own (`rt::COLOUR`): full at most, HDR's past it softly
         let light = shade(i, baked);
@@ -326,10 +410,10 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
     }
     direct += gi_points(i, n);
     let fill_on = sun.horizon.w > 0.0;
-    let taps = gi_taps(i, fill_on || debug == 3u);
+    let taps = gi_taps(i, n, fill_on || debug == 3u);
     let g = taps.light;
-    // nothing to read (just come into view at the frame's edge): the sky's
-    // light from overhead, dimmed
+    // nothing to read at all (the first frame): the sky's light from
+    // overhead, dimmed
     var indirect = select(sun.zenith.rgb * sun.look.w * 0.3, g.rgb, g.w > 0.0);
     let exposure = gi_exposure();
     if (debug == 1u) {
@@ -339,7 +423,7 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
         // the dark places: red the share of rays that ran clear, green the
         // sky seen overhead, blue how far the eye is indoors
         let s = taps.shares;
-        return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(s.r, select(0.0, s.g / s.b, s.b > 0.02), gi_eye()), s.w > 0.0);
+        return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(s.r, select(0.0, s.g / s.b, s.b > 0.02), gi_eye()), s.w > 0.75);
     }
     if (debug == 4u) {
         // the eye's texel as it is (red indoors, green the frame's darkness

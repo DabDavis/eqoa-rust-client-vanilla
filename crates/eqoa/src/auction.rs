@@ -864,7 +864,7 @@ impl SellWnd {
 
     /// `OnDrawSelf`: the backdrop, the bar (word 1721), the frame, the
     /// selected item's text and the bank's list; the form over them.
-    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, info: &Info, bank: &ItemList, icon: &dyn Fn(&NetItem) -> i32, now: i64, cues: &mut Vec<i32>) {
+    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, info: &Info, bank: &ItemList, icon: &dyn Fn(&NetItem) -> i32, now: i64, cues: &mut Vec<i32>, player_race: i64) {
         self.fill(bank, icon);
         self.hits.clear();
         let white = [1.0, 1.0, 1.0, 1.0];
@@ -906,6 +906,7 @@ impl SellWnd {
             }
             SellChild::Inspect => {
                 if std::mem::take(&mut self.inspect_new) {
+                    self.inspect.set_comparison(sel.and_then(|it| crate::compare::Inspection::new(info.inv, it, info.class, player_race, info.level)));
                     self.inspect.focus(vui, r);
                 }
                 self.inspect.draw(vui, r, cues);
@@ -1414,7 +1415,7 @@ mod tests {
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut s = SellWnd::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         // the bank's list at (16, 37), rows 44 high (no atlas here)
         let row = |i: i32| [16.0 + 57.0, 37.0 + 44.0 * i as f32 + 22.0];
         assert_eq!(s.point(row(1)), vec![MOVED]);
@@ -1422,7 +1423,7 @@ mod tests {
         assert!(s.point(row(2)).is_empty(), "two items");
         s.key(&vui, &r, &bank, 134, true, 0, &mut cues, &mut out);
         assert!(s.selling && s.field == 1);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let field = |s: &SellWnd, f: i32| mid(rows_rect(&s.sell, &vui, &r, 40, f + 1, s.sell.size[0] - 70, 1));
         let p = field(&s, 3);
         assert_eq!(s.point(p), vec![MOVED]);
@@ -1466,7 +1467,7 @@ mod tests {
         let mut s = SellWnd::default();
         let mut r = Rec::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let said = r.0.join("\n");
         assert!(r.0.iter().any(|l| l == "w122"), "the list's text names □ (its glyph, then the word): {said}");
         // petition 2424: the stats show beside the list too; the text is still Inspect's
@@ -1480,7 +1481,7 @@ mod tests {
         s.key(&vui, &r, &bank, 133, true, 0, &mut cues, &mut out);
         assert_eq!((s.child, cues.clone()), (SellChild::Inspect, vec![13]));
         let mut r = Rec::default();
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let said = r.0.join("\n");
         for want in ["Sword", "w226: 5", "w240: 9", "A blade."] {
             assert!(said.contains(want), "{want} in the inspect window: {said}");
@@ -1494,7 +1495,7 @@ mod tests {
         assert!(s.selling);
         s.price = 77;
         let mut r = Rec::default();
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         assert!(r.0.iter().any(|l| l.contains("w122")), "the form's legend names □: {:?}", r.0);
         let item_row = mid(rows_rect(&s.sell, &vui, &r, 40, 1, s.sell.size[0] - 70, 1));
         assert_eq!(s.point(item_row), vec![key::SQUARE], "the form's item row");
@@ -1508,7 +1509,7 @@ mod tests {
         let mut s = SellWnd::default();
         let mut r = Rec::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &empty, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &empty, &|_| 1, 0, &mut cues, 0);
         assert!(!r.0.iter().any(|l| l.contains("w122")), "no item, no legend");
         cues.clear();
         s.key(&vui, &r, &empty, 133, true, 0, &mut cues, &mut out);

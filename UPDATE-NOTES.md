@@ -9,6 +9,52 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
 
+## 2026-12-08 · Form of the Mauler can be auto-cast
+
+- The shaman's **Form of the Mauler** can now be set to auto-cast like the other forms. Its description ("Changes your appearance, raising your STR...") had it taken for an illusion, which auto-cast leaves alone.
+
+## 2026-12-08 · First Person Body: see your own body in first person
+
+- **New option: First Person Body** (Extended → Gameplay → Camera, under Screen Shake; Off by default). In first person (**P**, or the wheel past the closest zoom) your own character is drawn round the camera, with what it holds: **look down** and you see your hands with your weapon and shield, your arms, your legs and your feet, and your legs stride under you as you walk; in a fight your arm and weapon swing up into the bottom of the view. Your head, hair and helm are left out, so nothing gets in the way, and your cape and your own name are hidden while you look out of your eyes.
+- With it on, the camera looks from your character's own face: a gnome or a dwarf sees from lower down and a troll from higher up than the game's first person, and the view leans a little forward as you look down, the way a head bows over the chest. Third person is just as it was.
+- In a form with no hands (a wolf, a mouse), first person stays as it always was. An illusion is seen from its own body's face, unless that body is much bigger or smaller than yours, when first person stays as it always was too. Off, first person is exactly the game's.
+
+## 2026-12-08 · Put your characters in your own order
+
+- **Move your characters up and down the character select list**, so the ones you play most can sit at the top. Highlight a character, then press **Shift+Up** or **Shift+Down** on the keyboard, **L1** or **R1** on a controller, or click (or tap) the **small up and down arrows** at the right end of its bar. The legend at the bottom shows the keys for your interface (L1 R1 Move, or Shift and the arrows on the PC interface), and you can click those too.
+- **The order stays**: it is kept for your account on each server, so it is the same the next time you start the game. New characters go at the bottom until you move them, and a deleted character simply leaves the list.
+- Moving a character never changes which one you play or delete: the game still picks the character you highlighted. Nothing changes until you move one, and the server sees nothing new.
+
+## 2026-12-08 · Compare Gear when you inspect a link, a merchant's or an auction's gear
+
+- With **Compare Gear** at **Always** (**Options → Extended → Gameplay → Loot & Inventory**), a piece of armour or a weapon you inspect outside your bags now shows the same comparison box beside it: its stats against what you are wearing in that slot, gains in **green** and losses in **red**. It works for an item **linked in chat**, a **merchant's** wares (and your own items when selling), and the **auction**: search results, your lots and your bids, and an item you are putting up from the bank.
+- It compares with exactly what wearing it would take off, as in your bags: a two-handed weapon against your weapon and off-hand together, a ring or an earring against a free slot or the one it would replace. Gear your class cannot wear says so at the top of the box.
+- At a merchant, **□** (Square, **Q** on the keyboard, or a click on the description) opens a piece of gear in the inspect window with its comparison, even when its text fits. With two links open on a 4:3 screen, the box shows beside the newer one; a wide screen shows both.
+- **Bags Only** (the default) and **Off** are unchanged: no box outside the bags.
+
+## 2026-12-08 · Phones whose graphics chip has small textures start again
+
+- Some phones' graphics chips (a PowerVR GE8320, for one) refused to start the game: it asked them for textures larger than they can make. It now asks each chip for what it has, and everything it draws already fits. Nothing changes on any device that started before.
+
+## 2026-12-08 · Personal Light: turn off the light round your own character
+
+- **New option: Personal Light** (Extended → Graphics → Lighting & Shadows, under Dynamic Lighting). The game hangs a warm light over your character at night and in storms, like a lantern. **On** (the default) keeps it as it has always been; **Off** turns it off, so the night, a dungeon or a snowstorm is lit only by the world's own light: the moon, torches, lamps and spells.
+- It works with every lighting: the game's own, Dynamic Lighting, and Traced Light (Sky and Bounce). It changes at once, and turned back on the light is there at once.
+- Only your own light goes. Torches, lamps, spells, glowing weapons and what other players wear still light as before.
+
+## 2026-12-08 · Traced Light: no dark half of the screen when you turn
+
+- **Fixed: with Traced Light on Bounce, turning the camera quickly darkened the side you turned toward**, often half the screen, with a hard slanted edge, on every frame of the turn. It showed most by night outdoors. In a dark room the same side went bright instead. The game traces its light just after drawing each frame, so anything a turn brings into view has no light traced for it yet, and it got a rough guess. The lower your frame rate and the faster you turn, the more of the screen that was. Now it gets the light the rest of the screen has for surfaces facing the same way, blended smoothly from the edge of what was already traced, and it settles into its own traced light a frame later. Sky Light gets the same fix.
+- Nothing changes with Traced Light off, and the extra work is small.
+
+## 2026-12-08 · Faster Light Shadows and Sun Shadows, same picture
+
+- **Light Shadows and Sun Shadows now cost less to draw, and look exactly the same, to the pixel.** The gain is largest on laptops with built-in graphics.
+- **Walking with your lantern, or near moving spell lights**, each moving light's shadows were redrawing the whole zone's ground six times every frame. They now draw only the ground near the light: about five times less work. On a laptop's built-in graphics in Freeport at night, the lights' shadows went from about 6 ms of each frame to about 1 ms.
+- **Towns with swinging lanterns, flags and other moving props** (Neriak above all): every light redrew every such prop in the zone, every frame. Each light now draws only the props near it. In Neriak the lights' shadows went from over 1 ms of each frame to almost nothing.
+- **Sun Shadows** draw only the ground each shadow layer covers: 10 to 25% less sun-shadow work.
+- Nothing changes with these options off.
+
 ## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
 
 A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, Dark Places, World Art and texture packs are never changed.

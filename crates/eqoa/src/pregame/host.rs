@@ -516,6 +516,9 @@ pub fn key_code(name: &str) -> Option<i32> {
         "pagedown" => 22,
         "end" => 23,
         "home" => 24,
+        // the client's own: character select's moves (`charorder`)
+        "shift+up" => super::client::select::MOVE_UP,
+        "shift+down" => super::client::select::MOVE_DOWN,
         _ => return None,
     })
 }

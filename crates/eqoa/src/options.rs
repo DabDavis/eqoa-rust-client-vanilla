@@ -76,7 +76,10 @@
 //! - Lighting (2026-11-08): Dynamic Lighting (Off, the PS2's: the strip
 //!   programs' light per vertex, the personal light the one point light;
 //!   On: the light per fragment, and the fires, placed lights, spells and
-//!   glowing weapons lighting what is round them, `lights`, `render::lit`)
+//!   glowing weapons lighting what is round them, `lights`, `render::lit`),
+//!   Personal Light (2026-12-08, players' tickets: On, the game's light
+//!   round the player's own character by night; Off, none under any
+//!   lighting, every other light as it is, `Play::point_light`)
 //!   and Sun Shadows (Off, the sun through everything as on a PS2; On, with
 //!   Dynamic Lighting on: walls, roofs, trees, characters and hills casting
 //!   shadows that move with the sun, `render::sunshadow`; on without it,
@@ -171,7 +174,9 @@
 //! - Camera: Camera Distance (a slider: the follow orbit's zoom-out ceiling,
 //!   8 to 50, `camstyle`), Camera Turn Speed (a slider: how fast the stick
 //!   and the keys turn the view, half to three times the game's,
-//!   `camstyle::turn_speed`) and Screen Shake;
+//!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
+//!   default; On: the player's own arms, weapon and lower body drawn in
+//!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -1088,6 +1093,7 @@ impl WndOptions {
                     // A/D Keys (petition 2909): Strafe or Turn, the keyboard's
                     // walk from the next frame (`viewer::controls`)
                     AD_KEYS => c.ad_turn = !c.ad_turn,
+                    FIRST_PERSON_BODY => c.first_person_body = !c.first_person_body,
                     19 => c.capture = !c.capture,
                     21 => c.background_sound = !c.background_sound,
                     // Art (`era`): drawn as it moves, the window's (`viewer`
@@ -1348,6 +1354,9 @@ impl WndOptions {
                     // Ambient Occlusion: its passes over the world from the
                     // next frame (`viewer`, `render::ao`)
                     54 => c.ambient_occlusion = !c.ambient_occlusion,
+                    // Personal Light: the player's own light lit or not from
+                    // the next frame, under every lighting (`Play::point_light`)
+                    PERSONAL_LIGHT => c.personal_light = !c.personal_light,
                     // Texture Filtering: Off, 2x, 4x, 8x, 16x round, from the
                     // next frame (`viewer`, `render::set_anisotropy`)
                     TEXTURE_FILTERING => {
@@ -2455,6 +2464,7 @@ impl WndOptions {
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some(glow_note(crate::settings::client().glow).to_string()),
+                PERSONAL_LIGHT => Some(personal_note(crate::settings::client().personal_light).to_string()),
                 _ => None,
             },
             Note::Meter => match self.item {
@@ -2564,6 +2574,11 @@ fn glow_note(g: render::finish::GlowLook) -> &'static str {
         render::finish::GlowLook::Halo => "Glow round bright things",
         render::finish::GlowLook::Full => "Glow over bright things too",
     }
+}
+
+/// And while Personal Light is chosen: what it does.
+fn personal_note(on: bool) -> &'static str {
+    if on { "Your light round you by night" } else { "Others' lights stay on" }
 }
 
 /// And while HDR Lighting is chosen: that it needs Dynamic Lighting, when it
@@ -2916,6 +2931,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (PERSONAL_LIGHT, "Personal Light"),
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
     (TRACED_REFLECTIONS, "Traced Reflections"),
@@ -2925,6 +2941,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TRANSFER_LOAD, "Load from Account"),
     (TRANSFER_COPY, "Copy Settings Code"),
     (TRANSFER_PASTE, "Paste Settings Code"),
+    (FIRST_PERSON_BODY, "First Person Body"),
 ];
 
 /// What a page says beside Back while a row the server turns off is chosen
@@ -3153,6 +3170,10 @@ fn preset_of_row(item: i32) -> Option<crate::presets::Preset> {
 /// out to 1.5, 2 or 3 times the game's 900 (`stream::Radii`). 406 is Dark
 /// Places' (its branch).
 pub(crate) const WORLD_DISTANCE: i32 = 408;
+/// Personal Light (2026-12-08, Graphics > Lighting & Shadows, under Dynamic
+/// Lighting; `ClientOptions::personal_light`): the player's own light round
+/// them, On (the game's) or Off. 409 to 414 left to other branches' rows.
+pub(crate) const PERSONAL_LIGHT: i32 = 415;
 
 /// World Distance a step on (`d` > 0) or back, round this build's steps
 /// (`settings::world_distance_most`).
@@ -3238,6 +3259,11 @@ const CHAT_WAKE_ON_MESSAGE: i32 = 248;
 const CHAT_TEXT_SIZE: i32 = 249;
 /// A/D Keys' item (petition 2909). 250, as Interface Size's 240s.
 const AD_KEYS: i32 = 250;
+/// First Person Body's item (Heirloom ticket 4021: "see your arms and
+/// weapons in first person"), on Gameplay's Camera page: the player's own
+/// body drawn in first person, its head left out (`play::fp_body_geometry`).
+/// 440, not the next free: 409 on are other branches'.
+const FIRST_PERSON_BODY: i32 = 440;
 /// HUD Extras' rows (petitions 2924-2928): Buff Timers (the Buff Window's
 /// time left on each icon), Stat Window (`statwnd`), Item Slot Icons (the
 /// item quick slots' items' own icons, `hudmenu`).
@@ -3355,8 +3381,9 @@ const ALL_CATEGORIES: [Category; 35] = [
     // Dynamic Lighting, the shadows it draws, then how bright light gets,
     // HDR Lighting with Glow beside it (a glow's strength or halo, when they
     // come, under Glow), Ambient Occlusion last; ray tracing's rows a page of
-    // their own after it (`lighting_rows_in_their_places`)
-    Category { name: "Lighting & Shadows", items: &[52, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    // their own after it (`lighting_rows_in_their_places`). Personal Light
+    // (2026-12-08) under Dynamic Lighting: a light, lit under every lighting
+    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
     // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
     // note says so), then what needs it; Dark Places (2026-12-07) under
     // Traced Light, whose Bounce Light it shapes
@@ -3396,7 +3423,8 @@ const ALL_CATEGORIES: [Category; 35] = [
     Category { name: "Number Colors", items: &crate::numcolor::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
     // Gameplay
-    Category { name: "Camera", items: &[15, 17, 18], note: Note::None, folder: F_GAMEPLAY },
+    // First Person Body (Heirloom ticket 4021) under Screen Shake
+    Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, COACH_TALK], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
     // Touch Screen (petition 2084): the pad's sizes, then its place
@@ -3723,6 +3751,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         }),
         18 => on_off(c.screen_shake),
         AD_KEYS => wide(if c.ad_turn { "Turn" } else { "Strafe" }),
+        FIRST_PERSON_BODY => on_off(c.first_person_body),
         19 => on_off(c.capture),
         21 => on_off(c.background_sound),
         SLOW_UNFOCUSED => on_off(c.slow_unfocused[crate::multibox::place()]),
@@ -3869,6 +3898,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
         52 => on_off(c.dynamic_lighting),
+        PERSONAL_LIGHT => on_off(c.personal_light),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
         40 => wide(match c.hud {
             render::ui::HudFilter::Nearest => "Nearest",
@@ -4973,6 +5003,22 @@ mod tests {
         assert_eq!(value_text(&vui, 52), Some(wide(vui.words.get(551, vui.language))));
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::client().dynamic_lighting, "and back: two values");
+        // Personal Light, under it: On (the game's) by default, then Off, the
+        // page saying what each does; kept (written) only when off
+        goto!(PERSONAL_LIGHT);
+        assert_eq!((w.item, label_of(PERSONAL_LIGHT)), (PERSONAL_LIGHT, "Personal Light"), "Personal Light");
+        assert_eq!(CATEGORIES[w.cat.unwrap()].items[..2], [52, PERSONAL_LIGHT], "under Dynamic Lighting");
+        assert!(settings::client().personal_light, "on: the game's");
+        assert_eq!(value_text(&vui, PERSONAL_LIGHT), Some(wide(vui.words.get(551, vui.language))), "On");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Your light round you by night"));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().personal_light, settings::client().dynamic_lighting, cues.last()), (false, false, Some(&11)), "Off, Dynamic Lighting still off");
+        assert_eq!(value_text(&vui, PERSONAL_LIGHT), Some(wide(vui.words.get(552, vui.language))), "Off");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Others' lights stay on"));
+        assert!(settings::client().to_text().contains("personal_light=off\n"), "kept off");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(settings::client().personal_light, "and back: two values");
+        assert!(!settings::client().to_text().contains("personal_light"), "on: nothing written");
         // Sun Shadows: Off, then On, which without Dynamic Lighting the page
         // says they need
         goto!(53);
@@ -5347,6 +5393,14 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::screen_shake(), "turned over again");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
+        // First Person Body (ticket 4021): Off by default, either way turns it over
+        goto!(FIRST_PERSON_BODY);
+        assert_eq!(w.item, FIRST_PERSON_BODY, "First Person Body");
+        assert_eq!((settings::client().first_person_body, value_text(&vui, FIRST_PERSON_BODY)), (false, Some(wide(vui.words.get(552, vui.language)))), "Off by default");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().first_person_body, value_text(&vui, FIRST_PERSON_BODY), cues.last()), (true, Some(wide(vui.words.get(551, vui.language))), Some(&11)), "On");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().first_person_body, "and Off again");
         // Characters: Level of Detail, NPC/PC Display, NPC/PC Distance
         goto!(12);
         assert_eq!(w.item, 12, "Characters, Level of Detail");
@@ -6130,7 +6184,7 @@ mod tests {
                     ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
-                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
+                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
@@ -6195,7 +6249,7 @@ mod tests {
             assert_eq!(
                 of(&["Gameplay"]),
                 vec![
-                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake"]),
+                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
                     ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                 ],
@@ -6551,7 +6605,7 @@ mod tests {
         let left = w.window2.top_left()[0] as f32;
         let frame = left + (width - 176) as f32;
         let slider = left + (width - 180) as f32;
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake
+        // Camera: Camera Distance, Camera Turn Speed, Screen Shake, First Person Body
         assert_eq!(w.point(label(&w, 2)), vec![key::DOWN, key::DOWN], "Screen Shake's label");
         assert_eq!(w.point(label(&w, 0)), vec![key::RIGHT], "Camera Distance's, selected: stepped on");
         // Camera Distance at 11 of 8..50: its knob near the left end
@@ -6562,8 +6616,9 @@ mod tests {
         assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
         assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");
         assert_eq!(w.point([frame + 20.0, y(&w, 2)]), down(2, key::LEFT));
-        assert!(w.point([frame + 110.0, y(&w, 3)]).is_empty(), "the row under the last: nothing");
-        assert!(w.point([slider + 70.0, y(&w, 4)]).is_empty(), "the legend's row: nothing");
+        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "First Person Body's value (ticket 4021)");
+        assert!(w.point([frame + 110.0, y(&w, 4)]).is_empty(), "the row under the last: nothing");
+        assert!(w.point([slider + 70.0, y(&w, 5)]).is_empty(), "the legend's row: nothing");
         // Movement & Travel: A/D Keys' value (petition 2909)
         go(&mut w, &vui, &mut o, "Movement & Travel");
         assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "A/D Keys' value");

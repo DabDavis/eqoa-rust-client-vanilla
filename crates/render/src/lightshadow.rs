@@ -30,11 +30,18 @@
 //! `cache` array) once its light has stood still a moment ([`SETTLE`]), and
 //! again only when a zone within its reach comes or goes; each frame a face
 //! that holds a mover (a character, what it holds, a prop) is copied from the
-//! cache (a pass that writes the cache's depth: wgpu's GL backend copies a
-//! texture through a colour attachment, which a depth texture cannot be) and
-//! the movers drawn over it. A light that moves (the personal light as the
-//! player walks, a spell's) is drawn whole every frame. A zone's members are
-//! culled by each instance's box against the light's sphere and each face.
+//! cache (natively by the GPU's copy; on GL and in a page by a pass that
+//! writes the cache's depth: wgpu's GL backend copies a texture through a
+//! colour attachment, which a depth texture cannot be) and the movers drawn
+//! over it. A light that moves (the personal light as the player walks, a
+//! spell's) is drawn whole every frame. A zone's members are culled by each
+//! instance's box against the light's sphere and each face; its terrain (one
+//! instance the zone's size) by its chunks' boxes against each face
+//! (`Member::chunks`), and an animated prop (one member a kind of prop, its
+//! instances all over the zone) instance by instance (`Member::posed_each`),
+//! so a face holds a prop only where one of them is and draws only those. A
+//! face leaves out only what would draw nothing in it: the maps are the same
+//! texel for texel.
 //!
 //! What does not move and is nearer a light than [`NEAR`] casts nothing for
 //! it (a torch's own stick, a lamp's housing round its flame); a mover is
@@ -57,7 +64,7 @@
 //! nothing here is made or run, and every frame is the build's before it,
 //! byte for byte.
 
-use crate::{Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
+use crate::{Chunk, Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
@@ -631,6 +638,10 @@ pub(crate) struct Points {
     /// Each layer of the live maps and of the caches, as an attachment.
     live: Vec<wgpu::TextureView>,
     cache: Vec<wgpu::TextureView>,
+    /// Where the backend copies a depth texture (not GL: `copy`), the maps
+    /// and their caches whole, a cache's face copied into its live one by
+    /// the GPU's copy rather than by a pass writing each texel's depth.
+    blit: Option<(wgpu::Texture, wgpu::Texture)>,
     /// The casters: alpha tested, and a solid layer's, depth alone.
     caster: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -668,6 +679,10 @@ impl Points {
         // array's comparison (every light wholly in shadow, on GL and in a
         // page's WebGL2)
         let layers = (6 * slots + 1) as u32;
+        // copied by the GPU's copy natively (not on GL, which copies through
+        // a colour attachment; a page keeps the pass)
+        let blit = cfg!(not(target_arch = "wasm32")) && crate::device_info(device).backend != wgpu::Backend::Gl;
+        let copies = if blit { wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST } else { wgpu::TextureUsages::empty() };
         let array = |label: &str| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -676,7 +691,7 @@ impl Points {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | copies,
                 view_formats: &[],
             })
         };
@@ -806,6 +821,7 @@ impl Points {
             cmp,
             live,
             cache,
+            blit: blit.then_some((live_map, cache_map)),
             caster,
             solid,
             mover,
@@ -963,7 +979,16 @@ impl Points {
             // as a light over its head casts it, and nothing of it beside or
             // over the light (a hovering body round its lantern) darkening
             // the world about it
-            let in_face = |face: usize, m: &Mover| in_face(face, mover_box(m)) && (face == DOWN || !(personal && matches!(m, Mover::Model(m) if under_personal(m, at))));
+            let in_face = |face: usize, m: &Mover| {
+                let seen = match m {
+                    // an animated prop by any of its instances (`posed_each`)
+                    Mover::Prop(_, p) if !p.posed_each.borrow().is_empty() => p.posed_each.borrow().iter().any(|&b| in_face(face, Some(b))),
+                    _ => in_face(face, mover_box(m)),
+                };
+                seen && (face == DOWN || !(personal && matches!(m, Mover::Model(m) if under_personal(m, at))))
+            };
+            // an instance's box in a face (the movers' own: a prop's)
+            let inside = |face: usize| move |b: (Vec3, Vec3)| in_face_from(face, (b.0 - at, b.1 - at), 0.0, range, g);
             if s.still < SETTLE {
                 // still moving: drawn whole, every face
                 let near = near(&reached, at, range);
@@ -972,7 +997,7 @@ impl Points {
                     let mut pass = self.pass(encoder, &self.live[k * 6 + face]);
                     let mut current = None;
                     drawn.draws += self.statics(r, &mut pass, &near, at, range, face, g, k * 6 + face, &mut current);
-                    drawn.draws += self.movers(r, &mut pass, &here, k * 6 + face, &mut current, personal.then_some(at));
+                    drawn.draws += self.movers(r, &mut pass, &here, k * 6 + face, &mut current, personal.then_some(at), &inside(face));
                     drawn.whole += 1;
                 }
                 s.dirty = [true; 6];
@@ -994,15 +1019,27 @@ impl Points {
                 if here.is_empty() && !s.dirty[face] {
                     continue;
                 }
-                let mut pass = self.pass(encoder, &self.live[k * 6 + face]);
-                pass.set_pipeline(&self.copy);
-                pass.set_bind_group(0, &self.face_bgs[k * 6 + face], &[]);
-                pass.set_bind_group(1, &self.copy_bg, &[]);
-                pass.draw(0..3, 0..1);
+                let layer = (k * 6 + face) as u32;
                 drawn.copied += 1;
-                drawn.draws += 1;
-                let mut current = None;
-                drawn.draws += self.movers(r, &mut pass, &here, k * 6 + face, &mut current, personal.then_some(at));
+                if let Some((live, cache)) = &self.blit {
+                    // the cache's face as it is, then the movers over it
+                    let layer_of = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All };
+                    encoder.copy_texture_to_texture(layer_of(cache), layer_of(live), wgpu::Extent3d { width: self.size, height: self.size, depth_or_array_layers: 1 });
+                    if !here.is_empty() {
+                        let mut pass = self.pass_over(encoder, &self.live[k * 6 + face]);
+                        let mut current = None;
+                        drawn.draws += self.movers(r, &mut pass, &here, k * 6 + face, &mut current, personal.then_some(at), &inside(face));
+                    }
+                } else {
+                    let mut pass = self.pass(encoder, &self.live[k * 6 + face]);
+                    pass.set_pipeline(&self.copy);
+                    pass.set_bind_group(0, &self.face_bgs[k * 6 + face], &[]);
+                    pass.set_bind_group(1, &self.copy_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                    drawn.draws += 1;
+                    let mut current = None;
+                    drawn.draws += self.movers(r, &mut pass, &here, k * 6 + face, &mut current, personal.then_some(at), &inside(face));
+                }
                 s.dirty[face] = !here.is_empty();
             }
         }
@@ -1084,10 +1121,19 @@ impl Points {
 
     /// A render pass into one face, cleared.
     fn pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> wgpu::RenderPass<'e> {
+        Self::face_pass(encoder, view, wgpu::LoadOp::Clear(1.0))
+    }
+
+    /// A render pass into one face as it is (its cache's copy, `blit`).
+    fn pass_over<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> wgpu::RenderPass<'e> {
+        Self::face_pass(encoder, view, wgpu::LoadOp::Load)
+    }
+
+    fn face_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, load: wgpu::LoadOp<f32>) -> wgpu::RenderPass<'e> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("light shadow face"),
             color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
@@ -1132,7 +1178,20 @@ impl Points {
             let (i0, n) = ((m.instance0 as usize + first) as u64, n as u64);
             pass.set_vertex_buffer(1, gr.instances.slice(i0 * 64..(i0 + n) * 64));
             pass.set_vertex_buffer(2, gr.statics.slice(i0 * 16..(i0 + n) * 16));
-            for (indices, passes) in m.batches.iter().filter(|(_, p)| opaque(p)) {
+            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
+                // a terrain's chunks (`Member::chunks`): those in the face
+                // alone, from the light (0) rather than NEAR along its axis,
+                // as a vertex turned from the light is put back up to
+                // BACK_PUSH along its ray (`light_cast_clip`) and its
+                // triangle may then reach past NEAR; nothing past the far
+                // plane or a side is ever drawn, so the face is the same
+                let ranges = match m.chunks.get(b) {
+                    Some(c) => Chunk::visible(c, |c| in_face_from(face, (c.lo - at, c.hi - at), 0.0, range, g)),
+                    _ => vec![indices.clone()],
+                };
+                if ranges.is_empty() {
+                    continue;
+                }
                 for p in passes.iter().filter(|p| p.blend == 0) {
                     if *current != Some(p.solid) {
                         pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
@@ -1143,8 +1202,10 @@ impl Points {
                         pass.set_bind_group(1, &p.bg, &[]);
                         layer_bound = true;
                     }
-                    pass.draw_indexed(indices.clone(), 0, 0..n as u32);
-                    draws += 1;
+                    for r in &ranges {
+                        pass.draw_indexed(r.clone(), 0, 0..n as u32);
+                        draws += 1;
+                    }
                 }
             }
         }
@@ -1152,9 +1213,11 @@ impl Points {
     }
 
     /// The movers `here` into a face (its uniform `layer`): a model's opaque
-    /// layers of the level it draws, a prop's every instance. Returns the
-    /// draw calls.
-    fn movers(&self, r: &Renderer, pass: &mut wgpu::RenderPass<'_>, here: &[&&Mover], layer: usize, current: &mut Option<bool>, own: Option<Vec3>) -> u32 {
+    /// layers of the level it draws, a prop's instances whose boxes `inside`
+    /// the face takes (`Member::posed_each`; the rest would draw nothing in
+    /// it), neighbours drawn as one. Returns the draw calls.
+    #[allow(clippy::too_many_arguments)]
+    fn movers(&self, r: &Renderer, pass: &mut wgpu::RenderPass<'_>, here: &[&&Mover], layer: usize, current: &mut Option<bool>, own: Option<Vec3>, inside: &dyn Fn((Vec3, Vec3)) -> bool) -> u32 {
         if here.is_empty() {
             return 0;
         }
@@ -1210,6 +1273,22 @@ impl Points {
                     let (i0, n) = (p.instance0 as u64, p.instances as u64);
                     pass.set_vertex_buffer(1, gr.instances.slice(i0 * 64..(i0 + n) * 64));
                     pass.set_vertex_buffer(2, gr.statics.slice(i0 * 16..(i0 + n) * 16));
+                    // its instances in the face, in runs (all, with no boxes)
+                    let each = p.posed_each.borrow();
+                    let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+                    if each.is_empty() {
+                        runs.push(0..p.instances);
+                    } else {
+                        for (i, &b) in each.iter().enumerate().take(p.instances as usize) {
+                            if !inside(b) {
+                                continue;
+                            }
+                            match runs.last_mut() {
+                                Some(run) if run.end == i as u32 => run.end += 1,
+                                _ => runs.push(i as u32..i as u32 + 1),
+                            }
+                        }
+                    }
                     for (indices, passes) in p.batches.iter().filter(|(_, ps)| opaque(ps)) {
                         for q in passes.iter().filter(|q| q.blend == 0) {
                             set_pipeline(pass, q.solid, false);
@@ -1217,8 +1296,10 @@ impl Points {
                                 pass.set_bind_group(1, &q.bg, &[]);
                                 layer_bound = true;
                             }
-                            pass.draw_indexed(indices.clone(), 0, 0..p.instances);
-                            draws += 1;
+                            for run in &runs {
+                                pass.draw_indexed(indices.clone(), 0, run.clone());
+                                draws += 1;
+                            }
                         }
                     }
                 }
@@ -1255,6 +1336,44 @@ fn opaque(passes: &[Material]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terrain's chunk is left out of a face (`statics`, `Member::chunks`)
+    /// only where none of it lands in the face's map: points all round a
+    /// light, each as it is and put back as a vertex turned from the light
+    /// is (`light_cast_clip`, BACK_PUSH along its ray); any that the face's
+    /// matrix takes inside its clip volume is in the face by the chunks'
+    /// test, from 0 along the face's axis. Some land in each face, some not.
+    #[test]
+    fn a_chunk_left_out_of_a_face_draws_nothing_in_it() {
+        let (far, g) = (20.0, widen(512));
+        let mut seed = 0x9E37_79B9u32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let mut landed = [0u32; 6];
+        let mut out = [0u32; 6];
+        for _ in 0..40_000 {
+            // (nearer the light more often: what the near plane decides)
+            let p = (Vec3::new(rand(), rand(), rand()) * 2.0 - 1.0) * 30.0 * rand() * rand();
+            for q in [p, p * (1.0 + BACK_PUSH / p.length().max(1e-6))] {
+                for face in 0..6 {
+                    let c = face_matrix(face, far, g) * q.extend(1.0);
+                    // inside by a hair (CHUNK_PAD keeps a vertex's rounding in)
+                    let w = c.w * (1.0 - 1e-5);
+                    if c.w > 0.0 && c.x.abs() <= w && c.y.abs() <= w && c.z >= 1e-6 && c.z <= w {
+                        landed[face] += 1;
+                        assert!(in_face_from(face, (p, p), 0.0, far, g), "face {face}: {p} (as drawn {q}) lands in it: {c}");
+                    } else {
+                        out[face] += 1;
+                    }
+                }
+            }
+        }
+        assert!(landed.iter().all(|&n| n > 500) && out.iter().all(|&n| n > 500), "landed {landed:?}, out {out:?}");
+    }
 
     /// Every filter, alone and with the sun.
     const FILTERS: [(bool, Filter); 6] =

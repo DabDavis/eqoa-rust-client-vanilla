@@ -27,7 +27,11 @@
 //! (`open_view`): the painted fill takes them for each spot. Once a frame a
 //! small pass (`adapt`) reads how much of the frame sees no sky and moves the
 //! eye a step toward it, kept in that texture's last row ([`EYE_ROW`]): the
-//! torches' exposure indoors takes it for the whole frame.
+//! torches' exposure indoors takes it for the whole frame. The same pass
+//! keeps the frame's light by the way its surfaces face, in that row too:
+//! what a turn brings into view, outside the frame before, has no light of
+//! its own to read, and takes that (the strip at the view's edge blended
+//! into it from the light there).
 //!
 //! Off, nothing here is made, and the receivers are the ones they were.
 
@@ -43,6 +47,12 @@ pub(crate) const MAX: (u32, u32) = (2048, 1152);
 /// The dark places' texture's row past `MAX` whose first texel holds how far
 /// the eye is indoors (`rtgi.wgsl`'s `EYE_ROW`): no half size reaches it.
 pub(crate) const EYE_ROW: u32 = MAX.1;
+
+/// The eye's texels in that row (`rtgi.wgsl`'s `EYE_TEXELS`): the eye, then
+/// the frame's light round it by the way a surface faces (six ways and all
+/// alike) and the dark places' shares the same way, for what a turn brings
+/// into view (`gi.wgsl`'s `gi_round`).
+pub(crate) const EYE_TEXELS: u32 = 15;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -110,8 +120,8 @@ pub(crate) struct GiGpu {
     /// `gi_dark`): the same size, and a row more for the eye (`EYE_ROW`)
     _open: wgpu::Texture,
     pub(crate) open_view: wgpu::TextureView,
-    /// how far the eye is indoors, this frame's (one texel), copied into
-    /// `open`'s eye row by the last blur
+    /// how far the eye is indoors and the light round it, this frame's
+    /// (`EYE_TEXELS`), copied into `open`'s eye row by the last blur
     _eye: wgpu::Texture,
     eye_view: wgpu::TextureView,
     /// `None` on a device that gives no hit's vertices back: no pass runs
@@ -180,7 +190,7 @@ impl GiGpu {
         let irr_view = irr.create_view(&Default::default());
         let open = texture(device, "traced light dark places", (MAX.0, EYE_ROW + 1), true);
         let open_view = open.create_view(&Default::default());
-        let eye = texture(device, "traced light eye", (1, 1), true);
+        let eye = texture(device, "traced light eye", (EYE_TEXELS, 1), true);
         let eye_view = eye.create_view(&Default::default());
         let none = texture(device, "traced light none", (1, 1), false).create_view(&Default::default());
         let sink = texture(device, "traced light sink", (1, 1), true).create_view(&Default::default());
@@ -459,8 +469,9 @@ impl Targets {
                 group([acc, none, gbuf[c], none], oacc, hist[c], ohist[c]),
                 group([hist[c], none, gbuf[c], none], ohist[c], tmp, otmp),
                 // the eye: the shares and the light blurred twice, last
-                // frame's eye
-                group([otmp, &g.open_view, tmp, none], none, &g.eye_view, &g.sink),
+                // frame's eye, the surfaces (the light round the eye by the
+                // way they face)
+                group([otmp, &g.open_view, tmp, gbuf[c]], none, &g.eye_view, &g.sink),
                 // the last blur, and this frame's eye into its row
                 group([tmp, &g.eye_view, gbuf[c], none], otmp, &g.irr_view, &g.open_view),
             ]
@@ -485,6 +496,7 @@ mod tests {
     #[test]
     fn the_eye_row_is_past_the_frame() {
         assert!(include_str!("rtgi.wgsl").contains(&format!("const EYE_ROW: i32 = {EYE_ROW};")));
+        assert!(include_str!("rtgi.wgsl").contains(&format!("const EYE_TEXELS: i32 = {EYE_TEXELS};")));
         for size in [(1920, 1080), (2560, 1440), (3840, 2160), (5120, 1440), (7680, 4320)] {
             let s = shift(size, 1);
             assert!(size.1.div_ceil(1 << s) <= EYE_ROW, "{size:?}");

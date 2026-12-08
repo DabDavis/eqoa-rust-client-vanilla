@@ -200,7 +200,7 @@ or a browser (each described where it lives below):
   Focus, Capture Controller, and the touch screen's pad: Touch Stick Size and Touch Button Size,
   50 to 200% of the pad as it was, larger only as far as the screen has room; Touch Opacity, 10
   to 200%; Touch Edge, 0 to 10% of the screen in from its sides; since 2026-11-14 all of them Touch
-  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, Turn Speed, Screen Shake),
+  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, Turn Speed, Screen Shake, First Person Body),
   Characters (Level of Detail, NPC/PC Display and Distance, Name Distance,
   Overlapping Names, Shadows, Feet on Slopes), Sound (Master Volume, Sound in Background, Output Device: the system's
   default, followed when it changes, or a device by its name), natively Textures
@@ -558,7 +558,12 @@ or a browser (each described where it lives below):
   beside the worn items wearing it would take off (`compare::replaced`: `EquipSlotFor` and `Msg003F`'s own
   rule on a copy of the list), with the difference in green or red: beside the list level with the row, and
   at Bags in the column right of the grid, never over it (Heirloom petition 3267, `itemmenu::compare_at`,
-  `compare::WIDTH_BESIDE`). An
+  `compare::WIDTH_BESIDE`). At Always an item inspected outside the pack has the same panel beside
+  its window (Heirloom ticket 4032, `compare::Inspection`, the pack it is compared with as if the item were
+  in it): a chat link's (`itemlink`: one window and its panel across the middle; two on a 4:3 picture only
+  the newest's panel), a merchant's ware or the pack sold to one (□ opens gear in the inspect window, its
+  text cut off or not), an auction's lot (search, my lots, my bids) and the bank's item offered there; the
+  panel's lines past twelve scroll with the window's text. An
   [OG] account's (`settings::qol::LOCKED`) is the game's list with no comparison. Nothing new goes to a
   server.
 - **The bank as bags, with a filter** (Heirloom petition 3265; `bank.rs`, `bags::Grid`, `bags::Filter`): at
@@ -1295,6 +1300,17 @@ or a browser (each described where it lives below):
   stands where it is, the server hears nothing of it, and an attack on the
   character lands as ever. A notice at the top says how to leave it, which H
   hides; a death, a world entry or the body moved out of reach ends it.
+- **First Person Body** (Extended > Gameplay > Camera, off by default; Heirloom
+  ticket 4021, "see your arms and weapons in first person ... look down and see
+  your lower body"; `play::fp_body_geometry`, `play::fp_body_eye`): in first
+  person the player's own body is drawn without its head (every triangle on
+  the head node or under it, and the neck's above the head's joint), with only
+  what its hands hold attached, its cape and own plate hidden; the eye moves to
+  that body's face (ahead along its heading and to its height) and a little
+  further ahead as it looks down. A body that holds no items (a form) or whose
+  face is far from the game's eye (an illusion of another size) keeps the
+  game's first person, as do Freecam's view, the start menu's framing, the
+  manual camera and death. Off, nothing changes; the server hears nothing of it.
 - **Move HUD** (the server owner's of 2026-11-11, "lets add click to drag HUD
   UI elements and also reset button"; `hudlayout`): Extended > HUD Layout's
   Move HUD, or `/hud`, outlines every HUD piece drawn (the frame with the
@@ -1318,6 +1334,15 @@ or a browser (each described where it lives below):
   home shard, Controller Focus, waypoints and the window's place stay the window's; quick bars, auto slots and the
   quest guide's record a character's. Save Changes' question carries "Options now save for every character on this
   account." until a Yes (`account-notice.opt`). Proof: `settings`' unit tests, each with its control.
+- **Characters in the player's order** (Heirloom ticket 3622, approved by the server owner 2026-12-08: "move your
+  characters up and down in the character selection list"; `charorder`, `pregame/client/select.rs`): the
+  highlighted character moves a place up or down by Shift+Up/Down, L1/R1, the arrows at its bar's right end (the
+  list's scroll bar caps) or the legend's Move glyphs (L1 R1 on the Controller interface, Shift and the arrows on
+  the PC's). Kept for the account and the shard (`acct_<server>+<login>.charorder.opt`, a line a shard, by the
+  characters' server ids); a list comes in that order, a new character after the ordered ones in the server's order,
+  one no longer listed left out. Nothing until a move: the server's order. Nothing new on the wire: playing, deleting
+  and customising go by the server id. Not in Settings Transfer's set (a code can go to another account). Proof:
+  `charorder`'s, `select`'s and `client`'s unit tests, each with its control; end to end on go-eqoa-server.
 - **Class Mastery's cursor kept** (a GM's petition 1622): after a buy or a switch the lists are made
   again (`SelectCategory`, which put the cursor on the first line) keeping each list's line and scroll, and the next
   rank of a bought rank's chain put in its place and selected (`ClassMastery::refresh_kept`; nothing new on the wire;

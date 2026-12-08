@@ -158,7 +158,11 @@ pub fn build_linked(inv: &ItemList, counts: [i32; 4], icon: &dyn Fn(usize) -> i3
 }
 
 /// `VIWndInspect`: the scrolling description, Triangle to close, X to go a
-/// level deeper (the stats) where there is one.
+/// level deeper (the stats) where there is one. Opened on an item outside
+/// the pack (a merchant's, an auction's), Compare Gear at Always sets the
+/// window left of the middle and the comparison beside it
+/// (`set_comparison`, Heirloom ticket 4032), its lines scrolling with the
+/// text.
 #[derive(Default)]
 pub struct Inspect {
     pub depth: i32,
@@ -168,6 +172,10 @@ pub struct Inspect {
     rows: i32,
     top: i32,
     shown: i32,
+    text_width: i32,
+    compare: Option<crate::compare::Inspection>,
+    /// where the comparison was drawn last (frame x0 y0 x1 y1)
+    compare_at: [i32; 4],
     window: Window,
     pub flash: KeyFlash,
     pub visible: bool,
@@ -180,18 +188,34 @@ impl Inspect {
         self.p28 = p;
         self.text = wide(text);
         self.lines = 0;
+        self.compare = None;
+        self.compare_at = [0; 4];
+    }
+
+    /// The comparison beside the text (after `set`, before `focus`).
+    pub fn set_comparison(&mut self, compare: Option<crate::compare::Inspection>) {
+        self.compare = compare;
+        self.compare_at = [0; 4];
+    }
+
+    /// Whether a comparison is shown beside the text.
+    pub fn comparing(&self) -> bool {
+        self.compare.is_some()
     }
 
     /// `OnMessage` 295: the window sized to the text.
     pub fn focus(&mut self, vui: &Vui, r: &mut dyn Raster) {
-        self.window.init(vui, r, [320, 170], 410, 14, 1);
+        let comparing = self.compare.is_some();
+        let x = if comparing { 213 } else { 320 };
+        self.text_width = if comparing { 348 } else { 410 };
+        self.window.init(vui, r, [x, 170], self.text_width, 14, 1);
         let text = self.text.clone();
-        self.lines = self.window.count_lines(vui, r, &text, 410);
+        self.lines = self.window.count_lines(vui, r, &text, self.text_width);
         self.rows = (self.lines + 2).min(17);
         self.top = 0;
         self.shown = self.rows - 2;
-        let w = if self.shown < self.lines { 470 } else { 450 };
-        self.window.init(vui, r, [320, 170], w, self.rows, 1);
+        let w = self.text_width + if self.shown < self.lines { 60 } else { 40 };
+        self.window.init(vui, r, [x, 170], w, self.rows, 1);
         if self.window.is_open() {
             self.window.close(true);
         }
@@ -226,7 +250,9 @@ impl Inspect {
     /// merchant's: a click off it closes it, △).
     pub fn at(&self, p: [f32; 2]) -> bool {
         let (tl, br) = (self.window.top_left(), self.window.bottom_right());
-        (tl[0] as f32..br[0] as f32).contains(&p[0]) && (tl[1] as f32..br[1] as f32).contains(&p[1])
+        let on_text = (tl[0] as f32..br[0] as f32).contains(&p[0]) && (tl[1] as f32..br[1] as f32).contains(&p[1]);
+        let c = self.compare_at;
+        on_text || self.compare.is_some() && (c[0] as f32..c[2] as f32).contains(&p[0]) && (c[1] as f32..c[3] as f32).contains(&p[1])
     }
 
     /// The text's lines and the rows shown of them, as `focus` sized it.
@@ -239,24 +265,29 @@ impl Inspect {
         let white = [1.0; 4];
         self.window.draw(vui, r);
         let text = self.text.clone();
-        if self.shown < self.lines {
-            self.window.draw_frame_vscroll(vui, r, 20, 0, 420, self.shown, self.top as f32 / (self.lines - self.shown) as f32);
-            self.window.text_box(vui, r, &text, 20, 0, 410, self.shown, white, ((self.top as u32) << 24) | 1);
-        } else {
-            self.window.text_box(vui, r, &text, 20, 0, 410, self.shown, white, 1);
+        let text_max = (self.lines - self.shown).max(0);
+        let scroll_max = text_max.max(self.compare.as_ref().map_or(0, |c| c.scroll_max()));
+        let text_top = self.top.min(text_max);
+        if scroll_max > 0 {
+            self.window.draw_frame_vscroll(vui, r, 20, 0, self.text_width + 10, self.shown, self.top as f32 / scroll_max as f32);
+        }
+        self.window.text_box(vui, r, &text, 20, 0, self.text_width, self.shown, white, ((text_top as u32) << 24) | 1);
+        if let Some(c) = &self.compare {
+            use crate::compare::Inspection;
+            self.compare_at = c.draw(vui, r, self.window.bottom_right()[0] + Inspection::GAP, self.window.top_left()[1], Inspection::WIDTH, self.top);
         }
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
         let s = if self.depth > 1 { format!("|x{}   |t{}", w(77), w(161)) } else { format!("|t{}", w(161)) };
         self.window.text(vui, r, &wide(&s), 20, self.rows - 1, white, 1);
-        if self.flash.pulse(139) && self.lines > self.shown {
-            if self.top < self.lines - self.shown {
+        if self.flash.pulse(139) && scroll_max > 0 {
+            if self.top < scroll_max {
                 cues.push(11);
                 self.top += 1;
             } else {
                 cues.push(9);
             }
         }
-        if self.flash.pulse(138) && self.shown < self.lines {
+        if self.flash.pulse(138) && scroll_max > 0 {
             if self.top <= 0 {
                 cues.push(9);
                 self.top = 0;

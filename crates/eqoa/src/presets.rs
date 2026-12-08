@@ -494,6 +494,7 @@ mod tests {
             text: render::ui::TextFilter::Smooth,
             texture_packs: true,
             dark_places: 1,
+            personal_light: false,
             ..ClientOptions::default()
         };
         for p in Preset::ALL {
@@ -501,8 +502,8 @@ mod tests {
             assert_eq!(Preset::of(&c), Some(p), "{p:?}");
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
-                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.dark_places),
-                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1),
+                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.dark_places, c.personal_light),
+                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1, false),
                 "{p:?} touches no other row"
             );
             // a row of the preset's moved by hand is Custom (the control)

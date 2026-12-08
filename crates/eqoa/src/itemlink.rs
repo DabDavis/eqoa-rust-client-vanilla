@@ -75,6 +75,8 @@ pub struct Wnd {
     gone: bool,
     /// where it was drawn last, and its X (frame x0 y0 x1 y1)
     rect: [i32; 4],
+    /// where Compare Gear's panel was drawn beside it last (none: all 0)
+    panel: [i32; 4],
     x_hit: [i32; 4],
     /// Fixed PC close control, outside the scrollable item content.
     pc_x: [f32; 4],
@@ -92,6 +94,11 @@ pub struct Wnd {
 }
 
 impl Wnd {
+    /// Whether frame point `p` is on the window or its comparison.
+    fn on(&self, p: [f32; 2]) -> bool {
+        inside(self.rect, p) || inside(self.panel, p)
+    }
+
     /// □: a page further down, back to the top from the end. Whether there
     /// is more than a page.
     fn page(&mut self) -> bool {
@@ -138,7 +145,7 @@ impl Links {
         };
         let slot = (0..WINDOWS).find(|slot| self.windows.iter().all(|w| w.slot != *slot)).unwrap();
         self.frames[slot].clear();
-        self.windows.push(Wnd { id, slot, name: name.to_string(), item, gone, rect: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0, foot: Default::default(), wheel: 0.0 });
+        self.windows.push(Wnd { id, slot, name: name.to_string(), item, gone, rect: [0; 4], panel: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0, foot: Default::default(), wheel: 0.0 });
         known.is_none().then_some(id)
     }
 
@@ -169,7 +176,7 @@ impl Links {
     pub fn wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
         let pc = crate::settings::pc_mode();
         let frames = &self.frames;
-        let Some(w) = self.windows.iter_mut().rev().find(|w| if pc { frames[w.slot].covers(Self::key(w.slot), p) } else { inside(w.rect, p) }) else { return false };
+        let Some(w) = self.windows.iter_mut().rev().find(|w| if pc { frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) }) else { return false };
         w.wheel(lines);
         true
     }
@@ -210,7 +217,7 @@ impl Links {
 
     /// Whether frame point `p` is on a window (a click there is theirs).
     pub fn covers(&self, p: [f32; 2]) -> bool {
-        self.windows.iter().any(|w| if crate::settings::pc_mode() { self.frames[w.slot].covers(Self::key(w.slot), p) } else { inside(w.rect, p) })
+        self.windows.iter().any(|w| if crate::settings::pc_mode() { self.frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) })
     }
 
     /// A click at frame point `p`: on a window's X it closes (true); anywhere
@@ -223,7 +230,7 @@ impl Links {
                 if !frame.covers(Self::key(w.slot), p) { return None; }
                 let [x0, y0, x1, y1] = w.pc_x;
                 Some((i, p[0] >= x0 && p[0] < x1 && p[1] >= y0 && p[1] < y1))
-            } else if inside(w.rect, p) { Some((i, inside(w.x_hit, p))) } else { None }
+            } else if w.on(p) { Some((i, inside(w.x_hit, p))) } else { None }
         });
         match hit {
             Some((k, true)) => {
@@ -287,14 +294,57 @@ impl Links {
     /// an item's lines, told what fits on one of its rows (`fits`), `icon` its
     /// surface (`inventory::item_icon`). Each one's place and its X are noted
     /// for a pointer.
-    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, side: i32, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32) {
-        let (ww, at_of) = Self::places(self.windows.len(), side);
-        for (w, at) in self.windows.iter_mut().zip(at_of) {
-            Self::draw_one(w, vui, r, ww, at, describe, icon, true);
+    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, side: i32, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
+        let mut comparisons: Vec<_> = self.windows.iter().map(|w| w.item.as_ref().and_then(compare)).collect();
+        let panels: Vec<bool> = comparisons.iter().map(Option::is_some).collect();
+        let (ww, at_of, shown) = Self::places_compared(&panels, side);
+        for (c, shown) in comparisons.iter_mut().zip(&shown) {
+            if !shown {
+                *c = None;
+            }
+        }
+        for ((w, at), comparison) in self.windows.iter_mut().zip(at_of).zip(&comparisons) {
+            Self::draw_one(w, vui, r, ww, at, describe, icon, true, comparison.as_ref().map(|c| (c, crate::compare::Inspection::WIDTH)));
         }
     }
 
-    pub fn draw_pc(&mut self, vui: &Vui, r: &mut crate::ui::UiRaster, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32) {
+    /// `places` with Compare Gear's panels (Heirloom ticket 4032): `panels`
+    /// the windows (oldest first) whose item has a comparison. Each panel is
+    /// beside its window, the windows and panels across the frame's middle
+    /// (10 to 630, widened by `side` as the band is), from the band's left
+    /// (clear of the gauges) where they fit so; the windows as wide as that
+    /// leaves, `W` at most. Where two panels would leave the windows
+    /// too narrow to read (a 4:3 picture), only the newest's is shown. The
+    /// windows' width, their places, and whose panel is shown. With no
+    /// panel, `places` as before.
+    fn places_compared(panels: &[bool], side: i32) -> (i32, Vec<[i32; 2]>, Vec<bool>) {
+        use crate::compare::Inspection;
+        let n = panels.len() as i32;
+        if !panels.iter().any(|&p| p) {
+            let (ww, at_of) = Self::places(panels.len(), side);
+            return (ww, at_of, panels.to_vec());
+        }
+        let room = 620 + 2 * side.max(0) - GAP * (n - 1);
+        let beside = Inspection::WIDTH + Inspection::GAP;
+        let fit = |shown: &[bool]| W.min((room - beside * shown.iter().filter(|&&p| p).count() as i32) / n);
+        let mut shown = panels.to_vec();
+        if shown.iter().filter(|&&p| p).count() > 1 && fit(&shown) < 180 {
+            let newest = shown.iter().rposition(|&p| p).unwrap();
+            shown = (0..panels.len()).map(|k| k == newest).collect();
+        }
+        let ww = fit(&shown);
+        let total: i32 = shown.iter().map(|&p| ww + if p { beside } else { 0 }).sum::<i32>() + GAP * (n - 1);
+        let (left, right) = (BAND[0] - side.max(0), 630 + side.max(0));
+        let mut x = (320 - total / 2).max(left).min(right - total);
+        let mut at_of = Vec::new();
+        for &p in &shown {
+            at_of.push([x, TOP]);
+            x += ww + GAP + if p { beside } else { 0 };
+        }
+        (ww, at_of, shown)
+    }
+
+    pub fn draw_pc(&mut self, vui: &Vui, r: &mut crate::ui::UiRaster, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
         // Stable source coordinates prevent an open comparison accumulating
         // a wider content extent when another opens or the screen is resized.
         // The fixed band extension gives both sources their full width.
@@ -302,8 +352,9 @@ impl Links {
         let (ww, at_of) = Self::places(WINDOWS, padding);
         for w in &mut self.windows {
             let at = at_of[w.slot];
+            let comparison = w.item.as_ref().and_then(compare);
             let layer = crate::pcwindows::begin(r);
-            Self::draw_one(w, vui, r, ww, at, describe, icon, false);
+            Self::draw_one(w, vui, r, ww, at, describe, icon, false, comparison.as_ref().map(|c| (c, crate::compare::Inspection::WIDTH)));
             self.frames[w.slot].show(r, layer, Some((Self::key(w.slot), "Item Inspection")));
             if let Some([_, top, right, _]) = self.frames[w.slot].frame_body() {
                 w.pc_x = [right - 21.0, top, right, top + 20.0];
@@ -312,7 +363,8 @@ impl Links {
         }
     }
 
-    fn draw_one(w: &mut Wnd, vui: &Vui, r: &mut dyn Raster, ww: i32, at: [i32; 2], describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, native_x: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_one(w: &mut Wnd, vui: &Vui, r: &mut dyn Raster, ww: i32, at: [i32; 2], describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, native_x: bool, compare: Option<(&crate::compare::Inspection, i32)>) {
         let (white, yellow) = ([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
         let step = vui.font_height(r) - 4;
         let fp = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
@@ -341,14 +393,18 @@ impl Links {
             };
             let name_rows = Window::default().count_lines(vui, r, &name, name_w).clamp(1, NAME_ROWS);
             let head = (name_top + name_rows * step + 4).max(32);
-            let room_rows = ((BOTTOM - TOP - head - 8) / step).clamp(1, ROWS_MOST);
+            let max_rows = if compare.is_some() { crate::compare::Inspection::VISIBLE_STATS as i32 } else { ROWS_MOST };
+            let room_rows = ((BOTTOM - TOP - head - 8) / step).clamp(1, max_rows);
             // past the room, the rest a page away (`top`, petition 2961),
             // a row kept for the "Page 1/2" foot (`pages`)
             let lines = Window::default().count_lines(vui, r, &text, ww - 20).max(1);
-            let more = lines > room_rows;
-            let rows = if more { (room_rows - 1).max(1) } else { lines };
-            (w.lines, w.rows) = (lines, rows);
-            w.top = w.top.clamp(0, (lines - rows).max(0));
+            let comparison_scroll = compare.map_or(0, |(c, _)| c.scroll_max());
+            let more = lines > room_rows || comparison_scroll > 0;
+            let rows = if more { (room_rows - 1).max(1).min(lines) } else { lines };
+            let scroll = (lines - rows).max(comparison_scroll);
+            (w.lines, w.rows) = (rows + scroll, rows);
+            w.top = w.top.clamp(0, scroll);
+            let text_top = w.top.min(lines - rows);
             let h = head + (rows + more as i32) * step + 8;
             w.rect = [at[0], at[1], at[0] + ww, at[1] + h];
             r.blit(icon_id("black"), 0, at, [0, 0], [ww, h], 3, 0.8);
@@ -361,11 +417,15 @@ impl Links {
             if native_x { vui.draw_string_ex(r, &wide("x"), xx, at[1] + 5, white, true); }
             w.x_hit = [xx - 6, at[1], at[0] + ww, at[1] + 24];
             // the lines under the head
-            rows_at(vui, r, at, ww, at[1] + head + step / 2, rows).text_box(vui, r, &text, 10, 0, ww - 20, rows, white, ((w.top as u32) << 24) | 3);
+            rows_at(vui, r, at, ww, at[1] + head + step / 2, rows).text_box(vui, r, &text, 10, 0, ww - 20, rows, white, ((text_top as u32) << 24) | 3);
+            w.panel = match compare {
+                Some((comparison, width)) => comparison.draw(vui, r, at[0] + ww + crate::compare::Inspection::GAP, at[1], width, w.top),
+                None => [0; 4],
+            };
             // the foot: □'s glyph where the controller's □ turns the page
             // (the console interface)
             w.foot = if more {
-                let (page, pages) = (crate::pages::at(w.top, lines, rows), crate::pages::count(lines, rows));
+                let (page, pages) = (crate::pages::at(w.top, w.lines, rows), crate::pages::count(w.lines, rows));
                 crate::pages::draw(vui, r, at, ww, at[1] + head + rows * step + step / 2, step, page, pages, native_x)
             } else {
                 Default::default()
@@ -472,7 +532,7 @@ mod tests {
         l.open(7, "Sword");
         l.open(8, "Shield");
         assert!(!l.covers([200.0, 60.0]), "not drawn yet");
-        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
         let (a, b) = (l.windows[0].rect, l.windows[1].rect);
         assert!(a[0] >= BAND[0] && b[2] <= BAND[1] && a[2] < b[0], "side by side in the band: {a:?} {b:?}");
         assert_eq!((a[1], b[1]), (TOP, TOP));
@@ -482,13 +542,13 @@ mod tests {
         let x = l.windows[0].x_hit;
         assert!(l.point([(x[0] + x[2]) as f32 / 2.0, (x[1] + x[3]) as f32 / 2.0]));
         assert_eq!(l.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [8], "its own window closed");
-        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
         let one = l.windows[0].rect;
         assert_eq!((one[0] + one[2]) / 2, (BAND[0] + BAND[1]) / 2, "one alone in the band's middle");
         assert_eq!(one[2] - one[0], W, "and its whole width");
         // a window wider than 4:3: the band widened, two at their whole width
         l.open(9, "Helm");
-        l.draw(&v, &mut r, 60, &|it, _| it.item.name.clone(), &|_| -1);
+        l.draw(&v, &mut r, 60, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
         let (a, b) = (l.windows[0].rect, l.windows[1].rect);
         assert!(a[2] - a[0] == W && b[2] - b[0] == W && a[0] >= BAND[0] - 60 && b[2] <= BAND[1] + 60, "{a:?} {b:?}");
         // a long text is cut over the chat box (the control: a short one is
@@ -496,9 +556,9 @@ mod tests {
         let long = "a line\n".repeat(40);
         l.record(8, Some(item("Shield")));
         l.record(9, Some(item("Helm")));
-        l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1, &|_| None);
         let tall = l.windows[0].rect;
-        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
         assert!(tall[3] <= BOTTOM && tall[3] > l.windows[0].rect[3], "{tall:?}");
     }
 
@@ -514,7 +574,7 @@ mod tests {
         l.record(1, Some(item("Robe")));
         let long = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("
 ");
-        l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1, &|_| None);
         let (w, rect) = (&l.windows[0], l.windows[0].rect);
         let foot = w.foot.rect;
         assert!(foot[0] == rect[0] && foot[2] == rect[2] && foot[1] > rect[1] && foot[3] <= rect[3] + 4, "{foot:?} in {rect:?}");
@@ -533,8 +593,59 @@ mod tests {
         }
         assert_eq!(l.windows[0].top, 0, "the middle goes round");
         assert!(!l.page_click([mid, (rect[1] + 10) as f32]), "the head is not the foot");
-        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1);
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
         assert_eq!(l.windows[0].foot, crate::pages::Foot::default(), "the control: no foot");
         assert!(!l.page_click([mid, y]));
+    }
+
+    /// Compare Gear beside a link's window (Heirloom ticket 4032): one window
+    /// and its panel across the middle, clear of each other and on the
+    /// frame; two on a 4:3 picture, only the newest's panel, the windows still
+    /// readable; a wide picture both. The panel is the window's for a click
+    /// or the wheel, the frame beside it not. The control: no comparison,
+    /// the band's places as before.
+    #[test]
+    fn a_link_window_with_its_comparison_beside_it() {
+        use crate::compare::Inspection;
+        use crate::settings::{self, ClientOptions, CompareGear};
+        let (ww, at, shown) = Links::places_compared(&[true], 0);
+        assert_eq!((ww, shown.clone()), (W, vec![true]));
+        assert!(at[0][0] >= BAND[0] && at[0][0] + ww + Inspection::GAP + Inspection::WIDTH <= 630, "clear of the gauges: {at:?}");
+        let (ww, at, shown) = Links::places_compared(&[true, true], 0);
+        assert_eq!(shown, [false, true], "4:3: the newest's alone");
+        assert!(ww >= 180 && at[0][0] >= 10 && at[1][0] == at[0][0] + ww + GAP, "{ww} {at:?}");
+        assert!(at[1][0] + ww + Inspection::GAP + Inspection::WIDTH <= 630);
+        let (ww, at, shown) = Links::places_compared(&[true, false], 0);
+        assert_eq!(shown, [true, false]);
+        assert_eq!(at[1][0], at[0][0] + ww + Inspection::GAP + Inspection::WIDTH + GAP, "the older's panel between them");
+        let side = 78; // 16:9
+        let (ww, at, shown) = Links::places_compared(&[true, true], side);
+        assert_eq!(shown, [true, true], "wide: both");
+        assert!(ww >= 180 && at[0][0] >= 10 - side && at[1][0] + ww + Inspection::GAP + Inspection::WIDTH <= 630 + side, "{ww} {at:?}");
+        assert_eq!(Links::places_compared(&[false, false], 0), { let (w, a) = Links::places(2, 0); (w, a, vec![false, false]) }, "the control");
+
+        settings::testing::reset(false);
+        settings::set_client(ClientOptions { compare_gear: CompareGear::Always, ..Default::default() });
+        let v = vui();
+        let mut r = NullRaster;
+        let mut l = Links::default();
+        l.open(1, "Helm");
+        let mut helm = item("Helm");
+        helm.item.wear_slot = 1;
+        helm.item.stats = vec![net::dump::ItemStat { id: 0, value: 3 }];
+        l.record(1, Some(helm));
+        let pack = net::dump::ItemList::default();
+        let compare = |it: &NetItem| Inspection::new(&pack, it, 0, 0, 10);
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &compare);
+        let (rect, panel) = (l.windows[0].rect, l.windows[0].panel);
+        assert!(panel[0] == rect[2] + Inspection::GAP && panel[1] == rect[1] && panel[2] - panel[0] == Inspection::WIDTH, "{rect:?} {panel:?}");
+        assert!(l.covers([(panel[0] + 10) as f32, (panel[1] + 10) as f32]), "the panel is the window's");
+        assert!(!l.covers([(panel[0] + 10) as f32, (panel[3] + 10) as f32]), "under it is not");
+        assert!(!l.covers([(rect[0] + 10) as f32, (panel[3].max(rect[3]) + 10) as f32]), "nor under the window");
+        settings::set_client(ClientOptions { compare_gear: CompareGear::Bags, ..Default::default() });
+        l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &compare);
+        assert_eq!(l.windows[0].panel, [0; 4], "Bags Only: none");
+        assert_eq!(l.windows[0].rect[2] - l.windows[0].rect[0], W);
+        settings::testing::reset(false);
     }
 }
