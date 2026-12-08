@@ -285,11 +285,12 @@
 //!   none, which the page says) and Paste Settings Code (the game's edit box
 //!   for a code, Enter loading it), in the world on any server. What was
 //!   loaded is what Triangle on the menu puts back (`WndOptions::loaded`).
-//! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow When Not
-//!   Focused (Off by default: a window covered or minimised takes its frames
-//!   at its Frame Rate as in front; On: at the game's 30 a second, as every
-//!   window did before; each window's own, as Controller Focus is), then
-//!   Controller Focus, Capture Controller and Sound in Background.
+//! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow in
+//!   Background (On by default since 2026-12-08: a window not in front, or
+//!   covered or minimised, draws at the game's 30 a second; Off: at its
+//!   Frame Rate as in front, the default from 2026-11-11; each window's own,
+//!   as Controller Focus is), then Controller Focus, Capture Controller and
+//!   Sound in Background.
 //! Triangle goes back a step: a page to its group's categories (a lone
 //! category's to the groups), the categories to the groups, the groups to
 //! the options menu. They change as they are moved, Triangle on the options
@@ -1060,7 +1061,7 @@ impl WndOptions {
                 c.merc_numbers = !c.merc_numbers;
                 crate::settings::set_client(c);
             }
-            // Slow When Not Focused: this window's (petition 1634)
+            // Slow in Background: this window's (petition 1634)
             SLOW_UNFOCUSED => crate::settings::set_slow_unfocused(!crate::settings::slow_unfocused()),
             16 => {
                 let all = Focus::ALL;
@@ -3280,8 +3281,9 @@ const HUD_PROFILE: i32 = 256;
 /// Hotkey Label Size % (petition 2945), with the PC's Interface Size rows.
 const HOTKEY_LABEL: i32 = 254;
 
-/// Slow When Not Focused's item (a GM's petition 1634; natively:
-/// a page's pace in the back is the browser's).
+/// Slow in Background's item (a GM's petition 1634; on by default since
+/// 2026-12-08: a window not in front draws at the game's 30; natively: a
+/// page's pace in the back is the browser's).
 const SLOW_UNFOCUSED: i32 = 82;
 
 /// What a category's page says beside its Back legend.
@@ -6277,12 +6279,12 @@ mod tests {
         crate::settings::testing::reset(false);
     }
 
-    /// Slow When Not Focused (petition 1634): Off by default, turned by left
-    /// and right on its page, this window's alone (another window's place
-    /// kept as it was), and back with Triangle on the menu.
+    /// Slow in Background (petition 1634): On by default (since 2026-12-08),
+    /// turned by left and right on its page, this window's alone (another
+    /// window's place kept as it was), and back with Triangle on the menu.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn slow_when_not_focused_is_off_and_this_windows() {
+    fn slow_in_background_is_on_and_this_windows() {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
         let vui = vui();
@@ -6295,19 +6297,20 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         go(&mut w, &vui, &mut o, "Multi-boxing");
         assert_eq!(w.item, SLOW_UNFOCUSED, "its first row");
-        assert!(!crate::settings::slow_unfocused(), "off by default");
-        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(552, vui.language))));
+        assert!(crate::settings::slow_unfocused(), "on by default");
+        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(551, vui.language))));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(crate::settings::slow_unfocused(), "on");
-        assert_eq!(crate::settings::client().slow_unfocused.iter().filter(|&&on| on).count(), 1, "this window's alone");
+        assert!(!crate::settings::slow_unfocused(), "off");
+        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(552, vui.language))));
+        assert_eq!(crate::settings::client().slow_unfocused.iter().filter(|&&on| !on).count(), 1, "this window's alone");
         w.key(&vui, &mut r, &mut o, key::LEFT, 0, &mut cues, &mut ups);
-        assert!(!crate::settings::slow_unfocused(), "and back: two values");
+        assert!(crate::settings::slow_unfocused(), "and back: two values");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         // the page, System's menu, the folders, then Triangle on the menu
         for _ in 0..4 {
             w.key(&vui, &mut r, &mut o, key::TRIANGLE, 0, &mut cues, &mut ups);
         }
-        assert!(!crate::settings::slow_unfocused(), "Triangle on the menu puts it back");
+        assert!(crate::settings::slow_unfocused(), "Triangle on the menu puts it back");
         crate::settings::testing::reset(false);
     }
 
