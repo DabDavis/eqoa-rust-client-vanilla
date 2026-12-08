@@ -15,6 +15,15 @@
 //             the depth and the normal must agree), the first's kept as next
 //             frame's history, the last's what the receivers read, with each
 //             texel's depth before this frame's camera in w.
+//
+// Bounce Light's ray also says three things of the dark places (`rt::Dark`):
+// whether it ran `NEAR` clear (the painted fill's corners), whether it went
+// up, and whether, up, it met nothing (the sky). The trace keeps them as
+// bits in its light's w; temporal and the blurs gather and blur them beside
+// the light, by its history and weights, as shares (r, g, b; w 1 where a
+// surface is), into the receivers' second texture. Before the last blur
+// `adapt` reads the shares at a grid of the frame's places and moves the
+// eye a step toward how much of it sees no sky (`EYE_ROW`).
 
 enable wgpu_ray_query;
 enable wgpu_ray_query_vertex_return;
@@ -41,6 +50,9 @@ struct Gi {
     horizon: vec4<f32>,
     // the eye less the structure's origin; w how far a bounce looks
     eye_off: vec4<f32>,
+    // x 1 where the lamps' strength and reach (sun.w, zenith.w) are the
+    // torches', theirs as far as the eye is indoors (`lamp_boost`)
+    dark: vec4<f32>,
 };
 
 struct RtGeo {
@@ -76,11 +88,22 @@ struct Lights {
 @group(1) @binding(4) var gprev: texture_2d<f32>;
 @group(1) @binding(5) var out0: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(6) var out1: texture_storage_2d<rgba16float, write>;
+// the dark places' shares coming in (temporal: last frame's history; the
+// blurs: the pass before's)
+@group(1) @binding(7) var shares: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 const RT_MASK: f32 = 64.0;
 // the frames a texel's history holds at most
 const HISTORY: f32 = 24.0;
+// how far a ray runs clear for its spot to count as open to the painted
+// fill (the look test's: `look.wgsl`)
+const NEAR: f32 = 6.0;
+// the row of the receivers' shares texture whose first texel is the eye's
+// (`rtgi::EYE_ROW`)
+const EYE_ROW: i32 = 1152;
+// the eye's step toward the frame's darkness each frame
+const ADAPT: f32 = 0.03;
 
 var<private> seed: u32;
 
@@ -308,17 +331,28 @@ fn cached(rel: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(v.rgb, 1.0);
 }
 
+// A lamps' knob with the torches (`u.dark.x`): theirs as far as the eye is
+// indoors (last frame's, `tb` the receivers' shares here), the game's (1)
+// under the open sky (`gi.wgsl`'s `gi_boost`).
+fn lamp_boost(v: f32) -> f32 {
+    if (u.dark.x <= 0.0) {
+        return v;
+    }
+    return mix(1.0, v, clamp(textureLoad(tb, vec2<i32>(0, EYE_ROW), 0).r, 0.0, 1.0));
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
 // What point light `j` gives at `x` (the structure's space) facing `n`,
-// nothing in its way: its colour by the game's falloff and cosine.
-fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// nothing in its way: its colour by the game's falloff and cosine, its
+// strength and reach `boost` (x, y: `lamp_boost`'s, read once a ray).
+fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>, boost: vec2<f32>) -> vec3<f32> {
     let p = lights.l[j];
     let l = (p.at.xyz + u.eye_off.xyz) - x;
     let d2 = dot(l, l);
-    let range = p.at.w * max(u.zenith.w, 0.01);
+    let range = p.at.w * max(boost.y, 0.01);
     if (d2 >= range * range || d2 <= 1e-6) {
         return vec3<f32>(0.0);
     }
@@ -327,7 +361,7 @@ fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (c <= 0.0) {
         return vec3<f32>(0.0);
     }
-    return lin(p.color.rgb) * u.sun.w * ((1.0 - d / range) * c);
+    return lin(p.color.rgb) * boost.x * ((1.0 - d / range) * c);
 }
 
 // One point light at `x` facing `n`, picked by how much each gives there
@@ -342,10 +376,11 @@ fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (k == 0u || u.sun.w <= 0.0) {
         return vec3<f32>(0.0);
     }
+    let boost = vec2<f32>(lamp_boost(u.sun.w), lamp_boost(u.zenith.w));
     var share: array<f32, 16>;
     var total = 0.0;
     for (var j = 0u; j < k; j++) {
-        share[j] = luma(lamp_at(j, x, n));
+        share[j] = luma(lamp_at(j, x, n, boost));
         total += share[j];
     }
     if (total <= 0.0) {
@@ -369,7 +404,7 @@ fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (blocked(x, l / d, 0.0, max(d - 0.05, 0.0))) {
         return vec3<f32>(0.0);
     }
-    return lamp_at(pick, x, n) * (total / share[pick]);
+    return lamp_at(pick, x, n, boost) * (total / share[pick]);
 }
 
 // The sun's light at `x` facing `n`.
@@ -422,6 +457,8 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = c + u.eye_off.xyz + n * (0.02 + w * 0.0006);
     let dir = cosine(n);
     var l = vec3<f32>(0.0);
+    // the dark places' bits: 1 ran NEAR clear, 2 up and met nothing, 4 up
+    var bits = 0u;
     let mode = u32(u.params.x) % 10u;
     if (u32(u.params.x) / 10u == 2u) {
         // debug view 2: r the eye's ray found the surface, g a ray toward
@@ -446,6 +483,12 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     } else {
         let hit = closest(x, dir, u.eye_off.w);
+        if (!hit.hit || hit.t > NEAR) {
+            bits |= 1u;
+        }
+        if (dir.y > 0.0) {
+            bits |= select(4u, 6u, !hit.hit);
+        }
         if (!hit.hit) {
             l = sky(dir);
         } else {
@@ -461,8 +504,16 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
             l = hit.albedo * (bounce + hit.glow * u.horizon.w);
         }
     }
-    textureStore(out0, h, vec4<f32>(l, 1.0));
+    // w the bits, one more (a whole number half floats hold exactly)
+    textureStore(out0, h, vec4<f32>(l, f32(bits + 1u)));
     textureStore(out1, h, vec4<f32>(n, w));
+}
+
+// The trace's bits (its w) as shares: r ran NEAR clear, g up and met
+// nothing, b up.
+fn shares_of(w: f32) -> vec3<f32> {
+    let b = u32(max(round(w), 1.0)) - 1u;
+    return vec3<f32>(f32(b & 1u), f32((b >> 1u) & 1u), f32((b >> 2u) & 1u));
 }
 
 @compute @workgroup_size(8, 8)
@@ -472,12 +523,15 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let g = textureLoad(gnow, h, 0);
-    let cur = textureLoad(ta, h, 0).rgb;
+    let now = textureLoad(ta, h, 0);
+    let cur = now.rgb;
     if (g.w <= 0.0) {
         textureStore(out0, h, vec4<f32>(0.0));
+        textureStore(out1, h, vec4<f32>(0.0));
         return;
     }
     var hist = vec3<f32>(0.0);
+    var ohist = vec3<f32>(0.0);
     var len = 0.0;
     if (u.moved.w > 0.5) {
         let c = unproject(pixel_of(h), depth_at(pixel_of(h))).xyz;
@@ -489,6 +543,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             let t = f - b;
             let size = vec2<i32>(u.size.zw);
             var sum = vec4<f32>(0.0);
+            var osum = vec3<f32>(0.0);
             var total = 0.0;
             for (var k = 0; k < 4; k++) {
                 let o = vec2<i32>(k & 1, k >> 1u);
@@ -503,16 +558,20 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 let near = select(1.0 - t, t, o == vec2<i32>(1));
                 let wt = near.x * near.y;
                 sum += textureLoad(tb, tap, 0) * wt;
+                osum += textureLoad(shares, tap, 0).rgb * wt;
                 total += wt;
             }
             if (total > 1e-3) {
                 hist = sum.rgb / total;
+                ohist = osum / total;
                 len = sum.w / total;
             }
         }
     }
     len = min(len + 1.0, HISTORY);
     textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
+    // the dark places' shares gathered the same way
+    textureStore(out1, h, vec4<f32>(mix(ohist, shares_of(now.w), 1.0 / len), 1.0));
 }
 
 // What the blur compares a tap's light by: Sky Light's open share, Bounce
@@ -532,8 +591,13 @@ fn key_of(v: vec3<f32>) -> f32 {
 // and normal alone, three passes spread it over some nine units of floor,
 // and a box's foot came out 3% hidden for 40%).
 // `last`: w the middle's depth (what the receivers read), else its history.
+// The dark places' shares (`shares`) blurred by the same weights into out1;
+// the last pass also copies this frame's eye (`tb`, `adapt`'s) into its row.
 fn atrous(id: vec3<u32>, step: i32, last: bool) {
     let h = vec2<i32>(id.xy);
+    if (last && all(id.xy == vec2<u32>(0u))) {
+        textureStore(out1, vec2<i32>(0, EYE_ROW), textureLoad(tb, vec2<i32>(0), 0));
+    }
     if (any(vec2<f32>(id.xy) >= u.size.zw)) {
         return;
     }
@@ -541,8 +605,11 @@ fn atrous(id: vec3<u32>, step: i32, last: bool) {
     let mid = textureLoad(ta, h, 0);
     if (g.w <= 0.0) {
         textureStore(out0, h, vec4<f32>(0.0));
+        textureStore(out1, h, vec4<f32>(0.0));
         return;
     }
+    let omid = textureLoad(shares, h, 0).rgb;
+    var osum = vec3<f32>(0.0);
     var k = array<f32, 3>(0.375, 0.25, 0.0625);
     let size = vec2<i32>(u.size.zw);
     let tolerance = (0.02 * g.w + 0.05) * f32(step);
@@ -567,18 +634,82 @@ fn atrous(id: vec3<u32>, step: i32, last: bool) {
             let wl = exp(-abs(lq - lp) / (max(lp, lq) + 0.05) * sharp);
             let wt = k[abs(x)] * k[abs(y)] * wz * wn * wl;
             sum += v * wt;
+            osum += textureLoad(shares, q, 0).rgb * wt;
             total += wt;
         }
     }
     var c = select(mid.rgb, sum / total, total > 1e-6);
+    var oc = select(omid, osum / total, total > 1e-6);
     // a texel that has gathered many frames keeps most of its own: the blur
     // is for what has just come into view
-    c = mix(c, mid.rgb, 0.85 * clamp((mid.w - 4.0) / 12.0, 0.0, 1.0));
+    let keep = 0.85 * clamp((mid.w - 4.0) / 12.0, 0.0, 1.0);
+    c = mix(c, mid.rgb, keep);
+    oc = mix(oc, omid, keep);
     // the debug view 2: each texel's hits as gathered, not blurred
     if (u32(u.params.x) / 10u == 2u) {
         c = mid.rgb;
+        oc = omid;
     }
     textureStore(out0, h, vec4<f32>(c, select(mid.w, g.w, last)));
+    textureStore(out1, h, vec4<f32>(oc, 1.0));
+}
+
+// How dark a texel's spot is (the shares: the sky seen overhead, g over b):
+// 1 where no ray up met the sky (a roof, a cave's ceiling, a ceiling's
+// underside that sends none up), 0 from 0.4 of them (an open street; a wall
+// in the open, whose rays up all meet it). As `gi.wgsl`'s `gi_dark_of`.
+fn dark_of(s: vec4<f32>) -> f32 {
+    if (s.w <= 0.0) {
+        return 0.0;
+    }
+    let seen = select(0.0, s.g / s.b, s.b > 0.02);
+    return 1.0 - smoothstep(0.0, 0.4, seen);
+}
+
+var<workgroup> part: array<vec3<f32>, 64>;
+
+// The eye, at a grid of 16 × 9 places of the frame: how dark it is (the sky
+// itself, nothing drawn, counts as open), and how much light was gathered
+// on its surfaces (the geometric mean of the light's luminance: a torch's
+// pool counts no more than its share of the frame). Last frame's eye (`tb`'s
+// eye row; `ta` the shares blurred twice, `gnow` here the light blurred
+// twice) moved `ADAPT` of the way toward them; the first frame straight to
+// them. r the eye's darkness, g this frame's, b the eye's light (kept where
+// no surface was read).
+@compute @workgroup_size(8, 8)
+fn adapt(@builtin(local_invocation_index) li: u32) {
+    var sum = vec3<f32>(0.0);
+    for (var c = li; c < 144u; c += 64u) {
+        let cell = vec2<f32>(f32(c % 16u), f32(c / 16u));
+        let t = vec2<i32>((cell + 0.5) / vec2<f32>(16.0, 9.0) * u.size.zw);
+        let s = textureLoad(ta, t, 0);
+        sum.x += dark_of(s);
+        if (s.w > 0.0) {
+            let l = textureLoad(gnow, t, 0).rgb;
+            sum.y += log(max(dot(l, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4));
+            sum.z += 1.0;
+        }
+    }
+    part[li] = sum;
+    workgroupBarrier();
+    for (var s = 32u; s > 0u; s >>= 1u) {
+        if (li < s) {
+            part[li] += part[li + s];
+        }
+        workgroupBarrier();
+    }
+    if (li == 0u) {
+        let now = part[0].x / 144.0;
+        let was = textureLoad(tb, vec2<i32>(0, EYE_ROW), 0);
+        let first = was.w <= 0.0;
+        var light = select(was.b, 0.0, first);
+        if (part[0].z > 0.0) {
+            light = exp(part[0].y / part[0].z);
+        }
+        let dark = select(was.r, now, first);
+        let seen = select(was.b, light, first);
+        textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, ADAPT), now, mix(seen, light, ADAPT), 1.0));
+    }
 }
 
 @compute @workgroup_size(8, 8)

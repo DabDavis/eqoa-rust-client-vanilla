@@ -25,26 +25,52 @@
 // trace gathered (the sky and one bounce of the sun, the sky and a lamp off
 // whatever the rays met), and the glow; scaled by the exposure and put
 // through the same filmic curve.
+//
+// Bounce Light's dark places (`rt::Dark`, the options' Dark Places), from
+// the shares the trace gathered beside the light (`gi_dark`: r its ray ran a
+// few steps clear, g up and met nothing, b went up): Painted Fill keeps the
+// PS2's painted light (as Sky Light's, less the glow) as a fill where the
+// spot sees no sky overhead, by the share of its rays that ran clear (the
+// look test's B: `look.wgsl`'s fill); Torches Only boosts the lamps
+// (`rt::Gi::dark`, their strength and reach in the uniform: `gi_boost`) and
+// raises the exposure (`gi_exposure`) as far as the eye is indoors, the
+// look test's A (which boosted them in its dark scenes alone).
 
 @group(3) @binding(10) var gi_irr: texture_2d<f32>;
+@group(3) @binding(11) var gi_dark: texture_2d<f32>;
 
 fn gi_lin(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// Last frame's traced light at the fragment, and its dark places' shares.
+struct GiTaps {
+    light: vec4<f32>,
+    shares: vec4<f32>,
+};
+
 // Last frame's traced light at the fragment: rgb, and w 1 where it was found
 // (0: none to read).
 fn gi_fetch(i: LitOut) -> vec4<f32> {
+    return gi_taps(i, false).light;
+}
+
+// `gi_fetch`, and with `both` the dark places' shares by the same taps
+// (w 1 where found).
+fn gi_taps(i: LitOut, both: bool) -> GiTaps {
+    var out: GiTaps;
+    out.light = vec4<f32>(0.0);
+    out.shares = vec4<f32>(0.0);
     if (sun.gi.w < 0.5) {
-        return vec4<f32>(0.0);
+        return out;
     }
     let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
     if (q.w <= 1e-4) {
-        return vec4<f32>(0.0);
+        return out;
     }
     let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
-        return vec4<f32>(0.0);
+        return out;
     }
     // a texel stands for the frame's pixel at its middle (`rtgi.wgsl`'s
     // `texel_at`): the frame's size, the pixels a texel
@@ -56,31 +82,83 @@ fn gi_fetch(i: LitOut) -> vec4<f32> {
     let last = vec2<i32>(size) - vec2<i32>(1);
     let tolerance = 0.03 * q.w + 0.1;
     var own = vec3<f32>(0.0);
+    var own_s = vec3<f32>(0.0);
     var own_w = 0.0;
     var any_ = vec3<f32>(0.0);
+    var any_s = vec3<f32>(0.0);
     var any_w = 0.0;
     for (var k = 0; k < 4; k++) {
         let o = vec2<i32>(k & 1, k >> 1u);
-        let v = textureLoad(gi_irr, clamp(vec2<i32>(b) + o, vec2<i32>(0), last), 0);
+        let at = clamp(vec2<i32>(b) + o, vec2<i32>(0), last);
+        let v = textureLoad(gi_irr, at, 0);
         if (v.w <= 0.0) {
             continue;
+        }
+        var s = vec3<f32>(0.0);
+        if (both) {
+            s = textureLoad(gi_dark, at, 0).rgb;
         }
         let near = select(1.0 - t, t, o == vec2<i32>(1));
         let wb = near.x * near.y + 1e-4;
         any_ += v.rgb * wb;
+        any_s += s * wb;
         any_w += wb;
         let e = abs(v.w - q.w) / tolerance;
         let wd = wb * max(1.0 - e, 0.0);
         own += v.rgb * wd;
+        own_s += s * wd;
         own_w += wd;
     }
     if (own_w > 1e-5) {
-        return vec4<f32>(own / own_w, 1.0);
+        out.light = vec4<f32>(own / own_w, 1.0);
+        out.shares = vec4<f32>(own_s / own_w, select(0.0, 1.0, both));
+    } else if (any_w > 0.0) {
+        out.light = vec4<f32>(any_ / any_w, 1.0);
+        out.shares = vec4<f32>(any_s / any_w, select(0.0, 1.0, both));
     }
-    if (any_w > 0.0) {
-        return vec4<f32>(any_ / any_w, 1.0);
+    return out;
+}
+
+// The eye (`rtgi.wgsl`'s `adapt`, kept in the shares texture's eye row): r
+// how far it is indoors, g the frame's darkness now, b the light it has come
+// to; nothing yet, none.
+fn gi_eye_texel() -> vec4<f32> {
+    if (sun.gi_size.w <= 0.0) {
+        return vec4<f32>(0.0);
     }
-    return vec4<f32>(0.0);
+    return textureLoad(gi_dark, vec2<i32>(0, i32(sun.gi_size.w)), 0);
+}
+
+// How far the eye is indoors: 0 outdoors or nothing yet.
+fn gi_eye() -> f32 {
+    return clamp(gi_eye_texel().r, 0.0, 1.0);
+}
+
+// How dark the spot is from its shares (`rtgi.wgsl`'s `dark_of`): 1 where
+// no ray up met the sky, 0 from 0.4 of them; nothing read, the eye's.
+fn gi_dark_of(s: vec4<f32>) -> f32 {
+    if (s.w <= 0.0) {
+        return gi_eye();
+    }
+    let seen = select(0.0, s.g / s.b, s.b > 0.02);
+    return 1.0 - smoothstep(0.0, 0.4, seen);
+}
+
+// Bounce Light's exposure: the knob's (`Look::exposure`); with the torches
+// (`Gi::indoor`, the uniform's balance.w, the most) the eye's own indoors,
+// its key over the light it has come to (`Gi::key`, scales.w: a room its
+// lantern lights stays near the knob's, one a far torch lights goes to the
+// most), as far as the eye is indoors.
+fn gi_exposure() -> f32 {
+    if (sun.balance.w <= 0.0) {
+        return sun.look.z;
+    }
+    let e = gi_eye_texel();
+    var inside = sun.balance.w;
+    if (e.b > 0.0) {
+        inside = clamp(sun.scales.w / e.b, sun.look.z, sun.balance.w);
+    }
+    return mix(sun.look.z, inside, clamp(e.r, 0.0, 1.0));
 }
 
 // Sky Light's share of the sky the spot sees (`rtgi.wgsl`: r the open
@@ -141,7 +219,7 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
 // (`rt_lamp`, a ray to it).
 fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
     var s = vec3<f32>(0.0);
-    let reach = max(sun.zenith.w, 0.01);
+    let reach = max(gi_boost(sun.zenith.w), 0.01);
     // the screen's tiles hold the lights by their own reach: past it, all
     var mask = tile_mask(i);
     if (reach > 1.0 && lights.count.x > 0u) {
@@ -168,7 +246,17 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
         }
         s += gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
     }
-    return s * sun.scales.y;
+    return s * gi_boost(sun.scales.y);
+}
+
+// A lamps' knob (their strength or reach) with the torches (`Gi::indoor`,
+// balance.w): theirs as far as the eye is indoors, the game's (1) under the
+// open sky, as the look test boosted them in its dark scenes alone.
+fn gi_boost(v: f32) -> f32 {
+    if (sun.balance.w <= 0.0) {
+        return v;
+    }
+    return mix(1.0, v, gi_eye());
 }
 
 // Narkowicz's fit of the ACES curve, then the sRGB curve back on.
@@ -237,14 +325,37 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
         direct = gi_lin(frame.sun.rgb) * sun.scales.x * (c * gi_sun(i, x, n));
     }
     direct += gi_points(i, n);
-    let g = gi_fetch(i);
+    let fill_on = sun.horizon.w > 0.0;
+    let taps = gi_taps(i, fill_on || debug == 3u);
+    let g = taps.light;
     // nothing to read (just come into view at the frame's edge): the sky's
     // light from overhead, dimmed
     var indirect = select(sun.zenith.rgb * sun.look.w * 0.3, g.rgb, g.w > 0.0);
+    let exposure = gi_exposure();
     if (debug == 1u) {
-        return gi_tone(indirect * sun.balance.rgb * sun.look.z);
+        return gi_tone(indirect * sun.balance.rgb * exposure);
+    }
+    if (debug == 3u) {
+        // the dark places: red the share of rays that ran clear, green the
+        // sky seen overhead, blue how far the eye is indoors
+        let s = taps.shares;
+        return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(s.r, select(0.0, s.g / s.b, s.b > 0.02), gi_eye()), s.w > 0.0);
+    }
+    if (debug == 4u) {
+        // the eye's texel as it is (red indoors, green the frame's darkness
+        // now, blue the light it has come to), and its exposure over 10
+        let e = gi_eye_texel();
+        return select(vec3<f32>(e.r, e.g, e.b), vec3<f32>(exposure / 10.0), i.misc.y < 30.0);
+    }
+    // Painted Fill: the painted light where the sky is not seen, by how
+    // open the spot is (nothing read: open, as dark as the eye's)
+    var fill = vec3<f32>(0.0);
+    if (fill_on) {
+        let s = taps.shares;
+        let open = select(1.0, s.r, s.w > 0.0);
+        fill = gi_lin(max(i.base.rgb - layer.emissive.rgb, vec3<f32>(0.0))) * (sun.horizon.w * open * gi_dark_of(s));
     }
     let glow = gi_lin(layer.emissive.rgb) * sun.scales.z;
-    let radiance = albedo * (direct + indirect + glow);
-    return gi_tone(radiance * sun.balance.rgb * sun.look.z);
+    let radiance = albedo * (direct + indirect + glow + fill);
+    return gi_tone(radiance * sun.balance.rgb * exposure);
 }

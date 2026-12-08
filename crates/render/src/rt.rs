@@ -131,11 +131,48 @@ pub struct Gi {
     pub strength: f32,
     pub radius: f32,
     /// Bounce Light: the light's strengths, exposure and white balance, as
-    /// the look test's (`Look`; its paths, bounces and debug unused)
+    /// the look test's (`Look`; its paths, bounces and debug unused; its
+    /// `fill` Dark Places' painted fill)
     pub light: Look,
-    /// 0 the picture; 1 the traced term alone
+    /// Bounce Light's dark places (`Dark`, the options' Dark Places): `None`
+    /// neither, as Bounce Light was first built (the shot tool's unless
+    /// `EQOA_GI_DARK`)
+    pub dark: Option<Dark>,
+    /// the most the exposure rises where the frame sees no sky (`gi.wgsl`'s
+    /// `gi_exposure`, from `light.exposure` outdoors); 0 none
+    pub indoor: f32,
+    /// the eye's key indoors: the exposure there is this over the light the
+    /// eye has gathered (`rtgi.wgsl`'s `adapt`), from `light.exposure` to
+    /// `indoor`
+    pub key: f32,
+    /// 0 the picture; 1 the traced term alone; 3 the dark places' shares
+    /// (red the ray ran clear a few steps, green the sky seen overhead, blue
+    /// how far the eye is indoors); 4 the eye's values (fragments nearer
+    /// than 30 its exposure over 10)
     pub debug: u32,
 }
+
+/// How Bounce Light draws the places the sky does not light (caves,
+/// dungeons, a city under its roof, a house's rooms), which the PS2 lit by
+/// light painted into their walls (the user's 2026-12-07, shown both after
+/// the look test: "Can we add a toggle for both in game? Let the players
+/// choose").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dark {
+    /// the painted light kept as a fill where no sky is seen overhead,
+    /// dimmed where the spot is boxed in within a few steps, the lamps
+    /// traced over it at the game's strength (the look test's B)
+    Fill,
+    /// only the lamps light them, up to three times as strong and reaching
+    /// two and a half times as far, and the exposure rises, both as far as
+    /// the eye is indoors (the look test's A, which boosted them in its dark
+    /// scenes alone): under the open sky the lamps are the game's
+    Torches,
+}
+
+/// The torches' eye key (`Gi::key`), chosen by eye beside the look test's
+/// pictures.
+const TORCH_KEY: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiMode {
@@ -155,8 +192,32 @@ impl Gi {
             strength: 0.8,
             radius: 8.0,
             light: Look { paths: 1, bounces: 1, exposure: 1.4, sky: 2.5, sun: 1.0, points: 1.0, emissive: 1.0, reach: 1.0, fill: 0.0, balance: 0.7, debug: 0 },
+            dark: None,
+            indoor: 0.0,
+            key: 0.0,
             debug: 0,
         }
+    }
+
+    /// These settings with dark places drawn as `d` (the look test's
+    /// knobs for its pictures A and B: the fill at 1; or the lamps at 3
+    /// and 2.5 their reach and the exposure up to 4, the lodge's, where the
+    /// room is as dim as it was, as low as 1.4 where the lantern lights it,
+    /// the cave's: the receivers take the lamps' and the exposure as far as
+    /// the eye is indoors, `gi.wgsl`'s `gi_boost` and `gi_exposure`).
+    pub fn dark(self, d: Dark) -> Gi {
+        let (fill, points, reach, indoor, key) = match d {
+            Dark::Fill => (1.0, 1.0, 1.0, 0.0, 0.0),
+            Dark::Torches => (0.0, 3.0, 2.5, 4.0, TORCH_KEY),
+        };
+        Gi { light: Look { fill, points, reach, ..self.light }, dark: Some(d), indoor, key, ..self }
+    }
+
+    /// Whether `other` is these settings but for Bounce Light's knobs (its
+    /// light's strengths, Dark Places): the receivers and their structure
+    /// stay as they are, the knobs being their uniform's.
+    pub fn same_but_knobs(&self, other: &Gi) -> bool {
+        self.mode == other.mode && self.debug == other.debug
     }
 }
 
@@ -488,14 +549,16 @@ pub(crate) fn group3_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     };
     let mut out = vec![crate::uniform_entry(3, fs), storage(7), storage(8), storage(9)];
-    // Traced Light's: last frame's light (`rtgi`)
+    // Traced Light's: last frame's light and its dark places' shares (`rtgi`)
     if gi().is_some() && look().is_none() {
-        out.push(wgpu::BindGroupLayoutEntry {
-            binding: 10,
-            visibility: fs,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-            count: None,
-        });
+        for binding in [10, 11] {
+            out.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            });
+        }
     }
     out
 }
@@ -516,14 +579,17 @@ pub(crate) struct Uniform {
     pub scales: [f32; 4],
     pub zenith: [f32; 4],
     pub horizon: [f32; 4],
-    /// the look test's white balance: what the radiance is multiplied by
+    /// the look test's white balance: what the radiance is multiplied by; w
+    /// Traced Light's exposure indoors (`Gi::indoor`, 0 none)
     pub balance: [f32; 4],
     /// Traced Light (`Gi`, `gi.wgsl`): x its mode (0 none), y the Sky
     /// Light's strength, z the debug view, w 1 where last frame's light is
     /// there to read
     pub gi: [f32; 4],
     /// the frame's size (its texture's in use is that over z, rounded up:
-    /// `rtgi`), the frame's pixels a texel
+    /// `rtgi`), the frame's pixels a texel; w the row of the dark places'
+    /// texture that holds how far the eye is indoors (`rtgi::EYE_ROW`, 0
+    /// none)
     pub gi_size: [f32; 4],
     /// last frame's view-projection relative to its eye, and this frame's
     /// eye less that one (where a fragment was last frame)
@@ -983,6 +1049,7 @@ impl Rt {
         // there)
         if let Some(g) = &self.gi {
             out.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&g.irr_view) });
+            out.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&g.open_view) });
         }
         out
     }
@@ -1559,6 +1626,13 @@ impl Rt {
             u.zenith = [zenith.x, zenith.y, zenith.z, l.reach];
             u.horizon = [horizon.x, horizon.y, horizon.z, l.fill];
             u.balance = [wb.x, wb.y, wb.z, 0.0];
+            // Dark Places' torches: the exposure indoors at most and the
+            // eye's key (`gi_exposure`; the look test's debug in scales.w
+            // is not Traced Light's)
+            if let Some(g) = gi().filter(|g| g.mode == GiMode::Bounce && look().is_none()) {
+                u.balance[3] = g.indoor.max(0.0);
+                u.scales[3] = g.key.max(0.0);
+            }
         }
         u
     }
