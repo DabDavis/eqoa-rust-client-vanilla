@@ -124,11 +124,13 @@ impl Filter {
 
 /// The words a gem's name holds (the jewelcrafting stones' names, and "gem"
 /// itself): a whole word of the name, any case.
-const GEM_WORDS: [&str; 53] = [
+const GEM_WORDS: [&str; 54] = [
     "gem", "jewel", "diamond", "ruby", "sapphire", "emerald", "pearl", "opal", "jade", "jasper", "onyx", "amber", "topaz", "garnet", "amethyst", "ametrine",
     "citrine", "quartz", "peridot", "bloodstone", "carnelian", "malachite", "hematite", "lapis", "lazuli", "lazulite", "moonstone", "nephrite", "agate",
     "beryl", "aquamarine", "heliodor", "achroite", "amblygonite", "apatite", "dravite", "enstatite", "idocrase", "indicolite", "jacinth", "kyanite",
     "leucite", "pectolite", "rhodizite", "rubellite", "schorl", "sinhalite", "turquoise", "zircon", "tourmaline", "spinel", "sunstone", "starstone",
+    // the Zaoran Plateau's glowing black marble, "a gem of Zaoran Plateau" (Heirloom 4296)
+    "marble",
 ];
 
 /// Whether an item's name names a gem (`GEM_WORDS`, whole words).
@@ -568,6 +570,7 @@ mod tests {
         assert_eq!(kept(Filter::Crafting), vec!["iron ore", "Sapphire", "Polished Gem"]);
         assert_eq!(kept(Filter::Consumables), vec!["Bread", "Portal Stone"]);
         assert!(!is_gem("Pearlescent Shard") && is_gem("Black Star Gem") && is_gem("cat's eye agate"));
+        assert!(is_gem("glowing black marble"), "the plateau's gems all sort as gems (Heirloom 4296)");
         let ale = item("Amber Ale", -1, -1, 2, 0);
         assert!(!Filter::Gems.keeps(&ale) && Filter::Consumables.keeps(&ale), "a drink named for a stone");
         assert_eq!(Filter::Consumables.step(1), Filter::All);

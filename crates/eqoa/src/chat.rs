@@ -36,8 +36,9 @@
 //! chat_tabs`); a tab is there while a kind goes to it, each its own ring of
 //! lines (`Tabs`), named by `/tabname` or after its first kind. With a tab the
 //! box's open view shows the tabs' names over it, the one shown lit and one
-//! with lines unread green; a click shows another (`click_tab`), as `/tab`
-//! does. With every kind Main's, as by default, nothing is drawn or kept apart:
+//! with lines unread green, and a red dot on one with someone's tell unread
+//! (the client's own: a tell was hard to see come in); a click shows another
+//! (`click_tab`), as `/tab` does, and puts its dot out. With every kind Main's, as by default, nothing is drawn or kept apart:
 //! the game's box.
 
 use std::cell::RefCell;
@@ -674,6 +675,16 @@ pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
     Kind::System
 }
 
+/// Whether a Tells line (`Kind::Tells`) is someone's tell or whisper to the
+/// player, what lights its tab's red dot: not the player's own as the server
+/// echoes it ("You told Ann, '...'", "You whisper to Ann, '...'") nor its
+/// automatic answer to one ("Automated reply: Ann has flagged themselves
+/// AFK."), go-eqoa-server's `handlers/chat.go` and `afk.go`.
+fn tell_to_player(text: &str) -> bool {
+    let low = text.trim_start().to_lowercase();
+    !["you told ", "you whisper to ", "automated reply: "].iter().any(|own| low.starts_with(own))
+}
+
 /// The tags a drawn name may carry before it (go-eqoa-server's
 /// `entity.nameTags`, and a raid line's leader's and helper's marks): a tell
 /// goes to the name without them (`entity.PlainName`).
@@ -776,11 +787,15 @@ pub fn speaker(text: &str, color: [f32; 4]) -> Option<(u16, u16)> {
 }
 
 /// The tabs: the rings of the tabs not shown (the one shown is `WndChat::text`),
-/// which is shown, which have lines unread, where the last frame drew each name.
+/// which is shown, which have lines unread, which have a tell unread (`told`),
+/// where the last frame drew each name.
 struct Tabs {
     parked: Vec<Option<ChatText>>,
     active: usize,
     unread: [bool; TABS + 1],
+    /// someone's tell or whisper to the player came in while the tab was not
+    /// shown (`tell_to_player`): its red dot, until the tab is shown
+    told: [bool; TABS + 1],
     hits: Vec<([i32; 4], usize)>,
     /// each kind's tab (0 Main) and the tabs' names, as the settings have them
     routes: [u8; KINDS],
@@ -789,7 +804,7 @@ struct Tabs {
 
 impl Default for Tabs {
     fn default() -> Self {
-        Tabs { parked: (0..=TABS).map(|_| None).collect(), active: 0, unread: [false; TABS + 1], hits: Vec::new(), routes: [0; KINDS], names: [['\0'; TAB_NAME_MOST]; TABS] }
+        Tabs { parked: (0..=TABS).map(|_| None).collect(), active: 0, unread: [false; TABS + 1], told: [false; TABS + 1], hits: Vec::new(), routes: [0; KINDS], names: [['\0'; TAB_NAME_MOST]; TABS] }
     }
 }
 
@@ -815,6 +830,41 @@ impl Tabs {
         }
         let first = self.routes.iter().position(|&r| r as usize == t).map_or("Tab", |k| Kind::ALL[k].label());
         first.chars().take(TAB_NAME_MOST).collect()
+    }
+}
+
+/// The red dot's colour and its rim's.
+const TELL_DOT: [f32; 4] = [1.0, 0.16, 0.12, 1.0];
+const TELL_DOT_RIM: [f32; 4] = [0.08, 0.0, 0.0, 1.0];
+
+/// How wide the red dot is beside a name `h` high: 6 at the game's 21, growing
+/// with Chat Text Size.
+fn tell_dot_size(h: i32) -> i32 {
+    (h * 2 / 7).max(4)
+}
+
+/// An octagon `d` across from (`x`, `y`) as three quads (fan order): its top,
+/// its middle, its bottom.
+fn octagon(x: f32, y: f32, d: f32) -> [[[f32; 2]; 4]; 3] {
+    let c = (d * 0.3).round();
+    [
+        [[x + c, y], [x + d - c, y], [x + d, y + c], [x, y + c]],
+        [[x, y + c], [x + d, y + c], [x + d, y + d - c], [x, y + d - c]],
+        [[x, y + d - c], [x + d, y + d - c], [x + d - c, y + d], [x + c, y + d]],
+    ]
+}
+
+/// The red dot on a tab with a tell unread (the client's own: tells were hard
+/// to see come in): a red octagon `d` across from (`x`, `y`) over a dark rim a
+/// pixel wider all round, which keeps the strip between it and the tab's edges
+/// black on a see-through backdrop and parts it from the name's last letter.
+fn draw_tell_dot(ui: &mut dyn crate::ui::Layout, x: i32, y: i32, d: i32) {
+    let (x, y, d) = (x as f32, y as f32, d as f32);
+    for q in octagon(x - 1.0, y - 1.0, d + 2.0) {
+        ui.solid(3, TELL_DOT_RIM, q);
+    }
+    for q in octagon(x, y, d) {
+        ui.solid(3, TELL_DOT, q);
     }
 }
 
@@ -1075,7 +1125,8 @@ impl WndChat {
     /// `add_line` with the line's speaker's name (`speaker`), a click on which
     /// opens a tell to it.
     pub fn add_line_named(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
-        let t = self.tabs.routes[kind_of(text, c).index()] as usize;
+        let kind = kind_of(text, c);
+        let t = self.tabs.routes[kind.index()] as usize;
         let wide: Vec<u16> = text.encode_utf16().collect();
         if t > 0 && let Some(pane) = self.panes[t - 1].as_mut() {
             if self.wake_on_message { pane.activity(now); }
@@ -1096,6 +1147,9 @@ impl WndChat {
             let ring = self.tabs.parked[t].get_or_insert_with(|| ChatText::new(self.size.wrap_width()));
             ring.add_text_named(&wide, c, now, width, links, name);
             self.tabs.unread[t] = true;
+            if kind == Kind::Tells && tell_to_player(text) {
+                self.tabs.told[t] = true;
+            }
         }
     }
 
@@ -1149,6 +1203,7 @@ impl WndChat {
             return false;
         }
         self.tabs.unread[t] = false;
+        self.tabs.told[t] = false;
         if t == self.tabs.active {
             return true;
         }
@@ -1180,6 +1235,7 @@ impl WndChat {
             pane.pane_title = Some(self.tabs.name(t));
             pane.always = true;
             self.tabs.unread[t] = false;
+            self.tabs.told[t] = false;
             self.panes[t - 1] = Some(Box::new(pane));
         } else {
             let Some(pane) = self.panes[t - 1].take() else { return false };
@@ -1275,7 +1331,9 @@ impl WndChat {
 
     /// The tabs' names over the box while it is open (with a tab besides Main):
     /// the one shown light yellow and underlined, one with lines unread green,
-    /// the rest grey, each noted for a click (`click_tab`).
+    /// the rest grey, each noted for a click (`click_tab`); one with someone's
+    /// tell unread (`Tabs::told`) has a red dot in its top right corner
+    /// besides (`draw_tell_dot`).
     fn draw_tabs(&mut self, vui: &Vui, ui: &mut dyn crate::ui::Layout) {
         self.tabs.hits.clear();
         let shown: Vec<_> = self.tabs.shown().into_iter().filter(|&t| t == 0 || self.panes[t - 1].is_none()).collect();
@@ -1315,6 +1373,12 @@ impl WndChat {
             vui.draw_string_ex(ui, &name, x, y, color, true);
             if t == self.tabs.active {
                 ui.fill_fan(color, [[x, y + h - 5], [x + w, y + h - 5], [x + w, y + h - 4], [x, y + h - 4]]);
+            }
+            if self.tabs.told[t] {
+                // inside the tab's top right corner: its rim on the tab's top
+                // and right edges, a pixel of black between them and the red
+                let d = tell_dot_size(h);
+                draw_tell_dot(ui, x + w + 3 - d, y, d);
             }
             self.tabs.hits.push(([x - 4, y - 1, x + w + 4, y + h - 3], t));
             x += w + 14;
@@ -2213,6 +2277,126 @@ mod tests {
         let pane = c.pane(1).unwrap();
         assert_eq!((last(&pane.text), pane.bottom == pane.text.end()), ("Chat Mode: Shout.".to_string(), true));
         assert_eq!(c.text.count(), 0, "not Main's");
+    }
+
+    /// What `solid` drew: each quad's colour and corners (the red dot's).
+    struct Solids(Vec<([f32; 4], [[f32; 2]; 4])>);
+
+    impl crate::ui::Layout for Solids {
+        fn solid(&mut self, _: i32, c: [f32; 4], q: [[f32; 2]; 4]) {
+            self.0.push((c, q));
+        }
+    }
+    impl Raster for Solids {
+        fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+        fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+        fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+        fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+        fn string_width(&self, s: &[u16]) -> i32 {
+            s.len() as i32 * 8
+        }
+        fn point_size(&self) -> i32 {
+            21
+        }
+        fn viewport(&self) -> [i32; 4] {
+            [0, 0, 640, 448]
+        }
+        fn set_viewport(&mut self, _: [i32; 4]) {}
+    }
+
+    /// A tell to the player into a tab not shown puts a red dot in that tab's
+    /// top right corner, a pixel of black between it and the tab's edges,
+    /// besides the green its unread lines give it; the
+    /// player's own tell, the server's AFK answer to it and another kind's
+    /// line give none. The tab shown (a click, `/tab`'s `show_tab`, a detach)
+    /// puts it out, and a tell into the tab shown lights none. With tells sent
+    /// to Main, Main's tab gets it. The control: no tabs, no dot.
+    #[test]
+    fn a_tell_to_the_player_lights_its_tabs_red_dot_until_shown() {
+        let tell = [1.0, 127.0 / 255.0, 1.0, 1.0];
+        let dots = |c: &mut WndChat| {
+            for _ in 0..3 {
+                frame(c, 0.1);
+            }
+            let mut r = Solids(Vec::new());
+            c.draw(&vui(), &mut r, 0, 0.1);
+            r.0.into_iter().filter(|(col, _)| *col == TELL_DOT || *col == TELL_DOT_RIM).collect::<Vec<_>>()
+        };
+        // the left, right, top and bottom of the quads in colour `col`
+        let span = |quads: &[([f32; 4], [[f32; 2]; 4])], col: [f32; 4]| {
+            let ps: Vec<[f32; 2]> = quads.iter().filter(|(c, _)| *c == col).flat_map(|(_, q)| *q).collect();
+            let low = |i: usize| ps.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+            let high = |i: usize| ps.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
+            [low(0), high(0), low(1), high(1)]
+        };
+        // the red a pixel in from the tab's top and right edges, the rim on
+        // them (the strip between black), all of it inside the tab
+        let in_corner = |quads: &[([f32; 4], [[f32; 2]; 4])], tab: [i32; 4]| {
+            let ([l, r, t, _], [rl, rr, rt, rb]) = (span(quads, TELL_DOT), span(quads, TELL_DOT_RIM));
+            assert_eq!([r, t], [tab[2] as f32 - 1.0, tab[1] as f32 + 1.0], "the red a pixel in from the right and top of {tab:?}");
+            assert_eq!([rr, rt], [tab[2] as f32, tab[1] as f32], "the rim on those edges");
+            assert!(rl >= tab[0] as f32 && rb <= tab[3] as f32, "the rim inside the tab: {rl}..{rr}, {rt}..{rb} of {tab:?}");
+            assert_eq!(r - l, tell_dot_size(21) as f32, "6 across at the game's font");
+        };
+        let mut c = WndChat::new();
+        c.always = true;
+        c.add_line("Ann tells you, 'psst'", tell, 0, width, &[]);
+        assert!(dots(&mut c).is_empty(), "the control: no tabs, no dot");
+
+        let mut routes = [0u8; KINDS];
+        routes[Kind::Tells.index()] = 1;
+        routes[Kind::Combat.index()] = 2;
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        c.add_line("You told Ann, 'hi'", tell, 0, width, &[]);
+        c.add_line("Automated reply: Ann has flagged themselves AFK.", tell, 0, width, &[]);
+        c.add_line("You hit a rat for 4 damage.", [1.0; 4], 0, width, &[]);
+        assert!(c.tabs.unread[1] && c.tabs.unread[2], "both tabs green");
+        assert_eq!(c.tabs.told, [false; TABS + 1], "the player's own lines and a hit: no dot");
+        assert!(dots(&mut c).is_empty());
+
+        c.add_line("Bob tells you, 'invite me'", tell, 0, width, &[]);
+        c.add_line("Cid whispers, 'over here'", tell, 0, width, &[]);
+        assert_eq!(c.tabs.told, [false, true, false, false], "Tells' tab alone");
+        let dot = dots(&mut c);
+        assert_eq!(dot.len(), 6, "one dot: an octagon's three quads over its rim's three");
+        let tab = c.tabs.hits.iter().find(|(_, t)| *t == 1).unwrap().0;
+        in_corner(&dot, tab);
+
+        // a click on the tab: shown, its dot out
+        assert!(c.click_tab([(tab[0] + 1) as f32, (tab[1] + 1) as f32]));
+        assert_eq!(c.tab(), 1);
+        assert!(!c.tabs.told[1]);
+        assert!(dots(&mut c).is_empty(), "out once shown");
+        c.add_line("Bob tells you, 'thanks'", tell, 0, width, &[]);
+        assert!(!c.tabs.told[1], "a tell into the tab shown: no dot");
+
+        // `/tab` shows a tab by `show_tab`: the same
+        assert!(c.show_tab(0));
+        c.add_line("Bob tells you, 'one more'", tell, 0, width, &[]);
+        assert!(c.tabs.told[1]);
+        assert!(c.show_tab(1) && !c.tabs.told[1], "/tab puts it out");
+
+        // a detached tab is shown in its own pane: its dot out
+        assert!(c.show_tab(0));
+        c.add_line("Bob tells you, 'still there?'", tell, 0, width, &[]);
+        assert!(c.set_detached(1, true));
+        assert!(!c.tabs.told[1], "detached: out");
+        assert!(c.set_detached(1, false));
+        assert!(!c.tabs.told[1], "docked again: still out");
+
+        // tells sent to Main while another tab is shown: Main's dot
+        routes[Kind::Tells.index()] = 0;
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        assert!(c.show_tab(2));
+        c.add_line("Dee tells you, 'hey'", tell, 0, width, &[]);
+        assert_eq!(c.tabs.told, [true, false, false, false]);
+        let dot = dots(&mut c);
+        let main = c.tabs.hits.iter().find(|(_, t)| *t == 0).unwrap().0;
+        assert_eq!(dot.len(), 6);
+        in_corner(&dot, main);
+        assert!(c.show_tab(0) && !c.tabs.told[0]);
     }
 
     #[test]

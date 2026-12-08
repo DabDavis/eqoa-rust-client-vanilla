@@ -9,6 +9,14 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **Fixed: with R2 Changes Channel on, changing the channel looked like it did nothing**, most of all with chat tabs. Hold **R2** and press **right** or **left** on the D-pad to step through Say, Group, Shout and Guild. The "Chat Mode" line now shows at once in the chat box you're looking at, even while R2 is still held. Before, it stayed hidden until you let go of R2, and with chat tabs it went to the tab that gets Say lines. Turn the option on in Options > Extended > UI > Chat > **R2 Changes Channel**.
 
+## 2026-12-08 · Glowing black marble sorts as a gem
+
+- **Glowing black marble now counts as a gem** in the bank's and bags' Gems and Crafting filters and their sort, like the Zaoran Plateau's other glowing gems.
+
+## 2026-12-08 · A red dot on the chat tab with a tell waiting
+
+- **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
+
 ## 2026-12-08 · Form of the Mauler can be auto-cast
 
 - The shaman's **Form of the Mauler** can now be set to auto-cast like the other forms. Its description ("Changes your appearance, raising your STR...") had it taken for an illusion, which auto-cast leaves alone.
