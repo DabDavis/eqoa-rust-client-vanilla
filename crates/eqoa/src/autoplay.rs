@@ -85,7 +85,9 @@ impl Play {
     /// Who of the player's side an auto heal may go to (Group Heals): the
     /// group's members (a merc in the group is one) in this world, their
     /// health from channel 0x40, else their plate's, and the player's own
-    /// mercs in view; not the player, not one lying dead.
+    /// mercs in view; not the player, not one lying dead. Each how far from
+    /// `at` (the place last sent) to where the server last put it, as the
+    /// server measures a heal's reach.
     fn auto_mates(&self, me: Option<u32>, at: glam::Vec3) -> Vec<autocast::Mate> {
         let now = self.session.now();
         let effects = |id: u32| self.session.effects_of(id, now).into_iter().map(|e| e.name).collect::<Vec<String>>();
@@ -96,7 +98,7 @@ impl Play {
             if e.is_some_and(|e| e.creature.as_ref().is_some_and(|c| c.state == 14)) {
                 continue;
             }
-            let pos = e.map(|e| e.actor_pos).or_else(|| (m.active && m.x == self.world_id()).then_some(m.pos));
+            let pos = e.map(|e| e.pos).or_else(|| (m.active && m.x == self.world_id()).then_some(m.pos));
             let hp = if m.active && m.hp_known != 0 { Some(m.hp) } else { e.map(|e| e.p19) };
             if let (Some(pos), Some(hp)) = (pos, hp) {
                 out.push(autocast::Mate { id: m.id, hp, distance: at.distance(glam::Vec3::from(pos)), effects: effects(m.id) });
@@ -107,7 +109,7 @@ impl Play {
             if Some(e.id) == me || out.iter().any(|m| m.id == e.id) || c.state == 14 || !self.in_scene(e) || !self.own_merc(&c.name) {
                 continue;
             }
-            out.push(autocast::Mate { id: e.id, hp: e.p19, distance: at.distance(glam::Vec3::from(e.actor_pos)), effects: effects(e.id) });
+            out.push(autocast::Mate { id: e.id, hp: e.p19, distance: at.distance(glam::Vec3::from(e.pos)), effects: effects(e.id) });
         }
         out
     }
@@ -194,7 +196,18 @@ impl Play {
         if !crate::settings::auto_cast() || self.autocast.on.is_empty() {
             return;
         }
-        let foe = self.entities.slots.iter().flatten().find(|e| e.id == self.target).filter(|e| Some(e.id) != me && self.auto_hostile(e) && self.auto_alive(e.id)).map(|e| Foe { distance: at.distance(glam::Vec3::from(e.actor_pos)) });
+        // a cast's reach as the server measures it (`autocast::Foe`): from the
+        // place last sent (0x40) to the creature's as the server gave it, not
+        // the drawn ones, with a large creature's allowance
+        let sent = glam::Vec3::from(self.last_pos);
+        let foe = self
+            .entities
+            .slots
+            .iter()
+            .flatten()
+            .find(|e| e.id == self.target)
+            .filter(|e| Some(e.id) != me && self.auto_hostile(e) && self.auto_alive(e.id))
+            .map(|e| Foe { distance: sent.distance(glam::Vec3::from(e.pos)), reach: autocast::reach_extra(e.creature.as_ref().map_or(0, |c| c.npc_flags)) });
         let timer = self.session.timer();
         let now = autocast::Now {
             ms,
@@ -215,7 +228,7 @@ impl Play {
             bars: self.pc_slot_capacity().map_or_else(|| self.ability_bars(), |slots| slots / 5),
             carried: self.carried_gem(),
             group_heals: self.autocast.group_heals,
-            mates: if self.autocast.group_heals { self.auto_mates(me, at) } else { Vec::new() },
+            mates: if self.autocast.group_heals { self.auto_mates(me, sent) } else { Vec::new() },
         };
         if let Some(c) = self.autocast.choose(&self.abilities, &now) {
             let target = c.at.unwrap_or(if c.at_self { me.unwrap_or(self.target) } else { self.target });
@@ -477,6 +490,40 @@ mod tests {
         p.auto_hit(0x300, 0x100);
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!(uses(&mut p, &sent), [(2, 0x300)], "hit: a fight");
+    }
+
+    /// 2026-12-07 (True Shot, Manticore Tail): an attack's reach is measured
+    /// as the server measures it, from the place last sent (0x40) to the
+    /// creature's as the server gave it (`pos`), not the drawn ones, with a
+    /// large creature's 3; past it nothing is sent for the server to refuse.
+    /// The controls: drawn 29 off (inside the 30), the server's 33 sends
+    /// nothing; the same creature large (npc flags 0x400) is reached; the
+    /// player's sent place 4 nearer reaches it too.
+    #[test]
+    fn an_auto_attack_reaches_from_the_places_the_server_has() {
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let setup = |flags: u16, sent: [f32; 3]| {
+            let (p, sent_bytes) = rig(&[ability(7, 0, "True Shot", 1)]);
+            let mut p = Box::new(p);
+            let mut foe = creature(0x300, 0, [33.0, 0.0, 0.0]);
+            foe.actor_pos = [29.0, 0.0, 0.0];
+            foe.creature.as_mut().unwrap().npc_flags = flags;
+            p.entities.slots[5] = Some(foe);
+            p.target = 0x300;
+            p.auto_attack = true;
+            p.last_pos = sent;
+            p.autocast.set(7, Some(Kind::Attack));
+            (p, sent_bytes)
+        };
+        let (mut p, sent) = setup(0, [0.0; 3]);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(uses(&mut p, &sent).is_empty(), "the server's 33 past its 30, though drawn at 29");
+        let (mut p, sent) = setup(0x400, [0.0; 3]);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(uses(&mut p, &sent), [(0, 0x300)], "a large creature: 30 + 3");
+        let (mut p, sent) = setup(0, [4.0, 0.0, 0.0]);
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(uses(&mut p, &sent), [(0, 0x300)], "the place sent 4 nearer: 29");
     }
 
     /// Heirloom petition 3540: a buff past the strip's eight (Celebration of Nife

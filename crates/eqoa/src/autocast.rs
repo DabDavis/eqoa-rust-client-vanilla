@@ -15,7 +15,8 @@
 //! - Attack: in a fight (the attack held, or a creature hit the player, its
 //!   pet or its group, or they hit one, in the last [`FIGHT_MS`]) with the
 //!   target a living creature (an NPC's plate, not a merchant's) within the
-//!   ability's range: off its recast, it fires;
+//!   ability's range as the server measures it ([`Foe`]): off its recast, it
+//!   fires;
 //! - Buff: its effect (by its name in the player's effects, channel 0x43:
 //!   go-eqoa-server and the reference server put a spell's name there) is not on the
 //!   player, or a long one ([`REFRESH_LONGER`]) is within [`REFRESH_BEFORE`]
@@ -459,9 +460,34 @@ pub fn effect_is(effect: &str, name: &str) -> bool {
 /// The player's target as a foe, as play sees it this frame: a living
 /// creature with an NPC's plate (not a merchant's, a banker's...), and how
 /// far it is.
+///
+/// Its reach is the server's (go-eqoa-server's castTargetsLocked, CLIENT's
+/// TargetInRange): centre to centre, from where the client last told the
+/// server the player stands (its 0x40) to where the server last put the
+/// creature, within the ability's range plus the creature's own allowance
+/// ([`reach_extra`]), and not a step past it. A cast the server refuses as
+/// out of range waits [`RETRY_MS`], and the slots after it go first: a
+/// leftmost slot sent from the client's own reach (one more than the
+/// ability's, from the drawn places) as a creature came in was refused at
+/// the edge, and the next slot fired before it (a ranger's True Shot or a
+/// monk's Manticore Tail at the start of a fight, 2026-12-07).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Foe {
     pub distance: f32,
+    /// the creature's reach allowance ([`reach_extra`])
+    pub reach: f32,
+}
+
+/// The reach CLIENT's TargetInRange and the server add for a large creature
+/// (npc flags 0x400: 3) or a huge one (0x800: 5), from its entity's flags.
+pub fn reach_extra(npc_flags: u16) -> f32 {
+    if npc_flags & 0x400 != 0 {
+        3.0
+    } else if npc_flags & 0x800 != 0 {
+        5.0
+    } else {
+        0.0
+    }
 }
 
 /// What play knows this game frame, for the choice.
@@ -838,7 +864,7 @@ impl AutoCast {
                     && !t.and_then(|t| t.held).is_some_and(|h| now.ms < h)
                     && !t.is_some_and(|t| now.ms - t.sent < (a.cast_time.clamp(0, 30) * 1000).max(0) + SEE_MS)
             }
-            Kind::Attack => fighting && now.foe.is_some_and(|f| a.range <= 0.0 || f.distance <= a.range + 1.0),
+            Kind::Attack => fighting && now.foe.is_some_and(|f| a.range <= 0.0 || f.distance <= a.range + f.reach),
         };
         let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack] };
         let (a, kind) = order.iter().find_map(|&k| ready.iter().find(|(a, kk)| *kk == k && wanted(a, k)).copied())?;
@@ -868,7 +894,8 @@ impl AutoCast {
         if !now.group_heals || a.scope == 0 {
             return me_low.then_some(None);
         }
-        let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range + 1.0;
+        // the server's reach at a friend: the range, no allowance (`Foe`)
+        let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range;
         let low = now.mates.iter().filter(|m| mate_low(m.hp) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
         if a.scope == 2 {
             return (me_low || low.count() > 0).then_some(None);
@@ -1225,7 +1252,7 @@ mod tests {
         let mut c = auto(&[(7, guess(&list[&7]).unwrap())]);
         let mut now = calm(10_000);
         now.attacking = true;
-        now.foe = Some(Foe { distance: 10.0 });
+        now.foe = Some(Foe { distance: 10.0, reach: 0.0 });
         assert_eq!(c.choose(&list, &now).map(|c| (c.id, c.at_self)), Some((7, false)));
     }
 
@@ -1374,7 +1401,7 @@ mod tests {
         let mut c = auto(&[(7, Kind::Attack)]);
         let mut now = calm(10_000);
         now.attacking = true;
-        now.foe = Some(Foe { distance: 10.0 });
+        now.foe = Some(Foe { distance: 10.0, reach: 0.0 });
         // control: ready, in a fight, a foe in range: it fires, at the target
         assert_eq!(c.choose(&book(&list), &now), Some(Cast { id: 7, kind: Kind::Attack, at_self: false, at: None }));
         // on its timer (the server's lockout, 0x00CD): nothing, however long
@@ -1395,27 +1422,81 @@ mod tests {
         let now = calm(10_000);
         // no fight: never (it does not pull)
         let mut n = now.clone();
-        n.foe = Some(Foe { distance: 5.0 });
+        n.foe = Some(Foe { distance: 5.0, reach: 0.0 });
         assert_eq!(auto(&[(7, Kind::Attack)]).choose(&list, &n), None, "a foe targeted but no fight");
         // a fight but the target no foe (none, or a friend)
         let mut n = now.clone();
         n.attacking = true;
         assert_eq!(auto(&[(7, Kind::Attack)]).choose(&list, &n), None, "no foe");
         // a foe out of range
-        n.foe = Some(Foe { distance: 45.0 });
+        n.foe = Some(Foe { distance: 45.0, reach: 0.0 });
         assert_eq!(auto(&[(7, Kind::Attack)]).choose(&list, &n), None, "out of range");
         // control: in range
-        n.foe = Some(Foe { distance: 25.0 });
+        n.foe = Some(Foe { distance: 25.0, reach: 0.0 });
         assert!(auto(&[(7, Kind::Attack)]).choose(&list, &n).is_some());
         // a fight told by a hit taken, not the attack held
         let mut c = auto(&[(7, Kind::Attack)]);
         c.hit(0x55, 0x10, 9_000, Some(0x10), &[]);
         let mut n = now.clone();
-        n.foe = Some(Foe { distance: 5.0 });
+        n.foe = Some(Foe { distance: 5.0, reach: 0.0 });
         assert!(c.choose(&list, &n).is_some(), "hit a second ago: a fight");
         let mut c = auto(&[(7, Kind::Attack)]);
         c.hit(0x55, 0x10, 9_000 - FIGHT_MS, Some(0x10), &[]);
         assert_eq!(c.choose(&list, &n), None, "hit too long ago: none");
+    }
+
+    /// An attack reaches as far as the server lets it (castTargetsLocked:
+    /// the range, plus 3 for a large creature or 5 for a huge one) and not a
+    /// step further: the server refuses past it, and the slot waits
+    /// `RETRY_MS`. The controls: just inside each edge, it fires.
+    #[test]
+    fn an_attack_reaches_as_far_as_the_server_and_no_further() {
+        let list = book(&[ab(7, 0, "Fiery Burst", "Target, Decrease Hitpoints by 84", 1)]);
+        let fires = |distance: f32, reach: f32| {
+            let mut n = calm(10_000);
+            n.attacking = true;
+            n.foe = Some(Foe { distance, reach });
+            auto(&[(7, Kind::Attack)]).choose(&list, &n).is_some()
+        };
+        assert!(fires(30.0, 0.0), "at its range, 30");
+        assert!(!fires(30.5, 0.0), "half a step past it: the server refuses");
+        assert!(fires(32.9, reach_extra(0x400)), "a large creature: 3 more");
+        assert!(!fires(33.5, reach_extra(0x400)), "past a large creature's");
+        assert!(fires(35.0, reach_extra(0x800)), "a huge creature: 5 more");
+        assert!(!fires(35.2, reach_extra(0x800)), "past a huge creature's");
+        assert_eq!(reach_extra(0x0180), 0.0, "an NPC's other flags add none");
+        assert_eq!(reach_extra(0x0c00), 3.0, "both bits: the large one's, as TargetInRange reads them");
+    }
+
+    /// 2026-12-07 (a ranger's True Shot, a monk's Manticore Tail): with a
+    /// creature coming in, the leftmost attack slot is the first the server
+    /// takes. Frames 0.1 s apart, the creature 0.5 nearer each; the server
+    /// refuses a cast past 35 and starts the ability's timer on one it
+    /// takes. The control: a reach one past the server's (the client's
+    /// before) sent True Shot at 36, the server refused it, and Lightning
+    /// Shot went first while True Shot waited out its `RETRY_MS`.
+    #[test]
+    fn the_leftmost_attack_is_the_first_the_server_takes_as_a_foe_comes_in() {
+        let shot = |id: i64, slot: i64, name: &str| Ability { range: 35.0, cast_time: 0, ..ab(id, slot, name, "Target, Decrease Hitpoints by 576", 1) };
+        let first_taken = |one_more: f32| {
+            let mut list = book(&[shot(1, 0, "True Shot"), shot(2, 1, "Lightning Shot")]);
+            let mut c = auto(&[(1, Kind::Attack), (2, Kind::Attack)]);
+            for frame in 0..100 {
+                let distance = 40.0 - 0.5 * frame as f32;
+                let mut n = calm(10_000 + 100 * frame);
+                n.attacking = true;
+                n.foe = Some(Foe { distance, reach: one_more });
+                let Some(cast) = c.choose(&list, &n) else { continue };
+                if distance <= 35.0 {
+                    list.get_mut(&cast.id).unwrap().lockout = 6000;
+                    return (cast.id, distance);
+                }
+            }
+            panic!("no cast taken");
+        };
+        assert_eq!(first_taken(0.0), (1, 35.0), "True Shot, at its edge");
+        let (id, _) = first_taken(1.0);
+        assert_eq!(id, 2, "the control: True Shot refused at 36, Lightning Shot first");
     }
 
     #[test]
