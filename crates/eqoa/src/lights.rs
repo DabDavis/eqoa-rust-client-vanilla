@@ -23,8 +23,9 @@
 //!   emitter of the spell effects, the items in hands (an epic weapon's
 //!   glow) and the creatures' own (a fire creature's flames), at its
 //!   particles' centre and as bright as they are many ([`from_batches`]),
-//!   and each spell bolt ([`from_strips`]); held from frame to frame
-//!   ([`Moment`]), so that none flashes: each frame's own jumped with the
+//!   the decorations' bulbs (with HDR Lighting a string's colours one
+//!   light, [`from_bulbs`]), and each spell bolt ([`from_strips`]); held
+//!   from frame to frame ([`Moment`]), so that none flashes: each frame's own jumped with the
 //!   few particles it was made of, where it was, how bright and what
 //!   colour, up to 18 times a second over metres of floor and wall at night
 //!   (petition 1321), where photosensitivity guidance (WCAG 2.2's 2.3.1)
@@ -286,6 +287,60 @@ pub fn from_batches(batches: &[Batch], out: &mut Vec<PointLight>) {
         let spread = (b.quads.iter().map(|q| q.color[3].max(0.0) * (4.0 * q.half[0].abs() * q.half[1].abs()) * (Vec3::from(q.center) - at).length_squared()).sum::<f32>() / w).sqrt();
         let strength = 0.9 * (1.0 - (-(w * peak.min(1.0)) / 2.0).exp());
         out.push(PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak * strength, fixed: false, key: 0 });
+    }
+}
+
+/// With HDR Lighting, how bright the bulbs of a string ([`from_bulbs`]) light
+/// what is round them at most: their brightest channel, a quarter past full.
+/// A pale cloth (0.8) they reach at this comes to about 0.93; at 1.5 it was
+/// 0.97, and at the 3 to 3.6 a string of six colours came to, white.
+pub const BULBS_HDR_MOST: f32 = 1.25;
+
+/// How near one another the lights of a string's colours are taken to be one
+/// ([`from_bulbs`]): a colour's light is at its bulbs' middle, and a string's
+/// colours, one after another along it, have middles up to its spacing
+/// times one fewer than its colours apart (Freeport's six at 0.9: 4.5).
+pub const BULBS_MERGE: f32 = 6.0;
+
+/// The lights the bulbs of a decoration (`decorlights`: a server's strings)
+/// and of a String of Lights worn (`toys`) cast this frame, out of their
+/// batches, a batch a colour a string. Without HDR Lighting as
+/// [`from_batches`]: each colour its own light where its bulbs are, the
+/// shader taking what they come to no further than full. With it, the
+/// colours of a string are one light (those within [`BULBS_MERGE`] of one
+/// another, the strongest first, as [`Moment`] joins a body's lights), their
+/// colours summed and, past [`BULBS_HDR_MOST`], taken down to it: a string
+/// of six colours lit six lights on one spot, three times full and more,
+/// and HDR Lighting took what they reached (the tent by Freeport's bank, a
+/// player wearing a String of Lights) to white (the owner, 2026-12-07: "a
+/// bit too much").
+pub fn from_bulbs(batches: &[Batch], hdr: bool, out: &mut Vec<PointLight>) {
+    if !hdr {
+        return from_batches(batches, out);
+    }
+    let mut raw = Vec::new();
+    from_batches(batches, &mut raw);
+    raw.sort_by(|a, b| b.color.max_element().total_cmp(&a.color.max_element()));
+    let mut strings: Vec<(PointLight, f32)> = Vec::new();
+    for l in raw {
+        let w = l.color.max_element();
+        match strings.iter_mut().find(|(s, _)| (s.at - l.at).length() < BULBS_MERGE) {
+            Some((s, sw)) if *sw + w > 0.0 => {
+                let all = *sw + w;
+                s.at = (s.at * *sw + l.at * w) / all;
+                s.range = (s.range * *sw + l.range * w) / all;
+                s.color += l.color;
+                *sw = all;
+            }
+            _ => strings.push((l, w)),
+        }
+    }
+    for (mut s, _) in strings {
+        let peak = s.color.max_element();
+        if peak > BULBS_HDR_MOST {
+            s.color *= BULBS_HDR_MOST / peak;
+        }
+        out.push(s);
     }
 }
 
@@ -598,11 +653,14 @@ pub struct Lighting {
 impl Lighting {
     /// The frame's lights at `now`: `fixed` (`Fixed::keyed`), and the lights
     /// of the moment of `batches` (the spells', the held items', the
-    /// creatures') and `strips` (the spells' bolts), for a camera at `eye`
-    /// seeing through `view_proj`.
-    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
+    /// creatures'), `bulbs` (the decorations' and a worn String of Lights',
+    /// [`from_bulbs`]) and `strips` (the spells' bolts), for a camera at
+    /// `eye` seeing through `view_proj`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], bulbs: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
         let mut raw = Vec::new();
         from_batches(batches, &mut raw);
+        from_bulbs(bulbs, render::hdr(), &mut raw);
         from_strips(strips, &mut raw);
         self.moment.frame(&raw, now, &mut fixed);
         self.chooser.choose(&fixed, eye, view_proj, now)
@@ -625,6 +683,52 @@ mod tests {
         d.attrs.velocity = F::new(2.0);
         d.attrs.lifespan = F::new(0.4);
         d
+    }
+
+    /// A string of Freeport's "Christmas lights" (six colours, bright 1.5,
+    /// bulbs 1.1 across, 0.9 apart), eighteen bulbs along x from `x`: a
+    /// batch a colour, as `decorlights` makes them.
+    fn christmas_string(x: f32) -> Vec<Batch> {
+        let colours = [[1.0, 0.16, 0.16], [0.16, 0.88, 0.29], [0.23, 0.47, 1.0], [1.0, 0.76, 0.23], [1.0, 1.0, 1.0], [1.0, 0.31, 0.82]];
+        let mut out: Vec<Batch> = colours.iter().map(|_| Batch { texture: 0, blend: 1, ztest: true, zwrite: false, quads: Vec::new() }).collect();
+        for k in 0..18 {
+            let c = colours[k % 6];
+            out[k % 6].quads.push(Quad { center: [x + 0.9 * k as f32, 60.0, 100.0], half: [0.55, 0.55], frame: 0, color: [c[0] * 1.5, c[1] * 1.5, c[2] * 1.5, 1.0] });
+        }
+        out
+    }
+
+    /// Without HDR Lighting a string's bulbs cast a light a colour as any
+    /// emitter's; with it, a string's colours are one light no brighter than
+    /// `BULBS_HDR_MOST`, where they summed past three times full; a second
+    /// string far off its own; a string of one colour as without.
+    #[test]
+    fn a_strings_colours_light_as_one_under_hdr() {
+        let one = christmas_string(0.0);
+        let (mut plain, mut as_ever) = (Vec::new(), Vec::new());
+        from_bulbs(&one, false, &mut plain);
+        from_batches(&one, &mut as_ever);
+        assert_eq!(plain, as_ever, "without HDR: from_batches' lights");
+        assert_eq!(plain.len(), 6, "a light a colour");
+        let summed = plain.iter().fold(Vec3::ZERO, |a, l| a + l.color).max_element();
+        assert!(summed > 3.0, "the six on one spot past three times full: {summed}");
+        let mut hdr = Vec::new();
+        from_bulbs(&one, true, &mut hdr);
+        assert_eq!(hdr.len(), 1, "with HDR: one light for the string: {hdr:?}");
+        let l = hdr[0];
+        assert!((l.color.max_element() - BULBS_HDR_MOST).abs() < 1e-4, "taken down to the most: {l:?}");
+        assert!(l.color.min_element() > 0.6 * l.color.max_element(), "the colours mixed, not one of them: {l:?}");
+        assert!((l.at.x - 7.65).abs() < 1.0 && (l.at.y - 60.0).abs() < 1e-3, "at the string's middle: {l:?}");
+        let mut two = christmas_string(0.0);
+        two.extend(christmas_string(40.0));
+        let mut both = Vec::new();
+        from_bulbs(&two, true, &mut both);
+        assert_eq!(both.len(), 2, "two strings far apart: a light each");
+        let red: Vec<Batch> = vec![one[0].clone()];
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        from_bulbs(&red, true, &mut a);
+        from_batches(&red, &mut b);
+        assert_eq!(a, b, "one colour, under the most: as ever");
     }
 
     /// A torch's flame (the disc's most placed: orange, 0.36): a warm light
@@ -924,7 +1028,7 @@ mod tests {
             let mut found = Vec::new();
             from_batches(&batches, &mut found);
             each.push(choose(&found, eye, vp).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), &batches, &[], eye, vp, now).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), &batches, &[], &[], eye, vp, now).as_slice().to_vec());
         }
         (each, held)
     }
@@ -1137,7 +1241,7 @@ mod tests {
             from_batches(stage.batches(), &mut found);
             from_strips(stage.strips(), &mut found);
             each.push(choose(&found, view.eye, view.view_proj).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), stage.batches(), stage.strips(), view.eye, view.view_proj, *clock).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), stage.batches(), &[], stage.strips(), view.eye, view.view_proj, *clock).as_slice().to_vec());
         }
         (each, held)
     }

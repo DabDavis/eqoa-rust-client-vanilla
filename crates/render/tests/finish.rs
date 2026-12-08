@@ -5,7 +5,9 @@
 //!   steps between its two sides; a flat picture is kept byte for byte.
 //! - Glow (`render::finish`): a bright patch lights the dark round it and the
 //!   far corner stays dark; a picture with nothing bright is kept; the
-//!   Brightness table still takes every pixel.
+//!   Brightness table still takes every pixel; with Halo a bright disc keeps
+//!   the darker crater in it (the glow goes round a bright thing, not over
+//!   it), with Full (Glow as first made) both go to white.
 //! - Texture Filtering (`render::set_anisotropy`, shader.wgsl's `gs_texel`):
 //!   a surface faced square takes the GS's level at every depth as with it
 //!   off; a floor of fine stripes running away from the camera shimmers much
@@ -17,6 +19,7 @@
 //! Needs a graphics adapter (any backend); without one it says so and passes.
 
 use glam::Vec3;
+use render::finish::GlowLook;
 use render::{Draw, Lights, PointLight, Renderer, TextureSource, View};
 
 /// The global switches (`set_anisotropy`, `set_hdr`, `set_mipmaps`) are the
@@ -54,7 +57,7 @@ const W: u32 = 32;
 /// `px` (W x W RGBA) as the scene, through the curve's passes: Edge Smoothing
 /// and Glow as asked, then the table (`table`, or none) into a target; that
 /// target's bytes.
-fn finished(device: &wgpu::Device, queue: &wgpu::Queue, px: &[u8], fxaa: bool, glow: bool, table: Option<[u8; 256]>) -> Vec<u8> {
+fn finished(device: &wgpu::Device, queue: &wgpu::Queue, px: &[u8], fxaa: bool, glow: GlowLook, table: Option<[u8; 256]>) -> Vec<u8> {
     let mut r = Renderer::new(device, queue, render::TARGET_FORMAT);
     r.curve.set(table);
     r.curve.finish.set(fxaa, glow);
@@ -101,9 +104,9 @@ fn off_there_is_no_pass() {
     let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
     assert!(r.curve.scene_target(&device, (W, W)).is_none(), "no table, Edge Smoothing and Glow off: the target itself");
     assert!(!r.curve.finishing());
-    r.curve.finish.set(true, false);
+    r.curve.finish.set(true, GlowLook::Off);
     assert!(r.curve.scene_target(&device, (W, W)).is_some(), "Edge Smoothing: the scene in the curve's texture");
-    r.curve.finish.set(false, false);
+    r.curve.finish.set(false, GlowLook::Off);
     assert!(r.curve.scene_target(&device, (W, W)).is_none(), "and off again: none");
 }
 
@@ -113,14 +116,14 @@ fn edge_smoothing_steps_a_stair_and_keeps_the_flat() {
     let Some((device, queue)) = gpu() else { return };
     // a stair: white below a line two pixels across for one down
     let stair = picture(|x, y| if 2 * y > x + 8 { [255, 255, 255, 255] } else { [0, 0, 0, 255] });
-    let out = finished(&device, &queue, &stair, true, false, None);
+    let out = finished(&device, &queue, &stair, true, GlowLook::Off, None);
     let between = out.chunks(4).filter(|p| p[0] > 20 && p[0] < 235).count();
     assert!(between >= 8, "steps between black and white along the stair: {between}");
     for (x, y) in [(28, 2), (2, 28)] {
         assert_eq!(at(&out, x, y), at(&stair, x, y), "away from the edge as it was at ({x}, {y})");
     }
     let flat = picture(|x, y| [(x * 3) as u8, (y * 2) as u8, 90, 255]);
-    let gentle = finished(&device, &queue, &flat, true, false, None);
+    let gentle = finished(&device, &queue, &flat, true, GlowLook::Off, None);
     assert_eq!(gentle, flat, "a gentle picture, no edges: byte for byte");
 }
 
@@ -129,21 +132,45 @@ fn glow_lights_the_dark_round_a_bright_patch() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((device, queue)) = gpu() else { return };
     let patch = picture(|x, y| if (14..18).contains(&x) && (14..18).contains(&y) { [255, 240, 200, 255] } else { [10, 10, 10, 255] });
-    let out = finished(&device, &queue, &patch, false, true, None);
+    let out = finished(&device, &queue, &patch, false, GlowLook::Halo, None);
     let near = at(&out, 20, 16);
     assert!(near[0] > 20, "four pixels off the patch, lit by it: {near:?}");
     assert!(at(&out, 16, 16)[0] >= 254, "the patch itself still full: {:?}", at(&out, 16, 16));
     assert_eq!(at(&out, 0, 0), [10, 10, 10, 255], "the far corner as it was");
     let dim = picture(|x, y| [(60 + x * 3) as u8, (50 + y * 3) as u8, 100, 255]);
-    assert_eq!(finished(&device, &queue, &dim, false, true, None), dim, "nothing bright: byte for byte");
+    assert_eq!(finished(&device, &queue, &dim, false, GlowLook::Halo, None), dim, "nothing bright: byte for byte");
     // the Brightness table over the scene and its glow
     let turned: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
-    let through = finished(&device, &queue, &patch, false, true, Some(turned));
+    let through = finished(&device, &queue, &patch, false, GlowLook::Halo, Some(turned));
     assert_eq!(at(&through, 0, 0), [245, 245, 245, 255], "the corner through the table");
     assert!(at(&through, 20, 16)[0] < 235, "the glow through it too: {:?}", at(&through, 20, 16));
     // both: the stair smoothed and the glow over it
-    let both = finished(&device, &queue, &patch, true, true, None);
+    let both = finished(&device, &queue, &patch, true, GlowLook::Halo, None);
     assert!(at(&both, 20, 16)[0] > 20, "Glow with Edge Smoothing: {:?}", at(&both, 20, 16));
+}
+
+#[test]
+fn glow_keeps_a_bright_things_own_detail() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    // a moon: an 8x8 disc at 250 with a 2x2 crater at 215 in it, on a dark sky.
+    // Added over the disc, the glow took both to 255 and the crater was gone.
+    let moon = picture(|x, y| match (x, y) {
+        (15..17, 15..17) => [215, 215, 215, 255],
+        (12..20, 12..20) => [250, 250, 250, 255],
+        _ => [40, 30, 90, 255],
+    });
+    let out = finished(&device, &queue, &moon, false, GlowLook::Halo, None);
+    let (rim, crater) = (at(&out, 13, 13)[0], at(&out, 15, 15)[0]);
+    assert!(crater < 245, "the crater not washed to white: {crater}");
+    assert!(rim >= crater + 12, "the rim still brighter than the crater: {rim} against {crater}");
+    assert!(rim <= 252, "the rim lifted next to nothing: {rim}");
+    let sky = at(&out, 10, 16);
+    assert!(sky[2] > 95, "the halo round it on the sky: {sky:?}");
+    // Full, Glow as first made: over the disc too, the crater washed out
+    let full = finished(&device, &queue, &moon, false, GlowLook::Full, None);
+    assert_eq!((at(&full, 13, 13)[0], at(&full, 15, 15)[0]), (255, 255), "Full: rim and crater both full");
+    assert!(at(&full, 10, 16)[2] >= sky[2], "and as much round it: {:?}", at(&full, 10, 16));
 }
 
 /// Texture 7: three levels, 64 red, 32 green, 16 blue (tests/mipmaps.rs's);
