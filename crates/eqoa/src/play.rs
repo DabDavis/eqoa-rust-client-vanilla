@@ -537,6 +537,11 @@ pub struct Play {
     stat_panel: Option<crate::statwnd::Panel>,
     /// The focus target (`focus`, Heirloom petition 3038): none until Set Focus.
     focus: Option<crate::focus::Focus>,
+    /// Streamer Mode as play last saw it (`streamcam`): a change, by the key,
+    /// `/streamer` or of itself, is said in the chat (`streamer_said`).
+    streamer_seen: bool,
+    /// The key that leaves Streamer Mode, as it came on: its notice's.
+    streamer_key: Option<String>,
     /// Mouseover Casting (petition 2960): where the mouse is over the window
     /// (none off it) and the last frame's view and window size, so a cast
     /// can name the friend under it (`mouseover_target`).
@@ -3029,6 +3034,17 @@ fn draw_fade(ui: &mut render::ui::Ui, tex: usize, a: f32) {
     ui.push_whole(render::ui::Quad { tex, blend: 3, pos: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], uv: [[0.5, 0.5]; 4], color: [0.0, 0.0, 0.0, a], clip: None });
 }
 
+/// Streamer Mode's lines in the chat (`streamcam`): its notice's title colour.
+const STREAMER_WORDS: [f32; 4] = [1.0, 0.86, 0.35, 1.0];
+
+/// The key that turns Streamer Mode, as the player has it on the Controls
+/// page (`binds`, F2 by default), in the words the page shows it in; none
+/// with no key on the row.
+fn streamer_key() -> Option<String> {
+    let row = crate::binds::row_named("streamer")?;
+    crate::settings::binds().profile_key(row, crate::binds::pc_shortcuts()).map(crate::binds::display)
+}
+
 /// `UpdateGame`'s `SetActorVisibility` for the player's own actor, from
 /// whether it was shown, the camera mode, whether the player is dead, the
 /// distance from the camera to the head and the creature's npc flags:
@@ -3340,6 +3356,61 @@ mod name_plates {
         let shown = |view: &PlateView| -> Vec<String> { labels_by(&p, view, proj, width, 12).into_iter().map(|l| l.text).collect() };
         assert_eq!(shown(&PlateView { overlap: true, ..PlateView::game(eye) }), ["Ef", "Cd", "Ab"]);
         assert_eq!(shown(&PlateView::game(eye)), ["Ab"], "the control: the game's keeps the nearest alone");
+    }
+}
+
+#[cfg(test)]
+mod streamer {
+    use super::*;
+
+    /// The key and `/streamer` turn Streamer Mode over (`streamcam`), each
+    /// change said in the chat once, the way out with it; on, autorun and
+    /// the follow are ended and do not begin again; dead, it does not come
+    /// on. The control: off, autorun begins.
+    #[test]
+    fn the_key_and_the_command() {
+        crate::settings::testing::reset(false);
+        struct Nowhere;
+        impl net::session::Datagrams for Nowhere {
+            fn send_to(&mut self, _: &[u8], _: [u8; 4], _: u16) {}
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        let mut s = net::session::Session::connect_with(Box::new(Nowhere), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        s.self_id = Some(0x100);
+        let mut p = Play::new(s, net::session::Player::default(), Box::default());
+        let said = |p: &Play| p.chat.back().map(|(t, _)| t.clone()).unwrap_or_default();
+        let lines = |p: &Play| p.chat.len();
+        assert!(!crate::streamcam::on(), "off at a world entry");
+        p.autorun = true;
+        p.toggle_streamer();
+        assert!(crate::streamcam::on());
+        assert!(!p.autorun, "the body stands");
+        assert!(said(&p).starts_with("Streamer Mode: on.") && said(&p).ends_with("Press F2 or type /streamer to bring the camera back."), "{}", said(&p));
+        let n = lines(&p);
+        p.chat_line("/streamer on");
+        assert_eq!(lines(&p), n, "already on: nothing said again");
+        p.toggle_autorun();
+        assert!(!p.autorun, "no autorun begun");
+        p.toggle_follow();
+        assert!(!p.following, "no follow begun");
+        p.chat_line("/streamer");
+        assert!(!crate::streamcam::on());
+        assert_eq!(said(&p), crate::streamcam::OFF_LINE);
+        p.toggle_autorun();
+        assert!(p.autorun, "the control: off, autorun begins");
+        p.chat_line("/streamer on");
+        assert!(crate::streamcam::on() && !p.autorun, "on, autorun ends");
+        p.chat_line("/streamer off");
+        assert!(!crate::streamcam::on());
+        p.chat_line("/streamer what");
+        assert_eq!(said(&p), crate::streamcam::HELP);
+        p.death = Some(crate::death::DeathCam::new([0.0, 2.0, -5.0], [0.0, 0.0, 1.0], [0.0; 3]));
+        p.toggle_streamer();
+        assert!(!crate::streamcam::on(), "not while dead");
+        assert_eq!(said(&p), crate::streamcam::DEAD_LINE);
+        crate::settings::testing::reset(false);
     }
 }
 
@@ -4008,8 +4079,10 @@ impl Play {
         // the server's patch (`s2`): as the patcher left its folder, or
         // `EQOA_S2_DIR`'s
         crate::s2::begin_session();
-        // a world entry shows what Hide UI hid (`hideui`)
+        // a world entry shows what Hide UI hid (`hideui`), and brings
+        // Streamer Mode's camera back (`streamcam`)
         crate::hideui::show();
+        crate::streamcam::set(false);
         // no server's feature word yet (`live`): the disc's until a 0x07F5
         crate::live::set_features(Default::default());
         // no race words from this server yet (`racelabel`): the game's
@@ -4017,7 +4090,7 @@ impl Play {
         // Msg000D reads `m_speed` out of the dump
         let speed = dump.speed;
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, streamer_seen: false, streamer_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -4130,6 +4203,11 @@ impl Play {
         // the loading screen's gears, turning by the clock (`SetTime(now)`)
         self.loading.frame(lib, g.renderer, g.device, g.queue, now as i64);
         self.grant_walker(walker, lib);
+        // Streamer Mode (`streamcam`): none while dead; a change said
+        if crate::streamcam::on() && self.is_dead() {
+            walker.end_streamer();
+        }
+        self.streamer_said();
         let mut new_model = None;
         self.actors_scene(walker);
         let packets_at = web_time::Instant::now();
@@ -6272,6 +6350,9 @@ impl Play {
     /// walker) and its camera as the change left it (`cam_carry`), behind
     /// the player.
     pub fn world_entered(&mut self, walker: &mut Walker) {
+        // a new world ends Streamer Mode (`streamcam`), the camera back on
+        // the body; said at the next frame (`streamer_said`)
+        walker.end_streamer();
         self.fade.set(0.0, 0.0);
         self.loading.entered();
         self.self_model = None;
@@ -7563,6 +7644,8 @@ impl Play {
             "/stats" => self.stats_command(&rest),
             // the focus target's (`focus`, Heirloom petition 3038), the client's own
             "/focus" => self.focus_command(&rest),
+            // Streamer Mode's (`streamcam`), the client's own
+            "/streamer" => self.streamer_command(&rest),
             // a local look at the regional weather (`weather_zones`), never sent
             "/weatherpreview" => self.weather_preview_command(&rest),
             // the chat tabs' (`chat`, ticket 1951), the client's own
@@ -7769,6 +7852,12 @@ impl Play {
         for i in std::mem::take(&mut self.group.invites) {
             self.session.send_msg(0x0624, i.id, 3);
         }
+        // Streamer Mode ends (`streamcam`): the death camera starts from the
+        // game's own view, the camera back on the body
+        if crate::streamcam::on() || walker.streamer.is_some() {
+            walker.end_streamer();
+            self.streamer_said();
+        }
         // ResetCamera: first person becomes the follow camera (style 2),
         // processed once, so the death camera starts behind the body
         if walker.cam.camera_mode == 0 {
@@ -7922,7 +8011,8 @@ impl Play {
     /// A froglok (its race in the MemoryDump, 10) jumps twice as high
     /// (`walker::JumpArc::of`).
     pub fn jump_key(&mut self, walker: &mut Walker) {
-        if self.session.jumps {
+        // in Streamer Mode the body stands (`streamcam`)
+        if self.session.jumps && !crate::streamcam::on() {
             walker.ask_jump_as(crate::walker::JumpArc::of(self.dump.player.race));
         }
     }
@@ -7966,17 +8056,72 @@ impl Play {
         d -= walker.eye.position;
         let me = self.self_id32();
         let flags = self.entities.slots.iter().flatten().find(|e| Some(e.id) == me).and_then(|e| e.creature.as_ref()).map_or(0, |c| c.npc_flags);
-        let manual_in = self.mode == 38 && walker.cam.effect.manual_terp == F::ONE;
-        (self.self_shown, self.cam_inside) = own_actor_shown(self.self_shown, walker.cam.camera_mode, self.death.is_some(), d.magnitude(), flags, manual_in);
+        // Streamer Mode's view (`streamcam`, but under the start menu's
+        // framing): the body seen from it, whatever the game's camera is
+        let streaming = walker.streaming();
+        let manual_in = !streaming && self.mode == 38 && walker.cam.effect.manual_terp == F::ONE;
+        let mode = if streaming { 3 } else { walker.cam.camera_mode };
+        (self.self_shown, self.cam_inside) = own_actor_shown(self.self_shown, mode, self.death.is_some(), d.magnitude(), flags, manual_in);
     }
 
     /// `ToggleP74`: autorun on or off, and the line saying so ("%S: %S",
     /// words 720 and 551 or 552).
     pub fn toggle_autorun(&mut self) {
+        // in Streamer Mode the body stands (`streamcam`): no autorun begun
+        if !self.autorun && crate::streamcam::on() {
+            return;
+        }
         self.autorun = !self.autorun;
         let w = |id: i32| self.words.as_ref().map_or_else(|| format!("(word {id})"), |w| w.get(id, 0).to_string());
         let text = format!("{}: {}", w(720), w(if self.autorun { 551 } else { 552 }));
         self.add_chat(text, [1.0; 4]);
+    }
+
+    /// The Streamer Mode key (F2, `binds`) and `/streamer` alone: turned over
+    /// (`streamcam`).
+    pub fn toggle_streamer(&mut self) {
+        self.set_streamer(!crate::streamcam::on());
+    }
+
+    /// Streamer Mode on or off (`streamcam`): never on while dead; on, the
+    /// walk left standing (autorun and the follow ended) and the key that
+    /// leaves it kept for its notice. Said in the chat (`streamer_said`).
+    fn set_streamer(&mut self, on: bool) {
+        if on && self.is_dead() {
+            self.add_chat(crate::streamcam::DEAD_LINE.to_string(), STREAMER_WORDS);
+            return;
+        }
+        if on {
+            self.autorun = false;
+            self.following = false;
+            self.streamer_key = streamer_key();
+        }
+        crate::streamcam::set(on);
+        self.streamer_said();
+    }
+
+    /// `/streamer`'s words (`streamcam::command`).
+    fn streamer_command(&mut self, rest: &str) {
+        use crate::streamcam::Command;
+        match crate::streamcam::command(rest) {
+            Command::Toggle => self.toggle_streamer(),
+            Command::On => self.set_streamer(true),
+            Command::Off => self.set_streamer(false),
+            Command::Help => self.add_chat(crate::streamcam::HELP.to_string(), STREAMER_WORDS),
+        }
+    }
+
+    /// A change of Streamer Mode said in the chat, whatever made it (the key,
+    /// `/streamer`, a death, a world change, the body moved out of the
+    /// camera's reach): as it comes on, how to leave it; as it goes, the
+    /// camera back.
+    fn streamer_said(&mut self) {
+        let on = crate::streamcam::on();
+        if on == std::mem::replace(&mut self.streamer_seen, on) {
+            return;
+        }
+        let line = if on { crate::streamcam::on_line(self.streamer_key.as_deref()) } else { crate::streamcam::OFF_LINE.to_string() };
+        self.add_chat(line, STREAMER_WORDS);
     }
 
     /// `ToggleFollow` (`/follow`, the quick command): on, the target when it
@@ -7985,6 +8130,10 @@ impl Play {
     /// must target a group member to follow.") and off; on, off.
     /// `UpdateControls` steers it.
     fn toggle_follow(&mut self) {
+        // in Streamer Mode the body stands (`streamcam`): no follow begun
+        if !self.following && crate::streamcam::on() {
+            return;
+        }
         self.following = !self.following;
         if self.following {
             let target = self.target;
@@ -11963,6 +12112,12 @@ impl Play {
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Focus);
                 crate::focus::draw(&mut r, &f);
                 crate::hudlayout::end(r.ui, m);
+            }
+            // Streamer Mode's notice (`streamcam`): how to leave it, at the
+            // top in the middle, while its view is the one drawn (not under
+            // the start menu's framing of the character)
+            if walker.streaming() {
+                crate::streamcam::draw(&mut r, self.streamer_key.as_deref());
             }
             r.ui.anchor = Anchor::Right;
             r.ui.vertical = Vertical::Bottom;

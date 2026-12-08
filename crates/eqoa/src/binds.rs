@@ -249,6 +249,7 @@ pub const ROWS: &[Row] = &[
     row("art", "Art: Frontiers' or 2002's", &["f9"], Pad::None, "Everything drawn swaps between Frontiers' art and the 2002 disc's (EverQuest Online Adventures, USA, SLUS-20470), at once; the first time, it asks for that disc."),
     row("settings", "Settings", &["f10"], Pad::None, "Opens Settings from play."),
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
+    row("streamer", "Streamer Mode", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 28 away (16 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /streamer, brings the camera back; a notice at the top says so, which H hides."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
     row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
     row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
@@ -2122,6 +2123,7 @@ mod tests {
             "Insert" => NamedKey::Insert,
             "Shift" => NamedKey::Shift,
             "F1" => NamedKey::F1,
+            "F2" => NamedKey::F2,
             "F3" => NamedKey::F3,
             "F4" => NamedKey::F4,
             "F5" => NamedKey::F5,
@@ -2206,8 +2208,8 @@ mod tests {
         b.bind_key(talk, "q");
         assert!(b.is_default(), "{b:?}");
         // the L1 row's ` and ~ go together
-        b.bind_key(cycle, "f2");
-        assert_eq!((b.alias("`"), b.alias("~"), b.alias("f2")), (Alias::Nothing, Alias::Nothing, Alias::To("`")));
+        b.bind_key(cycle, "8");
+        assert_eq!((b.alias("`"), b.alias("~"), b.alias("8")), (Alias::Nothing, Alias::Nothing, Alias::To("`")));
         // a row moved onto another's alternate takes it; the other keeps its
         // first key (no swap: it is not on ~)
         let mut c = Binds::default();
@@ -2536,7 +2538,7 @@ mod tests {
         assert_eq!(e.key("up", false, false, true, &b), key("w"), "let go while typing: still w, so the walk stops");
         assert_eq!(e.key("w", true, false, false, &b), key("up"), "W took the arrow's place: the quick menu's up");
         assert_eq!(e.key("w", false, false, false, &b), key("up"));
-        b.bind_key(row_named("menu_up").unwrap(), "f2");
+        b.bind_key(row_named("menu_up").unwrap(), "8");
         assert_eq!(e.key("w", true, false, false, &b), None, "W's rows both moved off it: nothing");
         assert_eq!(e.key("w", false, false, false, &b), None);
         // typing: as it is

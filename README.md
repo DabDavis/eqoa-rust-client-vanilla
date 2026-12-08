@@ -1273,6 +1273,13 @@ or a browser (each described where it lives below):
   the same, the note first).
 - **Hide UI** (H): everything drawn over the world hidden until H again or a
   window opens.
+- **Streamer Mode** (F2, or `/streamer`; the server owner's of 2026-12-08, for
+  videos and screenshots; `streamcam`): the camera leaves the character and
+  flies on its own within 28 of the head in every direction (it clears
+  Freeport's walls by 4 to 5 bodies), never through a wall; the character
+  stands where it is, the server hears nothing of it, and an attack on the
+  character lands as ever. A notice at the top says how to leave it, which H
+  hides; a death, a world entry or the body moved out of reach ends it.
 - **Move HUD** (the server owner's of 2026-11-11, "lets add click to drag HUD
   UI elements and also reset button"; `hudlayout`): Extended > HUD Layout's
   Move HUD, or `/hud`, outlines every HUD piece drawn (the frame with the

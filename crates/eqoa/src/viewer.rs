@@ -3463,7 +3463,9 @@ impl App {
     /// WASD walks and the arrows are the quick menus' d-pad (the user's
     /// choice, 2026-10-20; the game has W/S/A/D on the quick menus).
     fn game_keys(&self) -> [f32; 8] {
-        if self.play.as_ref().is_some_and(|p| p.is_dead()) {
+        // dead, or Streamer Mode's (`streamcam`: Page Up and Page Down fly
+        // its camera)
+        if self.play.as_ref().is_some_and(|p| p.is_dead()) || crate::streamcam::on() {
             return [0.0; 8];
         }
         let h = |k: &str| self.held.contains(k) as i32 as f32;
@@ -3748,12 +3750,34 @@ impl App {
         let aim = !dead && self.play.as_ref().is_some_and(|p| p.aiming());
         let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
         let pad = self.console.sticks();
+        // Streamer Mode (`streamcam`): Page Up and Page Down straight up and
+        // down, Shift slower
+        let streaming = crate::streamcam::on();
+        let held = |k: &str| self.held.contains(k) as i32 as f32;
+        let (rise, slow) = (held("pageup") - held("pagedown"), self.held.contains("shift"));
         // the left button steers while the player moves (`Mouse::moving`)
         self.mouse.moving = crate::mouse::moving(&a, &pad, self.play.as_ref().is_some_and(|p| p.autorun));
         // A and D (or a stick to the side) turn both buttons' run
         // (`Mouse::side`)
         self.mouse.side = if pad[2].abs() > a[2].abs() { pad[2] } else { a[2] };
         let ((look, zoom), feel) = match self.walker.as_mut() {
+            // Streamer Mode: the keys', the sticks', the drags' and the
+            // wheel's moves and looks are its camera's (`Walker::streamer`),
+            // the walk's none
+            Some(w) if streaming && free => {
+                let ((dx, dy), wheel) = self.mouse.take_drag();
+                // the keys' and the pad's, axis by axis the one further from rest
+                let mut axes = a;
+                for (k, p) in axes.iter_mut().zip(pad) {
+                    if p * p > *k * *k {
+                        *k = p;
+                    }
+                }
+                if let Some(c) = w.streamer.as_mut() {
+                    c.input = crate::streamcam::Input { fwd: -axes[3], side: axes[2], rise, look: [axes[0], axes[1]], drag: [dx as f32 + tx, dy as f32 + ty], nudge: wheel + pinch, slow, inverted };
+                }
+                (([0.0; 2], crate::mouse::Zoom::None), [0.0; 2])
+            }
             Some(w) if free => {
                 // the looks turn the walk as the last console frame left it
                 // (`Walker::rewind`), so the frame's walk steps on from them
@@ -3782,6 +3806,10 @@ impl App {
         // the wheel past the closest zoom: first person, and back
         if let (Some(p), Some(w)) = (self.play.as_mut(), self.walker.as_mut()) {
             p.wheel_style(w, zoom, &mut self.mouse.back);
+        }
+        // Streamer Mode: the body stands, a window up or not
+        if streaming {
+            return [0.0; 4];
         }
         if dead {
             self.run_hold.apply(&mut a);
@@ -4894,6 +4922,17 @@ impl App {
         {
             if event.state == ElementState::Pressed && !event.repeat {
                 p.open_bug_report();
+            }
+            return;
+        }
+        // F2: Streamer Mode turned (the client's own, `streamcam`; F2 makes
+        // no code in the game's keyboard table), whatever window is up, so
+        // the key its notice names always brings the camera back
+        if event.logical_key == Key::Named(NamedKey::F2)
+            && let Some(p) = self.play.as_mut()
+        {
+            if event.state == ElementState::Pressed && !event.repeat {
+                p.toggle_streamer();
             }
             return;
         }

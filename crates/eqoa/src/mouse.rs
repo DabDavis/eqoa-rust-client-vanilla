@@ -117,7 +117,7 @@ const REFUSED: Duration = Duration::from_millis(500);
 const WARP_NEAR: f64 = 24.0;
 /// The look's turn for a pixel of motion (radians): half a turn over 390.
 /// The orbit, the steered body and first person turn alike.
-const LOOK_PER_PIXEL: f32 = 0.008;
+pub(crate) const LOOK_PER_PIXEL: f32 = 0.008;
 /// A pixel of drag as the stick's push for a sixtieth of a second (a frame
 /// at 60 Hz, where it was set). The push acts for the frame it is given in
 /// (`UpdateControls`' thrusts are integrated over the frame), so it is
@@ -722,6 +722,13 @@ impl Mouse {
         let look = std::mem::take(&mut self.look);
         self.discard();
         look
+    }
+
+    /// This frame's drag and the wheel's notches, taken (Streamer Mode's
+    /// look and push, `streamcam`).
+    pub fn take_drag(&mut self) -> ((f64, f64), f32) {
+        let wheel = std::mem::take(&mut self.wheel);
+        (self.take_look(), wheel)
     }
 
     /// This frame's drag and wheel let go of (a window up, the camera held),

@@ -661,8 +661,8 @@ mod tests {
         assert_eq!(b.remap(crate::input::bit::L3), crate::input::bit::L3, "the trigger's L3 the game's again");
         // the control: a free key
         page.key(key::CROSS, true, 0, &mut cues);
-        page.capture_key(&vui, "f2", &mut cues);
-        assert_eq!(page.note.as_deref(), Some("Walk forward: F2. Y does nothing now."));
+        page.capture_key(&vui, "8", &mut cues);
+        assert_eq!(page.note.as_deref(), Some("Walk forward: 8. Y does nothing now."));
         // R3 put back on the chat line's field: macro 5's trigger goes
         page.row = binds::row_named("chat").unwrap() as i32;
         page.col = 1;
@@ -694,8 +694,8 @@ mod tests {
         page.row = binds::row_named("hide_ui").unwrap() as i32;
         page.col = 0;
         page.key(key::CROSS, true, 0, &mut cues);
-        page.capture_key(&vui, "f2", &mut cues);
-        assert_eq!(page.note.as_deref(), Some("Hide UI: F2. H does nothing now."));
+        page.capture_key(&vui, "8", &mut cues);
+        assert_eq!(page.note.as_deref(), Some("Hide UI: 8. H does nothing now."));
         // △'s row, which the game gives no key, takes one; Talk's, given it,
         // is left with none
         page.row = binds::row_named("clear_target").unwrap() as i32;

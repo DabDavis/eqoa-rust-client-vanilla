@@ -105,6 +105,7 @@ mod gear;
 mod gram;
 mod mailattach;
 mod hideui;
+mod streamcam;
 mod feet;
 mod jump;
 mod livewords;
