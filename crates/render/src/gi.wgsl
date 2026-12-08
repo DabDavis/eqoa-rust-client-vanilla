@@ -202,16 +202,20 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
         return rgb;
     }
     let albedo = gi_lin(texel);
-    // the fragment's normal toward the eye (a leaf seen from behind), a
-    // plant's up; the triangle's own where the vertex's is far from it (a
-    // baked part's, which the PS2 never lit by its normals)
+    // the fragment's normal toward the eye (a leaf seen from behind); the
+    // triangle's own where the vertex's is far from it (a baked part's,
+    // which the PS2 never lit by its normals). A plant's (no normal) is up
+    // wherever the eye is, as `VIRStrip6` lit it alike from every side:
+    // turned toward the eye, it was down above the eye's height, and every
+    // plant lost the sun above a line across the screen at the horizon
+    let plant = layer.flags.w > 0.5;
     var n = vec3<f32>(0.0, 1.0, 0.0);
     let len = length(i.nrm);
-    if (layer.flags.w < 0.5 && len > 0.0) {
+    if (!plant && len > 0.0) {
         n = i.nrm / len;
     }
     let v = -normalize(i.rel);
-    if (dot(n, v) < 0.0) {
+    if (!plant && dot(n, v) < 0.0) {
         n = -n;
     }
     var gn = n;

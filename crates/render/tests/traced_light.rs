@@ -8,6 +8,8 @@
 //!   the floor far from it.
 //! - Bounce Light by night: a torch among sixteen lights bounces its light
 //!   steadily, with no pixel sparkling from one frame to the next.
+//! - Bounce Light on a plant (the radial flora, no normal): the sun on it
+//!   alike above the eye's height and below it.
 //!
 //! Traced Light is set for the process (`rt::set_gi`) before its device is
 //! made, so it has a test binary of its own. Needs an adapter that traces
@@ -164,6 +166,44 @@ fn bounce_light_carries_a_red_walls_colour_to_the_floor_beside_it() {
     eprintln!("near {:?} far {:?}", &px[near..near + 3], &px[far..far + 3]);
     assert!(px[near + 1] > 20, "the floor lit: {:?}", &px[near..near + 3]);
     assert!(red(near) > red(far) + 4.0, "redder beside the wall: {} against {}", red(near), red(far));
+}
+
+#[test]
+fn bounce_light_lights_a_plant_alike_above_and_below_the_eyes_height() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let Some((d, q, mut r)) = setup(Some(Gi::with(GiMode::Bounce))) else { return };
+    // a radial flora plant (`upload_flora`: no normal) standing on the floor,
+    // 3 tall, square to an eye 4 before it at half its height and looking
+    // level; the sun high, from behind the eye's left
+    let s = 1.5;
+    let plant = esf::Model {
+        pos: vec![[-s, -s, 0.0], [s, -s, 0.0], [s, s, 0.0], [-s, -s, 0.0], [s, s, 0.0], [-s, s, 0.0]],
+        uv: vec![[0.0, 0.0]; 6],
+        normal: vec![[0.0, 1.0, 0.0]; 6],
+        color: vec![[1.0, 1.0, 1.0, 1.0]; 6],
+        batches: vec![esf::Batch { material: 0, layers: vec![layer([200, 200, 200, 255])], indices: vec![0, 1, 2, 3, 4, 5], lod: None }],
+        ..Default::default()
+    };
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let p = r.upload_flora(&d, &q, &plant, 1, &none);
+    r.set_instances(&q, &p, &[Mat4::from_translation(Vec3::new(0.0, s, 0.0)).to_cols_array_2d()]);
+    r.set_static_lights(&q, &p, &[[0.0, 0.0, 0.0, 1.0]]);
+    let eye = Vec3::new(0.0, s, 4.0);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+    let look = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, s, 0.0), Vec3::Y);
+    let v = View { view_proj: proj * look, eye, sun_dir: Vec3::new(0.3, -1.0, -0.4).normalize(), ..view(Vec3::splat(0.5), 0.15) };
+    let px = frames(&d, &q, &mut r, &v, &[Draw::Model(&f), Draw::Instances(&p, 0..1)], 24);
+    // a sixth of the plant's height above the eye's level and below it
+    let at = |row: u32| ((row * SIZE + SIZE / 2) * 4) as usize;
+    let (above, below) = (at(SIZE / 2 - 8), at(SIZE / 2 + 8));
+    eprintln!("above the eye {:?}, below {:?}", &px[above..above + 3], &px[below..below + 3]);
+    assert!(px[below + 1] > 40, "the plant lit below the eye: {:?}", &px[below..below + 3]);
+    // turned toward the eye, a plant's up was down above the eye's height:
+    // no sun there, a line across every plant at the horizon
+    for c in 0..3 {
+        assert!(px[above + c].abs_diff(px[below + c]) <= 8, "the plant alike above and below the eye: {:?} against {:?}", &px[above..above + 3], &px[below..below + 3]);
+    }
 }
 
 /// One frame's change from the last, of a scene's bounce light alone: the

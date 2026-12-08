@@ -205,14 +205,16 @@ fn look_shade(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> ve
     lk_state = lk_pcg((px.x * 1973u) ^ lk_pcg((px.y * 9277u) ^ lk_pcg(seed * 26699u + 1u)));
     let albedo = lk_lin(texel);
     // the fragment's normal, toward the eye (a leaf seen from behind); a
-    // plant's (no normal) up
+    // plant's (no normal) up wherever the eye is (`gi.wgsl`'s: turned toward
+    // the eye it was down above the eye's height)
+    let plant = layer.flags.w > 0.5;
     var n = vec3<f32>(0.0, 1.0, 0.0);
     let len = length(i.nrm);
-    if (layer.flags.w < 0.5 && len > 0.0) {
+    if (!plant && len > 0.0) {
         n = i.nrm / len;
     }
     let v = -normalize(i.rel);
-    if (dot(n, v) < 0.0) {
+    if (!plant && dot(n, v) < 0.0) {
         n = -n;
     }
     // the triangle's own normal (the screen's derivatives of the position),

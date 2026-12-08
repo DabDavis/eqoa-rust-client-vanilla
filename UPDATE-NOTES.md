@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Traced Light: no more line across the shrubs
+
+- **Fixed: with Traced Light on Bounce, a line across the screen cut every shrub, grass tuft and mushroom in two**: white below it, dark blue-grey above it. It followed the camera, and showed most on hillsides that rise above the camera. Small plants were lit as if their sunny side faced away whenever they stood higher than the camera, so above the camera's height they got no sun. Plants are now lit from above wherever the camera is, as the game always lit them.
+
 ## 2026-12-08 · Glow: Halo or Full, and holiday lights that don't wash out
 
 - **Glow now has two looks** (Graphics > Lighting & Shadows > Glow: Off, Halo, Full). **Halo** puts the glow round bright things and not on top of them: the moon keeps its craters, and bulbs, fires and spells keep their colour with a soft light round them. **Full** is Glow as it was: the glow over bright things too, so the moon's lit side and anything near white goes solid white. If you had Glow on, you now have Halo; pick Full to get the old look back.
