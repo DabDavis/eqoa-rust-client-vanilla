@@ -105,6 +105,68 @@ pub fn compare_other(inv: &ItemList, it: &NetItem, class: i64, race: i64, level:
     Some((c, with))
 }
 
+/// Compare Gear at Always beside an item inspected outside the pack (Heirloom
+/// ticket 4032): a chat link's window (`itemlink`), a merchant's wares or the
+/// pack sold to one, an auction's lots and the bank's items offered there
+/// (`itemmenu::Inspect`). The item is compared as if it were in the pack
+/// (`compare_other`); the pack is kept as it was then, so the replaced items'
+/// names stay those of the indices compared even if the pack changes while
+/// it is open.
+pub struct Inspection {
+    compare: Compare,
+    inventory: ItemList,
+}
+
+/// What makes an `Inspection` for an item (the player's pack, class, race and
+/// level bound in), or none.
+pub type InspectCompare<'a> = dyn Fn(&NetItem) -> Option<Inspection> + 'a;
+
+impl Inspection {
+    /// The stat lines shown at once; more scroll with the window's text.
+    pub const VISIBLE_STATS: usize = 12;
+    /// The panel's width and its gap to the window it is beside.
+    pub const WIDTH: i32 = WIDTH_BESIDE;
+    pub const GAP: i32 = 6;
+
+    /// None unless Compare Gear is Always (`settings::compare_gear`: never
+    /// on an [OG] account), and for anything not worn equipment.
+    pub fn new(inv: &ItemList, item: &NetItem, class: i64, race: i64, level: i64) -> Option<Self> {
+        if !crate::settings::compare_gear(false) || item.item.wear_slot < 0 {
+            return None;
+        }
+        let (compare, inventory) = compare_other(inv, item, class, race, level)?;
+        Some(Self { compare, inventory })
+    }
+
+    /// The lines past the first screen: how far the panel scrolls.
+    pub fn scroll_max(&self) -> i32 {
+        self.compare.lines.len().saturating_sub(Self::VISIBLE_STATS) as i32
+    }
+
+    /// The comparison with its lines from `offset` on, as many as are shown.
+    fn shown(&self, offset: i32) -> Compare {
+        let mut visible = self.compare.clone();
+        let start = offset.clamp(0, self.scroll_max()) as usize;
+        visible.lines = self.compare.lines.iter().skip(start).take(Self::VISIBLE_STATS).cloned().collect();
+        visible
+    }
+
+    /// Where the panel goes at `x`, level with `top` (kept over the chat
+    /// box, y 320): frame x0 y0 x1 y1.
+    pub fn rect(&self, x: i32, top: i32, width: i32, offset: i32) -> [i32; 4] {
+        let h = height(&self.shown(offset));
+        let y = top.min(320 - h).max(20);
+        [x, y, x + width, y + h]
+    }
+
+    /// The panel drawn where `rect` puts it; that rect.
+    pub fn draw(&self, vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, x: i32, top: i32, width: i32, offset: i32) -> [i32; 4] {
+        let at = self.rect(x, top, width, offset);
+        draw_w(vui, r, &self.shown(offset), &self.inventory, [at[0], at[1]], width, 1.0);
+        at
+    }
+}
+
 /// A line's label: the game's word for the stat (`FindStatWord`), its
 /// damage's (493), or the id.
 pub fn label(words: &vi::strtab::StringTable, language: i32, stat: i64) -> String {
@@ -337,5 +399,73 @@ mod tests {
         assert!(compare(&inv, 9, 0, 0, 10).is_none(), "past the end");
         assert!(!compare(&inv, 1, 0, 0, 10).unwrap().usable, "a warrior cannot wear a shadowknight's helm");
         assert!(compare(&inv, 1, 3, 0, 10).unwrap().usable);
+    }
+
+    /// Compare Gear beside an inspection outside the pack (Heirloom ticket
+    /// 4032): only at Always (the control: Bags Only, the default, and Off
+    /// draw none, nor an [OG] account's), and by the same rule as the pack's:
+    /// a two-hander against the primary and the shield together, a ring
+    /// against the second finger's with both taken, a free ear filled, a
+    /// class that cannot wear it told so, gear with no stats still compared,
+    /// anything not worn equipment none.
+    #[test]
+    fn outside_inspection_uses_the_same_replacement_and_preference() {
+        use crate::settings::{self, ClientOptions, CompareGear};
+        settings::testing::reset(false);
+        let inv = list(vec![
+            gear("Sword", 12, 14, 7, &[(0, 2)]),
+            gear("Shield", 13, 17, 0, &[(12, 20)]),
+            gear("Ring A", 6, 6, 0, &[(1, 3)]),
+            gear("Ring C", 6, 7, 0, &[(1, 2)]),
+            gear("Earring", 3, 2, 0, &[(2, 1)]),
+        ]);
+        let linked = gear("Greatsword", 15, 16, 15, &[(0, 4)]);
+        assert!(Inspection::new(&inv, &linked, 0, 0, 10).is_none(), "Bags Only");
+        settings::set_client(ClientOptions { compare_gear: CompareGear::Off, ..Default::default() });
+        assert!(Inspection::new(&inv, &linked, 0, 0, 10).is_none(), "Off");
+        settings::set_client(ClientOptions { compare_gear: CompareGear::Always, ..Default::default() });
+        let panel = Inspection::new(&inv, &linked, 0, 0, 10).unwrap();
+        assert_eq!(panel.compare.replaced, [0, 1]);
+        assert_eq!(panel.compare.lines[0], Line { stat: DAMAGE, new: 15, worn: 7 });
+        assert_eq!(panel.compare.lines.iter().find(|l| l.stat == 12).unwrap().diff(), -20);
+        assert_eq!(panel.compare.lines.iter().find(|l| l.stat == 0).unwrap().diff(), 2);
+        // the pack compared is its own copy, the item added at its end
+        assert_eq!(panel.compare.index, inv.items.len());
+        let ring = Inspection::new(&inv, &gear("Ring B", 6, 4, 0, &[(1, 5)]), 0, 0, 10).unwrap();
+        assert_eq!(ring.compare.replaced, [3], "both fingers taken: the second's, whatever the sender wore it in");
+        assert_eq!(ring.compare.lines, vec![Line { stat: 1, new: 5, worn: 2 }]);
+        let ear = Inspection::new(&inv, &gear("Stud", 3, -1, 0, &[(2, 2)]), 0, 0, 10).unwrap();
+        assert!(ear.compare.replaced.is_empty(), "the second ear is free");
+        let mut helm = gear("Helm", 1, -1, 0, &[(0, 1)]);
+        helm.item.class_mask = 1 << 3;
+        assert!(!Inspection::new(&inv, &helm, 0, 0, 10).unwrap().compare.usable, "a warrior is told");
+        let plain = Inspection::new(&inv, &gear("Plain Cap", 1, -1, 0, &[]), 0, 0, 10).unwrap();
+        assert!(plain.compare.lines.is_empty() && plain.compare.replaced.is_empty(), "no stats, nothing worn there");
+        assert!(Inspection::new(&inv, &gear("Junk", -1, -1, 0, &[]), 0, 0, 10).is_none());
+        let mut bread = gear("Bread", -1, -1, 0, &[]);
+        bread.item.p4c = 2;
+        assert!(Inspection::new(&inv, &bread, 0, 0, 10).is_none(), "food");
+        settings::qol::set_off(settings::qol::LOCKED);
+        assert!(Inspection::new(&inv, &linked, 0, 0, 10).is_none(), "an [OG] account's");
+        settings::testing::reset(false);
+    }
+
+    /// The panel's place: level with the window's top, kept over the chat
+    /// box (y 320) and under the screen's top; a long one scrolls.
+    #[test]
+    fn the_inspection_panel_stays_over_the_chat_box() {
+        use crate::settings::{self, ClientOptions, CompareGear};
+        settings::testing::reset(false);
+        settings::set_client(ClientOptions { compare_gear: CompareGear::Always, ..Default::default() });
+        let many: Vec<(i64, i64)> = (0..16).map(|k| (infotext::STAT_WORDS[k as usize].1, k + 1)).collect();
+        let p = Inspection::new(&ItemList::default(), &gear("Robe", 4, -1, 0, &many), 0, 0, 10).unwrap();
+        assert_eq!(p.scroll_max(), 4);
+        let r = p.rect(400, 170, 200, 0);
+        assert!(r[3] <= 320 && r[1] >= 20 && r[1] < 170, "{r:?}");
+        assert_eq!(r[2] - r[0], 200);
+        assert_eq!(p.rect(400, 52, 200, 0)[1], 52, "a window high up: level with it");
+        assert_eq!(p.shown(99).lines.len(), Inspection::VISIBLE_STATS, "scrolled to the end, a full panel");
+        assert_eq!(p.shown(99).lines[0], p.compare.lines[4]);
+        settings::testing::reset(false);
     }
 }

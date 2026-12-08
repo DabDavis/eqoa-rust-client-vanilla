@@ -4193,7 +4193,9 @@ pub enum CompareGear {
     /// in the Bags grid only
     #[default]
     Bags,
-    /// in the Bags grid and the Retail List
+    /// in the Bags grid and the Retail List, and beside an item inspected
+    /// outside the pack: a chat link's, a merchant's, an auction's
+    /// (`compare::Inspection`, Heirloom ticket 4032)
     Always,
     Off,
 }

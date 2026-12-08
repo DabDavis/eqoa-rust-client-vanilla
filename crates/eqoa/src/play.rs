@@ -16303,12 +16303,14 @@ mod commands {
         crate::settings::set_client(crate::settings::ClientOptions { ability_bars: 4, ..crate::settings::client() });
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         // a session of its own for each case (its first sends; nothing
-        // acknowledges them here), the bars built as a frame builds them
-        let fresh = || -> Play {
+        // acknowledges them here), the bars built as a frame builds them;
+        // boxed, as the test holds several (a debug build's test thread
+        // has 2 MB of stack)
+        let fresh = || -> Box<Play> {
             let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
             s.self_id = Some(0x100);
             s.expansion = 2;
-            let mut p = Play::new(s, Player::default(), Box::default());
+            let mut p = Box::new(Play::new(s, Player::default(), Box::default()));
             p.mode = 0;
             for (id, slot, scope, name) in [(1, 0, 1, "Fire Bolt"), (2, 10, 1, "Ice Comet"), (3, 19, 1, "Lightning Strike"), (4, 7, 0, "Gate")] {
                 p.abilities.insert(id, net::dump::Ability { id, valid: 1, slot, scope, name: name.into(), icon_front: 100 + id, ..Default::default() });

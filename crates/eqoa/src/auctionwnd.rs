@@ -122,6 +122,7 @@ pub struct View<'a> {
     pub can_use: &'a dyn Fn(&NetItem) -> bool,
     /// `gAttackWords` (CLIENT's data): `FindAttackWord`'s table
     pub attack_words: &'a [(i32, i64)],
+    pub compare: Option<&'a crate::compare::InspectCompare<'a>>,
 }
 
 pub struct SearchWnd {
@@ -427,6 +428,7 @@ impl SearchWnd {
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: v.attack_words };
         let text = info.auction_item(l);
         self.inspect.set(1, -1, &text);
+        self.inspect.set_comparison(v.compare.and_then(|compare| compare(&as_net_item(l))));
         self.inspect.visible = true;
         self.inspect.focus(vui, r);
         self.child = Child::Inspect;
@@ -1442,20 +1444,20 @@ mod tests {
             self.a.arrived = 0;
             self.a.p7860 = 0;
             let (icon, can_use) = (|_: &NetItem| 7, |_: &NetItem| true);
-            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS };
+            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS, compare: None };
             self.w.fill_menu(&self.a, &v);
         }
 
         fn key(&mut self, k: i32) {
             let (icon, can_use) = (|_: &NetItem| 7, |_: &NetItem| true);
-            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS };
+            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS, compare: None };
             self.w.key(&self.vui, &mut NullRaster, &mut self.a, &v, k, true, &mut self.cues, &mut self.out);
             self.w.key(&self.vui, &mut NullRaster, &mut self.a, &v, k, false, &mut self.cues, &mut self.out);
         }
 
         fn draw(&mut self) {
             let (icon, can_use) = (|_: &NetItem| 7, |_: &NetItem| true);
-            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS };
+            let v = View { bank: &self.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS, compare: None };
             self.w.draw(&self.vui, &mut NullRaster, &self.a, &v, &mut self.cues);
         }
     }
@@ -1940,7 +1942,7 @@ mod tests {
     /// What the window drew: each string and its colour, in order.
     fn drawn_colored(g: &mut Rig) -> Vec<(String, [f32; 4])> {
         let (icon, can_use) = (|_: &NetItem| 7, |_: &NetItem| true);
-        let v = View { bank: &g.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS };
+        let v = View { bank: &g.bank, idle: true, searching: false, player: 1, now: 0, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS, compare: None };
         let mut r = TextRaster::default();
         g.w.draw(&g.vui, &mut r, &g.a, &v, &mut g.cues);
         r.0
@@ -2006,7 +2008,7 @@ mod tests {
         g.key(134);
         for now in [0, 1000] {
             let (icon, can_use) = (|_: &NetItem| 7, |_: &NetItem| true);
-            let v = View { bank: &g.bank, idle: true, searching: false, player: 1, now, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS };
+            let v = View { bank: &g.bank, idle: true, searching: false, player: 1, now, icon: &icon, can_use: &can_use, attack_words: &ATTACK_WORDS, compare: None };
             g.w.draw(&g.vui, &mut NullRaster, &g.a, &v, &mut g.cues);
         }
         let at = {

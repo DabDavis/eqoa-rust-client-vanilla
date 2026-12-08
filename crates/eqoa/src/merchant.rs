@@ -200,8 +200,12 @@ pub struct Merchant {
     /// The selection's text or description, as last drawn, longer than its
     /// box: □ (the keyboard's Q), a click or a tap on the description opens
     /// it whole in the item menu's `VIWndInspect` (a player's
-    /// petition 2107, for the spells' descriptions, a scroll's too)
+    /// petition 2107, for the spells' descriptions, a scroll's too); and
+    /// at Compare Gear Always for gear, cut off or not, the comparison
+    /// beside it there (`comparable`, Heirloom ticket 4032)
     more: bool,
+    /// The selection is gear `View::compare` compares (`update_info`)
+    comparable: bool,
     /// The selection's whole text, for `inspect` (`Info::inspect_item`)
     whole: String,
     inspect: crate::itemmenu::Inspect,
@@ -231,6 +235,7 @@ impl Default for Merchant {
             stats: String::new(),
             desc: String::new(),
             more: false,
+            comparable: false,
             whole: String::new(),
             inspect: Default::default(),
             desc_at: [0; 4],
@@ -251,6 +256,8 @@ pub struct View<'a> {
     /// `CanUseListItem`, by the item
     pub can_use: &'a dyn Fn(&NetItem) -> bool,
     pub inv_icon: &'a dyn Fn(&NetItem) -> i32,
+    /// Compare Gear beside the inspect window (`compare::Inspection`)
+    pub compare: &'a crate::compare::InspectCompare<'a>,
 }
 
 fn box_key(key: i32) -> Option<BoxKey> {
@@ -365,6 +372,7 @@ impl Merchant {
                     81 | 113 | 133 if self.more => {
                         cues.push(13);
                         self.inspect.set(1, -1, &self.whole);
+                        self.inspect.set_comparison(self.selected(view).and_then(view.compare));
                         self.inspect.visible = true;
                         self.inspect.focus(vui, r);
                         self.focus = Focus::Inspect;
@@ -475,9 +483,21 @@ impl Merchant {
         }
     }
 
+    /// The selected row's item that Compare Gear may compare: a ware, or
+    /// something in the pack not worn.
+    fn selected<'v>(&self, view: &'v View) -> Option<&'v NetItem> {
+        let sel = usize::try_from(self.list.sel).ok()?;
+        match self.mode {
+            2 => view.shop.wares.items.get(sel),
+            1 => view.info.inv.items.get(sel).filter(|it| it.equip_slot == -1),
+            _ => None,
+        }
+    }
+
     /// `UpdateInfo`: the selected row's text, description and price; for
     /// something wearable, each stat as it would change the player's.
     fn update_info(&mut self, view: &View, out: &mut Vec<MerchantOut>) {
+        self.comparable = self.selected(view).is_some_and(|it| it.item.wear_slot != -1 && (view.compare)(it).is_some());
         self.stats.clear();
         self.desc.clear();
         self.whole.clear();
@@ -536,7 +556,7 @@ impl Merchant {
         // cut off (the text or the description): the description's last row
         // ends in □, the glyph that opens it whole (narrowed by the glyph, it
         // wraps again); what fits is drawn as the game draws it
-        self.more = !self.whole.is_empty() && (self.window.count_lines(vui, r, &stats, 270) > 11 || self.window.count_lines(vui, r, &desc, 445) > 3);
+        self.more = !self.whole.is_empty() && (self.comparable || self.window.count_lines(vui, r, &stats, 270) > 11 || self.window.count_lines(vui, r, &desc, 445) > 3);
         let mut w = 445;
         if self.more {
             let glyph = wide("|s");
@@ -724,7 +744,7 @@ mod tests {
         let base = [0; 29];
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
-        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon };
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let drawn = |side: i32| {
             let (mut cues, mut out) = (Vec::new(), Vec::new());
             let mut r = Wide::new(side);
@@ -781,7 +801,7 @@ mod tests {
         let base = [0; 29];
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
-        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon };
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let mut cues = Vec::new();
         let mut m = Merchant::default();
         m.open(&vui, &mut r, &wide("Hello"));
@@ -817,7 +837,7 @@ mod tests {
         let base = [0; 29];
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
-        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon };
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let rows = |mode: i32| {
             let mut m = Merchant::default();
             m.mode = mode;
@@ -851,7 +871,7 @@ mod tests {
         let (inv, base) = (ItemList::default(), [0; 29]);
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
-        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon };
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut r = Said::default();
         let mut m = Merchant::default();
@@ -885,6 +905,75 @@ mod tests {
         assert_eq!(m.focus, Focus::List, "□: nothing");
     }
 
+    /// Compare Gear at Always (Heirloom ticket 4032): a ware that is gear
+    /// opens in the inspect window with □ though its text fits, the
+    /// comparison with the worn piece beside it; selling, a piece in the pack
+    /// does too, a worn one not. The control: Bags Only, the default, as
+    /// before (□ nothing, no comparison).
+    #[test]
+    fn gear_inspected_with_its_comparison() {
+        use crate::compare::Inspection;
+        use crate::pointer::testing::{Said, vui};
+        use crate::settings::{self, ClientOptions, CompareGear};
+        settings::testing::reset(false);
+        let vui = vui();
+        let gear = |name: &str, equip: i64, hp: i64| {
+            let mut it = item(10, 0, 0);
+            it.item.name = name.into();
+            it.item.desc = "A helm.".into();
+            it.item.wear_slot = 1;
+            it.item.class_mask = -1;
+            it.item.race_mask = -1;
+            it.item.stats = vec![net::dump::ItemStat { id: 12, value: hp }];
+            it.equip_slot = equip;
+            it
+        };
+        let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares: ItemList { p04: 0, items: vec![gear("Iron Helm", -1, 9)] }, greeting: wide("Hello"), pending: false };
+        let inv = ItemList { p04: 0, items: vec![gear("Old Cap", 0, 4), gear("Spare Cap", -1, 2)] };
+        let base = [0; 29];
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
+        let compare = |it: &NetItem| Inspection::new(&inv, it, 0, 0, 1);
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &compare };
+        let (mut cues, mut out) = (Vec::new(), Vec::new());
+        let mut r = Said::default();
+        for always in [false, true] {
+            let c = if always { CompareGear::Always } else { CompareGear::Bags };
+            settings::set_client(ClientOptions { compare_gear: c, ..Default::default() });
+            let mut m = Merchant::default();
+            m.open(&vui, &mut r, &wide("Hello"));
+            m.key(&vui, &mut r, &view, 134, true, &mut cues, &mut out); // Buy
+            m.draw(&vui, &mut r, &view, &mut cues, &mut out);
+            assert_eq!(m.more, always, "□ offered: {c:?}");
+            m.key(&vui, &mut r, &view, 133, true, &mut cues, &mut out);
+            if !always {
+                assert_eq!(m.focus, Focus::List, "the control: □ nothing");
+                continue;
+            }
+            assert_eq!(m.focus, Focus::Inspect);
+            assert!(m.inspect.comparing());
+            let mut r = Said::default();
+            m.draw(&vui, &mut r, &view, &mut cues, &mut out);
+            let said = r.0.join("|");
+            assert!(said.contains("Iron Helm") && said.contains("Replaces Old Cap") && said.contains("+5"), "{said}");
+            m.key(&vui, &mut r, &view, 132, true, &mut cues, &mut out);
+            assert_eq!(m.focus, Focus::List, "△ back");
+            // selling: the worn cap has none, the spare one is compared
+            m.key(&vui, &mut r, &view, 132, true, &mut cues, &mut out);
+            m.menu.sel = 1;
+            m.key(&vui, &mut r, &view, 134, true, &mut cues, &mut out); // Sell
+            assert_eq!(m.mode, 1);
+            m.draw(&vui, &mut r, &view, &mut cues, &mut out);
+            assert!(!m.more, "worn: nothing to compare");
+            m.list.sel = 1;
+            m.draw(&vui, &mut r, &view, &mut cues, &mut out);
+            assert!(m.more);
+            m.key(&vui, &mut r, &view, 133, true, &mut cues, &mut out);
+            assert!(m.focus == Focus::Inspect && m.inspect.comparing());
+        }
+        settings::testing::reset(false);
+    }
+
     /// The menu's Sell is chosen at once by a click; then the list takes
     /// clicks (a row selected, the selection sold), and while the picker is
     /// up the list behind it takes none.
@@ -903,7 +992,7 @@ mod tests {
         let base = [0; 29];
         let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
-        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon };
+        let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut m = Merchant::default();
         m.open(&vui, &mut r, &wide("Hello"));

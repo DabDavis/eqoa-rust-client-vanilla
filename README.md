@@ -558,7 +558,12 @@ or a browser (each described where it lives below):
   beside the worn items wearing it would take off (`compare::replaced`: `EquipSlotFor` and `Msg003F`'s own
   rule on a copy of the list), with the difference in green or red: beside the list level with the row, and
   at Bags in the column right of the grid, never over it (Heirloom petition 3267, `itemmenu::compare_at`,
-  `compare::WIDTH_BESIDE`). An
+  `compare::WIDTH_BESIDE`). At Always an item inspected outside the pack has the same panel beside
+  its window (Heirloom ticket 4032, `compare::Inspection`, the pack it is compared with as if the item were
+  in it): a chat link's (`itemlink`: one window and its panel across the middle; two on a 4:3 picture only
+  the newest's panel), a merchant's ware or the pack sold to one (□ opens gear in the inspect window, its
+  text cut off or not), an auction's lot (search, my lots, my bids) and the bank's item offered there; the
+  panel's lines past twelve scroll with the window's text. An
   [OG] account's (`settings::qol::LOCKED`) is the game's list with no comparison. Nothing new goes to a
   server.
 - **The bank as bags, with a filter** (Heirloom petition 3265; `bank.rs`, `bags::Grid`, `bags::Filter`): at

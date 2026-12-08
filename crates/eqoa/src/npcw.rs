@@ -463,6 +463,7 @@ impl Play {
             };
             let icon = |it: &net::dump::NetItem| crate::inventory::item_icon(it, flags) as i32;
             let can_use = |it: &net::dump::NetItem| crate::inventory::can_use(it, class, race, level);
+            let compare = |it: &net::dump::NetItem| crate::compare::Inspection::new(info.inv, it, class, race, level);
             let w = &mut self.npcw;
             let empty = ItemList::default();
             for (k, down) in std::mem::take(&mut w.keys) {
@@ -472,7 +473,7 @@ impl Play {
                         loot_out.extend(w.loot.key(k, down, w.corpse.as_ref().unwrap_or(&empty), &describe, now, &mut cues));
                     }
                     10 => {
-                        let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon };
+                        let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon, compare: &compare };
                         w.merchant.key(vui, r, &view, k, down, &mut cues, &mut merch_out);
                     }
                     15 | 16 => w.trade.key(vui, r, &w.trade_state, k, down, &mut cues, &mut trade_out),
@@ -489,7 +490,7 @@ impl Play {
                     loot_out.extend(w.auto_loot.step(now, crate::settings::auto_loot(), ml, corpse, inv, crate::inventory::pack_cap()));
                 }
                 10 => {
-                    let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon };
+                    let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon, compare: &compare };
                     w.merchant.draw(vui, r, &view, &mut cues, &mut merch_out);
                 }
                 15 | 16 => w.trade.draw(vui, r, &w.trade_state, &info, &icon, &can_use, &mut cues),

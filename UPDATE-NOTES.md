@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Compare Gear when you inspect a link, a merchant's or an auction's gear
+
+- With **Compare Gear** at **Always** (**Options → Extended → Gameplay → Loot & Inventory**), a piece of armour or a weapon you inspect outside your bags now shows the same comparison box beside it: its stats against what you are wearing in that slot, gains in **green** and losses in **red**. It works for an item **linked in chat**, a **merchant's** wares (and your own items when selling), and the **auction**: search results, your lots and your bids, and an item you are putting up from the bank.
+- It compares with exactly what wearing it would take off, as in your bags: a two-handed weapon against your weapon and off-hand together, a ring or an earring against a free slot or the one it would replace. Gear your class cannot wear says so at the top of the box.
+- At a merchant, **□** (Square, **Q** on the keyboard, or a click on the description) opens a piece of gear in the inspect window with its comparison, even when its text fits. With two links open on a 4:3 screen, the box shows beside the newer one; a wide screen shows both.
+- **Bags Only** (the default) and **Off** are unchanged: no box outside the bags.
+
 ## 2026-12-08 · Phones whose graphics chip has small textures start again
 
 - Some phones' graphics chips (a PowerVR GE8320, for one) refused to start the game: it asked them for textures larger than they can make. It now asks each chip for what it has, and everything it draws already fits. Nothing changes on any device that started before.
