@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · The browser page's heading
+
+- On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.
+
 ## 2026-12-07 · Auto-cast keeps your first ability first
 
 - **Fixed: auto-cast sometimes skipped your first auto ability at the start of a fight** (for example True Shot or Manticore Tail) and used the next one first. As a creature came into range, auto-cast fired a step before the server counted it in range. The server refused it, auto-cast waited 3 seconds to try that ability again, and the next one went first.

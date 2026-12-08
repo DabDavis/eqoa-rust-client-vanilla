@@ -77,6 +77,15 @@
   <form id="gate" class="card" autocomplete="on">
     <h1>EverQuest Online Adventures</h1>
     <p class="lede">A client in your browser, from your own <i>Frontiers</i> disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game's own Station screen.</p>
+    <script>
+      // On eqoaclassic.com the page is the fan project's, not the game's own: its heading and
+      // first line say so (jib #1329 A8, 2026-12-08). Elsewhere (a local build) they stay.
+      if (/(^|\.)eqoaclassic\.com$/.test(location.hostname)) {
+        const g = document.getElementById('gate');
+        g.querySelector('h1').textContent = 'EQOA Classic: play in your browser';
+        g.querySelector('.lede').innerHTML = 'A fan-made client for <i>EverQuest Online Adventures: Frontiers</i>, run from your own disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game\'s own sign-in screen.';
+      }
+    </script>
     <div class="online" id="online" hidden aria-live="polite"><span class="dot"></span><span id="online-text"></span></div>
     <div class="gfx" id="gfx">
       <div class="state" id="gfx-state">Checking graphics…</div>
