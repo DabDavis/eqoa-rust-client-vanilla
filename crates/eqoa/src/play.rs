@@ -8667,7 +8667,7 @@ impl Play {
     /// teleport into another world (`Msg00B2`) sets it and the next dump
     /// does; the dump kept from the login does not (F3 20261023-053742: in
     /// Rathe the start menu named Tunaria's Anu Village).
-    fn world_id(&self) -> i32 {
+    pub(crate) fn world_id(&self) -> i32 {
         self.player.world as i32
     }
 

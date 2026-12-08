@@ -174,6 +174,33 @@ pub enum Dark {
 /// pictures.
 const TORCH_KEY: f32 = 0.05;
 
+/// Torches Only's knobs (`Dark::Torches`): the lamps' strength and reach
+/// (times theirs), the most the exposure rises indoors (`Gi::indoor`) and
+/// the eye's key there (`Gi::key`). A place may have its own (the eqoa
+/// crate's `darkzones`: Klick'Anon's pale stone, which these blew to
+/// yellow, and Guk's halls under its blue lanterns).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Torches {
+    pub points: f32,
+    pub reach: f32,
+    pub indoor: f32,
+    pub key: f32,
+}
+
+/// Torches Only's knobs everywhere a place has none of its own: the lamps
+/// at 3 and 2.5 their reach, the exposure up to 4 (the look test's A).
+pub const TORCHES: Torches = Torches { points: 3.0, reach: 2.5, indoor: 4.0, key: TORCH_KEY };
+
+impl Torches {
+    /// `t` of the way from these knobs to `to` (0 these, 1 `to`), each
+    /// knob alike.
+    pub fn toward(self, to: Torches, t: f32) -> Torches {
+        let t = t.clamp(0.0, 1.0);
+        let m = |a: f32, b: f32| if t >= 1.0 { b } else { a + (b - a) * t };
+        Torches { points: m(self.points, to.points), reach: m(self.reach, to.reach), indoor: m(self.indoor, to.indoor), key: m(self.key, to.key) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiMode {
     /// the PS2's light kept, its painted part (the bake, the ambient, the
@@ -208,9 +235,24 @@ impl Gi {
     pub fn dark(self, d: Dark) -> Gi {
         let (fill, points, reach, indoor, key) = match d {
             Dark::Fill => (1.0, 1.0, 1.0, 0.0, 0.0),
-            Dark::Torches => (0.0, 3.0, 2.5, 4.0, TORCH_KEY),
+            Dark::Torches => (0.0, TORCHES.points, TORCHES.reach, TORCHES.indoor, TORCHES.key),
         };
         Gi { light: Look { fill, points, reach, ..self.light }, dark: Some(d), indoor, key, ..self }
+    }
+
+    /// These settings with Torches Only's knobs `t` (a place's own,
+    /// `Torches`); unchanged unless the dark places are Torches Only.
+    pub fn torches(self, t: Torches) -> Gi {
+        if self.dark != Some(Dark::Torches) {
+            return self;
+        }
+        Gi { light: Look { points: t.points, reach: t.reach, ..self.light }, indoor: t.indoor, key: t.key, ..self }
+    }
+
+    /// Torches Only's knobs as these settings have them; `None` unless the
+    /// dark places are Torches Only.
+    pub fn torches_knobs(&self) -> Option<Torches> {
+        (self.dark == Some(Dark::Torches)).then_some(Torches { points: self.light.points, reach: self.light.reach, indoor: self.indoor, key: self.key })
     }
 
     /// Whether `other` is these settings but for Bounce Light's knobs (its
@@ -1718,6 +1760,32 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's
+    /// lamps, exposure ceiling and key and nothing else, the knobs alone
+    /// (`same_but_knobs`: nothing remade); Painted Fill and the shot tool's
+    /// neither are left as they are. `Torches::toward` goes all the way at 1
+    /// and holds the ends.
+    #[test]
+    fn a_places_own_torches_change_only_torches_onlys_knobs() {
+        let own = Torches { points: 2.0, reach: 2.0, indoor: 3.0, key: 0.035 };
+        let t = Gi::with(GiMode::Bounce).dark(Dark::Torches);
+        assert_eq!(t.torches_knobs(), Some(TORCHES), "Torches Only's own everywhere");
+        let k = t.torches(own);
+        assert_eq!(k.torches_knobs(), Some(own));
+        assert_eq!((k.light.fill, k.light.sky, k.light.sun, k.light.exposure, k.mode, k.dark), (t.light.fill, t.light.sky, t.light.sun, t.light.exposure, t.mode, t.dark));
+        assert!(k.same_but_knobs(&t) && k != t, "knobs only");
+        let f = Gi::with(GiMode::Bounce).dark(Dark::Fill);
+        assert_eq!(f.torches(own), f, "Painted Fill untouched");
+        assert_eq!(f.torches_knobs(), None);
+        let none = Gi::with(GiMode::Bounce);
+        assert_eq!(none.torches(own), none, "neither untouched");
+        assert_eq!(TORCHES.toward(own, 0.0), TORCHES);
+        assert_eq!(TORCHES.toward(own, 1.0), own);
+        assert_eq!(TORCHES.toward(own, 7.0), own, "held at the end");
+        let half = TORCHES.toward(own, 0.5);
+        assert!((half.points - 2.5).abs() < 1e-6 && (half.reach - 2.25).abs() < 1e-6 && (half.indoor - 3.5).abs() < 1e-6 && (half.key - 0.0425).abs() < 1e-6, "{half:?}");
+    }
 
     /// Spans given back are taken again, merged with their neighbours, and
     /// the pool's end comes back when its last span goes.

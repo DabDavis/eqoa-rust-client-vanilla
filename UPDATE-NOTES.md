@@ -8,6 +8,7 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-12-08 · Dark Places: choose how caves and rooms look under Traced Light
 
 - **New option: Dark Places** (Extended → Graphics → Ray Tracing, under Traced Light; for its **Bounce** way). The game lit its caves, dungeons, Neriak and its rooms by painting light into their walls, which Bounce replaces with traced light. Choose how those places look: **Painted Fill** (the default) keeps the game's painted light there as a soft fill, dimmer in tight corners, with torches, braziers and your lantern traced over it, close to the colours you know; **Torches Only** lights them by their torches, braziers and your lantern alone, brighter and reaching farther, and your eyes adjust indoors: warm pools of light and real darkness between them. Under the open sky both look the same.
+- **Klick'Anon and Guk are a little softer under Torches Only**: Klick'Anon's pale stone glared yellow, and Guk's blue lanterns (which now light blue) flooded its halls, so in those two the lamps are a little weaker and reach a little less far, and your eyes open up a little less in the dark. Everywhere else Torches Only is unchanged. Walking in or out, the light changes over about a second.
 - Switching it takes effect at once, with no pause. It costs well under a millisecond a frame on an RTX 5070 laptop. Nothing changes unless Traced Light is on.
 
 ## 2026-12-08 · Freecam: fly the camera free for videos and screenshots

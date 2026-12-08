@@ -441,8 +441,9 @@ pub fn shot_with(
     // the look test (`EQOA_LOOK`), before the device: it asks for more
     let look = look_from_env();
     render::rt::set_look(look.map(|l| l.1));
-    // and Traced Light (`EQOA_GI`), before the device too
-    let gi = gi_from_env();
+    // and Traced Light (`EQOA_GI`), before the device too, Torches Only as
+    // the spawn's place has it (`darkzones`)
+    let gi = gi_from_env(shot_place(lib, source));
     render::rt::set_gi(gi.map(|g| g.1).or_else(traced_gi));
     render::rt::set_reflect(traced_reflect());
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter)))?;
@@ -1712,9 +1713,11 @@ fn look_from_env() -> Option<(u32, render::rt::Look)> {
 /// exposure over 10). Dark places as a player's Dark Places
 /// with `EQOA_GI_DARK=fill` or `torches` (else neither, as Bounce Light was
 /// first built), their knobs after: `_FILL`, `_INDOOR` (the exposure
-/// indoors). Needs Dynamic Lighting, Sun Shadows and Ray Tracing on, Light
-/// Shadows off (the receivers it changes).
-fn gi_from_env() -> Option<(u32, render::rt::Gi)> {
+/// indoors), `_KEY`; Torches Only's as the place at `at` (world, x, z) has
+/// them (`darkzones`: Klick'Anon's, Guk's), before the knobs given. Needs
+/// Dynamic Lighting, Sun Shadows and Ray Tracing on, Light Shadows off (the
+/// receivers it changes).
+fn gi_from_env(at: Option<(i32, f32, f32)>) -> Option<(u32, render::rt::Gi)> {
     let mode = match std::env::var("EQOA_GI").ok()?.as_str() {
         "sky" | "1" => render::rt::GiMode::Sky,
         "bounce" | "2" => render::rt::GiMode::Bounce,
@@ -1726,6 +1729,9 @@ fn gi_from_env() -> Option<(u32, render::rt::Gi)> {
         Ok("fill") => g = g.dark(render::rt::Dark::Fill),
         Ok("torches") => g = g.dark(render::rt::Dark::Torches),
         _ => {}
+    }
+    if let Some((w, x, z)) = at {
+        g = crate::darkzones::at_place(g, w, x, z);
     }
     g.indoor = f("INDOOR", g.indoor);
     g.key = f("KEY", g.key);
@@ -1742,6 +1748,20 @@ fn gi_from_env() -> Option<(u32, render::rt::Gi)> {
     l.balance = f("BALANCE", l.balance);
     g.debug = f("DEBUG", 0.0) as u32;
     Some((f("FRAMES", 24.0).max(1.0) as u32, g))
+}
+
+/// Where a shot's walk stands, for Dark Places' zones (`darkzones`): its
+/// world by its file's name, at `EQOA_SPAWN`'s x and z, else the server's
+/// place; `None` for a shot of no walk or of no world.
+fn shot_place(lib: &Library, source: &Source) -> Option<(i32, f32, f32)> {
+    let Source::Walk { file, spawn, .. } = source else { return None };
+    let world = crate::darkzones::world_of_file(lib.file_name(*file))?;
+    let given: Vec<f32> = std::env::var("EQOA_SPAWN").ok().map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect()).unwrap_or_default();
+    match (given.as_slice(), spawn) {
+        ([x, z, ..], _) => Some((world, *x, *z)),
+        (_, Some(s)) => Some((world, s.pos[0], s.pos[2])),
+        _ => None,
+    }
 }
 
 /// The texture an `EQOA_OFFSCREEN` run draws into (read back for
@@ -2731,6 +2751,9 @@ struct App {
     sound: Option<crate::sound::Sound>,
     /// The walking character's sounds, shared while it is the character.
     walker_sounds: Vec<u32>,
+    /// Dark Places' Torches Only as the named zone the player stands in has
+    /// it, eased from one place's to the next (`darkzones`: Klick'Anon's, Guk's).
+    dark_ease: crate::darkzones::Ease,
     /// The world's particles, and this frame's billboards.
     particles: Option<crate::particles::Particles>,
     /// The particles of the items in creatures' hands.
@@ -2997,6 +3020,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         streamer: None,
         sound: None,
         walker_sounds: Vec::new(),
+        dark_ease: crate::darkzones::Ease::default(),
         particles: None,
         held_fx: None,
         batches: Vec::new(),
@@ -7285,7 +7309,15 @@ impl App {
                 let lean = self.mouse.lean();
                 let game_keys = self.game_keys();
                 let now = self.clock.elapsed().as_millis() as i64;
+                // where the player stands, for Dark Places' zones
+                // (`darkzones`): the server's world, else the walk's file's
+                let dark_world = self.play.as_ref().map(|p| p.world_id()).or_else(|| self.lib.files.first().and_then(|f| crate::darkzones::world_of_file(&f.0)));
+                let dark_at = self.walker.as_ref().zip(dark_world).map(|(w, world)| {
+                    let p = w.cam.walk.committed.position;
+                    (world, p.x.0, p.z.0)
+                });
                 let Some(g) = &mut self.gfx else { return };
+                let dark_ease = &mut self.dark_ease;
                 let body_at = self.body_at;
                 let body_model = &mut self.body_model;
                 let clock = self.clock;
@@ -7495,6 +7527,10 @@ impl App {
                     // device was made without, a device that does in its
                     // place, once a run
                     let traced = traced_gi().filter(|_| ray_tracing);
+                    // Torches Only as the named zone the player stands in
+                    // has it (`darkzones`: Klick'Anon's, Guk's), eased over
+                    // about a second as the player walks in or out
+                    let traced = traced.map(|t| dark_ease.apply(t, dark_at, now));
                     // and Traced Reflections (Improved Water's ray through
                     // the world), with it and the water: the same device
                     let reflect = traced_reflect() && ray_tracing;
@@ -7509,12 +7545,15 @@ impl App {
                         });
                     }
                     // Dark Places alone (Traced Light's knobs, its way the
-                    // same): from the next frame, nothing made again
-                    // (`Renderer::set_traced_light`)
+                    // same), a place's knobs easing too: from the next
+                    // frame, nothing made again (`Renderer::set_traced_light`);
+                    // said when the choice changes (the ease says its own)
                     if let (Some(now), Some(was)) = (traced, g.renderer.traced_light_set()) {
                         if now != was && now.same_but_knobs(&was) {
                             g.renderer.set_traced_light(&g.device, traced);
-                            crate::say(&format!("lighting: Traced Light's Dark Places {}", dark_name(now.dark)));
+                            if now.dark != was.dark {
+                                crate::say(&format!("lighting: Traced Light's Dark Places {}", dark_name(now.dark)));
+                            }
                         }
                     }
                     if g.renderer.dynamic_lighting() != dynamic

@@ -218,6 +218,7 @@ mod texpack;
 mod social;
 mod wholist;
 mod zones;
+mod darkzones;
 mod skyisles;
 mod flora;
 mod fx;
