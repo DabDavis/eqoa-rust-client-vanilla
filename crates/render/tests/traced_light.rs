@@ -6,6 +6,8 @@
 //!   is as it was; at strength 0 the picture is Ray Tracing's alone.
 //! - Bounce Light: a red wall in the sun reddens the floor beside it, not
 //!   the floor far from it.
+//! - Bounce Light by night: a torch among sixteen lights bounces its light
+//!   steadily, with no pixel sparkling from one frame to the next.
 //!
 //! Traced Light is set for the process (`rt::set_gi`) before its device is
 //! made, so it has a test binary of its own. Needs an adapter that traces
@@ -162,4 +164,51 @@ fn bounce_light_carries_a_red_walls_colour_to_the_floor_beside_it() {
     eprintln!("near {:?} far {:?}", &px[near..near + 3], &px[far..far + 3]);
     assert!(px[near + 1] > 20, "the floor lit: {:?}", &px[near..near + 3]);
     assert!(red(near) > red(far) + 4.0, "redder beside the wall: {} against {}", red(near), red(far));
+}
+
+/// One frame's change from the last, of a scene's bounce light alone: the
+/// pixels moved by more than `by` (each channel of 255), and the mean.
+fn change(a: &[u8], b: &[u8], by: u8) -> (usize, f32) {
+    let moved = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > by)).count();
+    let mean = b.chunks(4).map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).sum::<f32>() / (b.len() / 4) as f32;
+    (moved, mean)
+}
+
+#[test]
+fn bounce_light_by_lamps_holds_still_from_frame_to_frame() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    // the bounce light alone (debug view 1), by night: no sun, a dim sky
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    // a pale wall at x 3 facing −x; a torch before its foot among fifteen
+    // lights out of reach (Freeport by night: a street's torches, a
+    // fountain's strings of bulbs), as the game lists sixteen
+    let wall = quad([Vec3::new(3.0, 0.0, -12.0), Vec3::new(3.0, 8.0, -12.0), Vec3::new(3.0, 8.0, 12.0), Vec3::new(3.0, 0.0, 12.0)], Vec3::NEG_X, layer([220, 200, 180, 255]));
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let w = r.upload(&d, &q, &wall, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let mut lamps = vec![render::PointLight { at: Vec3::new(1.5, 2.0, 0.0), range: 10.0, color: Vec3::new(1.0, 0.75, 0.45), fixed: true, key: 1 }];
+    lamps.extend((0..15).map(|k| render::PointLight { at: Vec3::new(-300.0 - 10.0 * k as f32, 2.0, 0.0), range: 8.0, color: Vec3::ONE, fixed: true, key: k + 2 }));
+    let mut v = view(Vec3::ZERO, 0.05);
+    v.lights = Some(Lights::new(&lamps));
+    let draws = [Draw::Model(&f), Draw::Model(&w)];
+    let before = frames(&d, &q, &mut r, &v, &draws, 48);
+    let after = frames(&d, &q, &mut r, &v, &draws, 1);
+    let (moved, mean) = change(&before, &after, 12);
+    let near = pixel(1.5, 0.0);
+    let most = before.iter().zip(&after).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    eprintln!(
+        "moved by more than 4: {}, 8: {}, 12: {moved} of {} pixels, at most {most}; mean {mean:.2}; by the torch {:?}",
+        change(&before, &after, 4).0,
+        change(&before, &after, 8).0,
+        SIZE * SIZE,
+        &after[near..near + 3]
+    );
+    // the torch picked alike among the sixteen: 37 pixels moved by more than
+    // 12 and one by 127, the mean 13.81; picked by what each gives, none and
+    // 12 at most, the mean 13.93 (the same light, gathered steadily)
+    assert!(after[near] > 8, "the torch's light bounced onto the floor round it: {:?}", &after[near..near + 3]);
+    assert!(most <= 32, "a pixel sparkled from one frame to the next: moved by {most}");
+    assert!(moved * 1000 < (SIZE * SIZE) as usize, "{moved} pixels moved by more than 12 from one frame to the next");
 }

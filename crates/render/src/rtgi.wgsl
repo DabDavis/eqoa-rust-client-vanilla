@@ -308,14 +308,13 @@ fn cached(rel: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(v.rgb, 1.0);
 }
 
-// One point light picked at random at `x` (the structure's space) facing
-// `n`, times the count: the game's falloff and cosine, its ray traced.
-fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let k = min(lights.count.x, 16u);
-    if (k == 0u || u.sun.w <= 0.0) {
-        return vec3<f32>(0.0);
-    }
-    let j = min(u32(rand() * f32(k)), k - 1u);
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// What point light `j` gives at `x` (the structure's space) facing `n`,
+// nothing in its way: its colour by the game's falloff and cosine.
+fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let p = lights.l[j];
     let l = (p.at.xyz + u.eye_off.xyz) - x;
     let d2 = dot(l, l);
@@ -325,10 +324,52 @@ fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
     let d = sqrt(d2);
     let c = dot(l, n) / d;
-    if (c <= 0.0 || blocked(x, l / d, 0.0, max(d - 0.05, 0.0))) {
+    if (c <= 0.0) {
         return vec3<f32>(0.0);
     }
-    return lin(p.color.rgb) * u.sun.w * ((1.0 - d / range) * c) * f32(k);
+    return lin(p.color.rgb) * u.sun.w * ((1.0 - d / range) * c);
+}
+
+// One point light at `x` facing `n`, picked by how much each gives there
+// (`lamp_at`), its ray traced, and divided by the chance it had: a lamp out
+// of reach or behind the surface is never picked, and the one lamp that
+// lights a spot is picked every time. Picked alike (one in the count, times
+// the count), a torch among sixteen lights came back sixteen times over on
+// one ray in sixteen and as nothing on the rest: by night the lit walls
+// sparkled, pixel by pixel (Freeport, 2026-12-08).
+fn one_point(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let k = min(lights.count.x, 16u);
+    if (k == 0u || u.sun.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    var share: array<f32, 16>;
+    var total = 0.0;
+    for (var j = 0u; j < k; j++) {
+        share[j] = luma(lamp_at(j, x, n));
+        total += share[j];
+    }
+    if (total <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // the first whose share the draw falls in; the last that gives any
+    // should rounding carry the draw past them all
+    var left = rand() * total;
+    var pick = 0u;
+    for (var j = 0u; j < k; j++) {
+        if (share[j] > 0.0) {
+            pick = j;
+            if (left < share[j]) {
+                break;
+            }
+            left -= share[j];
+        }
+    }
+    let l = (lights.l[pick].at.xyz + u.eye_off.xyz) - x;
+    let d = length(l);
+    if (blocked(x, l / d, 0.0, max(d - 0.05, 0.0))) {
+        return vec3<f32>(0.0);
+    }
+    return lamp_at(pick, x, n) * (total / share[pick]);
 }
 
 // The sun's light at `x` facing `n`.

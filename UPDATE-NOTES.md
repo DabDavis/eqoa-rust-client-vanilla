@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Traced Light without the sparkles
+
+- **Fixed: with Traced Light on Bounce, the ground, walls and trees sparkled at night** wherever many lights were about (Freeport's holiday lights round the well, a crowd's glowing weapons, auras and strings of lights, a town's torches): small bright specks that came and went over every lit surface. The light the lamps bounce off the world is now gathered steadily: the same light, without the specks.
+
 ## 2026-12-08 · Render Scale taken out
 
 The Render Scale option (x2 and x4) is gone from Graphics > Image Quality: it was too heavy for most machines. If you had it on, the game now draws at its normal size, which is much faster. For smoother edges, use Edge Smoothing and Texture Filtering on the same page.
