@@ -17,7 +17,8 @@
 //!   with its painted light and leaves the open floor as Bounce Light has
 //!   it; Torches Only takes the lamp past its reach there and changes
 //!   nothing in the open by day; the shares see a roof, a box's foot, and
-//!   the eye goes indoors under the roof.
+//!   the eye goes indoors under the roof; Painted Fill under an awning by
+//!   day, where a wall sees some of the sky, even and still.
 //!
 //! Traced Light is set for the process (`rt::set_gi`) before its device is
 //! made, so it has a test binary of its own. Needs an adapter that traces
@@ -294,6 +295,91 @@ fn painted_fill_lights_a_roofed_floor_and_leaves_the_open_one() {
     eprintln!("neither under {} open {}; fill under {} open {}", neither[under], neither[open], fill[under], fill[open]);
     assert!(fill[under] as f32 > neither[under] as f32 + 15.0, "the roofed floor filled: {} against {}", fill[under], neither[under]);
     assert!(fill[open].abs_diff(neither[open]) <= 4, "the open floor as Bounce Light has it: {} against {}", fill[open], neither[open]);
+}
+
+/// Under an awning ([`awning`]) with Traced Light `gi`: the most a row's
+/// blue spreads, the most a pixel moved from one frame to the next, how
+/// many moved by more than 4 of how many, and the rows' blue.
+struct Awning {
+    spread: f32,
+    most: u8,
+    moved: usize,
+    n: usize,
+    blue: Vec<f32>,
+}
+
+/// Freeport's gate of a morning: a wall (z 0, facing +z) with an awning
+/// jutting out over it (y 6, out to z 3); under it a spot on the wall sees
+/// the less of the sky overhead the nearer the awning, and Painted Fill
+/// fills it the more. The sun (travelling +x) on the ground before the wall,
+/// not on the wall; the wall's painted light blue, as the PS2 painted that
+/// wall by the gate's violet braziers. The awning is the same all along x,
+/// so each of the wall's rows under it is one light: what spreads along a
+/// row is noise.
+fn awning(gi: Gi) -> Option<Awning> {
+    let none = |_: i32| None;
+    let (d, q, mut r) = setup(Some(gi))?;
+    let s = HALF;
+    let mut wall = quad([Vec3::new(-s, 0.0, 0.0), Vec3::new(-s, 12.0, 0.0), Vec3::new(s, 12.0, 0.0), Vec3::new(s, 0.0, 0.0)], Vec3::Z, layer([220, 200, 180, 255]));
+    wall.color = vec![[0.1, 0.2, 0.55, 1.0]; 4];
+    let canopy = quad([Vec3::new(-s, 6.0, 0.0), Vec3::new(-s, 6.0, 3.0), Vec3::new(s, 6.0, 3.0), Vec3::new(s, 6.0, 0.0)], Vec3::NEG_Y, layer([220, 220, 220, 255]));
+    let models: Vec<_> = [floor(), wall, canopy].iter().map(|m| r.upload(&d, &q, m, &[Mat4::IDENTITY.to_cols_array_2d()], &none)).collect();
+    let draws: Vec<Draw> = models.iter().map(Draw::Model).collect();
+    let eye = Vec3::new(0.0, 3.0, 9.0);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+    let vp = proj * glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 3.0, 0.0), Vec3::Y);
+    let v = View { view_proj: vp, eye, ..view(Vec3::splat(0.45), 0.15) };
+    // a still view's time to gather all it holds (the sky seen overhead, 256
+    // frames)
+    let before = frames(&d, &q, &mut r, &v, &draws, 320);
+    let after = frames(&d, &q, &mut r, &v, &draws, 1);
+    // the wall's pixel at (x, y)
+    let at = |x: f32, y: f32| {
+        let c = vp * Vec3::new(x, y, 0.0).extend(1.0);
+        let (u, w) = (c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        ((w * SIZE as f32) as usize * SIZE as usize + (u * SIZE as f32) as usize) * 4
+    };
+    // under the awning, each row's spread of blue from x −5 to 5 (one light,
+    // so what spreads is noise), its mean, and one frame's change there
+    let mut a = Awning { spread: 0.0, most: 0, moved: 0, n: 0, blue: Vec::new() };
+    for k in 0..10 {
+        let y = 1.5 + 0.45 * k as f32;
+        let row: Vec<usize> = (0..=40).map(|i| at(-5.0 + 0.25 * i as f32, y)).collect();
+        let blue: Vec<f32> = row.iter().map(|&p| after[p + 2] as f32).collect();
+        let mean = blue.iter().sum::<f32>() / blue.len() as f32;
+        let sd = (blue.iter().map(|b| (b - mean) * (b - mean)).sum::<f32>() / blue.len() as f32).sqrt();
+        a.spread = a.spread.max(sd);
+        a.blue.push(mean);
+        for &p in &row {
+            let m = (0..3).map(|c| before[p + c].abs_diff(after[p + c])).max().unwrap_or(0);
+            a.most = a.most.max(m);
+            a.moved += (m > 4) as usize;
+            a.n += 1;
+        }
+    }
+    Some(a)
+}
+
+#[test]
+fn painted_fill_under_an_awning_is_even_and_holds_still() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fill) = awning(Gi::with(GiMode::Bounce).dark(Dark::Fill)) else { return };
+    let Some(neither) = awning(Gi::with(GiMode::Bounce)) else { return };
+    for (name, a) in [("fill", &fill), ("neither", &neither)] {
+        let rows: Vec<String> = a.blue.iter().map(|b| format!("{b:.0}")).collect();
+        eprintln!("{name}: rows' blue {}; the most a row spreads {:.1}; one frame: {} of {} pixels moved by more than 4, at most {}", rows.join(" "), a.spread, a.moved, a.n, a.most);
+    }
+    // the fill there: the rows near the awning bluer than without it
+    assert!(fill.blue[9] > neither.blue[9] + 10.0, "filled under the awning: {:.0} against {:.0}", fill.blue[9], neither.blue[9]);
+    // the grains a frame's one ray leaves in a spot's share of the sky seen
+    // overhead, which the fill's darkness steepens, gathered out: the fill as
+    // even as the light without it, and still. Gathered over the light's 24
+    // frames a row spread by 15.5 (without the fill 0.9), 22 of 410 pixels
+    // moved by more than 4 and one by 20, and the top row stood at 103 for
+    // its 50 here
+    assert!(fill.spread <= neither.spread + 1.5, "the fill under the awning mottled: a row's blue spread by {:.1} (without it {:.1})", fill.spread, neither.spread);
+    assert!(fill.most <= 12, "a pixel under the awning sparkled from one frame to the next: moved by {}", fill.most);
+    assert!(fill.moved * 50 < fill.n, "{} of {} pixels under the awning moved by more than 4 from one frame to the next", fill.moved, fill.n);
 }
 
 #[test]

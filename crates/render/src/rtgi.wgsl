@@ -10,7 +10,8 @@
 //             there where it was on screen, and its glow)
 //   temporal  that added to the texel's history (last frame's, at where the
 //             texel's surface was then, its depth and normal the same), so a
-//             still view gathers up to `HISTORY` frames
+//             still view gathers up to `HISTORY` frames (the dark places'
+//             sky up to `SHARES_HISTORY`)
 //   atrous    three passes of an edge-stopping blur (steps 1, 2 and 4 texels:
 //             the depth and the normal must agree), the first's kept as next
 //             frame's history, the last's what the receivers read, with each
@@ -20,8 +21,9 @@
 // whether it ran `NEAR` clear (the painted fill's corners), whether it went
 // up, and whether, up, it met nothing (the sky). The trace keeps them as
 // bits in its light's w; temporal and the blurs gather and blur them beside
-// the light, by its history and weights, as shares (r, g, b; w 1 where a
-// surface is), into the receivers' second texture. Before the last blur
+// the light, by its history and weights (the sky's over `SHARES_HISTORY`
+// frames), as shares (r, g, b; w 1 where a surface is), into the receivers'
+// second texture. Before the last blur
 // `adapt` reads the shares at a grid of the frame's places and moves the
 // eye a step toward how much of it sees no sky (`EYE_ROW`).
 //
@@ -102,6 +104,9 @@ const PI: f32 = 3.14159265;
 const RT_MASK: f32 = 64.0;
 // the frames a texel's history holds at most
 const HISTORY: f32 = 24.0;
+// the frames its share of the sky seen overhead gathers at most (`temporal`;
+// its history counts them in w, the light taking up to `HISTORY`)
+const SHARES_HISTORY: f32 = 256.0;
 // how far a ray runs clear for its spot to count as open to the painted
 // fill (the look test's: `look.wgsl`)
 const NEAR: f32 = 6.0;
@@ -582,10 +587,21 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    len = min(len + 1.0, HISTORY);
-    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
-    // the dark places' shares gathered the same way
-    textureStore(out1, h, vec4<f32>(mix(ohist, shares_of(now.w), 1.0 / len), 1.0));
+    len = min(len + 1.0, SHARES_HISTORY);
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / min(len, HISTORY)), len));
+    // the dark places' shares gathered the same way; the sky seen overhead
+    // (g over b) over more frames. A spot's share of the sky is the place's
+    // and holds still, but a frame's one ray gives a texel a little of it:
+    // gathered over the light's 24 frames it stayed grainy, texel by texel,
+    // and the fill's darkness (`dark_of`: none to all over a share of 0.4)
+    // steepened the grains. Under an awning by day, where a wall sees some
+    // of the sky, Painted Fill's painted light came and went texel by texel
+    // and boiled from frame to frame (Freeport's gate: the wall the PS2
+    // painted blue by its violet braziers, sparkling blue, 2026-12-08); and
+    // as the grains lifted it more than they lowered it, it stood brighter
+    // there than the place's share gives. The ray run clear (r) keeps the
+    // light's 24: a body passing near a spot changes it, and it is to follow.
+    textureStore(out1, h, vec4<f32>(mix(ohist, shares_of(now.w), vec3<f32>(1.0 / min(len, HISTORY), 1.0 / len, 1.0 / len)), 1.0));
 }
 
 // What the blur compares a tap's light by: Sky Light's open share, Bounce
