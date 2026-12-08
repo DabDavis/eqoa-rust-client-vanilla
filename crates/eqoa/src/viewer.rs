@@ -72,6 +72,8 @@ pub fn lit(
     let o = weather.as_deref().map_or(F::ZERO, |w| w.atm.overcast_interp());
     let k = blend.as_ref().map_or(F::ZERO, |(b, _, _)| vi::tod::overcast_weight(o, b));
     let (amb, mut sun, mut dir) = tod.lights(hour, k);
+    // where the sun is, whatever a lightning flash does to its light
+    let sun_at = -Vec3::from(dir.to_array());
     let outdoors = weather.as_deref().map_or(F::ONE, |w| w.outdoors.intensity);
     if let Some(flash) = weather.as_deref_mut().and_then(|w| w.lightning()) {
         (sun, dir) = tod.flash(&sun, flash, outdoors);
@@ -93,6 +95,7 @@ pub fn lit(
         lights: None,
     };
     let mut sky = None;
+    let mut look = None;
     let mut storm_far = None;
     if let Some((b, at, w)) = &blend {
         let at = vi::vect::Vect3::of(at.x, at.y, at.z);
@@ -161,8 +164,20 @@ pub fn lit(
                 pals: (0..5).map(|k| a.pals.get(&k).cloned().unwrap_or_default()).collect(),
             });
         }
+        // Improved Sky (`render::skyglow`): the hour's sky colour shaded
+        // across the dome, under the plane of sky with a sun and moon; its
+        // halos and bands as clear as the overcast and a storm overhead leave
+        look = crate::sky::improved().filter(|_| sky.as_ref().is_some_and(|s| s.plane == 0)).map(|strength| render::skyglow::SkyLook {
+            sky: v.clear,
+            to_sun: sun_at.normalize_or(Vec3::NEG_Y),
+            sun: v.sun,
+            strength,
+            clear: (1.0 - k.0.clamp(0.0, 1.0)) * (1.0 - storm.map_or(0.0, |(f, _)| f.sky.clamp(0.0, 1.0))),
+            band: 1.0,
+        });
     }
     crate::fog::set_storm_far(storm_far);
+    render::skyglow::set_look(look);
     (v, sky)
 }
 

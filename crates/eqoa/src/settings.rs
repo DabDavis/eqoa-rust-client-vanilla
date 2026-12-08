@@ -675,9 +675,9 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 40] = [
+    pub const GRAPHICS_KEYS: [&str; 41] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
-        "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "weather",
+        "fog", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "traced_reflections",
@@ -709,7 +709,7 @@ pub mod transfer {
             ClientOptions {
                 lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
-                fog: d.fog, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, weather: d.weather,
+                fog: d.fog, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
@@ -1871,6 +1871,14 @@ pub struct ClientOptions {
     /// and what stands by them, and fading at the shore (`render::water`,
     /// `water_surfaces`). Off by default.
     pub improved_water: bool,
+    /// Improved Sky (the owner's, 2026-12-08; Graphics > World): off, the
+    /// game's sky; on, the game's sky shaded: deeper overhead and paler by
+    /// the horizon, warmer low on the sun's side at sunrise and sunset, the
+    /// distance fog in the sky's colour by the horizon, a nearer layer of the
+    /// dome's own clouds, and by night more stars, a halo round the moon and
+    /// a faint band of far stars (`render::skyglow`, `sky::improved`). Its
+    /// textures, colours, sun, moon and stars stay the game's. Off by default.
+    pub improved_sky: bool,
     /// Foliage Distance (Heirloom petition 3356, 2026-11-27): 100, Retail,
     /// the game's 40 units round the camera; 150, 200 or 300 (one of
     /// `FOLIAGE_DISTANCES`), the plants drawn that many times as far, the
@@ -2335,6 +2343,7 @@ impl Default for ClientOptions {
             foliage_density: 1,
             foliage_reacts: false,
             improved_water: false,
+            improved_sky: false,
             foliage_distance: vi::flora::DISTANCE_RETAIL,
             master_volume: 100,
             ps2_fog: true,
@@ -2770,6 +2779,10 @@ impl ClientOptions {
         if self.improved_water {
             s.push_str("improved_water=on\n");
         }
+        // Improved Sky only when on
+        if self.improved_sky {
+            s.push_str("improved_sky=on\n");
+        }
         if self.foliage_distance != vi::flora::DISTANCE_RETAIL && FOLIAGE_DISTANCES.contains(&self.foliage_distance) {
             s.push_str(&format!("foliage_distance={}\n", self.foliage_distance));
         }
@@ -3203,6 +3216,8 @@ impl ClientOptions {
                 ("foliage_reacts", "off") => c.foliage_reacts = false,
                 ("improved_water", "on") => c.improved_water = true,
                 ("improved_water", "off") => c.improved_water = false,
+                ("improved_sky", "on") => c.improved_sky = true,
+                ("improved_sky", "off") => c.improved_sky = false,
                 ("shadows", "on") => c.shadows = true,
                 ("shadows", "off") => c.shadows = false,
                 ("feet_on_slopes", "on") => c.feet_on_slopes = true,
@@ -7567,7 +7582,7 @@ mod tests {
         let g = ClientOptions {
             lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
-            fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, weather: 50,
+            fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,

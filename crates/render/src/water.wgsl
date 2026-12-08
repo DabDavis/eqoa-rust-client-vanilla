@@ -239,8 +239,9 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
     let n = water_normal(normal, slope);
     let view = normalize(-rel + vec3<f32>(0.0, 0.00001, 0.0));
     let reflected = reflect(-view, n);
-    let horizon = select(water.sky.rgb, frame.fog_color.rgb, frame.fog_color.w > 0.5);
-    var mirror = mix(horizon, water.sky.rgb, clamp(reflected.y, 0.0, 1.0));
+    // (with Improved Sky, both as it shades the sky the ray leaves toward)
+    let horizon = select(sky_look(reflected, water.sky.rgb), fog_rgb(reflected), frame.fog_color.w > 0.5);
+    var mirror = mix(horizon, sky_look(reflected, water.sky.rgb), clamp(reflected.y, 0.0, 1.0));
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
     let share = min(fresnel * 0.65, 0.65);
     // the scene only where enough of it would show: past 6% of the colour

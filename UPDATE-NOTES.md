@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Improved Sky
+
+A new option, **Improved Sky**, in Options > Extended > Graphics > World, off by default. It keeps the game's sky (its pictures, its colour for each hour and place, the sun, the moon and the stars) and shades it, so the sky no longer looks like a single flat colour:
+
+- **A gradient:** the sky is deeper overhead and paler toward the horizon. At sunrise and sunset it turns warmer low on the sun's side and a little darker on the far side. The sun and its glow look just as they always have.
+- **Distant land and sea fade into the sky's own colour** at the horizon, so there is no line where they meet. Improved Water's reflections show the same sky.
+- **A layer of clouds:** the game's own clouds again, nearer and drifting more slowly, which gives the sky depth, in storms too. There are fewer at night.
+- **At night:** fainter stars that twinkle and thin out toward the horizon, a soft halo round the moon and a faint band of far stars.
+
 ## 2026-12-08 · Traced Light: no more line across the shrubs
 
 - **Fixed: with Traced Light on Bounce, a line across the screen cut every shrub, grass tuft and mushroom in two**: white below it, dark blue-grey above it. It followed the camera, and showed most on hillsides that rise above the camera. Small plants were lit as if their sunny side faced away whenever they stood higher than the camera, so above the camera's height they got no sun. Plants are now lit from above wherever the camera is, as the game always lit them.

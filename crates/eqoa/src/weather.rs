@@ -432,6 +432,9 @@ impl Weather {
             out.push(Batch { texture: d.texture as i32, blend: d.blend.clamp(0, 4) as usize, ztest: d.ztest, zwrite: d.zwrite, quads: quads(&bbs) });
         }
         let mut sky = self.batches(&sky, crate::settings::SHARE_FULL);
+        if crate::sky::improved().is_some() {
+            improve_stars(&mut sky, self.tex[3], self.atm.p61c.0, time as f32 / 1000.0);
+        }
         storm_stars(&mut sky, self.tex[3], &self.regional);
         (sky, out)
     }
@@ -504,6 +507,57 @@ fn storm_stars(sky: &mut Vec<Batch>, star: i32, regional: &crate::weather_zones:
         });
     }
     sky.retain(|b| !b.quads.is_empty());
+}
+
+/// How many fainter stars Improved Sky adds to the game's 128.
+const MORE_STARS: u32 = 360;
+
+/// Improved Sky's stars (`sky::improved`): the game's thinned toward the
+/// horizon, and `MORE_STARS` fainter ones at fixed places over the sky, each
+/// its own size, warmth and twinkle, as bright as the night lets the game's
+/// be (`night`, the atmosphere's star brightness, 0 by day). Only while the
+/// game draws its stars (a star run in `sky`).
+fn improve_stars(sky: &mut [Batch], star: i32, night: f32, secs: f32) {
+    let Some(b) = sky.iter_mut().find(|b| b.texture == star) else { return };
+    let rise = |y: f32| {
+        let t = (y / 0.25).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    for q in &mut b.quads {
+        let [x, y, z] = q.center;
+        let len = (x * x + y * y + z * z).sqrt().max(1e-3);
+        let f = rise(y / len);
+        for c in &mut q.color[..3] {
+            *c *= f;
+        }
+    }
+    let hash = |n: u32| {
+        let mut h = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h = h.wrapping_mul(0x297A_2D39);
+        h ^= h >> 15;
+        (h & 0xFF_FFFF) as f32 / 16_777_216.0
+    };
+    let night = night.clamp(0.0, 1.0);
+    for i in 0..MORE_STARS {
+        let h = |k: u32| hash(i * 5 + k + 1);
+        let y = 0.04 + 0.96 * h(0);
+        let a = h(1) * std::f32::consts::TAU;
+        let c = (1.0 - y * y).max(0.0).sqrt();
+        let r = 150.0;
+        let size = 0.2 + 0.3 * h(2) * h(2);
+        let twinkle = 0.7 + 0.3 * (secs * (1.2 + 2.4 * h(3)) + h(4) * std::f32::consts::TAU).sin();
+        let b_ = night * (0.3 + 0.6 * h(3) * h(3)) * twinkle * rise(y);
+        let warm = h(4) - 0.5;
+        b.quads.push(Quad {
+            center: [c * a.cos() * r, y * r, c * a.sin() * r],
+            half: [size, size],
+            frame: 0,
+            color: [b_ * (1.0 + 0.12 * warm), b_, b_ * (1.0 - 0.12 * warm), 1.0],
+        });
+    }
 }
 
 fn quads(bbs: &[Billboard<Ee>]) -> Vec<Quad> {

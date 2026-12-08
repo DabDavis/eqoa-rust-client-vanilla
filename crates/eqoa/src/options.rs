@@ -69,7 +69,10 @@
 //!   water; On, its surfaces rippled, glinting in the sun, reflecting the
 //!   sky and what stands by them and fading at the shore, `render::water`,
 //!   `water_surfaces`; the zones in built again with their water, one at a
-//!   time, as zones stream in);
+//!   time, as zones stream in), Improved Sky (2026-12-08, the owner's: Off,
+//!   the game's sky; On, the game's sky shaded, its distance fog in the
+//!   sky's colour, a nearer layer of its clouds and more stars by night,
+//!   `sky::improved`, `render::skyglow`, from the next frame);
 //! - Lighting (2026-11-08): Dynamic Lighting (Off, the PS2's: the strip
 //!   programs' light per vertex, the personal light the one point light;
 //!   On: the light per fragment, and the fires, placed lights, spells and
@@ -1289,6 +1292,9 @@ impl WndOptions {
                     // Improved Water: the water drawn so from the next frame
                     // (`viewer`, `render::water`)
                     IMPROVED_WATER => c.improved_water = !c.improved_water,
+                    // Improved Sky: the sky shaded so from the next frame
+                    // (`sky::improved`, `render::skyglow`)
+                    IMPROVED_SKY => c.improved_sky = !c.improved_sky,
                     // Ground Fog: the fog's fans from the next frame (`fx`,
                     // `render::fog16`)
                     47 => c.ps2_fog = !c.ps2_fog,
@@ -2829,6 +2835,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
+    (IMPROVED_SKY, "Improved Sky"),
     (TEXTURE_FILTERING, "Texture Filtering"),
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
@@ -3029,6 +3036,8 @@ pub(crate) const TOWN_MAP: i32 = 342;
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
 /// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
 pub(crate) const IMPROVED_WATER: i32 = 396;
+/// Improved Sky (2026-12-08, Graphics > World; `ClientOptions::improved_sky`).
+pub(crate) const IMPROVED_SKY: i32 = 407;
 pub(crate) const FOLIAGE_REACTS: i32 = 321;
 /// Foliage Distance's (Heirloom petition 3356, 2026-11-27): the plants drawn
 /// out to 1.5, 2 or 3 times the game's 40 units (`vi::flora::System::distance`),
@@ -3212,7 +3221,7 @@ const ALL_CATEGORIES: [Category; 34] = [
     Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
-    Category { name: "World", items: &[20, IMPROVED_WATER, 25], note: Note::None, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, IMPROVED_WATER, IMPROVED_SKY, 25], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
@@ -3644,6 +3653,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         46 => on_off(c.shadows),
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
         IMPROVED_WATER => on_off(c.improved_water),
+        IMPROVED_SKY => on_off(c.improved_sky),
         47 => wide(if c.ps2_fog { "PS2" } else { "Exact" }),
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
@@ -4695,6 +4705,15 @@ mod tests {
         assert_eq!((settings::client().improved_water, cues.last()), (true, Some(&11)), "on");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::client().improved_water, "and back: two values");
+        // Improved Sky, under it: Off, the game's sky, or On
+        goto!(IMPROVED_SKY);
+        assert_eq!(w.item, IMPROVED_SKY, "Improved Sky");
+        assert!(!settings::client().improved_sky, "off: the game's sky");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().improved_sky, cues.last()), (true, Some(&11)), "on");
+        assert_eq!(crate::sky::improved(), Some(1.0), "the sky shaded, all of it");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().improved_sky, "and back: two values");
         // Flora, Environment (and Weather, on a page of its own): sliders of
         // tens, all of it, the game's, at their right end
         for (item, name) in [(36, "Flora"), (37, "Environment"), (WEATHER, "Weather")] {
@@ -5895,7 +5914,7 @@ mod tests {
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
-                    ("World", vec!["Fog", "Improved Water", "World Art"]),
+                    ("World", vec!["Fog", "Improved Water", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
                     ("Texture Packs", textures.clone()),
