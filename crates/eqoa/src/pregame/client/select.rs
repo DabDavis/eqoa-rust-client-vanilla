@@ -334,6 +334,9 @@ pub const MOVE_WORD: &str = "Move";
 /// their middle, and the hit rectangles' (a finger's room) left, from the
 /// bar's left.
 const ARROW_X: i32 = 320 - 18;
+/// An arrow the highlighted character cannot follow (the top's up, the
+/// bottom's down): grey at half strength over its black edge.
+const DIM_ARROW: [f32; 4] = [0.8, 0.8, 0.8, 0.5];
 const ARROW_HIT_X: i32 = 320 - 34;
 
 /// A small arrow, up or down, `w` wide and `h` high from `top` with its middle
@@ -347,7 +350,8 @@ fn arrow(r: &mut dyn crate::ui::Layout, cx: i32, top: i32, w: i32, h: i32, up: b
         let side = if up { half } else { -half };
         [[cx, tip], [cx + side, base], [cx - side, base], [cx - side, base]]
     };
-    r.fill_fan([0.0, 0.0, 0.0, colour[3]], tri(1));
+    // the edge stays darker than a dimmed arrow, so a dimmed one still shows
+    r.fill_fan([0.0, 0.0, 0.0, (colour[3] + 0.3).min(1.0)], tri(1));
     r.fill_fan(colour, tri(0));
 }
 
@@ -550,7 +554,8 @@ impl CharSelect {
                 let making = chars.iter().position(|c| c.server_id == -1);
                 let can = |d: i32| crate::charorder::moved(slot as usize, d, chars.len(), making).is_some();
                 let x = pen[0] + ARROW_X;
-                let hue = |d: i32| if can(d) { yellow } else { [1.0, 1.0, 0.0, 0.3] };
+                // where it cannot go: grey and faint, but still there
+                let hue = |d: i32| if can(d) { yellow } else { DIM_ARROW };
                 arrow(r, x, pen[1] + 2, 12, 8, true, hue(-1));
                 arrow(r, x, pen[1] + 15, 12, 8, false, hue(1));
                 let [_, y0, x1, y1] = slot_rect(slot - self.top);
