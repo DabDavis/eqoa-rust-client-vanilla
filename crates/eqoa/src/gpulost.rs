@@ -207,6 +207,18 @@ pub fn take_surface_failed() -> bool {
     SURFACE_FAILED.swap(false, Ordering::SeqCst)
 }
 
+/// A device made again on purpose (Ray Tracing turned on, which needs a
+/// device that traces rays, `render::rt`): the same way as after a loss
+/// (`recover`), but not counted as one: no `again_soon` after it, and never
+/// a give-up for it.
+static PLANNED: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a new device in place of this one, on purpose (`PLANNED`).
+pub fn planned(why: &str) {
+    PLANNED.store(true, Ordering::SeqCst);
+    mark(why);
+}
+
 /// The device taken as lost, said in the log once a loss.
 pub fn mark(why: &str) {
     if let Ok(mut w) = WHY.lock()
@@ -285,14 +297,17 @@ pub fn why() -> String {
 /// Whether a loss now comes too soon after the last recovery to recover
 /// from again (`REPEAT`).
 pub fn again_soon() -> bool {
-    RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+    !PLANNED.load(Ordering::SeqCst) && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
 }
 
 /// A new device is in place of the lost one: the loss is over, its time kept
 /// for `again_soon`.
 pub fn recovered() {
     let n = RECOVERIES.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Ok(mut r) = RECOVERED.lock() {
+    // one made on purpose is not a loss to count the next one from
+    if !PLANNED.swap(false, Ordering::SeqCst)
+        && let Ok(mut r) = RECOVERED.lock()
+    {
         *r = Some(Instant::now());
     }
     if let Ok(mut r) = REFUSED.lock() {

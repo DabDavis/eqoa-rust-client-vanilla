@@ -1308,6 +1308,13 @@ impl WndOptions {
                     // Light Shadows: cast or not from the next frame, with
                     // Dynamic Lighting on (`viewer`, `render::lightshadow`)
                     56 => c.light_shadows = !c.light_shadows,
+                    // Ray Tracing: Sun Shadows traced or drawn from the next
+                    // frame, on a card that traces (`viewer`, `render::rt`)
+                    RAY_TRACING => c.ray_tracing = !c.ray_tracing,
+                    // Traced Light: Off, Sky Light, Bounce Light in turn,
+                    // from the next frame (`viewer`, `render::rtgi`)
+                    TRACED_LIGHT => c.traced_light = (c.traced_light as i32 + d.signum()).rem_euclid(3) as u8,
+                    TRACED_REFLECTIONS => c.traced_reflections = !c.traced_reflections,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -2381,6 +2388,9 @@ impl WndOptions {
             Note::Lighting => match self.item {
                 53 => sun_note(&crate::settings::client()),
                 56 => light_note(&crate::settings::client()),
+                RAY_TRACING => Some(ray_note(&crate::settings::client(), render::rt::adapter_has())),
+                TRACED_LIGHT => Some(traced_note(&crate::settings::client(), render::rt::adapter_has())),
+                TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), render::rt::adapter_has_gi())),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some("Fires and spells glow".to_string()),
@@ -2476,6 +2486,60 @@ fn light_note(c: &ClientOptions) -> Option<String> {
 /// is on and that is off; otherwise what it does.
 fn hdr_note(c: &ClientOptions) -> String {
     if c.hdr_lighting && !c.dynamic_lighting { "Needs Dynamic Lighting".to_string() } else { "Lights shine past full".to_string() }
+}
+
+/// And while Ray Tracing is chosen: what it does here, or why it cannot
+/// (`traces`: the graphics card can, `render::rt::adapter_has`). With Sun
+/// Shadows on it traces them, and Light Shadows too while they are on
+/// (`render::Renderer::lamps_traced`): no map drawn for either.
+fn ray_note(c: &ClientOptions, traces: bool) -> String {
+    // short: the page's foot shows some 24 letters beside Back
+    if cfg!(target_arch = "wasm32") {
+        "Needs the desktop game"
+    } else if !traces {
+        "This card cannot trace"
+    } else if c.ray_tracing && !(c.sun_shadows && c.dynamic_lighting) {
+        "Traces the Sun Shadows"
+    } else {
+        "No shadow maps drawn"
+    }
+    .to_string()
+}
+
+/// And while Traced Light is chosen: what its way does, or what it needs.
+fn traced_note(c: &ClientOptions, traces: bool) -> String {
+    if cfg!(target_arch = "wasm32") {
+        "Needs the desktop game"
+    } else if !traces {
+        "This card cannot trace"
+    } else if c.traced_light > 0 && !(c.ray_tracing && c.sun_shadows && c.dynamic_lighting) {
+        "Needs Ray Tracing on"
+    } else {
+        match c.traced_light {
+            1 => "Shade where sky is hidden",
+            2 => "Sun and sky light traced",
+            _ => "Light traced, not painted",
+        }
+    }
+    .to_string()
+}
+
+/// And while Traced Reflections is chosen: what it does, or what it needs
+/// (`returns`: the graphics card traces and gives a ray's hit back,
+/// `render::rt::adapter_has_gi`).
+fn reflect_note(c: &ClientOptions, returns: bool) -> String {
+    if cfg!(target_arch = "wasm32") {
+        "Needs the desktop game"
+    } else if !returns {
+        "This card cannot trace"
+    } else if c.traced_reflections && !(c.ray_tracing && c.sun_shadows && c.dynamic_lighting) {
+        "Needs Ray Tracing on"
+    } else if c.traced_reflections && !c.improved_water {
+        "Needs Improved Water on"
+    } else {
+        "Water mirrors by a ray"
+    }
+    .to_string()
 }
 
 /// And while Spell Effects is chosen: what its number means.
@@ -2683,6 +2747,9 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (RAY_TRACING, "Ray Tracing"),
+    (TRACED_LIGHT, "Traced Light"),
+    (TRACED_REFLECTIONS, "Traced Reflections"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
     (TRANSFER_LOAD, "Load from Account"),
@@ -2819,6 +2886,21 @@ pub(crate) const TEXTURE_FILTERING: i32 = 397;
 pub(crate) const EDGE_SMOOTHING: i32 = 398;
 pub(crate) const GLOW: i32 = 399;
 pub(crate) const HDR_LIGHTING: i32 = 402;
+
+/// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
+/// on a card that traces rays (`render::rt`). 403, not the next free: 395
+/// to 399 and 402 are other branches' (Settings Preset, Improved Water,
+/// Texture Filtering, Edge Smoothing, Glow, HDR Lighting).
+pub(crate) const RAY_TRACING: i32 = 403;
+/// Traced Light's item (Extended > Graphics > Ray Tracing, 2026-12-07): the light that
+/// fills a scene traced with Ray Tracing (`render::rtgi`), after Ray
+/// Tracing's row.
+pub(crate) const TRACED_LIGHT: i32 = 404;
+/// Traced Reflections' item (Extended > Graphics > Ray Tracing, 2026-12-07): Improved
+/// Water's reflections a ray through the world with Ray Tracing
+/// (`render::rt::reflect`), after Traced Light's row. 405, the next free
+/// (420 and 430 to 433 are other branches').
+pub(crate) const TRACED_REFLECTIONS: i32 = 405;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -3026,7 +3108,7 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 33] = [
+const ALL_CATEGORIES: [Category; 34] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3037,13 +3119,12 @@ const ALL_CATEGORIES: [Category; 33] = [
     // we are working on right now go into the right places, such as glow"):
     // Dynamic Lighting, the shadows it draws, then how bright light gets,
     // HDR Lighting with Glow beside it (a glow's strength or halo, when they
-    // come, under Glow), Ambient Occlusion last. Ray tracing's rows (client
-    // pull request 92: Ray Tracing, Traced Light, Traced Reflections) go on
-    // a page of their own after this one, Ray Tracing first:
-    //   Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT,
-    //   TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
-    // its note saying it needs Sun Shadows (`lighting_rows_in_their_places`)
+    // come, under Glow), Ambient Occlusion last; ray tracing's rows a page of
+    // their own after it (`lighting_rows_in_their_places`)
     Category { name: "Lighting & Shadows", items: &[52, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
+    // note says so), then what needs it
+    Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     Category { name: "World", items: &[20, IMPROVED_WATER, 25], note: Note::None, folder: F_GRAPHICS },
@@ -3481,6 +3562,13 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         47 => wide(if c.ps2_fog { "PS2" } else { "Exact" }),
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
+        RAY_TRACING => on_off(c.ray_tracing),
+        TRACED_REFLECTIONS => on_off(c.traced_reflections),
+        TRACED_LIGHT => wide(match c.traced_light {
+            1 => "Sky",
+            2 => "Bounce",
+            _ => "Off",
+        }),
         54 => on_off(c.ambient_occlusion),
         TEXTURE_FILTERING if c.texture_filtering > 1 => wide(&format!("{}x", c.texture_filtering)),
         TEXTURE_FILTERING => on_off(false),

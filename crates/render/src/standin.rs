@@ -85,7 +85,7 @@ impl Blit {
                 targets: &[Some(wgpu::ColorTargetState { format: crate::TEXTURE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         // wrapping, as the surface is drawn: a tiling texture's edges meet
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

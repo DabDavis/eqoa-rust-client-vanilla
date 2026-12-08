@@ -211,11 +211,19 @@ pub fn bc_supported(device: &wgpu::Device) -> bool {
 
 /// What a game window's device is asked for: the defaults, and BCn
 /// textures where the adapter has them (desktop GPUs; none in a page, where
-/// WebGL2 never has them, nor on most phones).
+/// WebGL2 never has them, nor on most phones); ray queries where Ray
+/// Tracing is wanted and the adapter has them (`rt::ask`); and a pipeline
+/// cache where the game keeps one on the disk (`pipecache::wanted`: Vulkan).
 pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let mut d = wgpu::DeviceDescriptor::default();
     if cfg!(not(target_arch = "wasm32")) && adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
         d.required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+    }
+    // and ray queries while the options' Ray Tracing is on (`rt`)
+    crate::rt::ask(adapter, &mut d);
+    // and a pipeline cache where the game keeps one (`pipecache`: Vulkan)
+    if crate::pipecache::wanted(adapter) {
+        d.required_features |= wgpu::Features::PIPELINE_CACHE;
     }
     d
 }
