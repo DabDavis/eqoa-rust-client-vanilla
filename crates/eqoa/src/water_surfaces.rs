@@ -83,6 +83,39 @@ fn water_triangle(p: [Vec3; 3], env: &mut impl FnMut(Vec3) -> u32) -> bool {
     })
 }
 
+/// The height of the water's top under or round `at` (Character Reflections'
+/// plane): from 3 over `at` down to 8 under it, the first step
+/// from dry above to water below, then halved to about a hundredth. `None`
+/// where there is none (dry land, or the eye deep under the water).
+pub fn surface_near(world: &World<Ee>, at: Vec3) -> Option<f32> {
+    surface_with(at, |p| world.env_flags(&Vect3::of(p.x, p.y, p.z)))
+}
+
+fn surface_with(at: Vec3, mut env: impl FnMut(Vec3) -> u32) -> Option<f32> {
+    const STEP: f32 = 0.25;
+    let mut above = at.y + 3.0;
+    let mut dry = env(Vec3::new(at.x, above, at.z)) == DRY;
+    while above > at.y - 8.0 {
+        let below = above - STEP;
+        let here = env(Vec3::new(at.x, below, at.z));
+        if dry && here == WATER {
+            let (mut hi, mut lo) = (above, below);
+            for _ in 0..5 {
+                let mid = (hi + lo) * 0.5;
+                if env(Vec3::new(at.x, mid, at.z)) == WATER {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return Some((hi + lo) * 0.5);
+        }
+        dry = here == DRY;
+        above = below;
+    }
+    None
+}
+
 fn annotate_with(scene: &mut scene::Scene, mut env: impl FnMut(Vec3) -> u32) -> usize {
     scene.parts.iter_mut().map(|(model, mats)| annotate_model(model, mats, &mut env)).sum()
 }
@@ -185,6 +218,18 @@ mod tests {
 
     fn annotate(m: &mut Model, env: impl FnMut(Vec3) -> u32) -> usize {
         annotate_model(m, &[render::IDENTITY], &mut { env })
+    }
+
+    #[test]
+    fn the_water_s_top_is_found_over_or_under_the_point() {
+        let at = |y| surface_with(Vec3::new(3.0, y, 4.0), water);
+        // on a dock 2.7 over the water, wading in it, and dry land far over it
+        assert!(at(2.7).is_some_and(|h| h.abs() < 0.01), "{:?}", at(2.7));
+        assert!(at(-1.0).is_some_and(|h| h.abs() < 0.01), "{:?}", at(-1.0));
+        assert_eq!(at(20.0), None);
+        // deep under it, and land with no water at all
+        assert_eq!(at(-6.0), None);
+        assert_eq!(surface_with(Vec3::ZERO, |_| DRY), None);
     }
 
     #[test]

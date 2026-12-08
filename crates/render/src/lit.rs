@@ -197,6 +197,10 @@ pub(crate) struct Lit {
     pub(crate) pipelines: [Vec<wgpu::RenderPipeline>; 2],
     pub(crate) buf: wgpu::Buffer,
     pub(crate) bg: wgpu::BindGroup,
+    /// The same lights for Character Reflections' mirrored view
+    /// (`Renderer::draw_mirror`): their screen tiles are the mirror's.
+    pub(crate) mirror_buf: wgpu::Buffer,
+    pub(crate) mirror_bg: wgpu::BindGroup,
     /// `bg`'s layout, which Improved Water's lit pipelines take too (`water`).
     pub(crate) layout3: wgpu::BindGroupLayout,
 }
@@ -228,6 +232,17 @@ impl Lit {
             layout: &lights_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
-        Lit { pipelines: [make("fs_lit"), make("fs_lit_baked")], buf, bg, layout3: lights_layout }
+        let mirror_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirrored lights"),
+            size: std::mem::size_of::<LightsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mirror_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirrored lights"),
+            layout: &lights_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mirror_buf.as_entire_binding() }],
+        });
+        Lit { pipelines: [make("fs_lit"), make("fs_lit_baked")], buf, bg, mirror_buf, mirror_bg, layout3: lights_layout }
     }
 }

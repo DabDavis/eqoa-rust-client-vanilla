@@ -7666,6 +7666,16 @@ impl App {
                         s.update(at, &mut w.scene, lib, gpu, if loading { None } else { Some(1) });
                         s.animate(&mut w.scene, &g.renderer, &g.queue);
                     }
+                    // Character Reflections as the options have it (with
+                    // Improved Water: its mirror target made at the next
+                    // `prepare_water`), and the plane of the water at the
+                    // player, which the characters near it are drawn
+                    // mirrored under
+                    g.renderer.set_character_reflections(crate::settings::client().character_reflections);
+                    if g.renderer.character_reflections() {
+                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        g.renderer.set_mirror_plane(if loading { None } else { crate::water_surfaces::surface_near(&w.scene, at) });
+                    }
                     // the loading screen down once the zones round the arrival are in and drawn
                     if loading && let Some(p) = play.as_mut() {
                         let settled = p.loading_at().is_some_and(|a| streamer.as_ref().is_none_or(|s| s.settled(a, &w.scene, lib)));

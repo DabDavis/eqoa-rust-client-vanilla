@@ -10,6 +10,7 @@ struct Water {
     sky: vec4<f32>,
     size: vec4<f32>,
     march: vec4<u32>,
+    mirror: vec4<f32>,
 };
 @group(0) @binding(0) var copy_colour: texture_2d<f32>;
 @group(0) @binding(1) var copy_depth: texture_2d<f32>;

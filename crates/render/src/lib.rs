@@ -372,6 +372,12 @@ pub fn hdr() -> bool {
     HDR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// How near the plane a model's world box must come (under it, over it) and
+/// how far from the eye it may stand to be mirrored (`draw_mirror`).
+const MIRROR_UNDER: f32 = 3.0;
+const MIRROR_OVER: f32 = 10.0;
+const MIRROR_REACH: f32 = 80.0;
+
 /// K for a pass the game makes in code (`DEFAULT_LOD_BIAS`), or the base
 /// level's with the mip levels off.
 pub fn effects_lod_k() -> f32 {
@@ -1213,6 +1219,13 @@ pub struct Renderer {
     frame_bg: wgpu::BindGroup,
     sky_frame_buf: wgpu::Buffer,
     sky_frame_bg: wgpu::BindGroup,
+    /// Character Reflections (`set_character_reflections`): whether it is
+    /// set; its frame, the view mirrored under the water's plane; and that
+    /// plane's height (`None`: no water at the player).
+    character_reflections: bool,
+    mirror_frame_buf: wgpu::Buffer,
+    mirror_frame_bg: wgpu::BindGroup,
+    mirror_plane: std::cell::Cell<Option<f32>>,
     /// Improved Sky's pass over the dome (`skyglow`).
     skyglow: skyglow::SkyGlow,
     material_layout: wgpu::BindGroupLayout,
@@ -1622,6 +1635,17 @@ impl Renderer {
             layout: &frame_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: sky_frame_buf.as_entire_binding() }],
         });
+        let mirror_frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mirror frame"),
+            size: std::mem::size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mirror_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirror frame"),
+            layout: &frame_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mirror_frame_buf.as_entire_binding() }],
+        });
         // TEX1's filters (`VIEESurfCache::Set`): MMAG linear, MMIN 5
         // (LINEAR_MIPMAP_LINEAR), the level the shader's (`gs_lod_k`)
         let sampler = |mode| {
@@ -1658,6 +1682,10 @@ impl Renderer {
             frame_bg,
             sky_frame_buf,
             sky_frame_bg,
+            mirror_frame_buf,
+            mirror_frame_bg,
+            character_reflections: false,
+            mirror_plane: Default::default(),
             skyglow,
             material_layout,
             palette_layout,
@@ -2740,15 +2768,54 @@ impl Renderer {
         if rect.is_none() {
             self.water_seen.set(wet_seen);
         }
+        // Character Reflections (`set_character_reflections`): the models
+        // near the water's plane at the player, drawn mirrored under it after
+        // the opaque copy (`draw_mirror`), in a frame the copy is made
+        let look = self.character_reflections && rect.is_none();
+        let plane = self.mirror_plane.get().filter(|_| look && wet_seen);
+        let mirrored: Vec<&GpuModel> = match plane {
+            Some(h) => items
+                .iter()
+                .filter_map(|i| match i {
+                    Draw::Model(m) => Some(*m),
+                    _ => None,
+                })
+                .filter(|m| Self::draws_anything(m) && m.casts && Self::near_plane(m, h, view.eye))
+                .collect(),
+            None => Vec::new(),
+        };
         let copy = match self.water.as_ref().filter(|_| wet_seen) {
             Some(w) => {
                 let ready = if rect.is_none() { w.ready_for(target, depth) } else { None };
                 let (frame, copy) = ready.unwrap_or(((1, 1), (1, 1)));
+                let mirror = match plane {
+                    Some(h) if ready.is_some() && !mirrored.is_empty() && w.mirror_target().is_some() => {
+                        // the eye-relative points mirrored over the plane,
+                        // then left for right (two mirrorings: the
+                        // triangles keep their winding, so back faces stay
+                        // culled; the water reads it turned back)
+                        let hr = (h - view.eye.y) as f64;
+                        let over = glam::DMat4::from_cols(glam::DVec4::X, -glam::DVec4::Y, glam::DVec4::Z, glam::DVec4::new(0.0, 2.0 * hr, 0.0, 1.0));
+                        let turned = glam::DMat4::from_diagonal(glam::DVec4::new(-1.0, 1.0, 1.0, 1.0));
+                        let m = FrameUniform { view_proj: (turned * rel * over).as_mat4().to_cols_array_2d(), ..uniform };
+                        queue.write_buffer(&self.mirror_frame_buf, 0, bytemuck::bytes_of(&m));
+                        // Dynamic Lighting's lights, their screen tiles the
+                        // mirror's (the same in the world: `over` there)
+                        if let (Some(l), Some(lights)) = (lit, view.lights.as_ref()) {
+                            let world = glam::Mat4::from_cols(glam::Vec4::X, -glam::Vec4::Y, glam::Vec4::Z, glam::Vec4::new(0.0, 2.0 * h, 0.0, 1.0));
+                            let vp = turned.as_mat4() * view.view_proj * world;
+                            queue.write_buffer(&l.mirror_buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, lights, view.eye, vp)));
+                        }
+                        [1.0, 1.0, 0.0, hr as f32]
+                    }
+                    _ => [look as i32 as f32, 0.0, 0.0, 0.0],
+                };
                 let u = water::WaterUniform {
                     inverse_view_proj: rel.inverse().as_mat4().to_cols_array_2d(),
                     sky: view.clear.extend(ready.is_some() as i32 as f32).to_array(),
                     size: [frame.0 as f32, frame.1 as f32, copy.0 as f32, copy.1 as f32],
                     march: water::MARCH,
+                    mirror,
                 };
                 queue.write_buffer(&w.uniform, 0, bytemuck::bytes_of(&u));
                 ready.is_some()
@@ -2790,6 +2857,10 @@ impl Renderer {
                 // occlusion darkened), which its blended layer reads
                 if let Some(w) = self.water.as_ref().filter(|_| copy) {
                     w.copy(encoder);
+                    // and the characters mirrored under the water's plane
+                    if plane.is_some() && !mirrored.is_empty() {
+                        self.draw_mirror(encoder, w, &mirrored, lit);
+                    }
                 }
                 pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("models, blended"),
@@ -2945,6 +3016,85 @@ impl Renderer {
     /// Whether `draw` draws `m` at all (the sky draws apart).
     fn draws_anything(m: &GpuModel) -> bool {
         m.instance_count > 0 && !m.sky && m.visible
+    }
+
+    /// Character Reflections (Options > Extended > Graphics > World, with
+    /// Improved Water; off unless set, and never in a page): the water shaded
+    /// as real-time water usually is (`water.wgsl`'s `water_surface`: one
+    /// reflection, of the sky, the scene and the characters near the water,
+    /// weighed by Fresnel alone and laid over the light through the water),
+    /// the characters near the water at the player (`set_mirror_plane`) drawn
+    /// mirrored under its plane for it (`draw_mirror`). Its mirror target is
+    /// made with the water's copy at the next `prepare_water` (its runs then
+    /// recorded again) and let go when it is turned off.
+    pub fn set_character_reflections(&mut self, on: bool) {
+        let on = on && !cfg!(target_arch = "wasm32");
+        self.character_reflections = on;
+        if let Some(w) = self.water.as_mut() {
+            w.mirror_wanted = on;
+        }
+    }
+
+    /// Whether Character Reflections draws: set, with Improved Water on.
+    pub fn character_reflections(&self) -> bool {
+        self.character_reflections && self.water_on
+    }
+
+    /// Character Reflections' plane: the height of the water at the player,
+    /// or `None`.
+    pub fn set_mirror_plane(&self, h: Option<f32>) {
+        self.mirror_plane.set(h.filter(|h| h.is_finite()));
+    }
+
+    /// Whether `m` stands near enough the plane at `h`, and the eye at
+    /// `eye`, for its mirror image to show in the water.
+    fn near_plane(m: &GpuModel, h: f32, eye: Vec3) -> bool {
+        m.world.get().is_some_and(|(lo, hi)| {
+            let d = eye.max(lo).min(hi) - eye;
+            lo.y < h + MIRROR_OVER && hi.y > h - MIRROR_UNDER && d.x.hypot(d.z) < MIRROR_REACH
+        })
+    }
+
+    /// Character Reflections: `models` drawn into the water's
+    /// mirror target, the view mirrored under the water's plane
+    /// (`mirror_frame_buf`), opaque layers then blended: lit as the frame
+    /// lights them (Dynamic Lighting's pipelines and lights, `lit`, the
+    /// mirror's tiles; else the PS2's light).
+    fn draw_mirror(&self, encoder: &mut wgpu::CommandEncoder, w: &water::Water, models: &[&GpuModel], lit: Option<&lit::Lit>) {
+        let Some((colour, depth, size)) = w.mirror_target() else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("character reflections"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: colour,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
+        pass.set_scissor_rect(0, 0, size.0, size.1);
+        pass.set_bind_group(0, &self.mirror_frame_bg, &[]);
+        let shade = match lit {
+            Some(l) => {
+                pass.set_bind_group(3, &l.mirror_bg, &[]);
+                Shade::Lit(l)
+            }
+            None => Shade::Ps2,
+        };
+        let mut current = usize::MAX;
+        for deferred in [false, true] {
+            for m in models {
+                self.encode_model(&mut pass, m, deferred, &mut current, 0..m.instance_count, shade);
+            }
+        }
     }
 
     /// One model's commands for one of the two passes, into a pass or a
@@ -3562,6 +3712,9 @@ impl Renderer {
         if on && self.water.is_none() && !self.refused.contains(&WATER) {
             let layouts = [&self.material_layout, &self.palette_layout];
             self.water = guarded(device, &mut self.refused, &mut self.refusals, WATER, || Some(water::Water::new(device, queue, &self.frame_buf, layouts, self.format)));
+            if let Some(w) = self.water.as_mut() {
+                w.mirror_wanted = self.character_reflections;
+            }
         }
         let on = on && self.water.is_some();
         if on != self.water_on {

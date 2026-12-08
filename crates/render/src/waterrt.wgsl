@@ -81,7 +81,10 @@ fn water_traced_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32)
     }
     let start = rel + n * (0.04 + d * 0.001);
     var rq: ray_query<vertex_return>;
-    rayQueryInitialize(&rq, sun_tlas, RayDesc(0u, 0xFFu, 0.02, reach, start + sun.eye_off.xyz, dir));
+    // with Character Reflections' mirror drawn, the characters are its (the
+    // models' instances, `rt::MODELS`, left out of the ray)
+    let mask = select(0xFFu, 0xFDu, water.mirror.y > 0.5);
+    rayQueryInitialize(&rq, sun_tlas, RayDesc(0u, mask, 0.02, reach, start + sun.eye_off.xyz, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
         if (rt_solid(c)) {
@@ -97,6 +100,7 @@ fn water_traced_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32)
         return select(vec4<f32>(0.0), vec4<f32>(8.0, 0.0, 8.0, 1.0), debug);
     }
     let hit = start + dir * c.t;
+    water_scene_t = c.t;
     // the copy's pixel where it shows the hit: on the frame and the nearest
     // there (its point the hit, within a little that grows with distance)
     var sure = 0.0;

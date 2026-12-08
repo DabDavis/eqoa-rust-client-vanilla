@@ -40,11 +40,18 @@ struct Water {
     // uniform, so no compiler unrolls the loops into a larger shader, slower
     // to make and to run
     march: vec4<u32>,
+    // Character Reflections (look test): x 1 when on (`water_surface`'s
+    // water), y 1 when this frame's mirrored characters were drawn, w the
+    // plane's height less the eye's
+    mirror: vec4<f32>,
 };
 @group(0) @binding(1) var<uniform> water: Water;
 @group(0) @binding(2) var water_scene: texture_2d<f32>;
 @group(0) @binding(3) var water_depth: texture_2d<f32>;
 @group(0) @binding(4) var water_sampler: sampler;
+@group(0) @binding(5) var water_mirror: texture_2d<f32>;
+@group(0) @binding(6) var water_mirror_depth: texture_2d<f32>;
+@group(0) @binding(7) var water_nearest: sampler;
 
 const WATER_TAU: f32 = 6.28318530718;
 
@@ -211,6 +218,7 @@ fn water_scene_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32) 
                 // the copy fills the top left of its texture (`water.rs`:
                 // made larger than asked, and only ever grown)
                 let at = hit_uv * water.size.zw / vec2<f32>(textureDimensions(water_scene));
+                water_scene_t = hi;
                 return vec4<f32>(textureSampleLevel(water_scene, water_sampler, at, 0.0).rgb, sure);
             }
         }
@@ -218,6 +226,110 @@ fn water_scene_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32) 
         before = t;
     }
     return vec4<f32>(0.0);
+}
+
+// Character Reflections (`Renderer::set_character_reflections`): the water as the
+// usual real-time water model has it, the same for everything it reflects:
+// - one reflection: the sky, the scene the ray finds (`water_scene_reflection`
+//   or the traced one), and the characters near the water, drawn mirrored
+//   under its plane this frame (`Renderer::draw_mirror`, a planar reflection
+//   turned left for right so its triangles keep their winding), the nearest
+//   of these along the reflected ray seen;
+// - weighed by Fresnel alone (Schlick, water's 0.02 head on, over the
+//   rippled normal): faint where the eye looks down at the water, a mirror
+//   where it looks along it;
+// - laid over the light that comes up through the water (its own colour and
+//   what shows through it), not into the water's colour: a reflection sits on
+//   the surface however clear the water under it is;
+// - distorted by the ripples alone: the tilted surface turns the reflected
+//   ray, so the image moves by that turn times how far the reflected thing
+//   is from the water (a foot at the waterline holds still, a head sways).
+// The sun's glints then go on top, and the shore's foam over all.
+var<private> water_refl: vec4<f32> = vec4<f32>(0.0);
+var<private> water_glint: vec3<f32> = vec3<f32>(0.0);
+var<private> water_foam: vec4<f32> = vec4<f32>(0.0);
+// how far along the reflected ray the scene's ray met something (units)
+var<private> water_scene_t: f32 = 1.0e9;
+
+// The water's `rgb` and `alpha` (its own colour and how much of what is under
+// it it hides) with the reflection, glints and foam of `water_colour` laid
+// over them, as blended (premultiplied P over what is drawn, then P / A).
+fn water_surface(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
+    if (water.mirror.x < 0.5) {
+        return vec4<f32>(rgb, alpha);
+    }
+    let f = water_refl.a;
+    var p = (1.0 - f) * alpha * rgb + f * water_refl.rgb + water_glint;
+    var a = 1.0 - (1.0 - f) * (1.0 - alpha);
+    let q = water_foam.a;
+    p = (1.0 - q) * p + q * water_foam.rgb;
+    a = 1.0 - (1.0 - q) * (1.0 - a);
+    return vec4<f32>(p / max(a, 0.0001), a);
+}
+
+// The mirror target's depth under `uv` (0 to 1 across the frame): its texel
+// by a nearest sampler, as the copy pass reads the frame's (WebGL2's GLSL
+// reads no depth texture by texel).
+fn water_mirror_depth_at(uv: vec2<f32>) -> f32 {
+    let size = max(water.size.zw, vec2<f32>(1.0));
+    let texel = clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0);
+    let at = (texel + 0.5) / vec2<f32>(textureDimensions(water_mirror_depth));
+    return textureSampleLevel(water_mirror_depth, water_nearest, at, 0.0).r;
+}
+
+// Where the point `rel` (less the eye) falls in the mirror target: xy its
+// uv (left for right, as it was drawn), z its depth, w 1 (0: behind the eye).
+fn water_mirror_uv(rel: vec3<f32>) -> vec4<f32> {
+    let q = water_project(frame.view_proj * vec4<f32>(rel, 1.0));
+    return vec4<f32>(1.0 - q.x, q.y, q.z, q.w);
+}
+
+// The mirrored point (less the eye) the mirror target holds at `uv`, depth `z`.
+fn water_mirror_point(uv: vec2<f32>, z: f32) -> vec3<f32> {
+    return water_point(vec2<f32>(1.0 - uv.x, uv.y), z);
+}
+
+// `refl` with the mirrored characters over it where one is what the
+// reflected ray from the water at `rel` (normal `n`, `view` toward the eye)
+// meets first.
+fn water_characters(refl: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    if (water.mirror.y < 0.5 || abs(rel.y - water.mirror.w) > 0.3) {
+        return refl;
+    }
+    let here = water_mirror_uv(rel);
+    if (here.w < 0.5) {
+        return refl;
+    }
+    // how far past the water the mirrored body lies along the view (flat)
+    var d = 1.5;
+    let z0 = water_mirror_depth_at(here.xy);
+    if (z0 < 0.999999 && z0 > here.z) {
+        d = clamp(length(water_mirror_point(here.xy, z0)) - length(rel), 0.0, 12.0);
+    }
+    // the rippled surface's reflected ray, mirrored under the plane: from the
+    // water it goes on as the view would, turned by the ripple
+    let r = reflect(-view, n);
+    let at = water_mirror_uv(rel + vec3<f32>(r.x, -r.y, r.z) * d);
+    if (at.w < 0.5 || any(at.xy <= vec2<f32>(0.0)) || any(at.xy >= vec2<f32>(1.0))) {
+        return refl;
+    }
+    // how much of a body is there: four depths a texel apart, each past the
+    // water, and nearer than what the scene's ray met
+    let px = 1.0 / max(water.size.zw, vec2<f32>(1.0));
+    var seen = 0.0;
+    for (var j = 0u; j < 4u; j++) {
+        let o = (vec2<f32>(f32(j & 1u), f32(j >> 1u)) - vec2<f32>(0.5)) * px;
+        let z = water_mirror_depth_at(at.xy + o);
+        if (z < 0.999999 && z > here.z) {
+            let t = length(water_mirror_point(at.xy + o, z) - rel);
+            seen += select(0.0, 0.25, t < water_scene_t + 0.3 + 0.02 * t);
+        }
+    }
+    if (seen <= 0.0) {
+        return refl;
+    }
+    let tex = at.xy * water.size.zw / vec2<f32>(textureDimensions(water_mirror));
+    return mix(refl, textureSampleLevel(water_mirror, water_sampler, tex, 0.0).rgb, seen);
 }
 
 // The layer's alpha at the shore: faded out over the first 0.4 units of
@@ -243,19 +355,32 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
     let horizon = select(sky_look(reflected, water.sky.rgb), fog_rgb(reflected), frame.fog_color.w > 0.5);
     var mirror = mix(horizon, sky_look(reflected, water.sky.rgb), clamp(reflected.y, 0.0, 1.0));
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
-    let share = min(fresnel * 0.65, 0.65);
+    // Character Reflections' water (`water_surface`): Fresnel alone, over the
+    // light through the water; else the pilot's share, in the water's colour
+    let physical = water.mirror.x > 0.5;
+    let share = select(min(fresnel * 0.65, 0.65), fresnel, physical);
     // the scene only where enough of it would show: past 6% of the colour
     if (share > 0.06 && fog > 0.02) {
         let scene = water_scene_reflection(rel, n, reflected, length(rel));
         mirror = mix(mirror, scene.rgb, scene.a);
     }
-    var colour = mix(base, mirror, share);
+    var colour = base;
+    if (physical) {
+        water_refl = vec4<f32>(water_characters(mirror, rel, n, view), share);
+    } else {
+        colour = mix(base, mirror, share);
+    }
     if (dot(frame.sun_dir.xyz, frame.sun_dir.xyz) > 0.00001) {
         let toward_sun = -normalize(frame.sun_dir.xyz);
         let halfway = toward_sun + view;
         if (dot(halfway, halfway) > 0.00001) {
             let glint = pow(max(dot(n, normalize(halfway)), 0.0), 160.0);
-            colour += frame.sun.rgb * glint * max(dot(n, toward_sun), 0.0) * sun_seen * 0.65;
+            let g = frame.sun.rgb * glint * max(dot(n, toward_sun), 0.0) * sun_seen * 0.65;
+            if (physical) {
+                water_glint = g;
+            } else {
+                colour += g;
+            }
         }
     }
     let gap = rel.y - below.y;
@@ -267,7 +392,11 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
         let band = smoothstep(0.015, 0.07, gap) * (1.0 - smoothstep(0.18, 0.65, gap));
         let foam = band * smoothstep(0.25, 0.8, breakup) * 0.42;
         let foam_colour = clamp(frame.ambient.rgb + frame.sun.rgb * sun_seen * 0.25, vec3<f32>(0.12), vec3<f32>(0.8));
-        colour = mix(colour, foam_colour, foam);
+        if (physical) {
+            water_foam = vec4<f32>(foam_colour, foam);
+        } else {
+            colour = mix(colour, foam_colour, foam);
+        }
     }
     return colour;
 }
