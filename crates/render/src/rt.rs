@@ -923,7 +923,7 @@ impl Rt {
             module: &module,
             entry_point: Some("skin"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         let pools = Pools { geo: Spans::new(geometries()), uv: Spans::new(UV_TRIANGLES), masks: Spans::new(MASKS), held: Default::default(), writes: Vec::new(), said_full: false };
         Some(Rt {
