@@ -22,13 +22,22 @@
 //! that the one below would be under 0, as many equal fans as keep the sums
 //! of the alphas and of their squares, the two meeting where the mean is the
 //! deviation; a fan whose As is 0, which changes nothing, not counted), from
-//! the copy as five bits a channel, under the pixel's own matrix entry (so
-//! the fog carries the console's 4 by 4 dither, as on a PS2), and changes the
-//! frame by what they change it. Equal fans are the GS exactly. The reference is the GS a fan
-//! at a time (`Renderer::set_ps2_sequential`: a copy and three passes a fan,
-//! slow): over Freeport's sign post's fog at night the sums come within 1 to
-//! 2 levels of it (the box the fog fills, averaged), where a blend of eight
-//! bits a channel is 6 to 9 too bright. The copy and the passes are made only
+//! the copy as five bits a channel, under each of the matrix's four entries,
+//! the four averaged, and changes the frame by what they change it. The
+//! average is what a television showed: its blur spread each 4 by 2 cell of
+//! the matrix (every entry twice) over its neighbours, so the console's dither
+//! showed in the level, never as a pattern. Under the pixel's own entry, as
+//! the console's pixels are, a PC's sharp pixels showed the matrix itself, a
+//! fixed pattern of columns over a swarm, a weapon's glow, dust and the fog
+//! (2026-12-08; Render Scale x2 had hidden it, every 2 by 2 block of its
+//! frame holding all four entries). Equal fans are the GS exactly, averaged
+//! over the entries. The reference is the GS a fan at a time
+//! (`Renderer::set_ps2_sequential`: a copy and three passes a fan, slow),
+//! under each pixel's own entry: the console's frame pixel by pixel, and over
+//! a cell of the matrix the level the sums draw on each pixel of it. Over
+//! Freeport's sign post's fog at night the sums come within 1 to 2 levels of
+//! it (the box the fog fills, averaged), where a blend of eight bits a
+//! channel is 6 to 9 too bright. The copy and the passes are made only
 //! while a fan of the fog is drawn, and only over the rectangle its fans
 //! cover; no larger frame than 3840 by 2160 (`MAX_PIXELS`: the textures are
 //! 24 bytes a pixel), above which the fog is drawn as it is.

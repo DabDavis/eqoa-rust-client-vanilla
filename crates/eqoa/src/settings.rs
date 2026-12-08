@@ -1893,7 +1893,9 @@ pub struct ClientOptions {
     /// five bits a channel (`render::Renderer::set_ps2_particles`: many faint
     /// puffs stop short of their colour, each its own, as the game shows
     /// them); Exact, blended at eight bits a channel (they pile up into a
-    /// darker mass). PS2 by default, the game's look, as Ground Fog's.
+    /// darker mass). PS2 by default, the game's look, as Ground Fog's. Both
+    /// average the dither's four entries, as a television showed them: no
+    /// pattern of columns on the screen (`render::fog16`, 2026-12-08).
     pub ps2_particles: bool,
     /// Spell Effects (Extended > Graphics > Lighting, jibrish 2026-12-06:
     /// "make this adjustable ... default PC is 64 but they can turn it down to

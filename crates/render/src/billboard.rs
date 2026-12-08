@@ -12,7 +12,9 @@
 //! pixel's DIMX entry (0 to 3) and cuts the low three bits, and many faint
 //! particles stop short of their colour, each its own, where eight bits a
 //! channel pile them up into a darker mass (the Red Swarming Death's swarm:
-//! some fifty puffs of a tenth to a quarter on a pixel).
+//! some fifty puffs of a tenth to a quarter on a pixel). The four entries'
+//! frames are averaged, as a television showed them, so the matrix leaves no
+//! pattern of columns on the screen (`fog16`).
 
 use crate::{DEPTH_FORMAT, Renderer, Textures};
 use bytemuck::{Pod, Zeroable};
