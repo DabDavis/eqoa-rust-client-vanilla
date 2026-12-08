@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Chaotic Flux no longer starts a fight
+
+- **Casting Chaotic Flux on a friend no longer turns on your auto-attack.** The game had read its "chance to deal additional damage" as an attack spell; it is a buff now, for auto-cast and Mouseover Casting too.
+
 ## 2026-12-08 · Glowing black marble sorts as a gem
 
 - **Glowing black marble now counts as a gem** in the bank's and bags' Gems and Crafting filters and their sort, like the Zaoran Plateau's other glowing gems.

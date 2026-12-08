@@ -283,7 +283,11 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // Blast, "Target, ecrease Hitpoints by 708 ; Increase 30% based on DEX",
     // was guessed a buff, cast at its caster, refused and switched off)
     let w = not_lasting_words(&d);
-    let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround"]);
+    // a proc laid on a friend's attacks names the damage it adds ("Imbues
+    // your attacks ... a chance to deal additional arcane damage": the
+    // enchanter's Chaotic Flux, Live petition 5954, was guessed an attack and
+    // started the auto-attack on a friend it was cast at)
+    let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround", "imbue", "your attacks", "your weapon"]);
     if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
         return Some(Kind::Attack);
     }
@@ -1197,6 +1201,8 @@ mod tests {
         assert_eq!(g("Mend", "Heal some of your wounds. Modified by WIS.", 0), Some(Kind::Heal));
         // a heal set off by a hit on its wearer is a buff (petition 5183)
         assert_eq!(g("Fervor", "A damage shield that heals you over time when you are hit. Modified by CHA and level.", 0), Some(Kind::Buff));
+        // a proc cast on a friend's attacks is a buff, never an attack (Live 5954)
+        assert_eq!(g("Chaotic Flux", "Imbues your attacks with chaotic arcane energy, giving them a chance to deal additional arcane damage.", 1), Some(Kind::Buff));
         assert_eq!(g("Fire Elementaling", "MAG Pet Summon - Fire Elemental to fight by your side.", 0), Some(Kind::Pet));
         assert_eq!(g("Decaying Flesh", "Summons a zombie to aid you.", 0), Some(Kind::Pet));
         assert_eq!(g("Primal Spirit", "Summons Pet", 0), Some(Kind::Pet));
