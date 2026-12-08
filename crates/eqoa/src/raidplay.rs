@@ -240,6 +240,14 @@ impl Play {
         self.raid.rolls.roll(r, now);
     }
 
+    /// A loot roll as if the server had sent it (0x7E45: 120 seconds, Need
+    /// allowed, its item "Test Roll <id>"), for `EQOA_ROLL` in a playshot.
+    pub fn fake_roll(&mut self, id: u32) {
+        let mut it = net::dump::NetItem::default();
+        it.item.name = format!("Test Roll {id}");
+        self.raid_roll(Roll { id, seconds: 120, may_need: true, item: Some(Box::new(it)) });
+    }
+
     /// A roll's choice made (a click, ✕ while R2 holds the d-pad on it).
     fn make_roll(&mut self, id: u32, c: Choice) {
         eprintln!("play: loot roll {id}: {c:?}");
@@ -509,6 +517,45 @@ impl Play {
         self.raid.rolls.is_open() || self.raid.ready.is_open()
     }
 
+    /// A death does not take the rolls (jibrish, 2026-12-07: "if a player
+    /// dies they cant roll on the loot. This needs to pop up and persist
+    /// whereever they are, even if they die, until they roll / pass"; the
+    /// server gives the fallen their seats, go-eqoa-server's fallen.go).
+    /// Until now the death's fade to black (`DrawFade`, drawn over
+    /// everything) hid the strips 4 seconds in, and the pad was not read at
+    /// all while dead (`PadKeys` does nothing while `m_pC1B0` is set). While
+    /// the player lies dead with a strip up, the strips are drawn over the
+    /// fade (`play`'s HUD frame) and the pad reaches them (`pad_frozen`,
+    /// `dead_key`). The respawn and a world change keep them as ever (`Play`
+    /// lives on); the server ends each roll, answered or over.
+    pub(super) fn rolls_over_fade(&self) -> bool {
+        self.is_dead() && self.rolls_up()
+    }
+
+    /// The pad is not read: dead (the game's `PadKeys` does nothing), but
+    /// not while a roll's or the ready check's strip is up, or R2 still
+    /// holds the chat box's history it reached them by (its let go must
+    /// come). Its keys then go to the strips alone (`dead_key`).
+    pub fn pad_frozen(&self) -> bool {
+        self.is_dead() && !self.rolls_up() && self.mode != 33
+    }
+
+    /// A key while dead with a strip up (`set_key`, once no window took it):
+    /// R2 is the chat box's history as in play (mode 33, which has the keys
+    /// from then on: right gives the strips the d-pad, ✕ makes the lit
+    /// choice, R2 let go hands it back), and every other key does nothing,
+    /// as the game's `SetKey` while dead. False alive, or with no strip up
+    /// (every key goes on as before).
+    pub(super) fn dead_key(&mut self, key: i32, down: bool) -> bool {
+        if !self.is_dead() || !self.rolls_up() {
+            return false;
+        }
+        if key == 143 {
+            self.chat_history_key(key, down);
+        }
+        true
+    }
+
     /// The strips have the d-pad (the keyboard's left, right and Enter are theirs).
     pub fn rolls_focused(&self) -> bool {
         self.raid.rolls.focused() || self.raid.ready.focused()
@@ -760,6 +807,65 @@ mod tests {
         // the server's end closes the strip
         p.raid_roll(Roll { id: 7, ..Default::default() });
         assert!(!p.raid.rolls.is_open());
+    }
+
+    /// The player dead (0x005E's death camera), as `set_key` hands it a key:
+    /// a window first, then `dead_key`.
+    fn dead(p: &mut Play) {
+        p.death = Some(crate::death::DeathCam::new([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 5.0]));
+    }
+    fn dead_press(p: &mut Play, key: i32, down: bool) -> bool {
+        p.typing.is_some() || p.window_key(key, down) || p.dead_key(key, down)
+    }
+
+    /// Dead with a roll up (jibrish, 2026-12-07: "if a player dies they cant
+    /// roll on the loot"): the strips go over the death's fade, the pad is
+    /// read, and R2, right and ✕ make the choice as in play, while ✕
+    /// alone (play's attack) does nothing. The choice made and the strip
+    /// gone, the pad is frozen again once R2 is let go and the keys go on as
+    /// before. The controls: alive, none of it.
+    #[test]
+    fn a_dead_player_still_answers_its_rolls() {
+        let mut p = play();
+        p.mode = 0;
+        p.raid_roll(roll(7));
+        assert!(!p.rolls_over_fade() && !p.pad_frozen(), "alive: as ever");
+        assert!(!p.dead_key(143, true), "alive: no dead keys");
+        dead(&mut p);
+        assert!(p.rolls_over_fade(), "dead: the strips over the fade");
+        assert!(!p.pad_frozen(), "dead: the pad still read");
+        // ✕ alone is not play's attack while dead
+        assert!(dead_press(&mut p, 134, true) && dead_press(&mut p, 134, false));
+        assert!(!p.auto_attack && sent(&mut p).is_empty());
+        // R2 held (the chat box's history), right to the strips, ✕ the lit choice
+        assert!(dead_press(&mut p, 143, true));
+        assert_eq!(p.mode, 33);
+        assert!(dead_press(&mut p, 137, true) && p.raid.rolls.focused());
+        dead_press(&mut p, 137, false);
+        assert!(dead_press(&mut p, 134, true));
+        assert_eq!(sent(&mut p), [net::raid::roll_choice(7, Choice::Need)]);
+        assert!(!p.raid.rolls.is_open() && !p.rolls_over_fade());
+        assert!(!p.pad_frozen(), "R2 still held: its let go is read");
+        assert!(dead_press(&mut p, 143, false));
+        assert_eq!(p.mode, 0);
+        assert!(p.pad_frozen(), "no strip up: dead as ever");
+        assert!(!p.dead_key(134, true), "no strip up: the key goes on as before");
+    }
+
+    /// Dead, a click on a strip makes its choice (the strips drawn over the
+    /// fade are where the clicks go), as alive.
+    #[test]
+    fn a_dead_player_clicks_its_roll() {
+        let mut p = play();
+        p.mode = 0;
+        p.raid_roll(roll(4));
+        dead(&mut p);
+        let (vui, mut nr) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        p.run_rolls(&vui, &mut nr);
+        let size = (640, 448);
+        let greed = render::ui::window_from_frame(size, [436.0 + 98.0, 164.0 + 33.0]);
+        assert!(p.point(crate::mouse::Click::Target(greed[0] as f64, greed[1] as f64), size, false));
+        assert_eq!(sent(&mut p), [net::raid::roll_choice(4, Choice::Greed)]);
     }
 
     /// The wheel over the strips scrolls them and is theirs (so it does not

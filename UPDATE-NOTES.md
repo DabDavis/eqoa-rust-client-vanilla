@@ -9,6 +9,13 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.
 
+## 2026-12-07 · Loot rolls stay up when you die
+
+- **Fixed: dying took your Need Before Greed rolls away.** The black death screen covered the roll windows, and your controller did nothing until you came back to life, so a roll could run out while you lay dead.
+- **Now the roll windows stay on top of the death screen**, and you can answer them while dead: click Need, Greed or Pass, or hold R2 and press right on the controller (C and the right arrow on the keyboard), as when alive.
+- The windows stay up through your respawn and any zone change, until you choose or the roll's time runs out.
+- With a server update, logging back in (or reconnecting) also brings back any roll you have not answered yet.
+
 ## 2026-12-07 · Auto-cast keeps your first ability first
 
 - **Fixed: auto-cast sometimes skipped your first auto ability at the start of a fight** (for example True Shot or Manticore Tail) and used the next one first. As a creature came into range, auto-cast fired a step before the server counted it in range. The server refused it, auto-cast waited 3 seconds to try that ability again, and the next one went first.
