@@ -131,10 +131,74 @@ pub struct Gi {
     pub strength: f32,
     pub radius: f32,
     /// Bounce Light: the light's strengths, exposure and white balance, as
-    /// the look test's (`Look`; its paths, bounces and debug unused)
+    /// the look test's (`Look`; its paths, bounces and debug unused; its
+    /// `fill` Dark Places' painted fill)
     pub light: Look,
-    /// 0 the picture; 1 the traced term alone
+    /// Bounce Light's dark places (`Dark`, the options' Dark Places): `None`
+    /// neither, as Bounce Light was first built (the shot tool's unless
+    /// `EQOA_GI_DARK`)
+    pub dark: Option<Dark>,
+    /// the most the exposure rises where the frame sees no sky (`gi.wgsl`'s
+    /// `gi_exposure`, from `light.exposure` outdoors); 0 none
+    pub indoor: f32,
+    /// the eye's key indoors: the exposure there is this over the light the
+    /// eye has gathered (`rtgi.wgsl`'s `adapt`), from `light.exposure` to
+    /// `indoor`
+    pub key: f32,
+    /// 0 the picture; 1 the traced term alone; 3 the dark places' shares
+    /// (red the ray ran clear a few steps, green the sky seen overhead, blue
+    /// how far the eye is indoors); 4 the eye's values (fragments nearer
+    /// than 30 its exposure over 10)
     pub debug: u32,
+}
+
+/// How Bounce Light draws the places the sky does not light (caves,
+/// dungeons, a city under its roof, a house's rooms), which the PS2 lit by
+/// light painted into their walls (the user's 2026-12-07, shown both after
+/// the look test: "Can we add a toggle for both in game? Let the players
+/// choose").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dark {
+    /// the painted light kept as a fill where no sky is seen overhead,
+    /// dimmed where the spot is boxed in within a few steps, the lamps
+    /// traced over it at the game's strength (the look test's B)
+    Fill,
+    /// only the lamps light them, up to three times as strong and reaching
+    /// two and a half times as far, and the exposure rises, both as far as
+    /// the eye is indoors (the look test's A, which boosted them in its dark
+    /// scenes alone): under the open sky the lamps are the game's
+    Torches,
+}
+
+/// The torches' eye key (`Gi::key`), chosen by eye beside the look test's
+/// pictures.
+const TORCH_KEY: f32 = 0.05;
+
+/// Torches Only's knobs (`Dark::Torches`): the lamps' strength and reach
+/// (times theirs), the most the exposure rises indoors (`Gi::indoor`) and
+/// the eye's key there (`Gi::key`). A place may have its own (the eqoa
+/// crate's `darkzones`: Klick'Anon's pale stone, which these blew to
+/// yellow, and Guk's halls under its blue lanterns).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Torches {
+    pub points: f32,
+    pub reach: f32,
+    pub indoor: f32,
+    pub key: f32,
+}
+
+/// Torches Only's knobs everywhere a place has none of its own: the lamps
+/// at 3 and 2.5 their reach, the exposure up to 4 (the look test's A).
+pub const TORCHES: Torches = Torches { points: 3.0, reach: 2.5, indoor: 4.0, key: TORCH_KEY };
+
+impl Torches {
+    /// `t` of the way from these knobs to `to` (0 these, 1 `to`), each
+    /// knob alike.
+    pub fn toward(self, to: Torches, t: f32) -> Torches {
+        let t = t.clamp(0.0, 1.0);
+        let m = |a: f32, b: f32| if t >= 1.0 { b } else { a + (b - a) * t };
+        Torches { points: m(self.points, to.points), reach: m(self.reach, to.reach), indoor: m(self.indoor, to.indoor), key: m(self.key, to.key) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,8 +219,47 @@ impl Gi {
             strength: 0.8,
             radius: 8.0,
             light: Look { paths: 1, bounces: 1, exposure: 1.4, sky: 2.5, sun: 1.0, points: 1.0, emissive: 1.0, reach: 1.0, fill: 0.0, balance: 0.7, debug: 0 },
+            dark: None,
+            indoor: 0.0,
+            key: 0.0,
             debug: 0,
         }
+    }
+
+    /// These settings with dark places drawn as `d` (the look test's
+    /// knobs for its pictures A and B: the fill at 1; or the lamps at 3
+    /// and 2.5 their reach and the exposure up to 4, the lodge's, where the
+    /// room is as dim as it was, as low as 1.4 where the lantern lights it,
+    /// the cave's: the receivers take the lamps' and the exposure as far as
+    /// the eye is indoors, `gi.wgsl`'s `gi_boost` and `gi_exposure`).
+    pub fn dark(self, d: Dark) -> Gi {
+        let (fill, points, reach, indoor, key) = match d {
+            Dark::Fill => (1.0, 1.0, 1.0, 0.0, 0.0),
+            Dark::Torches => (0.0, TORCHES.points, TORCHES.reach, TORCHES.indoor, TORCHES.key),
+        };
+        Gi { light: Look { fill, points, reach, ..self.light }, dark: Some(d), indoor, key, ..self }
+    }
+
+    /// These settings with Torches Only's knobs `t` (a place's own,
+    /// `Torches`); unchanged unless the dark places are Torches Only.
+    pub fn torches(self, t: Torches) -> Gi {
+        if self.dark != Some(Dark::Torches) {
+            return self;
+        }
+        Gi { light: Look { points: t.points, reach: t.reach, ..self.light }, indoor: t.indoor, key: t.key, ..self }
+    }
+
+    /// Torches Only's knobs as these settings have them; `None` unless the
+    /// dark places are Torches Only.
+    pub fn torches_knobs(&self) -> Option<Torches> {
+        (self.dark == Some(Dark::Torches)).then_some(Torches { points: self.light.points, reach: self.light.reach, indoor: self.indoor, key: self.key })
+    }
+
+    /// Whether `other` is these settings but for Bounce Light's knobs (its
+    /// light's strengths, Dark Places): the receivers and their structure
+    /// stay as they are, the knobs being their uniform's.
+    pub fn same_but_knobs(&self, other: &Gi) -> bool {
+        self.mode == other.mode && self.debug == other.debug
     }
 }
 
@@ -488,14 +591,16 @@ pub(crate) fn group3_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     };
     let mut out = vec![crate::uniform_entry(3, fs), storage(7), storage(8), storage(9)];
-    // Traced Light's: last frame's light (`rtgi`)
+    // Traced Light's: last frame's light and its dark places' shares (`rtgi`)
     if gi().is_some() && look().is_none() {
-        out.push(wgpu::BindGroupLayoutEntry {
-            binding: 10,
-            visibility: fs,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-            count: None,
-        });
+        for binding in [10, 11] {
+            out.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            });
+        }
     }
     out
 }
@@ -516,14 +621,17 @@ pub(crate) struct Uniform {
     pub scales: [f32; 4],
     pub zenith: [f32; 4],
     pub horizon: [f32; 4],
-    /// the look test's white balance: what the radiance is multiplied by
+    /// the look test's white balance: what the radiance is multiplied by; w
+    /// Traced Light's exposure indoors (`Gi::indoor`, 0 none)
     pub balance: [f32; 4],
     /// Traced Light (`Gi`, `gi.wgsl`): x its mode (0 none), y the Sky
     /// Light's strength, z the debug view, w 1 where last frame's light is
     /// there to read
     pub gi: [f32; 4],
     /// the frame's size (its texture's in use is that over z, rounded up:
-    /// `rtgi`), the frame's pixels a texel
+    /// `rtgi`), the frame's pixels a texel; w the row of the dark places'
+    /// texture that holds how far the eye is indoors (`rtgi::EYE_ROW`, 0
+    /// none)
     pub gi_size: [f32; 4],
     /// last frame's view-projection relative to its eye, and this frame's
     /// eye less that one (where a fragment was last frame)
@@ -983,6 +1091,7 @@ impl Rt {
         // there)
         if let Some(g) = &self.gi {
             out.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&g.irr_view) });
+            out.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&g.open_view) });
         }
         out
     }
@@ -1559,6 +1668,13 @@ impl Rt {
             u.zenith = [zenith.x, zenith.y, zenith.z, l.reach];
             u.horizon = [horizon.x, horizon.y, horizon.z, l.fill];
             u.balance = [wb.x, wb.y, wb.z, 0.0];
+            // Dark Places' torches: the exposure indoors at most and the
+            // eye's key (`gi_exposure`; the look test's debug in scales.w
+            // is not Traced Light's)
+            if let Some(g) = gi().filter(|g| g.mode == GiMode::Bounce && look().is_none()) {
+                u.balance[3] = g.indoor.max(0.0);
+                u.scales[3] = g.key.max(0.0);
+            }
         }
         u
     }
@@ -1644,6 +1760,32 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's
+    /// lamps, exposure ceiling and key and nothing else, the knobs alone
+    /// (`same_but_knobs`: nothing remade); Painted Fill and the shot tool's
+    /// neither are left as they are. `Torches::toward` goes all the way at 1
+    /// and holds the ends.
+    #[test]
+    fn a_places_own_torches_change_only_torches_onlys_knobs() {
+        let own = Torches { points: 2.0, reach: 2.0, indoor: 3.0, key: 0.035 };
+        let t = Gi::with(GiMode::Bounce).dark(Dark::Torches);
+        assert_eq!(t.torches_knobs(), Some(TORCHES), "Torches Only's own everywhere");
+        let k = t.torches(own);
+        assert_eq!(k.torches_knobs(), Some(own));
+        assert_eq!((k.light.fill, k.light.sky, k.light.sun, k.light.exposure, k.mode, k.dark), (t.light.fill, t.light.sky, t.light.sun, t.light.exposure, t.mode, t.dark));
+        assert!(k.same_but_knobs(&t) && k != t, "knobs only");
+        let f = Gi::with(GiMode::Bounce).dark(Dark::Fill);
+        assert_eq!(f.torches(own), f, "Painted Fill untouched");
+        assert_eq!(f.torches_knobs(), None);
+        let none = Gi::with(GiMode::Bounce);
+        assert_eq!(none.torches(own), none, "neither untouched");
+        assert_eq!(TORCHES.toward(own, 0.0), TORCHES);
+        assert_eq!(TORCHES.toward(own, 1.0), own);
+        assert_eq!(TORCHES.toward(own, 7.0), own, "held at the end");
+        let half = TORCHES.toward(own, 0.5);
+        assert!((half.points - 2.5).abs() < 1e-6 && (half.reach - 2.25).abs() < 1e-6 && (half.indoor - 3.5).abs() < 1e-6 && (half.key - 0.0425).abs() < 1e-6, "{half:?}");
+    }
 
     /// Spans given back are taken again, merged with their neighbours, and
     /// the pool's end comes back when its last span goes.
