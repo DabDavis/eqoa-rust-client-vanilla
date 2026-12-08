@@ -6053,6 +6053,8 @@ impl ApplicationHandler for App {
             let info = adapter.get_info();
             eprintln!("offscreen {w}x{h} on {:?}", info.name);
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            // a test's Graphics Preset only (`EQOA_PRESET`: `settings::first_preset`)
+            crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: false, mobile: cfg!(target_os = "android"), gl: info.backend == wgpu::Backend::Gl });
             // a device that traces rays while Ray Tracing is on (`render::rt`)
             render::rt::note_adapter(&adapter);
             render::rt::set_wanted(crate::settings::client().ray_tracing);
@@ -6118,6 +6120,10 @@ impl ApplicationHandler for App {
         {
             let info = adapter.get_info();
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            // the device's Graphics Preset: recommended, and a new install's
+            // kept (`settings::note_device`), before anything reads the rows
+            // it sets (Ray Tracing's below)
+            crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: false, mobile: cfg!(target_os = "android"), gl: info.backend == wgpu::Backend::Gl });
             crate::gpustart::step(&format!("{} ({:?}, driver {} {}): asking for its device", info.name, info.backend, info.driver, info.driver_info));
             if crate::gpustart::software(&info.name, info.device_type == wgpu::DeviceType::Cpu) {
                 crate::gpustart::step(&format!("{} draws without the graphics card (software): the game will be slow; the graphics card's driver may need installing or updating", info.name));

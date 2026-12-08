@@ -161,7 +161,7 @@ or a browser (each described where it lives below):
 - **The start menu's windows over the world**, with no green backdrop behind
   them.
 - **The Extended options, by folder** (2026-12-07, `options::ALL_CATEGORIES`, each
-  page naming its folders): **Graphics** (Display, Image Quality, Lighting & Shadows with
+  page naming its folders): **Graphics** (Preset, Display, Image Quality, Lighting & Shadows with
   Glow beside HDR Lighting, Effects, World, Foliage, Characters, natively Texture Packs; ray
   tracing's rows a Ray Tracing page after Lighting & Shadows), **HUD** (HUD Layout,
   Size & Sharpness, Action Bars, Status Windows, Group & Raid, Target, Name Plates),
@@ -173,6 +173,21 @@ or a browser (each described where it lives below):
   Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
+- **Graphics Preset** (2026-12-08, `presets.rs`; the Graphics folder's first entry and its
+  page's title, shown as "Graphics: Medium", or "Graphics: Custom" when the rows are none of
+  them, `options::preset_label`): Low, Medium, High
+  and Ultra, each row putting its preset's Graphics rows on at a second press (`arm`),
+  nothing else touched (Display's rows, Fog, the PS2 blends, World Art, the texture packs
+  are the player's). Low is everything off but Mipmaps and Level of Detail (off, each costs
+  more), Medium Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
+  Distance 2x, Texture Filtering 4x; High the rest of the lighting, Improved Water, 2x
+  plants to 3x, 96 characters to 300; Ultra every row at its most, ray tracing on Bounce
+  included. A new install (no options kept, its own or its account's) takes its device's
+  (`presets::recommend`, `settings::note_device`, as its adapter is made): a phone, WebGL,
+  software or built-in graphics Low, a strong card or an Apple M Pro/Max/Ultra High, any
+  other computer and a browser Medium, never Ultra; the Preset page names it
+  ("Recommended for this device"). A scripted or offscreen run takes none unless
+  `EQOA_PRESET=<low|medium|high|ultra|auto|off>`.
 - **The Extended options** (as first built), a page for each of Video (Display: a window or full
   screen, as F11 and Alt+Enter toggle it; Brightness, Frame Rate, VSync, Render
   Scale: x1, x2 or x4, Loading Screens: Longer or Instant), World (Fog, Mipmaps,

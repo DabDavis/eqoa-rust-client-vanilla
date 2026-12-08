@@ -569,6 +569,59 @@ pub fn account_notice_seen() {
     let _ = store::write(NOTICE_FILE, b"seen\n");
 }
 
+// ---- Graphics Preset by the device (`presets`) ---------------------------------------
+
+/// A new install: window 1 with no options kept, neither its own (client.opt,
+/// game.opt: a login through the server list keeps the home shard there) nor
+/// an account's (a login in this run, before the adapter is made, as `eqoa
+/// play` logs in, names an account that has kept none yet).
+fn new_install() -> bool {
+    place() == 0 && [CLIENT_FILE, GAME_FILE].iter().all(|f| store::read(f).is_none()) && ["client", "game"].iter().all(|w| account_read(w).is_none())
+}
+
+/// The preset a new install takes: `EQOA_PRESET`'s when set (a key, `auto`
+/// for the device's, `off` for none); else the device's, but in a run a
+/// script drives or drawn offscreen (a test's, whose options are its own).
+fn first_preset(device: crate::presets::Preset) -> Option<crate::presets::Preset> {
+    #[cfg(not(target_arch = "wasm32"))]
+    match std::env::var("EQOA_PRESET").ok().as_deref().map(str::trim) {
+        Some("off") => return None,
+        Some("auto") => return Some(device),
+        Some(k) if !k.is_empty() => return crate::presets::Preset::from_key(k).or(Some(device)),
+        _ if !crate::input::from_device() || std::env::var_os("EQOA_OFFSCREEN").is_some() => return None,
+        _ => {}
+    }
+    Some(device)
+}
+
+/// The preset recommended for the device the game draws on (the Preset
+/// page's note); Medium until it is known (`note_device`).
+pub fn recommended() -> crate::presets::Preset {
+    RECOMMENDED.with(|r| r.get()).unwrap_or(crate::presets::Preset::Medium)
+}
+
+/// The device the game draws on, once its graphics adapter is made: its
+/// preset (`presets::recommend`) is the one recommended from now, and on a
+/// new install (`new_install`) the one kept at once, as Save Changes keeps
+/// it; an install that kept options is left as it is. The preset kept, if
+/// one was.
+pub fn note_device(d: &crate::presets::Device) -> Option<crate::presets::Preset> {
+    let device = crate::presets::recommend(d);
+    RECOMMENDED.with(|r| r.set(Some(device)));
+    if !new_install() {
+        return None;
+    }
+    let p = first_preset(device)?;
+    let c = p.apply(ClientOptions::default());
+    if let Err(e) = write_client(c) {
+        crate::say(&format!("options: the {} preset for a new install was not kept: {e}", p.name()));
+        return None;
+    }
+    CLIENT.with(|x| x.set(Some((cache_key(), c))));
+    crate::say(&format!("options: a new install on {:?} ({:?}{}{}{}): {}", d.name, d.chip, if d.page { ", a page" } else { "" }, if d.mobile { ", mobile" } else { "" }, if d.gl { ", GL" } else { "" }, p.name()));
+    Some(p)
+}
+
 /// `client`'s cache key: the window's place and the account's generation
 /// (a login reads the options again, on every thread that cached them).
 fn cache_key() -> usize {
@@ -3568,6 +3621,8 @@ thread_local! {
     static CLIENT: Cell<Option<(usize, ClientOptions)>> = const { Cell::new(None) };
     /// The frame rate when none was chosen (`set_platform_rate`).
     static PLATFORM_RATE: Cell<FrameRate> = const { Cell::new(FrameRate::Display) };
+    /// The device's preset (`note_device`), none before its adapter is made.
+    static RECOMMENDED: Cell<Option<crate::presets::Preset>> = const { Cell::new(None) };
     /// When the next capped frame is due (`now_ms`'s clock).
     static FRAME_DUE: Cell<f64> = const { Cell::new(0.0) };
     /// The display's refresh, in ms (`set_display_refresh`).
@@ -4966,6 +5021,7 @@ pub mod testing {
         super::BINDS_KEPT.with(|c| *c.borrow_mut() = None);
         crate::multibox::testing::set_place(None);
         super::PLATFORM_RATE.with(|p| p.set(super::FrameRate::Display));
+        super::RECOMMENDED.with(|r| r.set(None));
         super::FRAME_DUE.with(|d| d.set(0.0));
         super::DISPLAY_GAP.with(|g| g.set(1000.0 / 60.0));
         super::FILE_SHARED.with(|f| f.set(None));
@@ -7304,6 +7360,54 @@ mod tests {
             assert!((59.0..=61.0).contains(&fps) && min > 11.0, "60 on {hz} Hz: {fps}, {min}");
         }
         assert_eq!(run(165.0, 0.0, 0.0, f64::INFINITY).0, 165.0, "the control");
+    }
+
+    /// A new install keeps its device's Graphics Preset at once; an install
+    /// that kept options or logged in before (game.opt) is left as it is, its
+    /// device's preset only recommended.
+    #[test]
+    fn a_new_install_takes_its_devices_preset() {
+        use crate::presets::{Chip, Device, Preset};
+        let builtin = Device { name: "AMD Radeon(TM) Graphics", chip: Chip::Builtin, page: false, mobile: false, gl: false };
+        let strong = Device { name: "NVIDIA GeForce RTX 5070", chip: Chip::Card, ..builtin };
+        testing::reset(false);
+        assert_eq!(recommended(), Preset::Medium, "before the adapter is known");
+        assert_eq!(note_device(&builtin), Some(Preset::Low));
+        assert_eq!((recommended(), client().entity_slots, client().flora, client().dynamic_lighting), (Preset::Low, 24, 0, false));
+        assert_eq!(Preset::of(&client()), Some(Preset::Low));
+        assert!(String::from_utf8(store::read(CLIENT_FILE).unwrap()).unwrap().contains("spell_effects=24"), "kept, as Save Changes keeps it");
+        assert_eq!(note_device(&builtin), None, "the next start: client.opt is there");
+        testing::reset(false);
+        assert_eq!(note_device(&strong), Some(Preset::High));
+        assert!(client().hdr_lighting && client().entity_slots == 96 && !client().ray_tracing, "High, never Ultra");
+        testing::reset(false);
+        let phone = Device { name: "Adreno (TM) 740", chip: Chip::Builtin, page: false, mobile: true, gl: false };
+        assert_eq!(note_device(&phone), Some(Preset::Low));
+        testing::reset(false);
+        let page = Device { name: "", chip: Chip::Unknown, page: true, mobile: false, gl: false };
+        assert_eq!(note_device(&page), Some(Preset::Medium));
+        assert!(client().dynamic_lighting && client().sun_shadows && client().improved_sky);
+        // the control: a player who logged in before and never saved the
+        // Extended rows keeps the defaults they played with
+        testing::reset(false);
+        testing::put(GAME_FILE, &[0u8; CARD_SIZE]);
+        assert_eq!(note_device(&builtin), None);
+        assert_eq!((recommended(), client()), (Preset::Low, ClientOptions::default()));
+        testing::reset(false);
+        testing::put(CLIENT_FILE, b"lod=on\n");
+        assert_eq!(note_device(&builtin), None, "nor one who kept options");
+        testing::reset(false);
+        testing::put(&account_file("127.0.0.1+someone", "client"), b"lod=on\n");
+        set_account_now(Some("127.0.0.1+someone".into()));
+        assert_eq!(note_device(&builtin), None, "nor an account that kept options");
+        testing::reset(false);
+        set_account_now(Some("127.0.0.1+new".into()));
+        assert_eq!(note_device(&builtin), Some(Preset::Low), "a login before the adapter, of an account that kept none: new");
+        assert!(store::read(&account_file("127.0.0.1+new", "client")).is_some(), "kept for the account too");
+        testing::reset(true);
+        assert_eq!(note_device(&builtin), None, "a store that refuses keeps nothing");
+        assert_eq!(client(), ClientOptions::default());
+        testing::reset(false);
     }
 
     #[test]

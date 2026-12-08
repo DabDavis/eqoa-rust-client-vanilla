@@ -870,6 +870,9 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
     let mobile = web_sys::window()
         .and_then(|w| js_sys::Reflect::get(&w, &"eqoaMobile".into()).ok())
         .is_some_and(|v| v.is_truthy());
+    // the device's Graphics Preset: recommended, and a new install's kept
+    // (`settings::note_device`); a page's WebGPU names no card
+    crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: true, mobile, gl: info.backend == wgpu::Backend::Gl });
     let rate = crate::settings::FrameRate::browser_default(mobile, info.backend == wgpu::Backend::Gl, page_flag("uncapped"));
     crate::settings::set_platform_rate(rate);
     // the rate the page keeps (the options' Frame Rate, else the platform's)

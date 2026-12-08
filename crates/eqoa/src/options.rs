@@ -1265,6 +1265,10 @@ impl WndOptions {
                             cues.push(8);
                         }
                     }
+                    // a Graphics Preset row: its preset's rows from the next
+                    // frame, as each row's own change is, at a second press
+                    // (`preset_press`), as ✕ does it (`select`)
+                    item if preset_of_row(item).is_some() => self.preset_press(&mut c, cues),
                     // Text: every font drawn from the next frame (`viewer`)
                     30 => c.text = c.text.other(),
                     // Loading Screens: the next long trip's (`loading`)
@@ -1614,7 +1618,7 @@ impl WndOptions {
         }
         // (Texture Folder, Reset DPS Meter and Settings Transfer's rows make
         // their own sound)
-        let inert = (self.item == 26 && cfg!(target_arch = "wasm32")) || self.item == MASTER_VOLUME || self.item == 55 || self.item == 72 || self.item == 77 || self.item == RESET_TOUCH || self.item == CHAT_FADE_DELAY || transfer_row(self.item).is_some();
+        let inert = (self.item == 26 && cfg!(target_arch = "wasm32")) || self.item == MASTER_VOLUME || self.item == 55 || self.item == 72 || self.item == 77 || self.item == RESET_TOUCH || self.item == CHAT_FADE_DELAY || transfer_row(self.item).is_some() || preset_of_row(self.item).is_some();
         let slides = matches!(self.item, 3 | 4) || slider_at(self.item).is_some();
         if !slides && !inert && ((0..=11).contains(&self.item) || extended(self.item)) {
             cues.push(11);
@@ -1705,6 +1709,14 @@ impl WndOptions {
         // any other row of a page it does nothing, as on the game's
         if self.page == 3 && self.cat.is_some() && self.item == 55 {
             cues.push(if crate::texpack::open_folder() { 8 } else { 9 });
+            return false;
+        }
+        // and on a Graphics Preset row puts its preset on, at a second press
+        // (`preset_press`)
+        if self.page == 3 && self.cat.is_some() && preset_of_row(self.item).is_some() {
+            let mut c = crate::settings::client();
+            self.preset_press(&mut c, cues);
+            crate::settings::set_client(c);
             return false;
         }
         // and on Rebuild Pack Cache rebuilds it, at a second press (`arm`)
@@ -1873,7 +1885,8 @@ impl WndOptions {
         let cat = category(c);
         let path = self.path();
         let long = cat.items.len() > STANDARD_PAGE_ITEMS;
-        let title = titled(&path, cat.name);
+        // the Preset page's its menu entry's, "Graphics: High"
+        let title = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(&path, cat.name) };
         if long {
             Self::extended_window(vui, r, &self.window, &mut self.window2, 440, cat.items.len(), &title);
         } else {
@@ -1906,6 +1919,34 @@ impl WndOptions {
             self.armed = Some(self.item);
             cues.push(11);
             false
+        }
+    }
+
+    /// A Graphics Preset row's press (left, right or ✕; jibrish, 2026-12-08,
+    /// "low/medium/high/ultra"): the first arms it ("Press again to apply"),
+    /// the second puts its preset's rows into `c` (sound 8), every other row
+    /// as it was, kept as any row's change is (Save Changes); a row whose
+    /// preset the rows are already does nothing (sound 9). Ray Tracing turned
+    /// on so starts as its own row does (`gpustart::turned_on`).
+    fn preset_press(&mut self, c: &mut ClientOptions, cues: &mut Vec<i32>) {
+        let Some(p) = preset_of_row(self.item) else { return };
+        if crate::presets::Preset::of(c) == Some(p) {
+            self.armed = None;
+            cues.push(9);
+            return;
+        }
+        if self.arm(cues) {
+            let was = c.ray_tracing;
+            *c = p.apply(*c);
+            // the page's title names the preset now ("Graphics: High")
+            self.window2.set_title(Some(&wide(&preset_label(c))));
+            #[cfg(not(target_arch = "wasm32"))]
+            if c.ray_tracing && !was {
+                crate::gpustart::turned_on();
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = was;
+            cues.push(8);
         }
     }
 
@@ -2373,7 +2414,14 @@ impl WndOptions {
         }
         // a reset or a rebuild pressed once (`arm`): the second press wanted
         if self.armed == Some(self.item) && CATEGORIES[c].items.contains(&self.item) {
-            return Some(if self.item == PACK_REBUILD { "Press again to rebuild" } else { "Press again to reset" }.to_string());
+            return Some(if self.item == PACK_REBUILD {
+                "Press again to rebuild"
+            } else if preset_of_row(self.item).is_some() {
+                "Press again to apply"
+            } else {
+                "Press again to reset"
+            }
+            .to_string());
         }
         // Merc Names: what Hide Others keeps, or that this server has
         // no mercs to hide (it sent no 0x7E5B)
@@ -2435,6 +2483,7 @@ impl WndOptions {
                 _ => None,
             },
             Note::ChatTabs => Some("Name a tab in chat: /tabname 1 Loot".to_string()),
+            Note::Preset => preset_of_row(self.item).map(|p| if p == crate::settings::recommended() { "Recommended for this device" } else { p.about() }.to_string()),
             Note::Shortcuts => match self.item {
                 SHARED_SHORTCUTS => Some("L2's menus on every character of the account".to_string()),
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
@@ -2836,6 +2885,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
     (IMPROVED_SKY, "Improved Sky"),
+    (PRESET_LOW, "Low"),
+    (PRESET_MEDIUM, "Medium"),
+    (PRESET_HIGH, "High"),
+    (PRESET_ULTRA, "Ultra"),
     (TEXTURE_FILTERING, "Texture Filtering"),
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
@@ -3038,6 +3091,34 @@ pub(crate) const FEET_ON_SLOPES: i32 = 343;
 pub(crate) const IMPROVED_WATER: i32 = 396;
 /// Improved Sky (2026-12-08, Graphics > World; `ClientOptions::improved_sky`).
 pub(crate) const IMPROVED_SKY: i32 = 407;
+/// Graphics Preset's rows (jibrish, 2026-12-08: "add to the top of this for
+/// graphics defaults low/medium/high/ultra"): Low, Medium, High and Ultra
+/// (`presets::Preset`), each putting its Graphics rows on at a second press
+/// (`arm`), on the Preset page, the Graphics folder's first entry. 410 to
+/// 413, not the next free: 406 is Dark Places' and 408 World Distance's
+/// (their branches).
+pub(crate) const PRESET_LOW: i32 = 410;
+pub(crate) const PRESET_MEDIUM: i32 = 411;
+pub(crate) const PRESET_HIGH: i32 = 412;
+pub(crate) const PRESET_ULTRA: i32 = 413;
+/// The Preset page's rows, in `presets::Preset::ALL`'s order.
+const PRESET_ROWS: &[i32] = &[PRESET_LOW, PRESET_MEDIUM, PRESET_HIGH, PRESET_ULTRA];
+/// The Preset page's name in the code (`ALL_CATEGORIES`, tests); a player
+/// sees it as `preset_label` names it (jibrish, 2026-12-08: "rename it from
+/// "preset" to "Graphics: High" etc"), in the Graphics menu and the page's
+/// title.
+const PRESET_PAGE: &str = "Preset";
+
+/// The Preset page's entry in the Graphics menu and its title: "Graphics:"
+/// and the preset `c`'s rows are ("Graphics: High"), Custom when none.
+fn preset_label(c: &ClientOptions) -> String {
+    format!("{}: {}", F_GRAPHICS[0], crate::presets::Preset::of(c).map_or("Custom", |p| p.name()))
+}
+
+/// The preset a Preset row puts on.
+fn preset_of_row(item: i32) -> Option<crate::presets::Preset> {
+    PRESET_ROWS.iter().position(|&i| i == item).map(|k| crate::presets::Preset::ALL[k])
+}
 pub(crate) const FOLIAGE_REACTS: i32 = 321;
 /// Foliage Distance's (Heirloom petition 3356, 2026-11-27): the plants drawn
 /// out to 1.5, 2 or 3 times the game's 40 units (`vi::flora::System::distance`),
@@ -3163,6 +3244,9 @@ enum Note {
     /// chosen; what a Settings Transfer row does, or what its ✕ said
     /// (`acctsettings::Rows::note`)
     Shortcuts,
+    /// what a Graphics Preset row's preset is, or that it is the one
+    /// recommended for this device (`settings::recommended`)
+    Preset,
 }
 
 /// One of Extended's pages: its name, its rows (their items, in the page's
@@ -3202,11 +3286,14 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 34] = [
+const ALL_CATEGORIES: [Category; 35] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
     // plants, the characters, and (natively) the texture packs
+    // the Graphics Preset first (2026-12-08): it sets rows of every page
+    // after it
+    Category { name: PRESET_PAGE, items: PRESET_ROWS, note: Note::Preset, folder: F_GRAPHICS },
     Category { name: "Display", items: DISPLAY, note: Note::None, folder: F_GRAPHICS },
     Category { name: "Image Quality", items: &[TEXTURE_FILTERING, EDGE_SMOOTHING, 35], note: Note::Scale, folder: F_GRAPHICS },
     // the lights (jibrish, 2026-12-07: "make sure the new lighting settings
@@ -3362,6 +3449,8 @@ fn entries(path: &[&str]) -> Vec<Entry> {
 fn entry_names(es: &[Entry]) -> Vec<String> {
     es.iter()
         .map(|e| match e {
+            // the Preset page's: the preset the rows are now
+            Entry::Page(_) if e.name() == PRESET_PAGE => preset_label(&crate::settings::client()),
             Entry::Page(_) => e.name().to_string(),
             Entry::Folder(f) => format!("{f} >"),
         })
@@ -3456,7 +3545,7 @@ const MENU_MOST: usize = 15;
 /// The most pages a folder's menu lists, and the most folders the first
 /// menu does (jibrish's "easy to navigate": a short list at every step,
 /// well under the window's `MENU_MOST`).
-const FOLDER_MOST: usize = 9;
+const FOLDER_MOST: usize = 10;
 
 /// Whether two names are the same (a `const fn`'s `==`).
 const fn same(a: &str, b: &str) -> bool {
@@ -3654,6 +3743,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
         IMPROVED_WATER => on_off(c.improved_water),
         IMPROVED_SKY => on_off(c.improved_sky),
+        // a Graphics Preset row: Current while the rows are its preset's
+        item if preset_of_row(item).is_some() => wide(if crate::presets::Preset::of(&c) == preset_of_row(item) { "Current" } else { "Apply" }),
         47 => wide(if c.ps2_fog { "PS2" } else { "Exact" }),
         53 => on_off(c.sun_shadows),
         56 => on_off(c.light_shadows),
@@ -4581,14 +4672,54 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(cues.is_empty(), "left and right are nothing on the folders: {cues:?}");
         press(&mut w, &mut o, key::CROSS, &mut cues);
-        assert_eq!((w.grp, w.cat, w.cat_sel, w.item), (Some(0), None, 0, -1), "Graphics' menu, Display lit");
+        assert_eq!((w.grp, w.cat, w.cat_sel, w.item), (Some(0), None, 0, -1), "Graphics' menu, Preset lit");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(cues, [8], "left and right are nothing on a folder's menu");
         assert_eq!(settings::client(), settings::ClientOptions::default());
+        let preset_entry = || entry_names(&entries(&["Graphics"]))[0].clone();
+        assert_eq!(preset_entry(), "Graphics: Custom", "the defaults, from before presets, are none of them");
+        // Preset (jibrish, 2026-12-08): Low, Medium, High, Ultra, each put on
+        // at a second press, a row whose preset the rows are doing nothing
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(0), 0, PRESET_LOW), "Preset, on Low");
+        let title = |w: &WndOptions| String::from_utf16_lossy(&w.window2.title.chars());
+        assert_eq!(title(&w), "Graphics: Custom", "titled as its entry, not Graphics > Preset");
+        assert_eq!(PRESET_ROWS.iter().map(|&i| value_text(&vui, i)).collect::<Vec<_>>(), vec![Some(wide("Apply")); 4]);
+        assert_eq!(w.page_note(0).as_deref(), Some("Everything off"));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((cues.last(), w.page_note(0).as_deref()), (Some(&11), Some("Press again to apply")), "armed");
+        assert_eq!(settings::client(), settings::ClientOptions::default(), "nothing yet");
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert_eq!(cues.last(), Some(&8), "applied");
+        assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::Low));
+        assert_eq!((settings::client().flora, settings::client().entity_slots, settings::client().brightness), (0, 24, settings::ClientOptions::default().brightness));
+        assert_eq!((value_text(&vui, PRESET_LOW), value_text(&vui, PRESET_MEDIUM)), (Some(wide("Current")), Some(wide("Apply"))));
+        assert_eq!((preset_entry(), title(&w)), ("Graphics: Low".to_string(), "Graphics: Low".to_string()), "the entry and the title name it at once");
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert_eq!((cues.last(), w.armed), (Some(&9), None), "Low again: nothing to do");
+        // Medium, the device's own before its adapter is known: armed, then
+        // left for High, which a press arms and does not put on (the control)
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.item, w.page_note(0).as_deref()), (PRESET_MEDIUM, Some("Recommended for this device")));
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.item, w.armed), (PRESET_HIGH, None), "a row left is put down");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::Low), "one press of High: still Low");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::High));
+        assert!(settings::client().hdr_lighting && settings::client().entity_slots == 96);
+        // a row of the preset's moved by hand: Custom
+        settings::set_client(settings::ClientOptions { spell_effects: 40, ..settings::client() });
+        assert_eq!((preset_entry(), value_text(&vui, PRESET_HIGH)), ("Graphics: Custom".to_string(), Some(wide("Apply"))));
+        settings::set_client(settings::ClientOptions::default());
+        press(&mut w, &mut o, key::TRIANGLE, &mut cues);
+        assert_eq!((w.cat, w.cat_sel), (None, 0), "back on Graphics' menu, Preset lit");
+        press(&mut w, &mut o, key::DOWN, &mut cues);
         // Display: Display Mode, Frame Rate Limit, VSync, Brightness
         press(&mut w, &mut o, key::CROSS, &mut cues);
-        assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(0), 0, 33), "Display, on Display Mode");
+        assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(1), 0, 33), "Display, on Display Mode");
         assert_eq!(cues.last(), Some(&8));
         crate::display::seen(false);
         assert_eq!(value_text(&vui, 33), Some(wide("Window")), "the window as it is");
@@ -5695,16 +5826,18 @@ mod tests {
         w.open(&vui, &NullRaster, &o);
         let place = |path: &[&str], name: &str| entries(path).iter().position(|e| e.name() == name).unwrap();
         let downs = |n: usize| std::iter::repeat_n(key::DOWN, n);
-        let (world, gameplay) = (place(&["Graphics"], "World"), top_folders().iter().position(|&f| f == "Gameplay").unwrap());
+        let (display, world, gameplay) = (place(&["Graphics"], "Display"), place(&["Graphics"], "World"), top_folders().iter().position(|&f| f == "Gameplay").unwrap());
         let (brightness, turn) = (DISPLAY.iter().position(|&i| i == 13).unwrap(), place(&["Gameplay"], "Camera"));
         let keys: Vec<i32> = [key::DOWN, key::CROSS, key::RIGHT, key::TRIANGLE, key::DOWN, key::DOWN, key::CROSS]
             .into_iter()
-            // Graphics > Display: Brightness a step down
-            .chain([key::CROSS, key::CROSS])
+            // Graphics > Display (past Preset): Brightness a step down
+            .chain([key::CROSS])
+            .chain(downs(display))
+            .chain([key::CROSS])
             .chain(downs(brightness))
             .chain([key::LEFT, key::TRIANGLE])
             // Graphics > World: Fog (its first row) a step down
-            .chain(downs(world))
+            .chain(downs(world - display))
             .chain([key::CROSS, key::LEFT, key::TRIANGLE, key::TRIANGLE])
             // Gameplay > Camera: Camera Turn Speed (its second row) a step up
             .chain(downs(gameplay))
@@ -5804,7 +5937,9 @@ mod tests {
             let long = cat.items.len() > STANDARD_PAGE_ITEMS;
             assert_eq!((w.cat, w.row), (Some(c), 0), "{}: its page", cat.name);
             assert_eq!(w.window2.rows, if long { cat.items.len() as i32 + 3 } else { menu_rows(cat.items.len()) }, "{}: its window", cat.name);
-            assert_eq!(w.window2.title.chars(), wide(&titled(menu, cat.name)), "{}: titled where it is", cat.name);
+            // (the Preset page as its entry names it, "Graphics: Custom")
+            let want = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(menu, cat.name) };
+            assert_eq!(w.window2.title.chars(), wide(&want), "{}: titled where it is", cat.name);
             let mut seen = Vec::new();
             for _ in 0..cat.items.len() {
                 seen.push(w.item);
@@ -5876,7 +6011,13 @@ mod tests {
         assert!(CATEGORIES.iter().all(|c| entries(c.folder).len() > 1), "every folder a menu of its own");
         assert_eq!(titled(&["Combat"], "DPS Meter"), "Combat > DPS Meter");
         assert_eq!(titled(&[], "Extended"), "Extended");
-        assert_eq!(entry_names(&[Entry::Page(0), Entry::Folder("Damage Numbers")]), ["Display", "Damage Numbers >"]);
+        assert_eq!(entry_names(&[Entry::Page(1), Entry::Folder("Damage Numbers")]), ["Display", "Damage Numbers >"]);
+        // the Preset page's: the preset the rows are, Custom when none
+        crate::settings::testing::reset(false);
+        assert_eq!(entry_names(&[Entry::Page(0)]), ["Graphics: Custom"]);
+        crate::settings::set_client(crate::presets::Preset::Ultra.apply(crate::settings::client()));
+        assert_eq!(entry_names(&[Entry::Page(0)]), ["Graphics: Ultra"]);
+        crate::settings::testing::reset(false);
     }
 
     /// Each folder's pages and their rows, natively, in each interface (a
@@ -5910,6 +6051,7 @@ mod tests {
             assert_eq!(
                 of(&["Graphics"]).into_iter().filter(|p| p.0 != "Ray Tracing").collect::<Vec<_>>(),
                 vec![
+                    ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
@@ -6100,8 +6242,10 @@ mod tests {
         let page = |name: &'static str, folder: &'static [&'static str]| Category { name, items: &[13], note: Note::None, folder };
         assert!(!folders_fit(&[page("A", F_GRAPHICS), page("B", F_HUD), page("C", F_GRAPHICS)]), "the control: a folder's pages apart");
         assert!(!folders_fit(&[page("A", F_GRAPHICS), page("A", F_HUD)]), "the control: two pages of one name");
-        let ten: Vec<Category> = (0..FOLDER_MOST + 1).map(|_| page("A", F_GRAPHICS)).enumerate().map(|(k, c)| Category { name: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][k], ..c }).collect();
-        assert!(!folders_fit(&ten), "the control: a folder of ten pages");
+        let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+        let over: Vec<Category> = (0..FOLDER_MOST + 1).map(|k| page(names[k], F_GRAPHICS)).collect();
+        assert!(!folders_fit(&over), "the control: a folder of eleven pages");
+        assert!(folders_fit(&over[..FOLDER_MOST]), "and of ten, the most");
         crate::settings::testing::reset(false);
     }
 
@@ -6490,6 +6634,7 @@ mod tests {
             ("Status Windows", Note::Faction),
             ("Texture Packs", Note::Textures),
             ("Saving & Sharing", Note::Shortcuts),
+            ("Preset", Note::Preset),
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
         ] {
@@ -6498,7 +6643,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 15 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 16 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -6799,6 +6944,10 @@ mod tests {
                 let mut o = GameOptions::default();
                 let before = lines(settings::client().to_text());
                 w.change(&mut o, d, &mut Vec::new(), &mut Vec::new());
+                // a Graphics Preset row's: its second press (`preset_press`)
+                if preset_of_row(item).is_some() {
+                    w.change(&mut o, d, &mut Vec::new(), &mut Vec::new());
+                }
                 let after = lines(settings::client().to_text());
                 keys.extend(before.symmetric_difference(&after).map(|l| l.split_once('=').map_or(l.clone(), |(k, _)| k.to_string())));
             }
