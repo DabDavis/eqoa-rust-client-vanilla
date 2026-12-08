@@ -8,6 +8,12 @@
 //! Character), creates one in an empty slot, or deletes one after the delete
 //! slot, asked first (`VIWndMBox`). Exit goes back to the server list.
 //! Customise is `cust.rs`, a child of this window as in the game.
+//!
+//! The client's own (Heirloom ticket 3622, `charorder`): the highlighted
+//! character moved a place up or down the list, and kept so, by Shift+Up and
+//! Shift+Down, L1 and R1, the arrows at the right end of its bar, or the
+//! legend's own glyphs (L1 and R1 on the Controller interface, Shift and the
+//! arrows on the PC's); `Req::Move`, the client's alone.
 
 use super::cust::Cust;
 use super::races::{get_class, get_race};
@@ -289,6 +295,61 @@ const HIT_SELECT: i32 = 100;
 const HIT_EXIT: i32 = 101;
 const HIT_CHOICE: i32 = 200;
 const HIT_BAR: i32 = 102;
+/// The highlighted character's arrows, and the legend's Move glyphs: up, down.
+const HIT_UP: i32 = 103;
+const HIT_DOWN: i32 = 104;
+
+/// Shift+Up and Shift+Down as the pregame's keyboard gives them (`viewer`'s
+/// `pregame_key` with Shift held; `EQOA_KEYS`' `shift+up`, `shift+down`): the
+/// client's own codes, past any the game's keyboard has, which only
+/// character select's list reads (the highlighted character moved,
+/// `charorder`); every other window, and select's boxes, get the arrow
+/// itself (`plain`).
+pub const MOVE_UP: i32 = 0x1_0000 | 19;
+pub const MOVE_DOWN: i32 = 0x1_0000 | 20;
+
+/// A key as the game's windows read it: Shift+Up and Shift+Down the arrows.
+pub fn plain(k: i32) -> i32 {
+    match k {
+        MOVE_UP => 19,
+        MOVE_DOWN => 20,
+        k => k,
+    }
+}
+
+/// The keyboard's code for a cursor key with Shift held or not (`viewer`):
+/// Up and Down with Shift are `MOVE_UP` and `MOVE_DOWN`.
+pub fn shifted(k: i32, shift: bool) -> i32 {
+    match (k, shift) {
+        (19, true) => MOVE_UP,
+        (20, true) => MOVE_DOWN,
+        _ => k,
+    }
+}
+
+/// The word of the legend's Move (the client's own).
+pub const MOVE_WORD: &str = "Move";
+
+/// The arrows at the highlighted character's bar's right end (`arrow`):
+/// their middle, and the hit rectangles' (a finger's room) left, from the
+/// bar's left.
+const ARROW_X: i32 = 320 - 18;
+const ARROW_HIT_X: i32 = 320 - 34;
+
+/// A small arrow, up or down, `w` wide and `h` high from `top` with its middle
+/// at `cx`: `colour` over a black edge a pixel wider (the client's own:
+/// SUPPORT's atlas has no up or down arrow but the scroll bar's ends).
+fn arrow(r: &mut dyn crate::ui::Layout, cx: i32, top: i32, w: i32, h: i32, up: bool, colour: [f32; 4]) {
+    let tri = |d: i32| {
+        let (tip, base) = if up { (top - d, top + h + d) } else { (top + h + d, top - d) };
+        let half = w / 2 + d;
+        // the same turn either way (a fan turned the other way is not drawn)
+        let side = if up { half } else { -half };
+        [[cx, tip], [cx + side, base], [cx - side, base], [cx - side, base]]
+    };
+    r.fill_fan([0.0, 0.0, 0.0, colour[3]], tri(1));
+    r.fill_fan(colour, tri(0));
+}
 
 impl CharSelect {
     /// `Connecting` (`ConnectShard` calls it): the state from the top, the
@@ -483,6 +544,20 @@ impl CharSelect {
                 None => vui.blit_bar3(r, &word(219), if slot == self.sel { yellow } else { grey }, pen, l, m, rr, 320, 0, 1.0, 1, true),
             }
             self.hits.push(slot_rect(slot - self.top), slot);
+            // the highlighted character's arrows (`charorder`): each dimmed
+            // where it cannot go, both only while the list is the player's
+            if slot == self.sel && self.can_move() && chars.get(slot as usize).is_some_and(|c| c.server_id != -1) {
+                let making = chars.iter().position(|c| c.server_id == -1);
+                let can = |d: i32| crate::charorder::moved(slot as usize, d, chars.len(), making).is_some();
+                let x = pen[0] + ARROW_X;
+                let hue = |d: i32| if can(d) { yellow } else { [1.0, 1.0, 0.0, 0.3] };
+                arrow(r, x, pen[1] + 2, 12, 8, true, hue(-1));
+                arrow(r, x, pen[1] + 15, 12, 8, false, hue(1));
+                let [_, y0, x1, y1] = slot_rect(slot - self.top);
+                let mid = (y0 + y1) / 2;
+                self.hits.push([pen[0] + ARROW_HIT_X, y0, x1, mid], HIT_UP);
+                self.hits.push([pen[0] + ARROW_HIT_X, mid, x1, y1], HIT_DOWN);
+            }
             pen[1] += 30;
         }
         if !self.deleting {
@@ -522,7 +597,11 @@ impl CharSelect {
         at[0] += step;
         vui.blit_ex(r, 65, p, 0, 1.0, 0);
         r.draw_centered_string(at, black, &word(161), 1);
-        self.hits.push([p[0], 360, at[0] + vui.string_width(r, &word(161)) + 4, 392], HIT_EXIT);
+        let exit_end = at[0] + vui.string_width(r, &word(161));
+        self.hits.push([p[0], 360, exit_end + 4, 392], HIT_EXIT);
+        // the client's own: Move (`charorder`), the Controller interface's
+        // L1 and R1, the PC's Shift and the two arrows, each glyph its key
+        self.legend_move(vui, r, exit_end + 8, black);
         let in_cust = self.child == Some(Child::Cust);
         // `ShowCharacter`, the flourish, `ApplyCamera`, and the scene into its viewport
         let mut stage = stage;
@@ -692,6 +771,58 @@ impl CharSelect {
         }
     }
 
+    /// The legend's Move from `x` (`charorder`): L1 (up) and R1 (down) on the
+    /// Controller interface, Shift and the two arrows on the PC's, then the
+    /// word, inside the legend's frame; each glyph presses its key (`point`).
+    fn legend_move(&mut self, vui: &vi::ui::Vui, r: &mut dyn crate::ui::Layout, x: i32, colour: [f32; 4]) {
+        let mut x = x;
+        let row = [360, 392];
+        if crate::settings::pc_mode() {
+            // (Shift and the arrows, as a key pair is written; with a "+"
+            // the word ran past the legend's frame)
+            let shift = wide("Shift");
+            r.draw_centered_string([x, vui.entry(65).uv1[1] / 2 + 365], colour, &shift, 1);
+            x += vui.string_width(r, &shift) + 3;
+            for (up, hit) in [(true, HIT_UP), (false, HIT_DOWN)] {
+                arrow(r, x + 5, 372, 9, 8, up, colour);
+                self.hits.push([x - 1, row[0], x + 10, row[1]], hit);
+                x += 10;
+            }
+        } else {
+            for (entry, hit) in [(185, HIT_UP), (187, HIT_DOWN)] {
+                let w = size_or(vui.entry(entry).uv1[0], 32);
+                vui.blit_ex(r, entry, [x, 366], 0, 1.0, 0);
+                self.hits.push([x, row[0], x + w, row[1]], hit);
+                x += w;
+            }
+        }
+        r.draw_centered_string([x + 3, vui.entry(65).uv1[1] / 2 + 365], colour, &wide(MOVE_WORD), 1);
+    }
+
+    /// The list the player's to move about (`charorder`): no box up, no
+    /// delete or character being made pending.
+    fn can_move(&self) -> bool {
+        !self.busy && !self.making && !self.deleting && !self.choosing && self.child.is_none()
+    }
+
+    /// The highlighted character a place up (`d` -1) or down (1): asked of
+    /// the client (`Req::Move`), which moves it and keeps the order; a bump
+    /// at either end, a refusal with a box or a delete pending.
+    fn move_char(&mut self, d: i32, chars: &[CharRecord], cues: &mut Vec<i32>, reqs: &mut Vec<Req>) {
+        if !self.can_move() || self.sel < 0 {
+            cues.push(10);
+            return;
+        }
+        let making = chars.iter().position(|c| c.server_id == -1);
+        match crate::charorder::moved(self.sel as usize, d, chars.len(), making) {
+            Some(to) => {
+                cues.push(11);
+                reqs.push(Req::Move(self.sel as usize, to));
+            }
+            None => cues.push(9),
+        }
+    }
+
     /// The box answered: 268 (yes, OK) or 260 (no).
     fn answer(&mut self, a: BoxAnswer, reqs: &mut Vec<Req>) {
         self.child = None;
@@ -724,6 +855,10 @@ impl CharSelect {
         if !down {
             return;
         }
+        // Shift+Up and Shift+Down move the highlighted character, in the
+        // list only (`charorder`); a box has the arrows themselves
+        let raw = k;
+        let k = plain(k);
         match self.child {
             Some(Child::MBox) => {
                 let bk = match k {
@@ -747,6 +882,11 @@ impl CharSelect {
                 return;
             }
             None => {}
+        }
+        match raw {
+            MOVE_UP | key::L1 if !self.choosing => return self.move_char(-1, chars, cues, reqs),
+            MOVE_DOWN | key::R1 if !self.choosing => return self.move_char(1, chars, cues, reqs),
+            _ => {}
         }
         match k {
             13 | 134 => self.option(false, now, chars, expansion, cues, reqs),
@@ -994,6 +1134,8 @@ impl CharSelect {
         match h {
             HIT_SELECT => vec![key::CROSS],
             HIT_EXIT => vec![key::TRIANGLE],
+            HIT_UP => vec![key::L1],
+            HIT_DOWN => vec![key::R1],
             HIT_BAR => {
                 self.bar_press(p, count as i32);
                 Vec::new()
@@ -1427,6 +1569,101 @@ mod tests {
         assert_eq!(s.point([60.0, 375.0], 2), vec![key::CROSS], "the ✕ glyph");
         s.hits.clear();
         assert!(s.point(mid(3), 2).is_empty(), "the control");
+    }
+
+    /// Moving the highlighted character (`charorder`): L1 and Shift+Up a
+    /// place up, R1 and Shift+Down down, a bump at either end; nothing moves
+    /// with the Options box up (its arrows are its own), while deleting, or
+    /// for a character being made; the control: the plain arrows move the
+    /// selection, not the character.
+    #[test]
+    fn l1_r1_and_shift_move_the_highlighted_character() {
+        let chars = vec![rec("A", 1), rec("B", 2), rec("C", 3)];
+        let mut s = CharSelect { sel: 1, ..Default::default() };
+        let (mut cues, mut reqs) = (Vec::new(), Vec::new());
+        for k in [key::L1, MOVE_UP] {
+            s.key(k, true, 0, &chars, 3, &mut cues, &mut reqs);
+        }
+        for k in [key::R1, MOVE_DOWN] {
+            s.key(k, true, 0, &chars, 3, &mut cues, &mut reqs);
+        }
+        assert_eq!(reqs, vec![Req::Move(1, 0), Req::Move(1, 0), Req::Move(1, 2), Req::Move(1, 2)]);
+        assert_eq!((s.sel, &cues[..]), (1, &[11, 11, 11, 11][..]), "the client moves the selection with it");
+        s.key(key::L1, false, 0, &chars, 3, &mut cues, &mut reqs);
+        assert_eq!(reqs.len(), 4, "a key let go does nothing");
+        // the ends
+        let (mut cues, mut reqs) = (Vec::new(), Vec::new());
+        s.sel = 0;
+        s.key(key::L1, true, 0, &chars, 3, &mut cues, &mut reqs);
+        s.sel = 2;
+        s.key(MOVE_DOWN, true, 0, &chars, 3, &mut cues, &mut reqs);
+        s.sel = 5;
+        s.key(key::R1, true, 0, &chars, 3, &mut cues, &mut reqs);
+        assert_eq!((&reqs[..], &cues[..]), (&[][..], &[9, 9, 9][..]), "the top, the bottom, an empty slot");
+        // the control: the plain arrows move the selection
+        s.sel = 1;
+        s.key(19, true, 0, &chars, 3, &mut cues, &mut reqs);
+        assert_eq!((s.sel, reqs.len()), (0, 0));
+        // the Options box: Shift+Down is its own Down, L1 nothing
+        s.sel = 1;
+        s.choosing = true;
+        s.key(MOVE_DOWN, true, 0, &chars, 3, &mut cues, &mut reqs);
+        assert_eq!((s.choice, s.sel, reqs.len()), (1, 1, 0));
+        s.key(key::L1, true, 0, &chars, 3, &mut cues, &mut reqs);
+        assert_eq!((s.choice, reqs.len()), (1, 0));
+        s.choosing = false;
+        // deleting, and a character being made: refused
+        s.deleting = true;
+        s.key(key::L1, true, 0, &chars, 3, &mut cues, &mut reqs);
+        s.deleting = false;
+        let making = vec![rec("A", 1), rec("B", 2), CharRecord { server_id: -1, ..Default::default() }];
+        s.making = true;
+        s.key(key::R1, true, 0, &making, 3, &mut cues, &mut reqs);
+        assert!(reqs.is_empty());
+        assert_eq!(&cues[cues.len() - 2..], &[10, 10]);
+    }
+
+    /// The keys' codes: Shift with Up or Down is a move, the arrows
+    /// themselves for every other window (`plain`); the control: no Shift, or
+    /// another key, as it was.
+    #[test]
+    fn shift_up_and_down_are_their_own_codes() {
+        assert_eq!((shifted(19, true), shifted(20, true)), (MOVE_UP, MOVE_DOWN));
+        assert_eq!((shifted(19, false), shifted(20, false), shifted(17, true), shifted(13, true)), (19, 20, 17, 13), "the control");
+        assert_eq!((plain(MOVE_UP), plain(MOVE_DOWN), plain(19), plain(key::L1)), (19, 20, 19, key::L1));
+        assert!(![MOVE_UP, MOVE_DOWN].iter().any(|k| (0..148).contains(k)), "past the keyboard's and the pad's");
+        assert_eq!((crate::pregame::host::key_code("shift+up"), crate::pregame::host::key_code("shift+down")), (Some(MOVE_UP), Some(MOVE_DOWN)));
+    }
+
+    /// The mouse and a finger: the arrows at the highlighted character's
+    /// bar's right press L1 (its upper half) and R1 (its lower), and so do
+    /// the legend's Move glyphs; the rest of the bar still presses ✕; the
+    /// control: no arrows on another slot, nor with a delete pending.
+    #[test]
+    fn the_arrows_and_the_legend_move_by_pointer() {
+        crate::settings::testing::reset(false);
+        let chars = vec![rec("A", 1), rec("B", 2), rec("C", 3)];
+        let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let mut s = CharSelect { sel: 1, ..Default::default() };
+        let mut reqs = Vec::new();
+        s.draw(&mut UiCx::bare(&vui, &mut r), &chars, None, &mut reqs);
+        let [_, y0, x1, y1] = slot_rect(1);
+        let x = (x1 - 6) as f32;
+        assert_eq!(s.point([x, (y0 + 4) as f32], 3), vec![key::L1], "the upper arrow");
+        assert_eq!(s.point([x, (y1 - 4) as f32], 3), vec![key::R1], "the lower");
+        assert_eq!(s.point([100.0, ((y0 + y1) / 2) as f32], 3), vec![key::CROSS], "the name: ✕");
+        let [_, y0, _, y1] = slot_rect(2);
+        assert_eq!(s.point([x, ((y0 + y1) / 2) as f32], 3), vec![key::DOWN], "the control: another slot's right end selects it");
+        // the legend: its Move glyphs
+        let legend: Vec<i32> = (15..335).step_by(2).filter_map(|x| s.hits.at([x as f32, 375.0])).collect();
+        assert!(legend.contains(&HIT_UP) && legend.contains(&HIT_DOWN), "{legend:?}");
+        let up_x = (15..335).find(|&x| s.hits.at([x as f32, 375.0]) == Some(HIT_UP)).unwrap();
+        assert_eq!(s.point([up_x as f32, 375.0], 3), vec![key::L1]);
+        // deleting: no arrows on the list
+        s.deleting = true;
+        s.draw(&mut UiCx::bare(&vui, &mut r), &chars, None, &mut reqs);
+        let [_, y0, x1, _] = slot_rect(1);
+        assert_ne!(s.hits.at([(x1 - 6) as f32, (y0 + 4) as f32]), Some(HIT_UP), "the control");
     }
 
     /// The dots after a pending line: one more every 15 of the game's

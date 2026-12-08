@@ -6556,13 +6556,17 @@ impl App {
                 }
             }
             if let Some(k) = pregame_key(&event.logical_key) {
+                // Shift+Up and Shift+Down: character select's moves (`charorder`)
+                let k = crate::pregame::client::select::shifted(k, self.shift_held);
                 let down = event.state == ElementState::Pressed;
                 // a held key repeats only where it types
                 let typing = matches!(k, 8 | 32..=126);
                 if !event.repeat || typing {
                     self.host.as_mut().unwrap().key(k, down);
                 }
-                self.host_keys.retain(|&h| h != k);
+                // (an arrow let go with Shift held or not is the one pressed)
+                let plain = crate::pregame::client::select::plain;
+                self.host_keys.retain(|&h| plain(h) != plain(k));
                 if down {
                     self.host_keys.push(k);
                 }

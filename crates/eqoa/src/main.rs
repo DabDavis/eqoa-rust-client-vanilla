@@ -49,6 +49,8 @@ mod era;
 #[cfg(target_os = "macos")]
 mod macos;
 mod cape;
+// the player's own order of their characters at character select
+mod charorder;
 mod chat;
 mod dialog;
 mod attackclock;

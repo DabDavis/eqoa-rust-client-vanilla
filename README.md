@@ -1323,6 +1323,15 @@ or a browser (each described where it lives below):
   home shard, Controller Focus, waypoints and the window's place stay the window's; quick bars, auto slots and the
   quest guide's record a character's. Save Changes' question carries "Options now save for every character on this
   account." until a Yes (`account-notice.opt`). Proof: `settings`' unit tests, each with its control.
+- **Characters in the player's order** (Heirloom ticket 3622, approved by the server owner 2026-12-08: "move your
+  characters up and down in the character selection list"; `charorder`, `pregame/client/select.rs`): the
+  highlighted character moves a place up or down by Shift+Up/Down, L1/R1, the arrows at its bar's right end (the
+  list's scroll bar caps) or the legend's Move glyphs (L1 R1 on the Controller interface, Shift and the arrows on
+  the PC's). Kept for the account and the shard (`acct_<server>+<login>.charorder.opt`, a line a shard, by the
+  characters' server ids); a list comes in that order, a new character after the ordered ones in the server's order,
+  one no longer listed left out. Nothing until a move: the server's order. Nothing new on the wire: playing, deleting
+  and customising go by the server id. Not in Settings Transfer's set (a code can go to another account). Proof:
+  `charorder`'s, `select`'s and `client`'s unit tests, each with its control; end to end on go-eqoa-server.
 - **Class Mastery's cursor kept** (a GM's petition 1622): after a buy or a switch the lists are made
   again (`SelectCategory`, which put the cursor on the first line) keeping each list's line and scroll, and the next
   rank of a bought rank's chain put in its place and selected (`ClassMastery::refresh_kept`; nothing new on the wire;

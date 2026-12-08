@@ -285,8 +285,10 @@ impl Pregame {
         }
         match self.stage {
             Stage::Boot => {}
-            Stage::Setup => self.setup.key(key, down),
-            Stage::Station => self.station.key(key, down),
+            // Shift+Up and Shift+Down are character select's (`charorder`):
+            // the arrows themselves before it
+            Stage::Setup => self.setup.key(client::select::plain(key), down),
+            Stage::Station => self.station.key(client::select::plain(key), down),
             Stage::Client => self.client.key(key, down),
         }
     }

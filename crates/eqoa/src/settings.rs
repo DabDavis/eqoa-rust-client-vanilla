@@ -468,7 +468,9 @@ pub fn save_auto_cast_file(text: &str) -> bool {
 /// Controller Focus and the settings every window shares (client.opt), the
 /// window's place and size, the map's waypoints (the window's), and what
 /// is a character's own: its quick bars (the server's), its auto slots and
-/// its quest guide record (a line a character).
+/// its quest guide record (a line a character). The order the player put the
+/// characters in at character select is the account's too (`charorder`,
+/// `acct_<server>+<login>.charorder.opt`, a line a shard).
 ///
 /// A window remembers the account it last logged into (`account.opt`,
 /// window n's `account-<n>.opt`), so the title shows and keeps that
@@ -493,6 +495,28 @@ fn account_file(key: &str, what: &str) -> String {
 pub fn item_quickbar_file(character: i64, name: &str) -> String {
     let what = format!("item-quickbar.{}", account_name(&character.to_string(), name));
     account_key().map_or_else(|| format!("{what}.opt"), |key| account_file(&key, &what))
+}
+
+/// The account's own order of its characters at character select
+/// (`charorder`: a line a shard), as text; empty when none is kept or no
+/// account is known.
+pub fn char_order_text() -> String {
+    account_read("charorder").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// Keeps the account's character order (`charorder`): whether it was kept
+/// (nothing is with no account known).
+pub fn save_char_order_text(text: &str) -> bool {
+    if account_key().is_none() {
+        return false;
+    }
+    match account_write("charorder", text.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::say(&format!("the character order was not kept: {e}"));
+            false
+        }
+    }
 }
 
 /// The account's file `what`, when an account is known and it was kept.

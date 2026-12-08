@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Put your characters in your own order
+
+- **Move your characters up and down the character select list**, so the ones you play most can sit at the top. Highlight a character, then press **Shift+Up** or **Shift+Down** on the keyboard, **L1** or **R1** on a controller, or click (or tap) the **small up and down arrows** at the right end of its bar. The legend at the bottom shows the keys for your interface (L1 R1 Move, or Shift and the arrows on the PC interface), and you can click those too.
+- **The order stays**: it is kept for your account on each server, so it is the same the next time you start the game. New characters go at the bottom until you move them, and a deleted character simply leaves the list.
+- Moving a character never changes which one you play or delete: the game still picks the character you highlighted. Nothing changes until you move one, and the server sees nothing new.
+
 ## 2026-12-08 · Compare Gear when you inspect a link, a merchant's or an auction's gear
 
 - With **Compare Gear** at **Always** (**Options → Extended → Gameplay → Loot & Inventory**), a piece of armour or a weapon you inspect outside your bags now shows the same comparison box beside it: its stats against what you are wearing in that slot, gains in **green** and losses in **red**. It works for an item **linked in chat**, a **merchant's** wares (and your own items when selling), and the **auction**: search results, your lots and your bids, and an item you are putting up from the bank.
