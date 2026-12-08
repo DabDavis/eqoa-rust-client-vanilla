@@ -12,7 +12,14 @@
 //!   again at a quarter, and adds both back, times [`GLOW_STRENGTH`], as the
 //!   scene goes through the Brightness table into the frame
 //!   (`fs_composite`, in place of curve.wgsl's pass): fires, spells, the sun
-//!   and what Dynamic Lighting's lights brighten give off a soft light.
+//!   and what Dynamic Lighting's lights brighten give off a soft light. Two
+//!   looks ([`GlowLook`]): **Halo**, each pixel taking the glow times what its
+//!   brightest channel lacks of full (the owner, 2026-12-07: the glow hid the
+//!   moon's craters), the dark round a bright thing all of it and the bright
+//!   thing itself next to none, so the moon keeps its craters and a bulb its
+//!   colour; and **Full**, as Glow was first made, the glow added over the
+//!   bright thing as well (the moon's lit half white at even a quarter of
+//!   the strength).
 //!
 //! Both run before the name plates (`Renderer::draw_plates`), so a name is
 //! neither blurred nor made to glow: with either on, the plates are drawn
@@ -30,10 +37,25 @@ pub const GLOW_STRENGTH: f32 = 0.6;
 /// lower one made sunlit palm trunks and pale stone glow (Freeport's docks).
 pub const GLOW_THRESHOLD: f32 = 0.9;
 
+/// Glow's look, the option's values (the owner, 2026-12-07: "add the old
+/// glow, and this new glow as options people can choose between").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlowLook {
+    /// none: no pass, the frame as without
+    #[default]
+    Off,
+    /// round bright things: each pixel takes the glow times what its
+    /// brightest channel lacks of full, so a bright thing keeps its detail
+    Halo,
+    /// over them too, as Glow was first made: the bright thing brightened
+    /// with what is round it, to white where it was near it
+    Full,
+}
+
 /// The two settings and the GPU's half once either is first on.
 pub struct Finish {
     pub fxaa: bool,
-    pub glow: bool,
+    pub glow: GlowLook,
     gpu: Option<Gpu>,
 }
 
@@ -95,18 +117,23 @@ impl Default for Finish {
 
 impl Finish {
     pub fn new() -> Self {
-        Finish { fxaa: false, glow: false, gpu: None }
+        Finish { fxaa: false, glow: GlowLook::Off, gpu: None }
     }
 
     /// Edge Smoothing and Glow, from the next frame.
-    pub fn set(&mut self, fxaa: bool, glow: bool) {
+    pub fn set(&mut self, fxaa: bool, glow: GlowLook) {
         self.fxaa = fxaa;
         self.glow = glow;
     }
 
+    /// Glow is on, either look.
+    fn glowing(&self) -> bool {
+        self.glow != GlowLook::Off
+    }
+
     /// Either is on: the scene goes through the curve's texture.
     pub fn on(&self) -> bool {
-        self.fxaa || self.glow
+        self.fxaa || self.glowing()
     }
 
     /// Readies the passes for the scene drawn in `scene` (`size`) and the
@@ -119,10 +146,11 @@ impl Finish {
             }
             return;
         }
+        let (fxaa, glowing) = (self.fxaa, self.glowing());
         let g = self.gpu.get_or_insert_with(|| Gpu::new(device, format));
-        let fits = g.buffers.as_ref().is_some_and(|b| b.size == size && b.scene == *scene && b.table == *table && b.copy.is_some() == self.fxaa && b.glow.is_some() == self.glow);
+        let fits = g.buffers.as_ref().is_some_and(|b| b.size == size && b.scene == *scene && b.table == *table && b.copy.is_some() == fxaa && b.glow.is_some() == glowing);
         if !fits {
-            g.buffers = Some(g.buffers(device, format, size, scene, table, self.fxaa, self.glow));
+            g.buffers = Some(g.buffers(device, format, size, scene, table, fxaa, glowing));
         }
     }
 
@@ -139,8 +167,9 @@ impl Finish {
     pub(crate) fn run(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) -> bool {
         let Some(g) = &self.gpu else { return false };
         let Some(b) = &g.buffers else { return false };
-        if let Some(gl) = b.glow.as_ref().filter(|_| self.glow) {
-            queue.write_buffer(&g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, 0.0, 0.0] }));
+        if let Some(gl) = b.glow.as_ref().filter(|_| self.glowing()) {
+            let halo = if self.glow == GlowLook::Halo { 1.0 } else { 0.0 };
+            queue.write_buffer(&g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0] }));
             pass(encoder, &g.extract, &gl.extract, &gl.half[0].view, "glow extract");
             pass(encoder, &g.blur_h, &gl.half_h, &gl.half[1].view, "glow half across");
             pass(encoder, &g.blur_v, &gl.half_v, &gl.half[0].view, "glow half down");
@@ -160,7 +189,7 @@ impl Finish {
     /// ready.
     pub(crate) fn composite(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) -> bool {
         let Some(g) = &self.gpu else { return false };
-        let Some(gl) = g.buffers.as_ref().and_then(|b| b.glow.as_ref()).filter(|_| self.glow) else { return false };
+        let Some(gl) = g.buffers.as_ref().and_then(|b| b.glow.as_ref()).filter(|_| self.glowing()) else { return false };
         pass(encoder, &g.composite, &gl.composite, target, "glow composite");
         true
     }

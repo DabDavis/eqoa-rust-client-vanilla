@@ -4,11 +4,13 @@
 // WebGL2. Edge Smoothing is edge-directed anti-aliasing (FXAA's way, from the
 // October 2026 visual enhancements); Glow lets the scene's brightest
 // pixels spread a soft light round them, at a half and a quarter of the
-// scene's size, added back as the scene goes through the Brightness table.
+// scene's size, added back round them (Halo) or over them too (Full) as the
+// scene goes through the Brightness table.
 
 struct Params {
     // x: how much of the glow is added; y: where a pixel's brightness
-    // starts to glow; z, w: unused
+    // starts to glow; z: 1 Halo (round bright things only), 0 Full (over
+    // them too); w: unused
     glow: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -145,11 +147,17 @@ fn level(c: f32) -> f32 {
     return textureLoad(table, vec2<i32>(i, 0), 0).r;
 }
 
-// The scene with its glow added, through the Brightness table.
+// The scene with its glow added, through the Brightness table. Halo: a pixel
+// takes the glow times what its brightest channel lacks of full, the dark
+// round a bright thing all of it, the bright thing itself next to none, so it
+// keeps its own detail (the moon's craters, a bulb's colour) instead of being
+// washed to white. Full: every pixel all of it.
 @fragment
 fn fs_composite(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let s = textureLoad(source, vec2<i32>(at.xy), 0);
-    let g = (half_at(at.xy) + quarter_at(at.xy)) * p.glow.x;
+    let peak = max(s.r, max(s.g, s.b));
+    let keep = select(1.0, 1.0 - clamp(peak, 0.0, 1.0), p.glow.z > 0.5);
+    let g = (half_at(at.xy) + quarter_at(at.xy)) * p.glow.x * keep;
     let c = s.rgb + g;
     return vec4<f32>(level(c.r), level(c.g), level(c.b), s.a);
 }

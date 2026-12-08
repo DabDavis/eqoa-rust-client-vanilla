@@ -1922,8 +1922,10 @@ pub struct ClientOptions {
     /// smoothed in one pass a frame (`render::finish`). Off by default.
     pub edge_smoothing: bool,
     /// Glow (Lighting, the same day's): the scene's brightest pixels give
-    /// off a soft light (`render::finish`). Off by default.
-    pub glow: bool,
+    /// off a soft light (`render::finish`): Off by default, Halo (round
+    /// bright things, `glow=on`) or Full (over them too, as Glow was first
+    /// made, `glow=full`).
+    pub glow: render::finish::GlowLook,
     /// HDR Lighting (Lighting, the same day's): with Dynamic Lighting, its
     /// lights brighten a surface past its colour and the brightest pixels
     /// roll off softly (`render::set_hdr`). Off by default.
@@ -2341,7 +2343,7 @@ impl Default for ClientOptions {
             ambient_occlusion: false,
             texture_filtering: 1,
             edge_smoothing: false,
-            glow: false,
+            glow: render::finish::GlowLook::Off,
             hdr_lighting: false,
             sun_shadows: false,
             light_shadows: false,
@@ -2801,8 +2803,10 @@ impl ClientOptions {
         if self.edge_smoothing {
             s.push_str("edge_smoothing=on\n");
         }
-        if self.glow {
-            s.push_str("glow=on\n");
+        match self.glow {
+            render::finish::GlowLook::Off => {}
+            render::finish::GlowLook::Halo => s.push_str("glow=on\n"),
+            render::finish::GlowLook::Full => s.push_str("glow=full\n"),
         }
         if self.hdr_lighting {
             s.push_str("hdr_lighting=on\n");
@@ -3231,8 +3235,9 @@ impl ClientOptions {
                 }
                 ("edge_smoothing", "on") => c.edge_smoothing = true,
                 ("edge_smoothing", "off") => c.edge_smoothing = false,
-                ("glow", "on") => c.glow = true,
-                ("glow", "off") => c.glow = false,
+                ("glow", "on") => c.glow = render::finish::GlowLook::Halo,
+                ("glow", "full") => c.glow = render::finish::GlowLook::Full,
+                ("glow", "off") => c.glow = render::finish::GlowLook::Off,
                 ("hdr_lighting", "on") => c.hdr_lighting = true,
                 ("hdr_lighting", "off") => c.hdr_lighting = false,
                 ("sun_shadows", "on") => c.sun_shadows = true,
@@ -5600,11 +5605,11 @@ mod tests {
     #[test]
     fn image_finish_kept_only_when_on() {
         let d = ClientOptions::default();
-        assert_eq!((d.texture_filtering, d.edge_smoothing, d.glow, d.hdr_lighting), (1, false, false, false), "all off, the game's picture");
+        assert_eq!((d.texture_filtering, d.edge_smoothing, d.glow, d.hdr_lighting), (1, false, render::finish::GlowLook::Off, false), "all off, the game's picture");
         for key in ["texture_filtering", "edge_smoothing", "glow", "hdr_lighting"] {
             assert!(!d.to_text().contains(key), "{key}: the default not written");
         }
-        let on = ClientOptions { texture_filtering: 16, edge_smoothing: true, glow: true, hdr_lighting: true, ..Default::default() };
+        let on = ClientOptions { texture_filtering: 16, edge_smoothing: true, glow: render::finish::GlowLook::Halo, hdr_lighting: true, ..Default::default() };
         let text = on.to_text();
         for line in ["texture_filtering=16\n", "edge_smoothing=on\n", "glow=on\n", "hdr_lighting=on\n"] {
             assert!(text.contains(line), "{line:?} written");
@@ -5613,7 +5618,13 @@ mod tests {
         for n in [2u8, 4, 8, 16] {
             assert_eq!(ClientOptions::from_text(&format!("texture_filtering={n}")).texture_filtering, n);
         }
-        for bad in ["texture_filtering=3", "texture_filtering=0", "texture_filtering=32", "texture_filtering=", "edge_smoothing=1", "glow=On", "hdr_lighting=yes"] {
+        // Glow's other look, Full, its own value; `on` (what Glow wrote when
+        // it had one look) Halo
+        let full = ClientOptions { glow: render::finish::GlowLook::Full, ..Default::default() };
+        assert!(full.to_text().contains("glow=full\n"), "Full written");
+        assert_eq!(ClientOptions::from_text("glow=full").glow, render::finish::GlowLook::Full, "and read back");
+        assert_eq!(ClientOptions::from_text("glow=on").glow, render::finish::GlowLook::Halo, "on: Halo");
+        for bad in ["texture_filtering=3", "texture_filtering=0", "texture_filtering=32", "texture_filtering=", "edge_smoothing=1", "glow=On", "glow=halo", "hdr_lighting=yes"] {
             assert!(ClientOptions::from_text(bad) == d, "{bad}: the default");
         }
     }
@@ -7558,7 +7569,7 @@ mod tests {
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
-            dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: true,
+            dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,

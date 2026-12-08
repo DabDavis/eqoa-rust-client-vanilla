@@ -1339,9 +1339,14 @@ impl WndOptions {
                         c.texture_filtering = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()];
                     }
                     // Edge Smoothing and Glow: their passes from the next
-                    // frame (`viewer`, `render::finish`)
+                    // frame (`viewer`, `render::finish`); Glow Off, Halo,
+                    // Full round
                     EDGE_SMOOTHING => c.edge_smoothing = !c.edge_smoothing,
-                    GLOW => c.glow = !c.glow,
+                    GLOW => {
+                        let all = GLOW_LOOKS;
+                        let at = all.iter().position(|&(k, _)| k == c.glow).unwrap_or(0);
+                        c.glow = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()].0;
+                    }
                     // HDR Lighting: Dynamic Lighting's range from the next
                     // frame (`viewer`, `render::set_hdr`)
                     HDR_LIGHTING => c.hdr_lighting = !c.hdr_lighting,
@@ -2387,7 +2392,7 @@ impl WndOptions {
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
-                GLOW => Some("Fires and spells glow".to_string()),
+                GLOW => Some(glow_note(crate::settings::client().glow).to_string()),
                 _ => None,
             },
             Note::Meter => match self.item {
@@ -2474,6 +2479,28 @@ fn sun_note(c: &ClientOptions) -> Option<String> {
 /// And while Light Shadows are chosen: the same of them.
 fn light_note(c: &ClientOptions) -> Option<String> {
     (c.light_shadows && !c.dynamic_lighting).then(|| "Light Shadows need Dynamic Lighting".to_string())
+}
+
+/// Glow's values in turn, each with its name on the row: Off, then Halo (round
+/// bright things) and Full (over them too, as Glow was first made; the owner,
+/// 2026-12-07: "add the old glow, and this new glow as options people can
+/// choose between").
+const GLOW_LOOKS: [(render::finish::GlowLook, &str); 3] =
+    [(render::finish::GlowLook::Off, "Off"), (render::finish::GlowLook::Halo, "Halo"), (render::finish::GlowLook::Full, "Full")];
+
+/// The name Glow's row shows for `g`.
+fn glow_name(g: render::finish::GlowLook) -> &'static str {
+    GLOW_LOOKS.iter().find(|(k, _)| *k == g).map_or("Off", |(_, n)| n)
+}
+
+/// Glow's page note for `g`: what the next value does while it is off, and
+/// what the one chosen is.
+fn glow_note(g: render::finish::GlowLook) -> &'static str {
+    match g {
+        render::finish::GlowLook::Off => "Fires and spells glow",
+        render::finish::GlowLook::Halo => "Glow round bright things",
+        render::finish::GlowLook::Full => "Glow over bright things too",
+    }
 }
 
 /// And while HDR Lighting is chosen: that it needs Dynamic Lighting, when it
@@ -3631,7 +3658,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TEXTURE_FILTERING if c.texture_filtering > 1 => wide(&format!("{}x", c.texture_filtering)),
         TEXTURE_FILTERING => on_off(false),
         EDGE_SMOOTHING => on_off(c.edge_smoothing),
-        GLOW => on_off(c.glow),
+        GLOW if c.glow != render::finish::GlowLook::Off => wide(glow_name(c.glow)),
+        GLOW => on_off(false),
         HDR_LIGHTING => on_off(c.hdr_lighting),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
@@ -4819,11 +4847,21 @@ mod tests {
         assert!(!settings::client().hdr_lighting, "and back: two values");
         goto!(GLOW);
         assert_eq!(w.item, GLOW, "Glow, at Lighting's foot");
-        assert!(!settings::client().glow, "off, the game's picture");
+        assert_eq!(settings::client().glow, render::finish::GlowLook::Off, "off, the game's picture");
+        assert_eq!(w.page_note(w.cat.unwrap()), Some("Fires and spells glow".to_string()));
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        assert_eq!((settings::client().glow, cues.last()), (true, Some(&11)), "on");
+        assert_eq!((settings::client().glow, cues.last()), (render::finish::GlowLook::Halo, Some(&11)), "Halo");
+        assert_eq!(w.page_note(w.cat.unwrap()), Some("Glow round bright things".to_string()));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::client().glow, render::finish::GlowLook::Full, "Full, Glow as first made");
+        assert_eq!(w.page_note(w.cat.unwrap()), Some("Glow over bright things too".to_string()));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(settings::client().glow, render::finish::GlowLook::Off, "round to off: three values");
         press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert!(!settings::client().glow, "and back: two values");
+        assert_eq!(settings::client().glow, render::finish::GlowLook::Full, "back from off to Full");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().glow, render::finish::GlowLook::Off, "and off again");
         // UI: Ability Bars, Update Notices, Text, HUD, Raid List, Pet Effects
         goto!(22);
         assert_eq!(w.item, 22, "UI, Ability Bars");

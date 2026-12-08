@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Glow: Halo or Full, and holiday lights that don't wash out
+
+- **Glow now has two looks** (Graphics > Lighting & Shadows > Glow: Off, Halo, Full). **Halo** puts the glow round bright things and not on top of them: the moon keeps its craters, and bulbs, fires and spells keep their colour with a soft light round them. **Full** is Glow as it was: the glow over bright things too, so the moon's lit side and anything near white goes solid white. If you had Glow on, you now have Halo; pick Full to get the old look back.
+- **Holiday lights with HDR Lighting on**: each string of lights now lights what's round it as one light, a little past full at most. Before, each of a string's six colours lit it separately, all on the same spot, and HDR Lighting turned the cloth, counters and people under the lights white (the bank booth in Freeport, anyone wearing a String of Lights). Without HDR Lighting nothing changes.
+
 ## 2026-12-08 · No more stripes on the swarm and other faint effects
 
 - **Fixed: fine vertical stripes over the Red Swarming Death, weapon glows, dust, smoke and ground fog.** With Particle Style or Ground Fog Style at PS2 (the default), the game blends these faint effects the way the PlayStation 2 did, including its dither: a fixed grid that makes some pixels a shade brighter than the ones beside them. On a TV the picture's blur hid that grid. On a computer screen it showed as stripes, more so since Render Scale was taken out (its x2 smoothed them away). The grid is now smoothed the way a TV did: the effects keep the same dim PS2 look, without the stripes.

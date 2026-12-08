@@ -1254,21 +1254,26 @@ pub fn shot_with(
                 shot_bolts = std::mem::take(&mut sp.strips);
             }
             // the particles of the items in hands (an epic weapon's)
+            let mut bulbs_at = usize::MAX;
             if let Some(p) = play.as_ref() {
                 let held = held_fx.get_or_insert_with(|| crate::particles::Held::new(t));
                 batches.extend(held.frame(lib, &p.in_hand(lib, &walker, self_m), &walker.eye.position, t));
+                // the bulbs from here (`lights::from_bulbs`):
                 // a server's decorations' lights (`decorlights`)
+                bulbs_at = batches.len();
                 batches.extend(p.decor_batches(walker.eye_position().to_array(), t));
                 // the Strings of Lights worn (`toys`)
                 batches.extend(p.worn_light_batches(&walker, self_m, walker.eye_position().to_array(), t));
             }
+            let bulbs_at = bulbs_at.min(batches.len());
             // the weapon trails (VITrailFxRender) after them
             if let Some(p) = play.as_mut() {
                 shot_trails = std::mem::take(&mut p.trail_strips);
             }
             if renderer.dynamic_lighting() {
                 let mut raw = Vec::new();
-                crate::lights::from_batches(&batches[world_end.min(batches.len())..], &mut raw);
+                crate::lights::from_batches(&batches[world_end.min(bulbs_at)..bulbs_at], &mut raw);
+                crate::lights::from_bulbs(&batches[bulbs_at..], render::hdr(), &mut raw);
                 crate::lights::from_strips(&shot_bolts, &mut raw);
                 moment_lights.clear();
                 parts.lighting.moment.frame(&raw, t, &mut moment_lights);
@@ -2043,7 +2048,7 @@ fn image_finish(r: &mut render::Renderer, world: bool) {
     let c = crate::settings::client();
     render::set_anisotropy(c.texture_filtering);
     render::set_hdr(c.hdr_lighting);
-    r.curve.finish.set(world && c.edge_smoothing, world && c.glow);
+    r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
 }
 
 /// The options' Ambient Occlusion, unless `EQOA_AO` (in a page, `?ao=`)
@@ -7580,14 +7585,18 @@ impl App {
                         bolts = std::mem::take(&mut sp.strips);
                     }
                     // the particles of the items in hands (an epic weapon's)
+                    let mut bulbs_at = usize::MAX;
                     if let Some(p) = play.as_ref() {
                         let held = held_fx.get_or_insert_with(|| crate::particles::Held::new(now));
                         batches.extend(held.frame(lib, &p.in_hand(lib, w, m), &w.eye.position, now));
+                        // the bulbs from here (`lights::from_bulbs`):
                         // a server's decorations' lights (`decorlights`)
+                        bulbs_at = batches.len();
                         batches.extend(p.decor_batches(w.eye_position().to_array(), now));
                         // the Strings of Lights worn (`toys`)
                         batches.extend(p.worn_light_batches(w, m, w.eye_position().to_array(), now));
                     }
+                    let bulbs_at = bulbs_at.min(batches.len());
                     mark(perf, 7);
                     let hour_now = game_hour(play.as_ref(), clock);
                     let mut lights = lit(proj, v, hour_now, Some((w.eye_position(), &w.scene)), weather.as_mut());
@@ -7596,22 +7605,24 @@ impl App {
                     }
                     // Dynamic Lighting's (`lights`): the zones' fires and placed
                     // lights, and this frame's spells', held items' and
-                    // creatures' emitters (the batches after the world's) and
-                    // the spells' bolts, held from frame to frame
+                    // creatures' emitters (the batches after the world's), the
+                    // bulbs, and the spells' bolts, held from frame to frame
                     // (`lights::Lighting`): none comes, goes or changes in a frame
                     if dynamic && !loading && !unseen {
                         let eye = w.eye_position();
-                        let moment = &batches[world_end.min(batches.len())..];
+                        let moment = &batches[world_end.min(bulbs_at)..bulbs_at];
+                        let bulbs = &batches[bulbs_at..];
                         lights.0.lights = Some(match particles.as_mut() {
                             Some(ps) => {
                                 let mut fixed = Vec::new();
                                 ps.fixed.keyed(&w.scene, lib, eye, now, &mut fixed);
-                                ps.lighting.frame(fixed, moment, &bolts, eye, proj * v, now)
+                                ps.lighting.frame(fixed, moment, bulbs, &bolts, eye, proj * v, now)
                             }
                             // (no world's particles: none walks there)
                             None => {
                                 let mut found = Vec::new();
                                 crate::lights::from_batches(moment, &mut found);
+                                crate::lights::from_bulbs(bulbs, render::hdr(), &mut found);
                                 crate::lights::from_strips(&bolts, &mut found);
                                 crate::lights::choose(&found, eye, proj * v)
                             }
