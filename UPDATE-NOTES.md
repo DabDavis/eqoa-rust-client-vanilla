@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Multiboxing is much lighter: windows in the back draw at 30
+
+- On PC, a game window that isn't the one you're playing in now draws **30 frames a second**, the game's own pace, instead of your screen's full refresh (144 or more on many laptops and handhelds). Three boxes on a handheld's built-in graphics went from pegging the graphics chip to using a small part of it each, so the machine stays cool and quiet. The window you're playing in is unchanged.
+- Autofollow and everything else in the back boxes work as before: 30 a second is the speed the game itself runs at.
+- This is **Slow in Background** (Extended → System → Multi-boxing), now **On by default**, and it now covers a window that's merely behind the one you're using, not just a minimised or covered one. Turn it Off in a window to keep that window at its full frame rate in the back.
+
 ## 2026-12-08 · Glowing black marble sorts as a gem
 
 - **Glowing black marble now counts as a gem** in the bank's and bags' Gems and Crafting filters and their sort, like the Zaoran Plateau's other glowing gems.

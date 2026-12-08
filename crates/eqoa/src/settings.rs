@@ -1413,11 +1413,15 @@ pub struct ClientOptions {
     pub first_person_body: bool,
     /// Controller Focus, each window's by its place (`focus`)
     pub controller: [Focus; crate::multibox::PLACES],
-    /// Slow When Not Focused (a GM's petition 1634), each window's
-    /// by its place as Controller Focus is: on, a window the system reports
-    /// covered or minimised takes its frames at the game's 30 a second
-    /// (`viewer`'s `HIDDEN_GAP`); off, the default, at its Frame Rate as in
-    /// front, so a box in the back keeps its pace
+    /// Slow in Background (Slow When Not Focused, a GM's petition 1634), each
+    /// window's by its place as Controller Focus is: on, the default since
+    /// 2026-12-08 (the owner: "cap windows not used at 30"; three boxes at a
+    /// 144 Hz handheld's refresh each pegged its graphics), natively a window
+    /// not in front draws at most the game's 30 a second (`frame_gap`), as
+    /// does one the system reports covered or minimised (`viewer`'s
+    /// `HIDDEN_GAP`): the game's own frame, so a box following steps every
+    /// console frame as before (`viewer::follow_catch_up`); off, at its
+    /// Frame Rate as in front
     pub slow_unfocused: [bool; crate::multibox::PLACES],
     /// Capture Controller, one setting for every window: a Pad that several
     /// windows open share is read only by the one in front (`input::captured`)
@@ -2371,7 +2375,7 @@ impl Default for ClientOptions {
             ad_turn: false,
             first_person_body: false,
             controller: [Focus::Auto; crate::multibox::PLACES],
-            slow_unfocused: [false; crate::multibox::PLACES],
+            slow_unfocused: [true; crate::multibox::PLACES],
             capture: false,
             background_sound: true,
             ability_bars: ABILITY_BARS_GAME,
@@ -2525,8 +2529,10 @@ impl ClientOptions {
     /// `client.opt`: a line a setting, `name=value`; Camera Turn Speed and
     /// Fog only when they are not the game's, Screen Shake only when off, a
     /// window's Controller Focus as `controller.<window>` (from 1) only when
-    /// it is not Auto, a window's Slow When Not Focused as
-    /// `slow_unfocused.<window>=on` only when on, Capture Controller only when on, Sound in Background
+    /// it is not Auto, a window's Slow in Background as
+    /// `slow_unfocused.<window>=off` only when off (the builds before
+    /// 2026-12-08, off by default, wrote `=on` only when on: read as ever),
+    /// Capture Controller only when on, Sound in Background
     /// only when off, Ability Bars, NPC/PC Display, NPC/PC Distance and
     /// Name Distance only when not the game's, Overlapping Names only when
     /// Show, each Number Colors row only when not Default
@@ -2575,8 +2581,8 @@ impl ClientOptions {
         for (k, f) in self.controller.iter().enumerate().filter(|(_, f)| **f != Focus::Auto) {
             s.push_str(&format!("controller.{}={}\n", k + 1, f.key()));
         }
-        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| **on) {
-            s.push_str(&format!("slow_unfocused.{}=on\n", k + 1));
+        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| !**on) {
+            s.push_str(&format!("slow_unfocused.{}=off\n", k + 1));
         }
         if self.capture {
             s.push_str("capture_controller=on\n");
@@ -3560,7 +3566,7 @@ impl ClientOptions {
     /// the lines the windows share (Controller Focus, Capture Controller,
     /// Sound in Background, Update Notices) left to client.opt.
     fn rows_text(self) -> String {
-        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [false; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
+        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
     }
 }
 
@@ -3740,6 +3746,8 @@ thread_local! {
     static FRAME_DUE: Cell<f64> = const { Cell::new(0.0) };
     /// The display's refresh, in ms (`set_display_refresh`).
     static DISPLAY_GAP: Cell<f64> = const { Cell::new(1000.0 / 60.0) };
+    /// Whether this window is not the one in front (`set_in_back`, natively).
+    static IN_BACK: Cell<bool> = const { Cell::new(false) };
     /// What the windows share as `client.opt` last had it (`look_shared`):
     /// Capture Controller, Sound in Background and Update Notices.
     static FILE_SHARED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
@@ -4827,11 +4835,23 @@ pub fn loading_longer() -> bool {
     client().loading_longer
 }
 
-/// This window's Slow When Not Focused (petition 1634): its place's, off
-/// unless chosen.
+/// This window's Slow in Background (petition 1634): its place's, on unless
+/// turned off.
 pub fn slow_unfocused() -> bool {
     client().slow_unfocused[place()]
 }
+
+/// Natively, the window's loop says each turn whether this window is not
+/// the one in front (`input::Gamepads::in_front`: the focus, and no other
+/// window of the client come to the front since), for `frame_gap`. A page
+/// never says so: its pace in the back is the browser's.
+pub fn set_in_back(back: bool) {
+    IN_BACK.with(|b| b.set(back));
+}
+
+/// The most frames a second a window not in front draws with Slow in
+/// Background on: the game's own (`frames::FRAME_MS`).
+pub const BACK_GAP_MS: f64 = crate::frames::FRAME_MS;
 
 /// Changes it (the Extended page); kept only by Save Changes, beside the
 /// other windows' own.
@@ -4915,12 +4935,14 @@ fn take(due: f64, now: f64, gap: f64) -> Option<f64> {
 
 /// The gap the frames keep, in ms (0: none): the Frame Rate's; with the
 /// display's and VSync off, the display's refresh, so that a loop no present
-/// paces never spins through thousands of frames a second.
+/// paces never spins through thousands of frames a second; a window not in
+/// front with Slow in Background on, at least the game's own (`BACK_GAP_MS`).
 fn frame_gap() -> f64 {
-    match frame_rate().gap_ms() {
+    let g = match frame_rate().gap_ms() {
         0.0 if !vsync() => DISPLAY_GAP.with(|g| g.get()),
         g => g,
-    }
+    };
+    if IN_BACK.with(|b| b.get()) && slow_unfocused() { g.max(BACK_GAP_MS) } else { g }
 }
 
 /// Whether this frame is drawn under the Frame Rate: always without a cap;
@@ -5139,6 +5161,7 @@ pub mod testing {
         super::RECOMMENDED.with(|r| r.set(None));
         super::FRAME_DUE.with(|d| d.set(0.0));
         super::DISPLAY_GAP.with(|g| g.set(1000.0 / 60.0));
+        super::IN_BACK.with(|b| b.set(false));
         super::FILE_SHARED.with(|f| f.set(None));
         super::qol::set_off(0);
     }
@@ -7229,31 +7252,70 @@ mod tests {
     /// (here the first: no place taken) and keeps another window's as the
     /// file has it, though this one read the file before that window saved
     /// (its own copy says Auto there: written as it is, it would be lost).
-    /// Slow When Not Focused (petition 1634) is each window's, as Controller
-    /// Focus is: off by default and no line, `slow_unfocused.<window>=on` in
-    /// client.opt beside the other windows' own (one saved meanwhile kept),
-    /// never in a window's own file or the account's (the control: a
-    /// window's rows are). A line that is not on or off reads as off.
+    /// Slow in Background (petition 1634) is each window's, as Controller
+    /// Focus is: on by default (since 2026-12-08) and no line,
+    /// `slow_unfocused.<window>=off` in client.opt beside the other windows'
+    /// own (one saved meanwhile kept), never in a window's own file or the
+    /// account's (the control: a window's rows are). A line that is not on
+    /// or off reads as the default; the earlier builds' `=on` lines read on.
     #[test]
-    fn each_window_keeps_its_own_slow_when_not_focused() {
+    fn each_window_keeps_its_own_slow_in_background() {
         testing::reset(false);
-        assert!(!slow_unfocused(), "off by default");
-        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while off");
-        set_slow_unfocused(true);
-        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n").unwrap();
+        assert!(slow_unfocused(), "on by default");
+        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while on");
+        set_slow_unfocused(false);
+        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n").unwrap();
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=on\nslow_unfocused.3=on\n");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=off\nslow_unfocused.3=off\n");
         let both = ClientOptions::from_text(&kept);
-        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (true, false, true));
+        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (false, true, false));
         assert!(!both.rows_text().contains("slow_unfocused"), "a window's own file and the account's: never");
         assert!(both.rows_text().contains("brightness=5"), "the control: its rows are");
-        assert!(!ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=on\nslow_unfocused.99=on").slow_unfocused.iter().any(|&on| on), "odd lines: off");
-        set_slow_unfocused(false);
+        assert!(ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=off\nslow_unfocused.99=off").slow_unfocused.iter().all(|&on| on), "odd lines: on");
+        let old = ClientOptions::from_text("slow_unfocused.2=on\n");
+        assert!(old.slow_unfocused.iter().all(|&on| on), "an earlier build's line: on");
+        assert!(!old.to_text().contains("slow_unfocused"), "and written as none");
+        set_slow_unfocused(true);
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n", "this window's line gone, the other's kept");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n", "this window's line gone, the other's kept");
         testing::reset(false);
+    }
+
+    /// A window not in front draws at most the game's 30 a second with Slow
+    /// in Background on, whatever its Frame Rate and VSync, and as it chose
+    /// with it off; in front, as it chose (the control); the cap lifts at
+    /// once when it comes to the front.
+    #[test]
+    fn a_window_in_the_back_draws_at_the_games_30() {
+        testing::reset(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "the control: in front, VSync on, the present paces it");
+        set_in_back(true);
+        assert_eq!(frame_gap(), BACK_GAP_MS, "in the back: the game's 30");
+        assert!(frame_due(), "the first frame in the back is due");
+        assert!(!frame_due(), "the next not before a game frame later");
+        assert!(frame_wait().is_some(), "the loop sleeps meanwhile");
+        set_in_back(false);
+        assert!(frame_due(), "in front again: every frame, at once");
+        assert!(frame_wait().is_none());
+        set_in_back(true);
+        set_client(ClientOptions { vsync: false, ..client() });
+        set_display_refresh(Some(144_000));
+        assert_eq!(frame_gap(), BACK_GAP_MS, "VSync off at 144 Hz: 30 still");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), vsync: true, ..client() });
+        assert_eq!(frame_gap(), BACK_GAP_MS, "Frame Rate 60: 30");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Thirty), ..client() });
+        assert_eq!(frame_gap(), crate::frames::FRAME_MS, "Frame Rate 30: its own");
+        set_slow_unfocused(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), ..client() });
+        assert_eq!(frame_gap(), 1000.0 / 60.0, "Slow in Background off: its Frame Rate");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "and the display's");
+        set_display_refresh(None);
+        testing::reset(false);
+        assert_eq!(frame_gap(), 0.0, "a reset window is in front");
     }
 
     #[test]
