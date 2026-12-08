@@ -7,12 +7,12 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
 
-A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, World Distance, the particle and ground fog styles, World Art and texture packs are never changed.
+A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, World Art and texture packs are never changed.
 
 - **Low:** everything off, for phones and built-in graphics: no plants, ambient effects or rain drops, the PS2's 24 characters and 24 spell effects.
 - **Medium:** Dynamic Lighting with sun and light shadows, Improved Sky, plants drawn twice as far that lean away as you pass, Texture Filtering 4x, 48 characters.
-- **High:** adds HDR Lighting, Glow (Halo), Ambient Occlusion, Edge Smoothing, Improved Water, twice the plants out to three times as far, and 96 characters.
-- **Ultra:** everything at its most: ray tracing with Bounce light and traced reflections (on a card that can trace rays), Texture Filtering 16x, shadows out to 1000, 204 characters out to 1000, every character at full detail.
+- **High:** adds HDR Lighting, Glow (Halo), Ambient Occlusion, Edge Smoothing, Improved Water, twice the plants out to three times as far, 96 characters, and World Distance 1.5x.
+- **Ultra:** everything at its most: ray tracing with Bounce light and traced reflections (on a card that can trace rays), Texture Filtering 16x, shadows out to 1000, 204 characters out to 1000, every character at full detail, World Distance 3x (2x in a browser or on a phone).
 - **New installs start on a preset that suits the device:** Low on phones, built-in graphics and older browsers, Medium on other computers and browsers, High on strong graphics cards. Ultra is never picked for you. If you already play, nothing changes until you pick a preset.
 
 ## 2026-12-08 · World Distance

@@ -15,13 +15,14 @@
 //! 2x distance": Improved Sky measured under a millisecond a frame on a
 //! card). High adds the rest of the lighting (HDR, Glow's Halo, Ambient
 //! Occlusion), Edge Smoothing, Improved Water, twice the plants, 96
-//! characters (his "high 90's or low 100's"). Ultra is every row at its
-//! most, ray tracing with Bounce light too; it is never put on by itself.
+//! characters (his "high 90's or low 100's"), World Distance 1.5x. Ultra is
+//! every row at its most, ray tracing with Bounce light and World Distance
+//! 3x too; it is never put on by itself. (World Distance came after the
+//! values were reviewed; his "Yes, those values": Retail, Retail, 1.5x, 3x.)
 //!
 //! A preset sets these rows only. What the screen or the player's taste
 //! decides is left as it is: Display, Frame Rate Limit, VSync, Brightness,
-//! Field of View, Fog, World Distance (it came after the values were
-//! reviewed), Particle Style and Ground Fog Style (a look, PS2 or
+//! Field of View, Fog, Particle Style and Ground Fog Style (a look, PS2 or
 //! Exact, not a cost), World Art, the texture packs, and every row outside
 //! Graphics. The rows a preset sets keep no preset of their own: the page
 //! shows the one they are (`Preset::of`), none when one was changed by hand
@@ -70,6 +71,7 @@ struct Look {
     environment: u8,
     weather: u8,
     // World
+    world_distance: u16,
     improved_water: bool,
     improved_sky: bool,
     // Foliage
@@ -101,6 +103,7 @@ const LOW: Look = Look {
     spell_effects: crate::settings::SPELL_FX_GAME,
     environment: 0,
     weather: 0,
+    world_distance: crate::settings::WORLD_DISTANCE_RETAIL,
     improved_water: false,
     improved_sky: false,
     flora: 0,
@@ -142,6 +145,7 @@ const HIGH: Look = Look {
     glow: GlowLook::Halo,
     ambient_occlusion: true,
     spell_effects: 80,
+    world_distance: 150,
     improved_water: true,
     foliage_density: 2,
     foliage_distance: vi::flora::DISTANCE_MOST,
@@ -157,6 +161,9 @@ const ULTRA: Look = Look {
     traced_light: 2,
     traced_reflections: true,
     spell_effects: crate::settings::SPELL_FX_MAX,
+    // 3x natively; a page and a phone draw their most, 2x
+    // (`settings::world_distance_drawn`)
+    world_distance: 300,
     foliage_density: 3,
     entity_slots: crate::settings::ENTITY_SLOTS_MAX,
     entity_view: crate::settings::ENTITY_VIEW_MAX,
@@ -232,6 +239,7 @@ impl Preset {
             spell_effects: l.spell_effects,
             environment: l.environment,
             weather: l.weather,
+            world_distance: l.world_distance,
             improved_water: l.improved_water,
             improved_sky: l.improved_sky,
             flora: l.flora,
@@ -450,6 +458,7 @@ mod tests {
         assert_eq!(row(|c| c.spell_effects.to_string()), s(&["24", "64", "80", "96"]), "Spell Effect Limit");
         assert_eq!(row(|c| c.environment.to_string()), s(&["0", "100", "100", "100"]), "Ambient Effects");
         assert_eq!(row(|c| c.weather.to_string()), s(&["0", "100", "100", "100"]), "Weather");
+        assert_eq!(row(|c| c.world_distance.to_string()), s(&["100", "100", "150", "300"]), "World Distance");
         assert_eq!(row(|c| c.improved_water.to_string()), s(&["false", "false", "true", "true"]), "Improved Water");
         assert_eq!(row(|c| c.improved_sky.to_string()), s(&["false", "true", "true", "true"]), "Improved Sky");
         assert_eq!(row(|c| c.flora.to_string()), s(&["0", "100", "100", "100"]), "Foliage Shown");
@@ -483,7 +492,6 @@ mod tests {
             art: esf::Era::Y2002,
             text: render::ui::TextFilter::Smooth,
             texture_packs: true,
-            world_distance: 200,
             ..ClientOptions::default()
         };
         for p in Preset::ALL {
@@ -491,13 +499,14 @@ mod tests {
             assert_eq!(Preset::of(&c), Some(p), "{p:?}");
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
-                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.world_distance),
-                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 200),
+                (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs),
+                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true),
                 "{p:?} touches no other row"
             );
             // a row of the preset's moved by hand is Custom (the control)
             assert_eq!(Preset::of(&ClientOptions { spell_effects: 40, ..c }), None, "{p:?}");
             assert_eq!(Preset::of(&ClientOptions { mipmaps: false, ..c }), None, "{p:?}: Mipmaps is one of its rows");
+            assert_eq!(Preset::of(&ClientOptions { world_distance: 200, ..c }), None, "{p:?}: World Distance too");
         }
         // the defaults (an install from before presets) are none of them
         assert_eq!(Preset::of(&ClientOptions::default()), None);
@@ -518,6 +527,7 @@ mod tests {
             assert!(c.spell_effects <= SPELL_FX_MAX, "{p:?}");
             assert!([c.flora, c.environment, c.weather].iter().all(|v| v % SHARE_STEP == 0 && *v <= SHARE_FULL), "{p:?}");
             assert!(FOLIAGE_DISTANCES.contains(&c.foliage_distance), "{p:?}");
+            assert!(WORLD_DISTANCES.contains(&c.world_distance), "{p:?}");
             assert!((1..=3).contains(&c.foliage_density), "{p:?}");
             assert!(c.traced_light <= 2, "{p:?}");
             assert_eq!((c.shadow_distance - SHADOW_DISTANCE_GAME) % SHADOW_DISTANCE_STEP, 0, "{p:?}");
