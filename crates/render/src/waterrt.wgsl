@@ -142,7 +142,7 @@ fn water_traced_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32)
     }
     var lit = water_rt_lit(hit + hn * 0.02, hn, albedo, glow);
     if (frame.fog_color.w > 0.5) {
-        lit = mix(frame.fog_color.rgb, lit, water_rt_fog(hit));
+        lit = mix(fog_rgb(hit), lit, water_rt_fog(hit));
     }
     return vec4<f32>(mix(lit, copied, sure), 1.0);
 }

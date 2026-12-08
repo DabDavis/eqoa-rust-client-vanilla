@@ -175,6 +175,8 @@ impl Stage {
             rot.w_axis = glam::Vec4::W;
             v.sky_view_proj = Some(sky_proj * rot);
         }
+        // the character select's sky is the game's, whatever the world's was
+        render::skyglow::set_look(None);
         v
     }
 

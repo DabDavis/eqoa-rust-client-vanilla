@@ -32,6 +32,7 @@ mod rtgi;
 pub mod scale;
 pub mod shadow;
 pub mod shell;
+pub mod skyglow;
 pub mod standin;
 mod modeltex;
 pub mod sunshadow;
@@ -1139,6 +1140,8 @@ pub struct Renderer {
     frame_bg: wgpu::BindGroup,
     sky_frame_buf: wgpu::Buffer,
     sky_frame_bg: wgpu::BindGroup,
+    /// Improved Sky's pass over the dome (`skyglow`).
+    skyglow: skyglow::SkyGlow,
     material_layout: wgpu::BindGroupLayout,
     palette_layout: wgpu::BindGroupLayout,
     /// The frame uniform's layout, which Dynamic Lighting's pipelines share.
@@ -1574,6 +1577,7 @@ impl Renderer {
             layout: &palette_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: identity.as_entire_binding() }],
         });
+        let skyglow = skyglow::SkyGlow::new(device, format, &material_layout);
         Renderer {
             pipelines,
             sky_pipelines,
@@ -1581,6 +1585,7 @@ impl Renderer {
             frame_bg,
             sky_frame_buf,
             sky_frame_bg,
+            skyglow,
             material_layout,
             palette_layout,
             frame_layout,
@@ -2235,6 +2240,20 @@ impl Renderer {
 
     /// Sets every layer's colour to `rgb` (0..1), keeping each layer's own
     /// alpha (`VIAtmosphere::SetSkyColor`).
+/// Improved Sky's cloud layer (`skyglow::Clouds`, `None` none): its
+    /// texture bound when it changes.
+    pub fn set_sky_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, clouds: Option<skyglow::Clouds>, textures: &Textures) {
+        let Some(c) = clouds else {
+            self.skyglow.clouds = None;
+            return;
+        };
+        if let Some((old, _)) = self.skyglow.clouds.as_mut().filter(|(o, _)| o.texture == c.texture) {
+            *old = c;
+            return;
+        }
+        self.skyglow.clouds = self.texture_shifted(device, queue, c.texture, textures).map(|(view, _)| (c, self.layer_group(device, &view, &self.skyglow.layer_buf, 0)));
+    }
+
     pub fn set_layer_rgb(&self, queue: &wgpu::Queue, m: &GpuModel, rgb: Vec3) {
         for (_, _, passes, _) in &m.batches {
             for p in passes {
@@ -2472,14 +2491,18 @@ impl Renderer {
         // translation is the projection of the eye's world position, which
         // the eye's own translation here cancels (shader.wgsl, vs_main).
         let rel = view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3());
+        // Improved Sky (`skyglow`): the world's frame only, under a sky
+        let sky_look = skyglow::look().filter(|_| view.sky_view_proj.is_some() && rect.is_none());
+        let time = self.scroll_time.unwrap_or_else(|| self.start.elapsed().as_secs_f32());
         let uniform = FrameUniform {
             view_proj: rel.as_mat4().to_cols_array_2d(),
             // w: the mip levels and Texture Filtering (`texel_mode`)
             eye: view.eye.extend(texel_mode()).to_array(),
             // w: 1 HDR Lighting (lit.wgsl's `lit_range`)
             sun_dir: view.sun_dir.normalize().extend(hdr() as i32 as f32).to_array(),
-            sun: view.sun.extend(self.scroll_time.unwrap_or_else(|| self.start.elapsed().as_secs_f32())).to_array(),
-            ambient: view.ambient.extend(0.0).to_array(),
+            sun: view.sun.extend(time).to_array(),
+            // w: Improved Sky's strength and how clear (`skyglow::frame_word`)
+            ambient: view.ambient.extend(skyglow::frame_word(sky_look)).to_array(),
             fog_color: match view.fog {
                 Some((_, _, c)) => c.extend(1.0).to_array(),
                 None => [0.0; 4],
@@ -2501,6 +2524,11 @@ impl Renderer {
         if let Some(vp) = view.sky_view_proj {
             // the sky's view has no translation: its eye is the origin
             let mut sky = FrameUniform { view_proj: vp.to_cols_array_2d(), eye: [0.0, 0.0, 0.0, uniform.eye[3]], ..uniform };
+            // the dome as the game draws it: Improved Sky's pass shades it after
+            sky.ambient[3] = 0.0;
+            if let Some(l) = &sky_look {
+                self.skyglow.write(queue, vp, l, time);
+            }
             // the dome is fogged by its share below, never by its distance
             sky.fog[3] = 0.0;
             // a storm's share of the fog's colour by elevation (fog.w 2,
@@ -2583,6 +2611,10 @@ impl Renderer {
                 Draw::Model(m) => Some(*m),
                 Draw::Group(_) | Draw::Instances(..) => None,
             });
+            // Improved Sky's pass right after the dome, the first sky model
+            // (`eqoa::sky::upload`'s order), so the sun, corona and moon drawn
+            // after it are the game's
+            let mut shaded = sky_look.is_none();
             for m in sky.filter(|m| m.sky && m.visible && m.instance_count > 0) {
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_vertex_buffer(1, m.instances.slice(..));
@@ -2597,6 +2629,15 @@ impl Renderer {
                         pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                     }
                 }
+                if !shaded {
+                    self.skyglow.draw(&mut pass);
+                    // the sky's frame back for the sun, corona and moon
+                    pass.set_bind_group(0, &self.sky_frame_bg, &[]);
+                    shaded = true;
+                }
+            }
+            if !shaded {
+                self.skyglow.draw(&mut pass);
             }
         }
         // Dynamic Lighting: this view's lights, its models through the lit

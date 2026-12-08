@@ -168,6 +168,96 @@ fn hdr_add(c: vec3<f32>, extra: vec3<f32>) -> vec3<f32> {
     return c + room * (vec3<f32>(1.0) - exp(-extra / room));
 }
 
+// --- sky tint: Improved Sky's look, shared with its own pass (skyglow.rs) ---
+// The sky in direction `d` (unit, y up) for a sky of the hour's colour `s`,
+// as a multiplier and an addition (sky = s·mul + add; the dome, the game's
+// texture in `s`, is multiplied as it is): overhead deeper and a little
+// richer, by the horizon paler and lighter, the hour's own colour between;
+// at sunrise and sunset the far side cooler, a warm band low on the sun's
+// side and round it; by day a halo round the sun; by night a halo round the
+// moon (opposite the sun). `to_sun` points at the sun, `sun` is its colour,
+// `clear` (0 overcast to 1) takes the halos and bands, `k` the whole (0 the
+// game's sky).
+struct SkyTint {
+    mul: vec3<f32>,
+    add: vec3<f32>,
+};
+
+fn st_luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+fn st_sat(c: vec3<f32>, k: f32) -> vec3<f32> {
+    let l = st_luma(c);
+    return max(vec3<f32>(l) + (c - vec3<f32>(l)) * k, vec3<f32>(0.0));
+}
+
+fn sky_tint(d: vec3<f32>, s: vec3<f32>, to_sun: vec3<f32>, sun: vec3<f32>, clear: f32, k: f32) -> SkyTint {
+    let e = to_sun.y;
+    let day = smoothstep(-0.10, 0.20, e);
+    let night = 1.0 - smoothstep(-0.22, 0.02, e);
+    let twi = smoothstep(-0.30, -0.04, e) * (1.0 - smoothstep(0.10, 0.38, e));
+    let y = clamp(d.y, 0.0, 1.0);
+    let w = pow(smoothstep(0.0, 0.85, y), 0.7);
+    let zen = st_sat(s, mix(1.45, 0.95, night)) * mix(0.74, 0.50, night);
+    let hor = st_sat(s, mix(0.80, 0.72, night)) * mix(1.12, 1.22, night);
+    var t = mix(hor, zen, w);
+    // which side of the sky the sun is on: 1 its side, 0 the far side
+    let fd = vec3<f32>(d.x, 0.0, d.z);
+    let fs = vec3<f32>(to_sun.x, 0.0, to_sun.z);
+    var az = 0.5;
+    if (length(fd) > 1e-4 && length(fs) > 1e-4) {
+        az = dot(normalize(fd), normalize(fs)) * 0.5 + 0.5;
+    }
+    // at sunrise and sunset: low on the sun's side the colour turns warmer
+    // and deeper (not brighter: the game's sky there is bright already), the
+    // far side a little darker
+    let low = exp(-y * 5.0);
+    t *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.82, 0.58), low * az * az * twi * clear);
+    t *= 1.0 - 0.12 * (1.0 - az) * twi * clear;
+    var o: SkyTint;
+    // round the sun the game's own colour, so its sun and corona look as
+    // they do (they are drawn over it, and a brighter sky under them only
+    // widens their white)
+    let cs = max(dot(d, to_sun), 1e-6);
+    let keep = smoothstep(0.82, 0.97, cs);
+    t = mix(t, s, keep);
+    let m = min(t / max(s, vec3<f32>(1e-3)), vec3<f32>(4.0));
+    o.mul = mix(vec3<f32>(1.0), m, k);
+    // what a channel the sky has none of cannot be multiplied into
+    let rest = max(t - s * m, vec3<f32>(0.0));
+    let hue = sun / max(max(sun.r, max(sun.g, sun.b)), 0.05);
+    let warm = mix(hue, vec3<f32>(1.0, 0.52, 0.24), 0.55);
+    var glow = warm * (0.05 * pow(cs, 6.0) + 0.02 * pow(cs, 2.0)) * twi;
+    glow += hue * (0.04 * pow(cs, 16.0) + 0.02 * pow(cs, 4.0)) * day;
+    glow *= 1.0 - keep;
+    let cm = max(dot(d, -to_sun), 1e-6);
+    glow += vec3<f32>(0.55, 0.62, 0.80) * (0.16 * pow(cm, 40.0) + 0.05 * pow(cm, 6.0)) * night;
+    o.add = (rest + glow * clear) * k;
+    return o;
+}
+// --- end sky tint ---
+
+// `base` (the fog's colour, or the sky's) as Improved Sky shades it seen
+// toward `rel` (less the eye), by the horizon below it: frame.ambient.w 1 or
+// more while it is on (its whole part the strength in hundredths, its
+// fraction how clear the sky is; `skyglow::frame_word`), else `base`.
+fn sky_look(rel: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let a = frame.ambient.w;
+    if (a < 1.0) {
+        return base;
+    }
+    let t = sky_tint(normalize(rel + vec3<f32>(0.0, 1e-5, 0.0)), base, -frame.sun_dir.xyz, frame.sun.rgb, fract(a), min(floor(a), 100.0) / 100.0);
+    return base * t.mul + t.add;
+}
+
+// The fog's colour seen toward `rel`: the sky's by the horizon there, so the
+// distance meets the sky without a seam (Improved Sky; else the game's one
+// colour).
+fn fog_rgb(rel: vec3<f32>) -> vec3<f32> {
+    return sky_look(rel, frame.fog_color.rgb);
+}
+
 // The skin palette, `VIRStrip4`'s: four node matrices per vertex, weighted.
 // Unskinned models carry identities and bone 255 (unused). Its size is
 // `MAX_BONES` (lib.rs), which tests/skin_palette.rs holds this to.
@@ -303,7 +393,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     }
     var rgb = tinted(texel.rgb) * i.light;
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(frame.fog_color.rgb, rgb, storm_fog(i.fog, i.rel));
+        rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
     }
     return vec4<f32>(rgb, alpha);
 }

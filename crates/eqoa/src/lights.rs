@@ -38,7 +38,8 @@
 //! Fires and placed lights are fixed (`render::PointLight::fixed`): a
 //! zone's colour buffers were baked with the scene's fixed lights (measured
 //! over Tunaria's baked actors: red 80 of 255 within 4 of a fire, 17 past 40,
-//! blue 36 to 37 at both), so a baked instance is not lit by them again.
+//! blue 36 to 37 at both), so a baked instance is not lit by them again;
+//! but a lantern's blue flame, which they hold little of, is ([`fire`]).
 
 use esf::{Library, Ref};
 use glam::{Mat4, Vec3};
@@ -65,12 +66,14 @@ pub const FIRE_FADE: f32 = 15.0;
 pub const MERGE: f32 = 4.0;
 
 /// The light an emitter's flame casts (`fire`): its colour at the centre,
-/// its range, and how far above the nozzle the flame's middle is.
+/// its range, how far above the nozzle the flame's middle is, and whether it
+/// is a lantern's blue flame, lit over the bake (`render::PointLight::over_bake`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fire {
     pub color: Vec3,
     pub range: f32,
     pub rise: f32,
+    pub lantern: bool,
 }
 
 /// A particle definition's light, if it casts one: only an additive one
@@ -83,6 +86,20 @@ pub struct Fire {
 /// lamp's halo, 1 to 2.6 across, Freeport's 0x3F67600E on its post) is a
 /// lamp's: 18 at 0.45, whatever its size. The light sits half the way a
 /// particle rises in its life above the nozzle.
+///
+/// A flame of blue alone (its gradient's red and green none) is a
+/// lantern's: Guk's lanterns, a jungle camp's in Tunaria and the Archons'
+/// in the Rathe (131 placed over the six worlds; the bluish lamps of the
+/// north, Vargilder's and the Freezeblood camp's, have red and green in them
+/// and are not). Lit as a flame, its light came to 0.31 of blue, which the
+/// zones' colour buffers hold little of (Guk's walls: blue 85 of 255 within
+/// 4 of a lantern, 50 at 40 to 80, where a torch's hold red 75 against 27)
+/// and Dynamic Lighting left off them as it leaves a fire's; with Traced
+/// Light's Bounce, which drops the bake and lights by the lamps, 0.31 came
+/// to 0.08 in linear light, and Guk was black round its lanterns (the
+/// owner, 2026-12-08: "they should give off more light in a dark sort of
+/// aura around it", "blue light"). So a lantern's flame lights at its own
+/// hue's full (blue 1), its reach a flame's of its size, and over the bake.
 pub fn fire(d: &Definition<Ee>) -> Option<Fire> {
     if d.blend != 1 {
         return None;
@@ -106,7 +123,11 @@ pub fn fire(d: &Definition<Ee>) -> Option<Fire> {
     let rises = a.velocity.0 > 0.0;
     let (range, strength) = if rises { ((12.0 + 20.0 * size).clamp(14.0, 26.0), (0.4 + 0.25 * size).clamp(0.4, 0.6)) } else { (18.0, 0.45) };
     let rise = (0.5 * a.velocity.0.max(0.0) * a.lifespan.0.max(0.0)).min(1.0);
-    Some(Fire { color: hue / peak * strength * peak.min(1.0), range, rise })
+    // a lantern's: blue alone, at full
+    if hue.x.max(hue.y) <= 0.1 * hue.z {
+        return Some(Fire { color: hue / peak, range, rise, lantern: true });
+    }
+    Some(Fire { color: hue / peak * strength * peak.min(1.0), range, rise, lantern: false })
 }
 
 /// A placed point light's record (0x2B00: an id, the radius, the colour's
@@ -137,6 +158,8 @@ struct Lamp {
     /// A fire's (it flickers, and fades out as its flame is purged); a
     /// placed light's is none.
     fire: Option<f32>,
+    /// Lit over the bake (a lantern's, `render::PointLight::over_bake`).
+    over_bake: bool,
 }
 
 /// The fixed lights of the zones the world has in: every placed point light
@@ -209,13 +232,13 @@ impl Fixed {
                         let body = c.child(def.node, 0xC020)?;
                         fire(&Definition::<Ee>::parse(c.body(body), c.node(body).version as i32)?)
                     });
-                    fire.map(|f| Lamp { actor: p.actor, at: nozzle + Vec3::Y * f.rise, range: f.range, color: f.color, fire: Some(seed(nozzle)) })
+                    fire.map(|f| Lamp { actor: p.actor, at: nozzle + Vec3::Y * f.rise, range: f.range, color: f.color, fire: Some(seed(nozzle)), over_bake: f.lantern })
                 }
                 _ => {
                     let r = world.sprite_refs[p.sprite];
                     let c = lib.file(r.file);
                     // VIPointLight: at the query's matrix, its own radius
-                    (c.node(r.node).ty == 0x2B00).then(|| point_light_record(c, r.node)).flatten().map(|(range, color)| Lamp { actor: p.actor, at: nozzle, range, color, fire: None })
+                    (c.node(r.node).ty == 0x2B00).then(|| point_light_record(c, r.node)).flatten().map(|(range, color)| Lamp { actor: p.actor, at: nozzle, range, color, fire: None, over_bake: false })
                 }
             };
             // one light for an actor's flames close together (a brazier's
@@ -226,6 +249,7 @@ impl Fixed {
                     last.at = (last.at + l.at) * 0.5;
                     last.color = last.color.max(l.color);
                     last.range = last.range.max(l.range);
+                    last.over_bake |= l.over_bake;
                 }
                 (Some(l), _) => self.lamps.push(l),
                 (None, _) => {}
@@ -243,7 +267,7 @@ impl Fixed {
                 None => 0.0,
             };
             if k > 0.0 {
-                out.push((key as u64 + 1, PointLight { at: l.at, range: l.range, color: l.color * k, fixed: true, key: key as u64 + 1 }));
+                out.push((key as u64 + 1, PointLight { at: l.at, range: l.range, color: l.color * k, fixed: true, over_bake: l.over_bake, key: key as u64 + 1 }));
             }
         }
     }
@@ -286,7 +310,7 @@ pub fn from_batches(batches: &[Batch], out: &mut Vec<PointLight>) {
         }
         let spread = (b.quads.iter().map(|q| q.color[3].max(0.0) * (4.0 * q.half[0].abs() * q.half[1].abs()) * (Vec3::from(q.center) - at).length_squared()).sum::<f32>() / w).sqrt();
         let strength = 0.9 * (1.0 - (-(w * peak.min(1.0)) / 2.0).exp());
-        out.push(PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak * strength, fixed: false, key: 0 });
+        out.push(PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak * strength, fixed: false, over_bake: false, key: 0 });
     }
 }
 
@@ -365,7 +389,7 @@ pub fn from_strips(strips: &[Strips], out: &mut Vec<PointLight>) {
         if peak < 0.2 {
             continue;
         }
-        out.push(PointLight { at: at / n, range: 15.0, color: hue / peak * 0.8, fixed: false, key: 0 });
+        out.push(PointLight { at: at / n, range: 15.0, color: hue / peak * 0.8, fixed: false, over_bake: false, key: 0 });
     }
 }
 
@@ -517,7 +541,7 @@ impl Moment {
         self.tracks.retain(|t| t.target.is_some() || t.color[0].max_element() > MOMENT_GONE || t.color[1].max_element() > MOMENT_GONE);
         for t in &self.tracks {
             if t.color[1].max_element() > MOMENT_GONE {
-                out.push((MOMENT_KEY | t.key as u64, PointLight { at: t.at[1], range: t.range[1], color: t.color[1], fixed: false, key: MOMENT_KEY | t.key as u64 }));
+                out.push((MOMENT_KEY | t.key as u64, PointLight { at: t.at[1], range: t.range[1], color: t.color[1], fixed: false, over_bake: false, key: MOMENT_KEY | t.key as u64 }));
             }
         }
     }
@@ -755,8 +779,28 @@ mod tests {
         assert_eq!(fire(&definition(1, [1.0, 0.68, 0.0, 0.0], 0.36)), None, "a gradient with no alpha");
     }
 
+    /// A lantern's flame (blue alone, as Guk's, half bright and 0.8 across):
+    /// its own blue at full where a flame of its size and brightness lights
+    /// at 0.58 of it, a flame's reach. The controls: a red flame of the same
+    /// size and brightness, a torch, and the north's bluish lamps (red and
+    /// green in them) light as flames.
+    #[test]
+    fn a_lanterns_blue_flame_lights_at_full() {
+        let lantern = fire(&definition(1, [0.0, 0.0, 0.55, 0.5], 0.8)).expect("a lantern's light");
+        assert!(lantern.lantern && lantern.color == Vec3::Z, "{lantern:?}");
+        let red = fire(&definition(1, [0.55, 0.0, 0.0, 0.5], 0.8)).unwrap();
+        assert!(!red.lantern && (red.color.x - 0.33).abs() < 1e-3, "{red:?}");
+        assert_eq!((lantern.range, lantern.rise), (red.range, red.rise), "a flame's reach and rise");
+        let torch = fire(&definition(1, [1.0, 0.68, 0.0, 0.5], 0.36)).unwrap();
+        assert!(!torch.lantern, "{torch:?}");
+        for north in [[0.36, 0.40, 0.45, 0.5], [0.19, 0.22, 0.46, 0.5]] {
+            let n = fire(&definition(1, north, 0.36)).unwrap();
+            assert!(!n.lantern && n.color.max_element() < 0.6, "{north:?}: {n:?}");
+        }
+    }
+
     fn light(at: Vec3, range: f32) -> PointLight {
-        PointLight { at, range, color: Vec3::ONE, fixed: true, key: 0 }
+        PointLight { at, range, color: Vec3::ONE, fixed: true, over_bake: false, key: 0 }
     }
 
     /// A camera at the origin looking down -z, far plane 1000.
@@ -823,6 +867,43 @@ mod tests {
         let mut far = Vec::new();
         f.lights(&world, &lib, eye + Vec3::new(150.0, 0.0, 0.0), 0, &mut far);
         assert!(far.iter().all(|l| (l.at.x - 25364.7).abs() > 1.5 || !(15520.0..15650.0).contains(&l.at.z)), "the control: the wall's torches from 150 away");
+    }
+
+    /// Guk's lanterns (SKIPs without the disc): the 20 round the room at
+    /// (24624, 28958), on its walls from 3.6 to 27.6 down, each light at its
+    /// blue at full (flickering within 8%), a flame's reach, fixed and over
+    /// the bake; the control, the torches round it: orange, fixed, and not
+    /// over the bake.
+    #[test]
+    fn guks_lanterns_light_blue_over_the_bake() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("run/eqoa.iso"));
+        if !iso.exists() {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        }
+        let (x, z) = (24624.0, 28958.0);
+        let mut lib = Library::new();
+        let w = lib.add("TUNARIA.ESF", crate::stream::open_file(&iso, "TUNARIA.ESF").unwrap());
+        let mut src = crate::stream::FileZones::open(&iso, "TUNARIA.ESF").unwrap();
+        crate::stream::fill(&mut lib, w, x, z, &mut src);
+        let world = World::<Ee>::load(&lib, w).unwrap();
+        let mut f = Fixed::default();
+        f.add_from(&world, 0);
+        let mut near = Vec::new();
+        f.lights(&world, &lib, Vec3::new(x, -25.0, z), 0, &mut near);
+        let room = |l: &&PointLight| (l.at.x - x).abs() < 25.0 && (l.at.z - z).abs() < 25.0;
+        let lanterns: Vec<&PointLight> = near.iter().filter(room).filter(|l| l.color.z > l.color.x).collect();
+        let torches: Vec<&PointLight> = near.iter().filter(|l| l.color.x > l.color.z).collect();
+        assert_eq!(lanterns.len(), 20, "the room's lanterns: {lanterns:?}");
+        for l in &lanterns {
+            assert!(l.fixed && l.over_bake && l.color.x == 0.0 && l.color.y == 0.0 && (0.92..=1.08).contains(&l.color.z), "a lantern's light: {l:?}");
+            assert!((l.range - 26.0).abs() < 1e-3, "a flame's reach: {l:?}");
+        }
+        assert!(!torches.is_empty(), "the torches round it");
+        for t in &torches {
+            assert!(t.fixed && !t.over_bake && t.color.z == 0.0, "a torch's light: {t:?}");
+        }
     }
 
     /// A placed point light's record (0x2B00) read as `ParsePointLightObj`
@@ -1074,7 +1155,7 @@ mod tests {
     /// do, to nothing over a second or two, then is let go.
     #[test]
     fn a_light_of_the_moment_comes_and_goes_smoothly() {
-        let l = PointLight { at: Vec3::new(1.0, 1.0, 2.0), range: 12.0, color: Vec3::new(0.2, 0.5, 0.9), fixed: false, key: 0 };
+        let l = PointLight { at: Vec3::new(1.0, 1.0, 2.0), range: 12.0, color: Vec3::new(0.2, 0.5, 0.9), fixed: false, over_bake: false, key: 0 };
         let at = |hz: i64, secs: f32, on: f32| {
             let mut m = Moment::default();
             let mut out = Vec::new();
@@ -1110,7 +1191,7 @@ mod tests {
     /// stage at 20 a second, its two stages' 0.2 s behind), not made anew.
     #[test]
     fn a_bodys_lights_are_one_and_followed() {
-        let light = |x: f32, z: f32, c: Vec3| PointLight { at: Vec3::new(x, 1.0, z), range: 10.0, color: c, fixed: false, key: 0 };
+        let light = |x: f32, z: f32, c: Vec3| PointLight { at: Vec3::new(x, 1.0, z), range: 10.0, color: c, fixed: false, over_bake: false, key: 0 };
         let mut m = Moment::default();
         let mut out = Vec::new();
         for k in 0..120 {
@@ -1155,7 +1236,7 @@ mod tests {
         let mut out = Vec::new();
         for k in 0..120 {
             out.clear();
-            let draws: Vec<PointLight> = (0..12).map(|i| PointLight { at: Vec3::new(0.0, 1.0, 1.0 + i as f32 * 0.3), range: 15.0, color: Vec3::new(0.8, 0.65, 0.0), fixed: false, key: 0 }).collect();
+            let draws: Vec<PointLight> = (0..12).map(|i| PointLight { at: Vec3::new(0.0, 1.0, 1.0 + i as f32 * 0.3), range: 15.0, color: Vec3::new(0.8, 0.65, 0.0), fixed: false, over_bake: false, key: 0 }).collect();
             m.frame(&draws, k * 1000 / 60, &mut out);
         }
         assert!(out.len() == 1 && out[0].1.color.max_element() < MOMENT_MOST, "{out:?}");
@@ -1175,10 +1256,10 @@ mod tests {
     fn the_budget_changes_hands_gradually() {
         let (eye, vp) = (Vec3::ZERO, camera());
         let fire = Vec3::new(0.5, 0.34, 0.0);
-        let fires: Vec<(u64, PointLight)> = (0..20).map(|k| (k, PointLight { at: Vec3::new(0.0, 0.0, -5.0 * 1.2f32.powi(k as i32)), range: 18.0, color: fire, fixed: true, key: k })).collect();
+        let fires: Vec<(u64, PointLight)> = (0..20).map(|k| (k, PointLight { at: Vec3::new(0.0, 0.0, -5.0 * 1.2f32.powi(k as i32)), range: 18.0, color: fire, fixed: true, over_bake: false, key: k })).collect();
         let spell = |k: i64| {
             let up = ((k - 30) as f32 / 20.0).clamp(0.0, 1.0) * ((90 - k) as f32 / 20.0).clamp(0.0, 1.0);
-            (MOMENT_KEY | 1, PointLight { at: Vec3::new(0.0, 0.0, -3.0), range: 12.0, color: Vec3::new(0.2, 0.4, 0.9) * up, fixed: false, key: MOMENT_KEY | 1 })
+            (MOMENT_KEY | 1, PointLight { at: Vec3::new(0.0, 0.0, -3.0), range: 12.0, color: Vec3::new(0.2, 0.4, 0.9) * up, fixed: false, over_bake: false, key: MOMENT_KEY | 1 })
         };
         let lit = |ls: &[PointLight], at: Vec3| ls.iter().find(|l| l.at == at).map_or(Vec3::ZERO, |l| l.color);
         let mut chooser = Chooser::default();

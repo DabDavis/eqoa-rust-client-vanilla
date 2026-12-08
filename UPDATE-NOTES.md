@@ -12,6 +12,19 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Your character is not protected**: it stands where you left it and anything that attacks it hits it as always. Keep an eye on it.
 - A notice at the top of the screen says how to leave: **F2 again or /freecam**. **H** (Hide UI) hides the notice with the rest of the screen for a clean picture. Dying, zoning or being moved away ends Freecam and brings the camera back. F2 can be moved, or put on a controller button, on the Controls page (F1).
 
+## 2026-12-08 · Blue lanterns light the stone round them
+
+- **The blue lanterns now cast blue light** (Guk's, the jungle camp's in Tunaria, the Archons' in the Rathe). With Dynamic Lighting on, each one lights the walls and floor round it in a deep blue. Before, their light was faint and hardly showed on the stone. With Traced Light on Bounce, Guk was black round its lanterns, with only the glass glowing. Nothing changes with Dynamic Lighting off, and torches, braziers and the bluish lamps of the north light as before.
+
+## 2026-12-08 · Improved Sky
+
+A new option, **Improved Sky**, in Options > Extended > Graphics > World, off by default. It keeps the game's sky (its pictures, its colour for each hour and place, the sun, the moon and the stars) and shades it, so the sky no longer looks like a single flat colour:
+
+- **A gradient:** the sky is deeper overhead and paler toward the horizon. At sunrise and sunset it turns warmer low on the sun's side and a little darker on the far side. The sun and its glow look just as they always have.
+- **Distant land and sea fade into the sky's own colour** at the horizon, so there is no line where they meet. Improved Water's reflections show the same sky.
+- **A layer of clouds:** the game's own clouds again, nearer and drifting more slowly, which gives the sky depth, in storms too. There are fewer at night.
+- **At night:** fainter stars that twinkle and thin out toward the horizon, a soft halo round the moon and a faint band of far stars.
+
 ## 2026-12-08 · Traced Light: no more line across the shrubs
 
 - **Fixed: with Traced Light on Bounce, a line across the screen cut every shrub, grass tuft and mushroom in two**: white below it, dark blue-grey above it. It followed the camera, and showed most on hillsides that rise above the camera. Small plants were lit as if their sunny side faced away whenever they stood higher than the camera, so above the camera's height they got no sun. Plants are now lit from above wherever the camera is, as the game always lit them.

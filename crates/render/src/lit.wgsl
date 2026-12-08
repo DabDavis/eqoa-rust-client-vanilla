@@ -208,7 +208,7 @@ fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
     }
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(frame.fog_color.rgb, rgb, storm_fog(i.misc.x, i.rel));
+        rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.misc.x, i.rel));
     }
     return vec4<f32>(rgb, alpha);
 }

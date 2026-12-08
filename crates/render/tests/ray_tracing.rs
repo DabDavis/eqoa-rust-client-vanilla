@@ -426,7 +426,7 @@ fn light_shadows_with_a_traced_sun() {
     let f = r.upload(&g.device, &g.queue, &floor(HALF, 1.0), &[render::IDENTITY], &none);
     let boxm = cube(Vec3::new(0.0, 3.0, 0.0), 1.0, layer(0, 0));
     let grp = r.upload_group(&g.device, &g.queue, &[GroupPart { model: &boxm, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }], &none);
-    let fire = render::PointLight { at: Vec3::new(-10.0, 2.0, -10.0), range: 8.0, color: Vec3::new(0.0, 1.0, 0.0), fixed: false, key: 7 };
+    let fire = render::PointLight { at: Vec3::new(-10.0, 2.0, -10.0), range: 8.0, color: Vec3::new(0.0, 1.0, 0.0), fixed: false, over_bake: false, key: 7 };
     let lit = |sun_dir: Vec3| View { lights: Some(Lights::new(&[fire])), ..view(Vec3::ZERO, sun_dir) };
     let green = |px: &[u8], (x, y): (u32, u32)| px[((y * SIZE + x) * 4 + 1) as usize] as f32 / 255.0;
     let px = shot(&g, &mut r, &lit(SUN45), &[Draw::Model(&f), Draw::Group(&grp)]);
@@ -448,7 +448,7 @@ fn light_shadows_with_a_traced_sun() {
 fn light_shadows_traced() {
     let Some(g) = gpu() else { return };
     let none = |_: i32| None;
-    let fire = render::PointLight { at: Vec3::new(-10.0, 3.0, -10.0), range: 16.0, color: Vec3::new(0.0, 1.0, 0.0), fixed: false, key: 7 };
+    let fire = render::PointLight { at: Vec3::new(-10.0, 3.0, -10.0), range: 16.0, color: Vec3::new(0.0, 1.0, 0.0), fixed: false, over_bake: false, key: 7 };
     let green = |px: &[u8], (x, y): (u32, u32)| px[((y * SIZE + x) * 4 + 1) as usize] as f32 / 255.0;
     // past the box from the fire: its ray to the fire passes x -7 at y 1.5
     let behind = pixel(-4.0, -10.0);

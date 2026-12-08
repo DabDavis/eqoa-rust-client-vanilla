@@ -14,6 +14,16 @@ use vi::hsprite::hash_ref_id;
 
 pub const FILE: &str = "DATA2/SKY.CSF";
 
+/// Improved Sky's strength, 0 to 1 (`render::skyglow`), or `None` for the
+/// game's sky: all of it while the options' Improved Sky is on
+/// (`ClientOptions::improved_sky`); `EQOA_IMPROVED_SKY=<0 to 1>` turns it on
+/// at that strength whatever the option says (shots and look tests).
+pub fn improved() -> Option<f32> {
+    static K: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let forced = *K.get_or_init(|| std::env::var("EQOA_IMPROVED_SKY").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|k| *k > 0.0).map(|k| k.min(1.0)));
+    forced.or_else(|| crate::settings::client().improved_sky.then_some(1.0))
+}
+
 /// The sky's sprites, in upload order (and as the atmosphere numbers them).
 #[derive(Clone, Copy)]
 pub enum Sprites {
@@ -106,4 +116,17 @@ pub fn update(r: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, gpu:
     for (k, m) in [f.rot.sun, f.rot.corona, f.rot.moon].iter().enumerate() {
         r.set_instances(queue, &gpu[at + 2 + k], &[m.to_cols()]);
     }
+    // Improved Sky's cloud layer: the dome's own texture nearer and slower
+    // (`render::skyglow::Clouds`); the clear sky's clouds are its white, the
+    // dark clouds' its paler greys
+    let clouds = improved()
+        .filter(|_| f.plane == 0)
+        .and_then(|_| f.pals.first()?.first()?.used().first().map(|l| l.texture))
+        .filter(|&t| t != 0 && t != -1)
+        .map(|texture| {
+            let sunny = texture == hash_ref_id("PS2EQSky_Sunny.tga");
+            let (amount, from, to) = if sunny { (0.9, 0.70, 0.90) } else { (0.55, 0.60, 0.86) };
+            render::skyglow::Clouds { texture, amount, from, to }
+        });
+    r.set_sky_clouds(device, queue, clouds, textures);
 }
