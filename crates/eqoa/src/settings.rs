@@ -675,12 +675,12 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 42] = [
+    pub const GRAPHICS_KEYS: [&str; 43] = [
         "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
-        "ray_tracing", "traced_light", "traced_reflections",
+        "ray_tracing", "traced_light", "dark_places", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
@@ -713,7 +713,7 @@ pub mod transfer {
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
-                ray_tracing: d.ray_tracing, traced_light: d.traced_light, traced_reflections: d.traced_reflections,
+                ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
@@ -2002,6 +2002,14 @@ pub struct ClientOptions {
     /// sky is hidden), 2 Bounce Light (the PS2's light replaced by the sun,
     /// the sky and their bounce traced); 0 off, the default.
     pub traced_light: u8,
+    /// Dark Places (Extended > Lighting, 2026-12-07, the user's "Can we add
+    /// a toggle for both in game? Let the players choose", shown the look
+    /// test's two ways): how Traced Light's Bounce Light draws the places the
+    /// sky does not light (`render::rt::Dark`): 0 Painted Fill, the default
+    /// (the PS2's painted light kept as a fill there, the lamps traced over
+    /// it); 1 Torches Only (the lamps alone, stronger, the eye adjusting
+    /// indoors). Sky Light keeps the painted light everywhere.
+    pub dark_places: u8,
     /// Traced Reflections (Extended > Lighting, 2026-12-07): with Ray
     /// Tracing and Improved Water on, the water's reflection a ray through
     /// the world (`render::rt::reflect`, `waterrt.wgsl`) in place of its
@@ -2396,6 +2404,7 @@ impl Default for ClientOptions {
             light_shadows: false,
             ray_tracing: false,
             traced_light: 0,
+            dark_places: 0,
             traced_reflections: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
@@ -2884,6 +2893,10 @@ impl ClientOptions {
             2 => s.push_str("traced_light=bounce\n"),
             _ => {}
         }
+        // Dark Places only when not the default's (Painted Fill)
+        if self.dark_places == 1 {
+            s.push_str("dark_places=torches\n");
+        }
         // Traced Reflections only when on
         if self.traced_reflections {
             s.push_str("traced_reflections=on\n");
@@ -3311,6 +3324,8 @@ impl ClientOptions {
                 ("traced_light", "sky") => c.traced_light = 1,
                 ("traced_light", "bounce") => c.traced_light = 2,
                 ("traced_light", "off") => c.traced_light = 0,
+                ("dark_places", "fill") => c.dark_places = 0,
+                ("dark_places", "torches") => c.dark_places = 1,
                 ("traced_reflections", "on") => c.traced_reflections = true,
                 ("traced_reflections", "off") => c.traced_reflections = false,
                 ("shadow_distance", v) => {
@@ -5593,6 +5608,21 @@ mod tests {
         }
     }
 
+    /// Dark Places: Painted Fill by default and not written then, Torches
+    /// Only kept; anything else Painted Fill.
+    #[test]
+    fn dark_places_kept_only_when_torches() {
+        let d = ClientOptions::default();
+        assert!(d.dark_places == 0 && !d.to_text().contains("dark_places"), "Painted Fill by default, not written");
+        let t = ClientOptions { dark_places: 1, ..Default::default() };
+        assert!(t.to_text().contains("dark_places=torches\n"));
+        assert_eq!(ClientOptions::from_text(&t.to_text()).dark_places, 1);
+        assert_eq!(ClientOptions::from_text("dark_places=fill").dark_places, 0);
+        for bad in ["dark_places=on", "dark_places=1", "dark_places=Torches", "dark_places="] {
+            assert_eq!(ClientOptions::from_text(bad).dark_places, 0, "{bad}: Painted Fill");
+        }
+    }
+
     /// Traced Reflections: off by default and not written then, kept when
     /// on, nothing else turned on with it; anything but on or off leaves it
     /// off.
@@ -7657,7 +7687,7 @@ mod tests {
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
-            ray_tracing: true, traced_light: 2, traced_reflections: true,
+            ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d

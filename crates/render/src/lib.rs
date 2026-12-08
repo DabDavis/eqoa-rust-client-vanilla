@@ -3299,13 +3299,16 @@ impl Renderer {
     /// on, Sun Shadows' receivers and their structure made again for it, and
     /// the groups' sun bundles with them at their `relight`. A device made
     /// without a hit's vertices (`traced_light_capable`) makes them, and no
-    /// pass runs.
+    /// pass runs. Only its knobs changed (Dark Places, `rt::Gi::
+    /// same_but_knobs`): taken from the next frame's uniforms, nothing made.
     pub fn set_traced_light(&mut self, device: &wgpu::Device, gi: Option<rt::Gi>) {
-        if gi == rt::gi() {
+        let was = rt::gi();
+        if gi == was {
             return;
         }
         rt::set_gi(gi);
-        if self.rt_on && self.sun.is_some() {
+        let knobs = matches!((gi, was), (Some(a), Some(b)) if a.same_but_knobs(&b));
+        if !knobs && self.rt_on && self.sun.is_some() {
             self.remake_sun(device);
         }
     }

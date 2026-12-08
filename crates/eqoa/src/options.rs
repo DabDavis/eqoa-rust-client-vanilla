@@ -1322,6 +1322,9 @@ impl WndOptions {
                     // Traced Light: Off, Sky Light, Bounce Light in turn,
                     // from the next frame (`viewer`, `render::rtgi`)
                     TRACED_LIGHT => c.traced_light = (c.traced_light as i32 + d.signum()).rem_euclid(3) as u8,
+                    // Dark Places: Painted Fill or Torches Only, from the
+                    // next frame, nothing made again (`render::rt::Dark`)
+                    DARK_PLACES => c.dark_places = (c.dark_places as i32 + d.signum()).rem_euclid(2) as u8,
                     TRACED_REFLECTIONS => c.traced_reflections = !c.traced_reflections,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
@@ -2399,6 +2402,7 @@ impl WndOptions {
                 56 => light_note(&crate::settings::client()),
                 RAY_TRACING => Some(ray_note(&crate::settings::client(), tracer(false))),
                 TRACED_LIGHT => Some(traced_note(&crate::settings::client(), tracer(true))),
+                DARK_PLACES => Some(dark_note(&crate::settings::client())),
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
@@ -2618,6 +2622,20 @@ fn traced_note(c: &ClientOptions, t: Tracer) -> String {
             2 => "Sun and sky light traced",
             _ => "Light traced, not painted",
         }
+    }
+    .to_string()
+}
+
+/// And while Dark Places is chosen: what its way does where the sky does not
+/// light a place, or that it is Bounce Light's (Sky Light keeps the painted
+/// light everywhere; Traced Light's own row says what that needs).
+fn dark_note(c: &ClientOptions) -> String {
+    if c.traced_light != 2 {
+        "For Traced Light Bounce"
+    } else if c.dark_places == 1 {
+        "Only lamps light the dark"
+    } else {
+        "Game's painted light kept"
     }
     .to_string()
 }
@@ -2848,6 +2866,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
     (TRACED_REFLECTIONS, "Traced Reflections"),
+    (DARK_PLACES, "Dark Places"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
     (TRANSFER_LOAD, "Load from Account"),
@@ -2999,6 +3018,10 @@ pub(crate) const TRACED_LIGHT: i32 = 404;
 /// (`render::rt::reflect`), after Traced Light's row. 405, the next free
 /// (420 and 430 to 433 are other branches').
 pub(crate) const TRACED_REFLECTIONS: i32 = 405;
+/// Dark Places' item (Extended > Graphics > Ray Tracing, 2026-12-07): how Traced Light's
+/// Bounce Light draws caves, dungeons and rooms (`render::rt::Dark`), after
+/// Traced Light's row. 406, the next free.
+pub(crate) const DARK_PLACES: i32 = 406;
 /// DPS Meter Columns' and DPS Meter Sort's items (Heirloom petition 3030:
 /// "DPS meter should have options to include healing per second, and if
 /// possible power provided per second"). 272 and 273, not the next free, as
@@ -3247,8 +3270,9 @@ const ALL_CATEGORIES: [Category; 34] = [
     // their own after it (`lighting_rows_in_their_places`)
     Category { name: "Lighting & Shadows", items: &[52, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
     // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
-    // note says so), then what needs it
-    Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
+    // note says so), then what needs it; Dark Places (2026-12-07) under
+    // Traced Light, whose Bounce Light it shapes
+    Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, DARK_PLACES, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
@@ -3697,6 +3721,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             2 => "Bounce",
             _ => "Off",
         }),
+        DARK_PLACES => wide(if c.dark_places == 1 { "Torches Only" } else { "Painted Fill" }),
         54 => on_off(c.ambient_occlusion),
         TEXTURE_FILTERING if c.texture_filtering > 1 => wide(&format!("{}x", c.texture_filtering)),
         TEXTURE_FILTERING => on_off(false),
