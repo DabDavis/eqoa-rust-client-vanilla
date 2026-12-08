@@ -727,7 +727,7 @@ impl Points {
                 multisample: Default::default(),
                 fragment: fs.map(|fs| wgpu::FragmentState { module: &cast_module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[] }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         let (caster, solid) = (cast_pipeline("vs_light_cast", Some("fs_light_cast")), cast_pipeline("vs_light_cast_solid", None));
@@ -770,7 +770,7 @@ impl Points {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState { module: &copy_module, entry_point: Some("fs_copy"), compilation_options: Default::default(), targets: &[] }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         let mut p = Points {
             receivers,

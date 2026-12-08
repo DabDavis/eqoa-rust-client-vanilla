@@ -565,7 +565,7 @@ impl Sun {
                 multisample: Default::default(),
                 fragment: fs.map(|fs| wgpu::FragmentState { module: &cast_module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[] }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         let (caster, solid) = (cast_pipeline("vs_cast", Some("fs_cast")), cast_pipeline("vs_cast_solid", None));

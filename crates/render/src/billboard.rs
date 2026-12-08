@@ -424,7 +424,7 @@ impl Billboards {
                     targets: if second { &spread_targets } else { &sums_targets },
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         });
     }
@@ -460,7 +460,7 @@ impl Billboards {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: state, write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         })
     }

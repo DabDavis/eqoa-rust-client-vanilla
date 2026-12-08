@@ -143,7 +143,7 @@ impl MapLayer {
                 targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(3), write_mask: wgpu::ColorWrites::COLOR })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         MapLayer { layout, sampler, pipeline, textures: Vec::new(), quads: Vec::new() }
     }

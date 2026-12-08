@@ -180,7 +180,7 @@ impl Shadows {
                 targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(3), write_mask: wgpu::ColorWrites::COLOR })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         Shadows { pipeline, tex_layout, sampler, frame_buf, frame_bg, verts: None, group: None, stale: false, count: 0, eye: glam::Vec3::ZERO, bias: Bias::default() }
     }

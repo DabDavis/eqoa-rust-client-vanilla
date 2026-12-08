@@ -2772,6 +2772,10 @@ pub fn run_with_gfx(lib: Library, source: Source, play: Option<crate::play::Play
 }
 
 fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pending: Option<PendingGfx>, host: Option<crate::pregame::host::Host>) -> Result<(), Error> {
+    // the pipelines compiled in an earlier run kept on the disk, before
+    // the first device (`render::pipecache`)
+    #[cfg(not(target_arch = "wasm32"))]
+    render::pipecache::set_folder(pipeline_cache_dir());
     // Android: the loop the activity's app runs (`android`), woken when the
     // activity hands something over
     #[cfg(target_os = "android")]
@@ -2929,11 +2933,26 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         event_loop.run_app(&mut app)?;
         // the dumps the writer still holds (`texpack`), written
         crate::texpack::flush();
+        // and the pipelines made since the cache was last written
+        render::pipecache::flush();
         if let Some(e) = app.failed.take() {
             return Err(e.into());
         }
     }
     Ok(())
+}
+
+/// The folder the game keeps its compiled pipelines in between runs
+/// (`render::pipecache`): `$EQOA_PIPECACHE` (`off`: none kept); else
+/// `pipelines` beside the texture packs' cache folder (`texcache::dir`:
+/// `eqoa-rs` in the platform's cache directory, or `$EQOA_CACHE`).
+#[cfg(not(target_arch = "wasm32"))]
+fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    match std::env::var_os("EQOA_PIPECACHE") {
+        Some(v) if v == "off" || v == "0" || v.is_empty() => None,
+        Some(v) => Some(std::path::PathBuf::from(v)),
+        None => crate::texcache::dir()?.parent().map(|p| p.join("pipelines")),
+    }
 }
 
 impl App {
@@ -7569,6 +7588,9 @@ impl App {
                 }
                 let scene = g.renderer.curve.scene_target(&g.device, f.size);
                 let st = scene.as_ref().unwrap_or(&f.color);
+                // the pipelines made of late written to the disk once they
+                // stop being made (`render::pipecache`)
+                render::pipecache::settle();
                 // the options' Ambient Occlusion: its passes over the world's
                 // opaque half (`render::ao`), not the loading screen's gears
                 g.renderer.ao.set(ambient_occlusion());

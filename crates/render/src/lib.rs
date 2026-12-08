@@ -25,6 +25,7 @@ pub mod overlay;
 pub mod packed;
 pub mod packmem;
 pub mod petart;
+pub mod pipecache;
 pub mod recolor;
 pub mod scale;
 pub mod shadow;
@@ -1403,12 +1404,14 @@ pub(crate) fn model_pipeline(
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipecache::of(device).as_ref(),
     })
 }
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        // the pipelines compiled in an earlier run, before any is made here
+        pipecache::open(device);
         set_pack_limits(PackLimits::for_adapter(device_info(device).device_type, device_memory(device)));
         let bc = packed::bc_supported(device);
         packed::set_compressed_textures(bc);

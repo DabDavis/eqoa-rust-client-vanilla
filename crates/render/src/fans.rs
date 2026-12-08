@@ -216,7 +216,7 @@ impl Fans {
                 ],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         }));
     }
 
@@ -259,7 +259,7 @@ impl Fans {
                 targets: &[Some(wgpu::ColorTargetState { format: crate::fog16::COLOURS_FORMAT, blend: Some(wgpu::BlendState { color: add, alpha: add }), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         }));
     }
 
@@ -295,7 +295,7 @@ impl Fans {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(blend), write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         });
     }

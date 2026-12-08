@@ -145,7 +145,7 @@ impl Fog16 {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         let (pipeline, one) = (resolve("fs_main"), resolve("fs_one"));

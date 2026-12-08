@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · No freeze entering the world after an update
+
+- **Fixed: the first time you entered the world after each update, the game froze for a few seconds** while your graphics driver prepared the game's shaders all over again (with Dynamic Lighting, the shadows and Improved Water on, about 5 seconds on an RTX laptop). The game now keeps its prepared shaders itself, so after an update only the ones that changed are prepared again. Turning one of those options on for the first time still takes a moment, once.
+- This works where the game draws with Vulkan (most NVIDIA and AMD cards). The game's cache folder holds a few megabytes for it (`eqoa-rs/pipelines`, beside the texture packs' cache); deleting it is safe.
+
 ## 2026-12-08 · The browser page's heading
 
 - On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.

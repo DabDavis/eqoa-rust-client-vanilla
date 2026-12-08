@@ -218,7 +218,7 @@ impl Water {
                 targets: &[target(format), target(wgpu::TextureFormat::Rgba8Unorm)],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         // until the first copy: a texel each
         let blank = crate::upload_rgba(device, queue, 1, 1, &[0; 4]);
