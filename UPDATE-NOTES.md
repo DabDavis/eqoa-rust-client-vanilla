@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · World Distance
+
+A new option, **World Distance**, in Options > Extended > Graphics > World, under Fog. Retail by default.
+
+- The game loads the world round you in pieces, and each piece's ground and everything on it (trees, rocks, buildings) appears once you come within a set distance of it. **Retail** keeps the game's distance. **1.5x, 2x and 3x** load the land that many times as far out, so far hills, trees and buildings are already there instead of popping in as you walk toward them.
+- It shows most with **Fog** turned down. At the game's fog, the fog hides most of the extra land.
+- Farther costs more: 2x loads about four times as much land as Retail and 3x about nine times, which takes more graphics memory and can lower the frame rate. In the browser and on phones it goes up to 2x.
+- Loading screens take no longer: the farther land comes in round you just after.
+
 ## 2026-12-08 · Freecam: fly the camera free for videos and screenshots
 
 - **Freecam**: press **F2** (or type **/freecam**) and the camera leaves your character to fly on its own, for videos and screenshots. **W/S** fly along where you look, **A/D** to the side, **the mouse** (hold a button and drag), **I/J/K/L** or **the right stick** look round, **Page Up/Page Down** go straight up and down, **Shift** goes slower, and the **wheel** gives a nudge forward or back. A controller's left stick flies it too.

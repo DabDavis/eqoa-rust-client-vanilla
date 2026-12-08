@@ -12,6 +12,12 @@
 //!   `VIWorld::StreamLeaf` decides (`vi::world::World::stream`), each with its
 //!   terrain, its placed actors and its animated props.
 //!
+//! The options' World Distance (2026-12-08) takes both out as far again as
+//! it is set ([`Radii`]): the zones read ahead, and drawn and let go, that
+//! many times as far as the game's. The loading screen still waits for the
+//! game's alone ([`fill`], [`settled_round`], `loading::needs_read`); the
+//! farther zones come in after it, nearest first, one a frame.
+//!
 //! `EQOA_WHOLE_WORLD=1` reads a world file whole, as before.
 
 use crate::scene;
@@ -23,11 +29,34 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use vi::fpu::{Ee, F};
 use vi::vect::Vect3;
-use vi::world::{STREAM_INNER, World};
+use vi::world::{STREAM_INNER, STREAM_OUTER, World};
 
 /// How far ahead of the player a zone is read: the radius the game's BSP
 /// walk measures zones within, past the inner one (900) a zone is drawn at.
 pub const PREFETCH: f32 = 1050.0;
+
+/// The streaming radii at a World Distance: a zone read within `prefetch`,
+/// drawn within `inner` and let go past `outer`, the game's (`PREFETCH`,
+/// `STREAM_INNER`, `STREAM_OUTER`) times `scale`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radii {
+    pub prefetch: f32,
+    pub inner: f32,
+    pub outer: f32,
+}
+
+impl Radii {
+    /// The game's radii times `scale` (none nearer than the game's).
+    pub fn at(scale: f32) -> Radii {
+        let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+        Radii { prefetch: PREFETCH * s, inner: STREAM_INNER * s, outer: STREAM_OUTER * s }
+    }
+
+    /// The options' World Distance now (`settings::world_distance`).
+    pub fn now() -> Radii {
+        Radii::at(crate::settings::world_distance())
+    }
+}
 
 /// Where a deferred world's zones come from: each zone's bytes (its record,
 /// header and body, at `esf::Library::zone_range`) asked for once and handed
@@ -375,6 +404,37 @@ pub fn settled_round(at: Vec3, bounds: &[vi::geom::BBox<Ee>], installed: impl Fn
     })
 }
 
+/// How many zones of those to be drawn (`near`: each one's distance squared
+/// from the player, nearest first) an update uploads: `budget` of them; with
+/// none (under the loading screen, a world entered or its art swapped) every
+/// one within the game's inner radius at once, and of those past it (World
+/// Distance's) one, as in play: the farther ones come in a frame at a time
+/// after it, and the loading screen is no longer for them. At Retail every
+/// zone to be drawn is within the game's radius, so all of them, as before.
+pub fn upload_count(near: &[f32], budget: Option<usize>) -> usize {
+    match budget {
+        Some(b) => b.min(near.len()),
+        None => within_and_one(near, STREAM_INNER),
+    }
+}
+
+/// How many of `near` (distances squared from the player, nearest first)
+/// a step takes at once: every one within the game's radius `r`, and one
+/// past it (World Distance's), the rest a step at a time after it. Natively
+/// a zone asked for is read and put in the collision world in the same
+/// frame, and at 3x the zones round a player read at once held a frame
+/// five and a half seconds where the game's held three and a third (a debug
+/// build, `EQOA_PERF`).
+fn within_and_one(near: &[f32], r: f32) -> usize {
+    (near.iter().take_while(|&&d| d < r * r).count() + 1).min(near.len())
+}
+
+/// How many of the zones to read (`near`, as [`upload_count`]'s) a frame
+/// asks for: every one within the game's [`PREFETCH`], and one farther.
+pub fn read_count(near: &[f32]) -> usize {
+    within_and_one(near, PREFETCH)
+}
+
 /// [`fill_set`] read through `src` and installed; the zones asked for that
 /// have not come yet (natively none: the disc answers at once), for the
 /// streamer to expect ([`Streamer::new`]).
@@ -480,20 +540,24 @@ impl Streamer {
         self.source = Some(s);
     }
 
-    /// Asks for the zones within [`PREFETCH`] of `at` that are neither in
-    /// nor asked for, nearest first.
+    /// Asks for the zones within [`PREFETCH`] of `at` (times World Distance,
+    /// [`Radii::now`]) that are neither in nor asked for, nearest first: those
+    /// within the game's at once, of those past it one a call ([`read_count`]).
     pub fn fetch(&mut self, at: Vec3, world: &World<Ee>, lib: &Library) {
         let Some(src) = self.source.as_mut() else { return };
         let p = Vect3::<Ee>::of(at.x, at.y, at.z);
+        let prefetch = Radii::now().prefetch;
         let mut want: Vec<(f32, usize)> = world
             .zone_bounds
             .iter()
             .enumerate()
             .filter(|&(k, _)| !world.loaded.get(k).copied().unwrap_or(true) && !self.requested.contains(&k))
             .map(|(k, b)| (b.distance_squared(&p).0, k))
-            .filter(|&(d, _)| d < PREFETCH * PREFETCH)
+            .filter(|&(d, _)| d < prefetch * prefetch)
             .collect();
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let near: Vec<f32> = want.iter().map(|w| w.0).collect();
+        want.truncate(read_count(&near));
         for (_, k) in want {
             if let Some((off, len)) = lib.zone_range(self.file, k) {
                 src.request(k, off, len);
@@ -538,18 +602,21 @@ impl Streamer {
 
     /// Asks for the zones ahead ([`Streamer::fetch`]), lets go of the zones
     /// past the outer radius of `at` and uploads up to `budget` of those in
-    /// and inside the inner one (all, if `None`), nearest first. Returns
-    /// whether anything changed.
+    /// and inside the inner one, nearest first (the radii World Distance's,
+    /// [`Radii::now`]; with no budget, see [`upload_count`]). Returns whether
+    /// anything changed.
     pub fn update(&mut self, at: Vec3, world: &mut World<Ee>, lib: &Library, g: Gpu, budget: Option<usize>) -> bool {
         self.fetch(at, world, lib);
         let loaded: BTreeSet<usize> = self.zones.keys().copied().collect();
         let eye = vi::vect::Vect3::of(at.x, at.y, at.z);
-        let (load, release) = world.stream(&eye, &loaded);
+        let radii = Radii::now();
+        let (load, release) = world.stream_within(&eye, &loaded, radii.inner, radii.outer);
         for z in &release {
             self.zones.remove(z);
         }
         let load: Vec<usize> = load.into_iter().filter(|&z| world.loaded.get(z).copied().unwrap_or(false)).collect();
-        let n = budget.unwrap_or(usize::MAX).min(load.len());
+        let near: Vec<f32> = load.iter().map(|&z| world.zone_bounds[z].distance_squared(&eye).0).collect();
+        let n = upload_count(&near, budget);
         let mut g = g;
         for &z in &load[..n] {
             self.upload(z, world, lib, &mut g);
@@ -706,6 +773,81 @@ mod tests {
         let p = Vect3::<Ee>::of(at.x, at.y, at.z);
         let whole = |inst: &dyn Fn(usize) -> bool| zones.iter().enumerate().all(|(k, b)| b.distance_squared(&p).0 >= STREAM_INNER * STREAM_INNER || inst(k));
         assert!(whole(&not(3)));
+    }
+
+    /// World Distance's radii: the game's at Retail (the control) and below
+    /// it, each of them that many times as far at 1.5x, 2x and 3x, never
+    /// nearer than the game's, and a scale that is not a number the game's.
+    #[test]
+    fn world_distance_scales_every_radius() {
+        let game = Radii { prefetch: 1050.0, inner: 900.0, outer: 950.0 };
+        assert_eq!(Radii::at(1.0), game, "the control: Retail, the game's");
+        assert_eq!(Radii::at(2.0), Radii { prefetch: 2100.0, inner: 1800.0, outer: 1900.0 });
+        assert_eq!(Radii::at(3.0), Radii { prefetch: 3150.0, inner: 2700.0, outer: 2850.0 });
+        assert_eq!(Radii::at(1.5).inner, 1350.0);
+        for s in [0.0, 0.5, f32::NAN, f32::INFINITY, -2.0] {
+            assert_eq!(Radii::at(s), game, "{s}");
+        }
+        for s in [1.0f32, 1.5, 2.0, 3.0] {
+            let r = Radii::at(s);
+            assert!(r.prefetch > r.outer && r.outer > r.inner, "{s}: read before drawn, let go past drawn");
+        }
+    }
+
+    /// The zones round a player at World Distance 2x: drawn and let go as the
+    /// game's rule, at twice its radii (`World::stream_within`), a zone 1,500
+    /// off drawn that the game's 900 leaves out (the control), and one drawn
+    /// let go only past 1,900.
+    #[test]
+    fn a_farther_world_distance_draws_farther_zones() {
+        use vi::world::stream_rule;
+        let zones = [
+            bbox([0.0, -50.0, 0.0], [100.0, 50.0, 100.0]),     // 0: under the player
+            bbox([1600.0, -50.0, 0.0], [1700.0, 50.0, 100.0]), // 1: 1,500 off
+            bbox([2050.0, -50.0, 0.0], [2150.0, 50.0, 100.0]), // 2: 1,950 off
+            bbox([5000.0, -50.0, 0.0], [5100.0, 50.0, 100.0]), // 3: far off
+        ];
+        let at = Vect3::<Ee>::of(100.0, 0.0, 50.0);
+        let none = BTreeSet::new();
+        let game = Radii::at(1.0);
+        assert_eq!(stream_rule(&zones, &at, &none, game.inner, game.outer).0, vec![0], "the control: the game's 900, the near one alone");
+        let r = Radii::at(2.0);
+        assert_eq!(stream_rule(&zones, &at, &none, r.inner, r.outer).0, vec![0, 1], "2x: the one 1,500 off too, nearest first");
+        let drawn: BTreeSet<usize> = [0, 1, 2].into_iter().collect();
+        assert_eq!(stream_rule(&zones, &at, &drawn, r.inner, r.outer).1, vec![2], "past 1,900 let go");
+        assert_eq!(stream_rule(&zones, &at, &drawn, game.inner, game.outer).1, vec![1, 2], "the control: the game's lets go past 950");
+    }
+
+    /// An update's uploads: a budget's (play's one a frame); with none, every
+    /// zone within the game's 900 at once and one past it, the rest a frame
+    /// at a time after the loading screen. At Retail (every zone to be drawn
+    /// within 900) all of them, as before: the control.
+    #[test]
+    fn under_the_loading_screen_the_game_radius_comes_in_whole() {
+        let sq = |d: f32| d * d;
+        let retail = [sq(0.0), sq(300.0), sq(899.0)];
+        assert_eq!(upload_count(&retail, None), 3, "the control: Retail, all at once");
+        let far = [sq(0.0), sq(300.0), sq(899.0), sq(1200.0), sq(1700.0), sq(2600.0)];
+        assert_eq!(upload_count(&far, None), 4, "the game's three and one farther");
+        assert_eq!(upload_count(&far, Some(1)), 1, "play: one a frame");
+        assert_eq!(upload_count(&far[3..], None), 1, "past the game's radius alone: one");
+        assert_eq!(upload_count(&[], None), 0);
+        assert_eq!(upload_count(&far, Some(10)), 6);
+    }
+
+    /// The reads a frame asks for: every zone within the game's 1,050 at
+    /// once and one past it (at Retail, the control, every one asked for,
+    /// all of them within it), so the zones World Distance adds come off the
+    /// disc and into the collision world a frame at a time.
+    #[test]
+    fn the_reads_past_the_game_come_one_a_frame() {
+        let sq = |d: f32| d * d;
+        let retail = [sq(0.0), sq(700.0), sq(1049.0)];
+        assert_eq!(read_count(&retail), 3, "the control: Retail, all at once");
+        let far = [sq(0.0), sq(700.0), sq(1049.0), sq(1500.0), sq(2000.0), sq(3000.0)];
+        assert_eq!(read_count(&far), 4, "the game's three and one farther");
+        assert_eq!(read_count(&far[3..]), 1, "past the game's alone: one");
+        assert_eq!(read_count(&[]), 0);
     }
 
     /// F9's world (`reopen`): Tunaria off the 2002 disc put under a walk

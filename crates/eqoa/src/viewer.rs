@@ -1376,7 +1376,9 @@ pub fn shot_with(
             }
         }
         let at = Vec3::from(walker.cam.walk.phys.position.to_array());
-        streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, None);
+        // every zone World Distance draws, at once: the shot has no frames
+        // after this for the farther ones (`stream::upload_count`)
+        streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, Some(usize::MAX));
         streamer.animate(&mut walker.scene, &renderer, &queue);
         eprintln!("{}", streamer.describe());
         let (mut proj, mut v) = walker.view(aspect);
