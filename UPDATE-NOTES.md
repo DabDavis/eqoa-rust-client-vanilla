@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Ray Tracing works after the game fell back to DirectX 12
+
+- **Fixed: Ray Tracing, Traced Light and Traced Reflections did nothing on some cards that can trace.** If the game had ever stopped while starting on Vulkan (closed during start-up, a driver update, a crash), it switched to DirectX 12 for good to be safe. The game's DirectX 12 can't trace rays, so every ray tracing option stayed off, and the menu wrongly said "This card cannot trace".
+- **Now, when Ray Tracing is on and the game is on DirectX 12, it checks whether your card can trace with Vulkan.** If it can, the game remakes its graphics on Vulkan once, like after a driver reset, and keeps Vulkan for the next starts. If Vulkan fails again, the game goes back to DirectX 12 as before and doesn't try by itself again; turning Ray Tracing off and on tries once more.
+- **The menu says why ray tracing isn't running:** "Needs Vulkan; tries it" on DirectX 12, "Needs Sun Shadows on" or "Needs Dynamic Lighting" when those are off, and "Vulkan failed; Off, On retries" after a failed try. Traced Light and Traced Reflections say "Needs Ray Tracing on" only when Ray Tracing is off.
+
 ## 2026-12-08 · The Extended menu, reorganised
 
 Every option is still there and keeps what you set; many are in a new place, sorted by what they change, and some have clearer names.

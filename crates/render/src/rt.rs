@@ -271,13 +271,30 @@ pub fn last() -> Option<Traced> {
 }
 static ADAPTER: AtomicBool = AtomicBool::new(false);
 static ADAPTER_GI: AtomicBool = AtomicBool::new(false);
+static ADAPTER_API: Mutex<Option<wgpu::Backend>> = Mutex::new(None);
 
-/// Notes whether the game window's adapter traces rays (`supported`), for
-/// the options to say (`adapter_has`) and the client to make a device that
-/// does when Ray Tracing is turned on.
+/// Notes whether the game window's adapter traces rays (`supported`), and
+/// its graphics API, for the options to say (`adapter_has`, `adapter_api`)
+/// and the client to make a device that does when Ray Tracing is turned on
+/// (on Vulkan where this API cannot: the client's `gpustart::Retry`).
 pub fn note_adapter(adapter: &wgpu::Adapter) {
     ADAPTER.store(supported(adapter), Ordering::Relaxed);
-    ADAPTER_GI.store(supported(adapter) && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN), Ordering::Relaxed);
+    ADAPTER_GI.store(gi_adapter(adapter), Ordering::Relaxed);
+    if let Ok(mut a) = ADAPTER_API.lock() {
+        *a = Some(adapter.get_info().backend);
+    }
+}
+
+/// The graphics API of the game window's adapter, as last noted (none
+/// before one is).
+pub fn adapter_api() -> Option<wgpu::Backend> {
+    ADAPTER_API.lock().ok().and_then(|a| *a)
+}
+
+/// Whether `adapter` can take Traced Light: it traces, and gives a hit's
+/// vertices back.
+pub fn gi_adapter(adapter: &wgpu::Adapter) -> bool {
+    supported(adapter) && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
 }
 
 /// Whether the game window's adapter can take Traced Light (it traces, and

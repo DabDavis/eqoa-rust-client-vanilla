@@ -12,18 +12,73 @@
 //! the player is not left with every other start dying. `WGPU_BACKEND` set by
 //! hand wins over all of it. Each step goes in the log, which says where a
 //! start stopped.
+//!
+//! A DirectX 12 kept so never traces rays here (wgpu's DirectX 12 compiles
+//! with FXC: no ray queries), so Ray Tracing turned on looks at the
+//! machine's Vulkan in play and, where its adapter traces, the device is
+//! made again on Vulkan under the same marker (`Retry`): kept in `gpu.opt`
+//! once it gets through, the next starts' fallback as before if it dies
+//! (2026-12-07, an RTX 5070 Laptop kept on DirectX 12 by a start that
+//! stopped once: every ray tracing option on, nothing traced, the menu
+//! saying the card could not).
 
-use render::wgpu::Backends;
+use render::wgpu::{Backend, Backends};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The word a marker carries when the try it stands for put the game on
+/// Vulkan for Ray Tracing (`Retry`): a death there is that try's.
+const FOR_TRACING: &str = "for-ray-tracing";
+/// The word `gpu.opt` keeps once such a try stopped the game here, or
+/// failed: Ray Tracing tries Vulkan by itself no more, only when the player
+/// turns it on again (`turned_on`).
+const DIED_TRACING: &str = "vulkan-died-tracing";
+
+/// Whether this run's start chose its API (`Start::begin`; not under
+/// `WGPU_BACKEND`, nor offscreen): only then does Ray Tracing try another.
+static CHOSE: AtomicBool = AtomicBool::new(false);
+/// Whether a try of Vulkan for Ray Tracing died or failed here (`DIED_TRACING`).
+static DIED: AtomicBool = AtomicBool::new(false);
+/// Whether the player turned Ray Tracing on since (`turned_on`).
+static ASKED: AtomicBool = AtomicBool::new(false);
+/// Whether this run looked at Vulkan for Ray Tracing (`try_now`).
+static LOOKED: AtomicBool = AtomicBool::new(false);
+/// What that look found: its adapter traces, and gives a ray's hit back.
+static FOUND: Mutex<Option<(bool, bool)>> = Mutex::new(None);
 
 /// What a start tries, and its marker.
 pub struct Start {
     marker: Option<PathBuf>,
+    /// `gpu.opt`
+    kept_path: Option<PathBuf>,
     /// the APIs this start tries; None: wgpu's own choice (`WGPU_BACKEND`,
     /// else every primary one)
     pub backends: Option<Backends>,
     /// kept as the one that works once this start gets through
     keep: bool,
+    /// the start that died was Ray Tracing's try of Vulkan: kept with
+    /// `DIED_TRACING`
+    died_tracing: bool,
+}
+
+/// This window's marker and `gpu.opt`, in the config directory: a window's
+/// own marker, named as its log is (`report`: window 1's plain).
+fn files() -> (Option<PathBuf>, Option<PathBuf>) {
+    let dir = crate::settings::config_dir();
+    let n = crate::multibox::place() + 1;
+    let name = if n == 1 { "gpu-start.txt".to_string() } else { format!("gpu-start-{n}.txt") };
+    (dir.as_ref().map(|d| d.join(name)), dir.as_ref().map(|d| d.join("gpu.opt")))
+}
+
+/// Whether a marker's or `gpu.opt`'s words hold `word`.
+fn has(text: &str, word: &str) -> bool {
+    text.split_whitespace().any(|w| w == word)
+}
+
+/// What `gpu.opt` keeps of `b`, with Ray Tracing's try's death (`died`).
+fn kept_text(b: Backends, died: bool) -> String {
+    if died { format!("{} {DIED_TRACING}", names(b)) } else { names(b) }
 }
 
 /// The APIs named as the marker and `gpu.opt` keep them.
@@ -97,21 +152,32 @@ impl Start {
     pub fn begin() -> Start {
         if std::env::var_os("WGPU_BACKEND").is_some() {
             eprintln!("graphics: WGPU_BACKEND chooses");
-            return Start { marker: None, backends: None, keep: false };
+            return Start { marker: None, kept_path: None, backends: None, keep: false, died_tracing: false };
         }
-        let dir = crate::settings::config_dir();
-        // a window's own, named as its log is (`report`: window 1's plain)
-        let n = crate::multibox::place() + 1;
-        let name = if n == 1 { "gpu-start.txt".to_string() } else { format!("gpu-start-{n}.txt") };
-        let marker = dir.as_ref().map(|d| d.join(name));
-        let kept_path = dir.as_ref().map(|d| d.join("gpu.opt"));
-        let died = marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| parse(&s));
-        let kept = kept_path.as_ref().and_then(|k| std::fs::read_to_string(k).ok()).map(|s| parse(&s));
+        CHOSE.store(true, Ordering::Relaxed);
+        let (marker, kept_path) = files();
+        Start::from_files(marker, kept_path)
+    }
+
+    /// `begin` with its files named.
+    fn from_files(marker: Option<PathBuf>, kept_path: Option<PathBuf>) -> Start {
+        let died_text = marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok());
+        let kept_text = kept_path.as_ref().and_then(|k| std::fs::read_to_string(k).ok());
+        let died = died_text.as_deref().map(parse);
+        let kept = kept_text.as_deref().map(parse);
+        // Ray Tracing's try of Vulkan died (its marker's word), or one did
+        // before (`gpu.opt`'s): not tried by itself again
+        let died_tracing = died_text.as_deref().is_some_and(|t| has(t, FOR_TRACING));
+        DIED.store(died_tracing || kept_text.as_deref().is_some_and(|t| has(t, DIED_TRACING)), Ordering::Relaxed);
+        if died_tracing {
+            eprintln!("graphics: the last try of Vulkan for Ray Tracing stopped the game: Ray Tracing tries it again only when turned on again");
+        }
         let (backends, keep) = choose(died, kept);
         match (died, backends) {
             (Some(d), Some(b)) => eprintln!("graphics: the last start stopped while starting {}: trying {}", names(d), names(b)),
             (Some(d), None) => eprintln!("graphics: the last start stopped while starting {}: trying the usual way again", names(d)),
-            (None, Some(b)) => eprintln!("graphics: {} (kept in gpu.opt: another API died here before)", names(b)),
+            // Vulkan is kept by Ray Tracing's try alone (`Retry::done`)
+            (None, Some(b)) => eprintln!("graphics: {} (kept in gpu.opt: {})", names(b), if b == Backends::VULKAN { "it traces rays here" } else { "another API died here before" }),
             (None, None) => {}
         }
         if died.is_some() && backends.is_none() {
@@ -125,7 +191,7 @@ impl Start {
         if let Some(m) = &marker {
             let _ = std::fs::write(m, names(trying));
         }
-        Start { marker, backends, keep }
+        Start { marker, kept_path, backends, keep, died_tracing }
     }
 
     /// The surface is configured: the marker gone, and an API that started
@@ -135,11 +201,162 @@ impl Start {
             let _ = std::fs::remove_file(m);
         }
         if self.keep
-            && let (Some(b), Some(d)) = (self.backends, crate::settings::config_dir())
+            && let (Some(b), Some(k)) = (self.backends, &self.kept_path)
         {
-            let _ = std::fs::write(d.join("gpu.opt"), names(b));
+            let _ = std::fs::write(k, kept_text(b, self.died_tracing));
             eprintln!("graphics: {} works here: kept for the next starts (gpu.opt)", names(b));
         }
+    }
+}
+
+/// What Vulkan is to Ray Tracing where the game's adapter cannot trace (the
+/// options' notes, `try_now`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vulkan {
+    /// none to try: the game is on Vulkan already, or on nothing yet, or on
+    /// a platform without it (a Mac)
+    None,
+    /// the game is on another API chosen by hand (`WGPU_BACKEND`, or the
+    /// shot and test tools' offscreen window): needed, never tried
+    Needed,
+    /// the game is on another API this start chose (`gpu.opt`'s fallback,
+    /// or wgpu's own pick): Ray Tracing on tries Vulkan's adapter (not looked
+    /// at yet, or it traces)
+    Tries,
+    /// that try stopped the game or failed here before (`DIED_TRACING`), and
+    /// the player has not turned Ray Tracing on since (`turned_on`)
+    Failed,
+    /// looked at this run: Vulkan's adapter cannot trace (with `gi`: or
+    /// cannot give a ray's hit back, which Traced Light and Traced
+    /// Reflections need)
+    Cannot,
+}
+
+/// `vulkan` of its facts: whether the platform has Vulkan beside its other
+/// API (`platform`), whether the start chose (`chose`), the game's API
+/// (`api`), a try's death here (`died`), the player's turning Ray Tracing on
+/// since (`asked`), and what this run's look found (`found`: traces, gives
+/// a hit back).
+fn vulkan_of(platform: bool, chose: bool, api: Option<Backend>, died: bool, asked: bool, found: Option<(bool, bool)>, gi: bool) -> Vulkan {
+    if !platform || !matches!(api, Some(Backend::Dx12 | Backend::Gl)) {
+        return Vulkan::None;
+    }
+    if !chose {
+        return Vulkan::Needed;
+    }
+    match found {
+        Some((false, _)) => Vulkan::Cannot,
+        Some((true, false)) if gi => Vulkan::Cannot,
+        _ if died && !asked => Vulkan::Failed,
+        _ => Vulkan::Tries,
+    }
+}
+
+/// What Vulkan is to Ray Tracing here, the game's adapter being on `api`
+/// (`render::rt::adapter_api`); `gi`: for Traced Light or Traced
+/// Reflections (a ray's hit given back).
+pub fn vulkan(api: Option<Backend>, gi: bool) -> Vulkan {
+    let found = FOUND.lock().ok().and_then(|f| *f);
+    vulkan_of(cfg!(any(windows, target_os = "linux")), CHOSE.load(Ordering::Relaxed), api, DIED.load(Ordering::Relaxed), ASKED.load(Ordering::Relaxed), found, gi)
+}
+
+/// Whether Ray Tracing, on where the game's adapter (on `api`) cannot
+/// trace, looks at Vulkan now (`Retry`): where `vulkan` says it tries, the
+/// first time this run (the machine's cards do not change), or again once
+/// the player turned Ray Tracing on since (`turned_on`).
+///
+/// A start does not choose Vulkan for Ray Tracing by itself: only a look at
+/// the machine's Vulkan tells whether its adapter traces at all, and a start
+/// that guessed would put a machine whose Vulkan died (often one that cannot
+/// trace, F3's Intel HD 630) back on it for nothing. The look is made in
+/// play, under the marker, and a device that gets through on Vulkan is kept
+/// in `gpu.opt`, so the starts after it are on Vulkan from the first frame.
+/// A try that dies is not made by itself again (it would stop every other
+/// start), only when the player turns Ray Tracing on again.
+pub fn try_now(api: Option<Backend>) -> bool {
+    if vulkan(api, false) != Vulkan::Tries {
+        return false;
+    }
+    let asked = ASKED.swap(false, Ordering::Relaxed);
+    tries(!LOOKED.swap(true, Ordering::Relaxed), asked)
+}
+
+/// `try_now`'s once a run, or again when asked.
+fn tries(first: bool, asked: bool) -> bool {
+    first || asked
+}
+
+/// The player turned Ray Tracing on (the options): a try of Vulkan that
+/// failed here before is made again.
+pub fn turned_on() {
+    ASKED.store(true, Ordering::Relaxed);
+}
+
+/// What the look at Vulkan found (`Retry`): its adapter traces, and gives a
+/// ray's hit back.
+pub fn found(traces: bool, returns: bool) {
+    if let Ok(mut f) = FOUND.lock() {
+        *f = Some((traces, traces && returns));
+    }
+}
+
+/// Ray Tracing's try of Vulkan in play (`try_now`): the window's marker
+/// names Vulkan for Ray Tracing from before Vulkan's instance is made until
+/// its device is on the window, so a try that dies in the driver is the next
+/// start's fallback (`Start::begin`), and then not made by itself again.
+pub struct Retry {
+    marker: Option<PathBuf>,
+    kept_path: Option<PathBuf>,
+}
+
+impl Retry {
+    /// Before Vulkan's instance is made: the marker written.
+    pub fn begin() -> Retry {
+        let (marker, kept_path) = files();
+        Retry::at(marker, kept_path)
+    }
+
+    fn at(marker: Option<PathBuf>, kept_path: Option<PathBuf>) -> Retry {
+        if let Some(m) = &marker {
+            let _ = std::fs::write(m, format!("{} {FOR_TRACING}", names(Backends::VULKAN)));
+        }
+        Retry { marker, kept_path }
+    }
+
+    /// Vulkan's device is on the window: the marker gone, Vulkan kept for the
+    /// next starts (a try's death before forgotten).
+    pub fn done(self) {
+        if let Some(m) = &self.marker {
+            let _ = std::fs::remove_file(m);
+        }
+        if let Some(k) = &self.kept_path {
+            let _ = std::fs::write(k, names(Backends::VULKAN));
+        }
+        DIED.store(false, Ordering::Relaxed);
+        eprintln!("graphics: vulkan works here for Ray Tracing: kept for the next starts (gpu.opt)");
+    }
+
+    /// Vulkan's adapter cannot trace: nothing tried, the marker gone.
+    pub fn abandon(self) {
+        if let Some(m) = &self.marker {
+            let _ = std::fs::remove_file(m);
+        }
+    }
+
+    /// Vulkan's device could not be made on the window (an error, not a
+    /// death): the marker gone, and `gpu.opt` says so beside what it keeps,
+    /// as a death would (`DIED_TRACING`).
+    pub fn failed(self) {
+        if let Some(m) = &self.marker {
+            let _ = std::fs::remove_file(m);
+        }
+        if let Some(k) = &self.kept_path {
+            let text = std::fs::read_to_string(k).unwrap_or_default();
+            if !has(&text, DIED_TRACING) {
+                let _ = std::fs::write(k, format!("{} {DIED_TRACING}", text.trim()).trim_start());
+            }
+        }
+        DIED.store(true, Ordering::Relaxed);
     }
 }
 
@@ -206,6 +423,102 @@ mod tests {
         assert_eq!(instance_backends(Some(Backends::DX12), true), Some(Backends::DX12), "the control: a fallback stands");
         assert_eq!(instance_backends(Some(Backends::GL), true), Some(Backends::GL), "the control: a kept OpenGL stands");
         assert_eq!(instance_backends(None, false), None, "the control: elsewhere wgpu chooses");
+    }
+
+    /// Ray Tracing tries Vulkan where the game's adapter cannot trace and is
+    /// on DirectX 12 (or OpenGL) that the start chose: a fallback kept in
+    /// `gpu.opt`, or wgpu's own pick. The controls: on Vulkan already, a Mac,
+    /// an API chosen by hand (needed, never tried), a try that died here
+    /// (failed until the player turns Ray Tracing on again), and a look that
+    /// found Vulkan's adapter unable.
+    #[test]
+    fn ray_tracing_tries_vulkan_where_the_start_chose_another_api() {
+        let dx12 = Some(Backend::Dx12);
+        assert_eq!(vulkan_of(true, true, dx12, false, false, None, false), Vulkan::Tries, "kept DirectX 12, not looked yet");
+        assert_eq!(vulkan_of(true, true, Some(Backend::Gl), false, false, None, true), Vulkan::Tries, "Linux's kept OpenGL");
+        assert_eq!(vulkan_of(true, true, dx12, false, false, Some((true, true)), true), Vulkan::Tries, "looked: it traces and gives the hit back");
+        assert_eq!(vulkan_of(true, true, Some(Backend::Vulkan), false, false, None, false), Vulkan::None, "the control: on Vulkan already");
+        assert_eq!(vulkan_of(true, true, None, false, false, None, false), Vulkan::None, "the control: no adapter yet");
+        assert_eq!(vulkan_of(false, true, Some(Backend::Metal), false, false, None, false), Vulkan::None, "the control: a Mac");
+        assert_eq!(vulkan_of(true, false, dx12, false, false, None, false), Vulkan::Needed, "WGPU_BACKEND chose: needed, never tried");
+        assert_eq!(vulkan_of(true, true, dx12, true, false, None, false), Vulkan::Failed, "a try died here");
+        assert_eq!(vulkan_of(true, true, dx12, true, true, None, false), Vulkan::Tries, "and the player turned it on again");
+        assert_eq!(vulkan_of(true, true, dx12, false, false, Some((false, false)), false), Vulkan::Cannot, "looked: Vulkan's adapter cannot trace");
+        assert_eq!(vulkan_of(true, true, dx12, false, false, Some((true, false)), true), Vulkan::Cannot, "Traced Light: it traces but gives no hit back");
+        assert_eq!(vulkan_of(true, true, dx12, false, false, Some((true, false)), false), Vulkan::Tries, "the control: Ray Tracing alone needs no hit back");
+        assert_eq!(vulkan_of(true, true, dx12, true, true, Some((false, false)), false), Vulkan::Cannot, "asked again, but the look found it unable");
+        // once a run, or again when the player turns it on
+        assert!(tries(true, false), "the run's first look");
+        assert!(!tries(false, false), "not every frame");
+        assert!(tries(false, true), "turned on again by the player");
+    }
+
+    /// The files through a try (in a folder of the test's own): a try writes
+    /// the marker naming Vulkan for Ray Tracing; one that dies is the next
+    /// start's fallback, kept with the death's word, which the starts after
+    /// it read; one that gets through keeps Vulkan and forgets the death; one
+    /// that failed adds the word to what `gpu.opt` keeps; one abandoned
+    /// leaves `gpu.opt` as it was. The control: an ordinary start's death
+    /// keeps its fallback without the word.
+    #[test]
+    fn a_try_of_vulkan_for_ray_tracing_leaves_its_files() {
+        let dir = std::env::temp_dir().join(format!("eqoa-gpustart-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
+        let read = |p: &PathBuf| std::fs::read_to_string(p).ok();
+        let other = if cfg!(windows) { Some(Backends::DX12) } else if cfg!(target_os = "linux") { Some(Backends::GL) } else { None };
+        std::fs::write(&kept, "dx12").unwrap();
+        // the try: the marker names Vulkan for Ray Tracing
+        let r = Retry::at(Some(marker.clone()), Some(kept.clone()));
+        assert_eq!(read(&marker).as_deref(), Some("vulkan for-ray-tracing"));
+        drop(r);
+        // it died: the next start falls back and keeps the death's word
+        let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
+        if let Some(o) = other {
+            assert_eq!((s.backends, s.keep, s.died_tracing), (Some(o), true, true), "the fallback, the death Ray Tracing's");
+            s.done();
+            assert_eq!(read(&kept), Some(format!("{} {DIED_TRACING}", names(o))));
+            assert!(read(&marker).is_none(), "the start got through");
+            // the start after it: the fallback kept, the death read
+            let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
+            assert_eq!((s.backends, s.keep, s.died_tracing), (Some(o), false, false));
+            assert!(DIED.load(Ordering::Relaxed), "a try died here");
+            s.done();
+            // the player's own try gets through: Vulkan kept, the death forgotten
+            Retry::at(Some(marker.clone()), Some(kept.clone())).done();
+            assert_eq!(read(&kept).as_deref(), Some("vulkan"));
+            assert!(read(&marker).is_none());
+            assert!(!DIED.load(Ordering::Relaxed));
+            let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
+            assert_eq!(s.backends, Some(Backends::VULKAN), "the next starts on Vulkan");
+            s.done();
+        }
+        // a try that failed: the word beside what is kept, or alone
+        std::fs::write(&kept, "dx12").unwrap();
+        Retry::at(Some(marker.clone()), Some(kept.clone())).failed();
+        assert_eq!(read(&kept), Some(format!("dx12 {DIED_TRACING}")));
+        assert!(read(&marker).is_none());
+        std::fs::remove_file(&kept).unwrap();
+        Retry::at(Some(marker.clone()), Some(kept.clone())).failed();
+        assert_eq!(read(&kept).as_deref(), Some(DIED_TRACING), "nothing kept: the word alone");
+        let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
+        assert_eq!(s.backends, instance_backends(None, cfg!(windows)), "the word alone chooses no API");
+        s.done();
+        // abandoned (Vulkan's adapter cannot trace): gpu.opt as it was
+        std::fs::write(&kept, "dx12").unwrap();
+        Retry::at(Some(marker.clone()), Some(kept.clone())).abandon();
+        assert_eq!((read(&kept).as_deref(), read(&marker)), (Some("dx12"), None));
+        // the control: an ordinary Vulkan start's death keeps no word
+        if let Some(o) = other {
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::write(&marker, "vulkan dx12").unwrap();
+            let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
+            assert_eq!((s.backends, s.died_tracing), (Some(o), false));
+            s.done();
+            assert_eq!(read(&kept), Some(names(o)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
