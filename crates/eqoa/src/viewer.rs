@@ -590,7 +590,9 @@ pub fn shot_with(
                     eprintln!("pad: {}'s button {} (a window's key; not in a playshot)", crate::binds::ROWS[row].id, if down { "down" } else { "up" });
                 }
                 report.merge(&touch.report());
-                let keys = console.poll(report, true, false, dead);
+                // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)
+                let frozen = play.as_ref().is_some_and(|p| p.pad_frozen());
+                let keys = console.poll(report, true, false, frozen);
                 if let Some(p) = play.as_mut() {
                     p.pad_mode(console.mode());
                     p.fishing_pad(console.sticks());
@@ -887,6 +889,18 @@ pub fn shot_with(
                     && let Ok(spec) = std::env::var("EQOA_BOX")
                 {
                     p.fake_dialog_box(&spec);
+                }
+                // `EQOA_ROLL=<id>@<ms>[;...]`: a loot roll offered then, as a
+                // server's 0x7E45 (`raidplay::fake_roll`)
+                if let Ok(spec) = std::env::var("EQOA_ROLL") {
+                    for part in spec.split(';') {
+                        if let Some((id, ms)) = part.split_once('@')
+                            && let (Ok(id), Ok(ms)) = (id.trim().parse::<u32>(), ms.trim().parse::<i64>())
+                            && t == ms / 16 * 16
+                        {
+                            p.fake_roll(id);
+                        }
+                    }
                 }
                 if t > at
                     && let Ok(keys) = std::env::var("EQOA_BOX_KEYS")
@@ -3500,8 +3514,9 @@ impl App {
         }
         // a macro set up: the pad is there from then on, controller or none
         connected |= self.macro_run.connects();
-        let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
-        let keys = self.console.poll(report, connected, motors, dead);
+        // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)
+        let frozen = self.play.as_ref().is_some_and(|p| p.pad_frozen());
+        let keys = self.console.poll(report, connected, motors, frozen);
         // `EQOA_PAD_TRACE=1`: every pad key, as the game gets it
         if crate::input::trace() {
             for &(k, down) in &keys {

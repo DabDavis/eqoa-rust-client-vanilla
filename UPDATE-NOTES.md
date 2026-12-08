@@ -5,7 +5,7 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-07 · The Extended menu, reorganised
+## 2026-12-08 · The Extended menu, reorganised
 
 Every option is still there and keeps what you set; many are in a new place, sorted by what they change, and some have clearer names.
 
@@ -20,6 +20,23 @@ Every option is still there and keeps what you set; many are in a new place, sor
 - **Reset HUD Layout, Reset Touch Layout, Reset DPS Meter and Rebuild Pack Cache ask twice**: the first press says "Press again", the second does it. Moving off the row cancels.
 - **Sizes show their unit in the value** ("HUD Size 120%") instead of in the name, where it fits beside the name.
 - **Renamed** (the old name in brackets): Display Mode (Display), Frame Rate Limit (Frame Rate), Characters Shown (NPC/PC Display), Draw Distance (NPC/PC Distance), Round Shadows (Shadows), World Art (Art), Foliage Shown (Flora), Ambient Effects (Environment), Ground Fog Style (Ground Fog), Particle Style (Particles), Spell Effect Limit (Spell Effects), HUD Art Filter (HUD), Text Filter (Text), HUD Size (HUD Scale %), Name Plate Size (Nameplate Size %), Overhead Quest Marks (Quest Markers: it was always the ! and ? over heads), Camp & Coach Markers (Map Markers), Mercs in Raid List (Raid Mercenaries), Pet Buffs (Pet Effects), Group Buffs (Group Effects), Merc Names (Mercenary Names), Show on New Message (Wake on New Chat), Type in Chat Box (Inline Keyboard Chat), R2 Changes Channel (R2 Channel Switch), Walk Through Pets (Pets Pass Through), Shared Shortcuts (Same Shortcuts), Auto-Save Settings (Auto Save Options), Slow in Background (Slow When Not Focused), Playback Device (Output Device), Reset HUD Layout (Reset HUD), and on Touch Screen Stick Size, Button Size, Opacity, Edge Margin, Move Controls and Reset Touch Layout. Overlapping Names and Mercs in Raid List now say On and Off.
+
+## 2026-12-08 · The browser page's heading
+
+- On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.
+
+## 2026-12-07 · Loot rolls stay up when you die
+
+- **Fixed: dying took your Need Before Greed rolls away.** The black death screen covered the roll windows, and your controller did nothing until you came back to life, so a roll could run out while you lay dead.
+- **Now the roll windows stay on top of the death screen**, and you can answer them while dead: click Need, Greed or Pass, or hold R2 and press right on the controller (C and the right arrow on the keyboard), as when alive.
+- The windows stay up through your respawn and any zone change, until you choose or the roll's time runs out.
+- With a server update, logging back in (or reconnecting) also brings back any roll you have not answered yet.
+
+## 2026-12-07 · Auto-cast keeps your first ability first
+
+- **Fixed: auto-cast sometimes skipped your first auto ability at the start of a fight** (for example True Shot or Manticore Tail) and used the next one first. As a creature came into range, auto-cast fired a step before the server counted it in range. The server refused it, auto-cast waited 3 seconds to try that ability again, and the next one went first.
+- Auto-cast now measures range the way the server does, so the first ability on your bar fires as soon as the server will take it. It also reaches large creatures from as far as the server lets you, so melee abilities fire on them from where you stand.
+- Auto heals on group members use the server's measure too.
 
 ## 2026-12-07 · Click Target of Target to target it
 
