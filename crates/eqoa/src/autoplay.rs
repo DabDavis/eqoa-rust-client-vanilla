@@ -237,7 +237,7 @@ impl Play {
         self.autocast.group_heals = self.auto_group_heals();
         let mut line = self.autocast.toggle(&a);
         if !crate::settings::auto_cast() {
-            line.push_str(" (Auto-Cast is off: Extended > Combat, or /autocast on.)");
+            line.push_str(&format!(" (Auto-Cast is off: {}, or /autocast on.)", crate::options::path_of(78).unwrap_or_default()));
         }
         self.cues.push(crate::sound::Cue::Ui(11));
         self.add_chat(line, [1.0; 4]);

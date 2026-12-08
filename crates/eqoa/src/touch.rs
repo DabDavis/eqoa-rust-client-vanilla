@@ -840,7 +840,25 @@ thread_local! {
     static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether Move Touch Pad is armed in Extended > Touch Controls > Layout.
+thread_local! {
+    /// A pad shown from the start (a touch-first device) or touched since the
+    /// client started (`TouchPad::new`, `TouchPad::touch`): the options list
+    /// their Touch Screen folder only then.
+    static USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this device's touch screen has been used (or the pad is shown
+/// from the start): Extended's Touch Screen folder is listed then.
+pub fn used() -> bool {
+    USED.with(|u| u.get())
+}
+
+/// The touch screen seen as used (`used`).
+pub fn note_used() {
+    USED.with(|u| u.set(true));
+}
+
+/// Whether Move Controls is armed in Extended > Touch Screen > Touch Layout.
 pub fn editing() -> bool {
     EDITING.with(|e| e.get())
 }
@@ -897,6 +915,9 @@ impl Default for TouchPad {
 impl TouchPad {
     /// A pad, shown from the start or from the first touch.
     pub fn new(shown: bool) -> Self {
+        if shown {
+            note_used();
+        }
         TouchPad { shown, used: shown, ..Default::default() }
     }
 
@@ -952,6 +973,7 @@ impl TouchPad {
     pub fn touch(&mut self, id: u64, phase: Phase, at: [f32; 2], now: Instant, size: (u32, u32)) {
         self.shown = true;
         self.used = true;
+        note_used();
         if self.size != size {
             self.grips.clear();
             self.pinch_from = None;

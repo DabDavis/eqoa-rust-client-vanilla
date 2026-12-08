@@ -514,14 +514,23 @@ pub struct WndOptions {
     page: i32,
     /// `m_row`: the page's row
     row: i32,
-    /// Extended's: the group whose menu is open (`GROUPS`), none while its
-    /// first menu, the groups', has the keys; and that menu's row
+    /// Extended's: the folder whose menu is open (its place in
+    /// `top_folders`), none while its first menu, the folders', has the keys;
+    /// and that menu's row
     grp: Option<usize>,
     grp_sel: i32,
+    /// the folder open inside it (its place in that folder's `entries`),
+    /// none while that folder's menu or a page of it has the keys; and the
+    /// inner folder's menu's row
+    sub: Option<usize>,
+    sub_sel: i32,
     /// the category whose page is open (its place in `CATEGORIES`), none
-    /// while a menu has the keys; and the group's menu's row
+    /// while a menu has the keys; and the folder's menu's row
     cat: Option<usize>,
     cat_sel: i32,
+    /// A reset or rebuild row pressed once (its item): a second press while
+    /// it stays chosen carries it out (`arm`), and the page says so
+    armed: Option<i32>,
     /// In the world, what this server gives (`Play::agree_entity_view` sets
     /// it), the Characters page's legend's while NPC/PC Display or View
     /// Distance is chosen; none on the title
@@ -574,10 +583,12 @@ pub struct WndOptions {
     window: Window,
     window2: Window,
     window3: Window,
-    /// Extended's menu of groups, drawn as the options menu is, over it; and
-    /// a group's menu of categories, drawn the same, in its place
+    /// Extended's menu of folders, drawn as the options menu is, over it; a
+    /// folder's menu, drawn the same, in its place; and a folder's in that
+    /// one, in its
     window4: Window,
     window5: Window,
+    window6: Window,
     /// the preview last asked for
     preview: Option<i32>,
     /// what was drawn where, for a pointer: the menu's rows, or Extended's
@@ -623,6 +634,8 @@ impl WndOptions {
             // a menu: `Prev`/`Next` start the tick's pulse over
             if self.page == 3 && self.grp.is_none() {
                 self.grp_sel = k;
+            } else if self.page == 3 && self.sub.is_some() {
+                self.sub_sel = k;
             } else if self.page == 3 {
                 self.cat_sel = k;
             } else {
@@ -664,8 +677,11 @@ impl WndOptions {
         self.page = -1;
         self.grp = None;
         self.grp_sel = 0;
+        self.sub = None;
+        self.sub_sel = 0;
         self.cat = None;
         self.cat_sel = 0;
+        self.armed = None;
         self.item = -1;
         self.save_count = 0;
         self.transfer.disarm();
@@ -895,16 +911,18 @@ impl WndOptions {
     /// The row up and down move: the options menu's, Extended's
     /// categories', or a page's.
     fn at(&mut self) -> &mut i32 {
-        match (self.page, self.grp, self.cat) {
-            (-1, _, _) => &mut self.sel,
-            (3, None, _) => &mut self.grp_sel,
-            (3, Some(_), None) => &mut self.cat_sel,
+        match (self.page, self.grp, self.sub, self.cat) {
+            (-1, _, _, _) => &mut self.sel,
+            (3, None, _, _) => &mut self.grp_sel,
+            (3, Some(_), Some(_), None) => &mut self.sub_sel,
+            (3, Some(_), None, None) => &mut self.cat_sel,
             _ => &mut self.row,
         }
     }
 
     /// `Prev`.
     fn prev(&mut self, now: i64, cues: &mut Vec<i32>) {
+        self.armed = None;
         let first = if self.page == -1 { MODE_ROW } else { 0 };
         let at = self.at();
         if *at > first {
@@ -920,10 +938,11 @@ impl WndOptions {
     /// menu's Extended and Controls are the client's, and so are Extended's
     /// categories and their pages.
     fn next(&mut self, now: i64, cues: &mut Vec<i32>) {
+        self.armed = None;
         let last = match (self.page, self.grp, self.cat) {
             (-1, _, _) => MENU.len() as i32 - 1,
-            (3, None, _) => GROUPS.len() as i32 - 1,
-            (3, Some(g), None) => group_categories(g).len() as i32 - 1,
+            (3, None, _) => top_folders().len() as i32 - 1,
+            (3, Some(_), None) => entries(&self.path()).len() as i32 - 1,
             (3, _, Some(c)) => category(c).items.len() as i32 - 1,
             (page, _, _) => {
                 let mut last = [2, 3, 3];
@@ -934,6 +953,8 @@ impl WndOptions {
                 last[1] += 1;
                 // and Mercenary Numbers under Game's
                 last[0] += self.merc_row as i32;
+                // and the client's sound rows under Sound's
+                last[2] += SOUND_ROWS.len() as i32;
                 last[page as usize]
             }
         };
@@ -1236,10 +1257,13 @@ impl WndOptions {
                     // again from the next frame (`texpack::sync`)
                     PACK_PRECACHE => c.pack_precache = !c.pack_precache,
                     PACK_COMPRESS => c.pack_compress = (c.pack_compress + if d < 0 { 2 } else { 1 }) % 3,
-                    // Rebuild Pack Cache: done either way, as ✕ does it
+                    // Rebuild Pack Cache: done either way, as ✕ does it, at a
+                    // second press (`arm`)
                     PACK_REBUILD => {
-                        crate::texpack::rebuild_cache();
-                        cues.push(8);
+                        if self.arm(cues) {
+                            crate::texpack::rebuild_cache();
+                            cues.push(8);
+                        }
                     }
                     // Text: every font drawn from the next frame (`viewer`)
                     30 => c.text = c.text.other(),
@@ -1482,8 +1506,10 @@ impl WndOptions {
                     // Reset Touch Pad: the sizes, the edge and every move the
                     // pad's as it was (kept as the other rows are)
                     RESET_TOUCH => {
-                        c = c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts()));
-                        cues.push(8);
+                        if self.arm(cues) {
+                            c = c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts()));
+                            cues.push(8);
+                        }
                     }
                     // Move HUD: the HUD's pieces dragged once the menu is left
                     // (`hudlayout`); not an option kept, so Triangle leaves it
@@ -1491,13 +1517,17 @@ impl WndOptions {
                     // Reset HUD: every piece back at once, kept, either way
                     // as ✕ does it (`select`)
                     77 => {
-                        crate::hudlayout::reset();
-                        cues.push(8);
+                        if self.arm(cues) {
+                            crate::hudlayout::reset();
+                            cues.push(8);
+                        }
                     }
                     // Reset DPS Meter: done either way, as ✕ does it (`select`)
                     72 => {
-                        crate::dpsmeter::ask_reset();
-                        cues.push(8);
+                        if self.arm(cues) {
+                            crate::dpsmeter::ask_reset();
+                            cues.push(8);
+                        }
                     }
                     // Dynamic Lighting: the world lit per fragment or the
                     // PS2's way from the next frame (`viewer`, `lights`)
@@ -1621,24 +1651,38 @@ impl WndOptions {
         }
         if self.page == 3 && self.grp.is_none() {
             cues.push(8);
-            let g = self.grp_sel.clamp(0, GROUPS.len() as i32 - 1) as usize;
+            let tops = top_folders();
+            let g = self.grp_sel.clamp(0, tops.len() as i32 - 1) as usize;
             self.grp = Some(g);
+            self.sub = None;
             self.cat_sel = 0;
-            match lone_category(g) {
-                // a group of one category: its page at once
+            let p = self.path();
+            match lone(&p) {
+                // a folder of one page: its page at once
                 Some(c) => self.open_category(vui, r, c),
-                None => {
-                    let n = group_categories(g).len();
-                    Self::extended_window(vui, r, &self.window, &mut self.window5, 300, n, GROUPS[g].1);
-                }
+                None => Self::extended_window(vui, r, &self.window, &mut self.window5, 300, entries(&p).len(), tops[g]),
             }
             return false;
         }
         if self.page == 3 && self.cat.is_none() {
             cues.push(8);
-            let cats = group_categories(self.grp.unwrap_or(0));
-            let c = cats[self.cat_sel.clamp(0, cats.len() as i32 - 1) as usize];
-            self.open_category(vui, r, c);
+            let outer = self.path();
+            let es = entries(&outer);
+            let k = (if self.sub.is_some() { self.sub_sel } else { self.cat_sel }).clamp(0, es.len() as i32 - 1) as usize;
+            match es[k] {
+                Entry::Page(c) => self.open_category(vui, r, c),
+                // a folder in the folder: its menu in the folder's place
+                // (`folders_fit`: a folder in one holds pages alone)
+                Entry::Folder(f) => {
+                    self.sub = Some(k);
+                    self.sub_sel = 0;
+                    let p = self.path();
+                    match lone(&p) {
+                        Some(c) => self.open_category(vui, r, c),
+                        None => Self::extended_window(vui, r, &self.window, &mut self.window6, 300, entries(&p).len(), &titled(&outer, f)),
+                    }
+                }
+            }
             return false;
         }
         // ✕ on Texture Folder shows it, as left and right do (`change`); on
@@ -1647,16 +1691,20 @@ impl WndOptions {
             cues.push(if crate::texpack::open_folder() { 8 } else { 9 });
             return false;
         }
-        // and on Rebuild Pack Cache rebuilds it
+        // and on Rebuild Pack Cache rebuilds it, at a second press (`arm`)
         if self.page == 3 && self.cat.is_some() && self.item == PACK_REBUILD {
-            crate::texpack::rebuild_cache();
-            cues.push(8);
+            if self.arm(cues) {
+                crate::texpack::rebuild_cache();
+                cues.push(8);
+            }
             return false;
         }
-        // and on Reset DPS Meter it resets, as left and right do
+        // and on Reset DPS Meter it resets, as left and right do, at a second
         if self.page == 3 && self.cat.is_some() && self.item == 72 {
-            crate::dpsmeter::ask_reset();
-            cues.push(8);
+            if self.arm(cues) {
+                crate::dpsmeter::ask_reset();
+                cues.push(8);
+            }
             return false;
         }
         if self.page == 3 && self.cat.is_some() && self.item == DPS_HIDE_MERCS {
@@ -1705,17 +1753,21 @@ impl WndOptions {
             self.hud_said = Some((HUD_SAVE, said));
             return false;
         }
-        // Reset HUD the same; Move HUD turns, as left and right turn it
+        // Reset HUD Layout the same; Move HUD turns, as left and right turn it
         if self.page == 3 && self.cat.is_some() && self.item == 77 {
-            crate::hudlayout::reset();
-            cues.push(8);
+            if self.arm(cues) {
+                crate::hudlayout::reset();
+                cues.push(8);
+            }
             return false;
         }
-        // Reset Touch Pad and Move Touch Pad the same (`change`)
+        // Reset Touch Layout and Move Controls the same (`change`)
         if self.page == 3 && self.cat.is_some() && self.item == RESET_TOUCH {
-            let c = crate::settings::client();
-            crate::settings::set_client(c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts())));
-            cues.push(8);
+            if self.arm(cues) {
+                let c = crate::settings::client();
+                crate::settings::set_client(c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts())));
+                cues.push(8);
+            }
             return false;
         }
         if self.page == 3 && self.cat.is_some() && self.item == MOVE_TOUCH {
@@ -1749,14 +1801,18 @@ impl WndOptions {
                     8
                 }
             }
-            2 => 7,
+            // with the client's sound rows (`SOUND_ROWS`) under the game's
+            2 => 7 + SOUND_ROWS.len() as i32,
             3 => {
                 self.page = 3;
                 self.grp = None;
                 self.grp_sel = 0;
+                self.sub = None;
+                self.sub_sel = 0;
                 self.cat = None;
                 self.cat_sel = 0;
-                Self::extended_window(vui, r, &self.window, &mut self.window4, 300, GROUPS.len(), EXTENDED);
+                self.armed = None;
+                Self::extended_window(vui, r, &self.window, &mut self.window4, 300, top_folders().len(), EXTENDED);
                 return false;
             }
             4 | 5 => {
@@ -1791,15 +1847,49 @@ impl WndOptions {
         w.center[1] += bottom(menu) - bottom(w);
     }
 
-    /// Category `c`'s page open on its first row.
+    /// Category `c`'s page open on its first row, titled where it is: the
+    /// folder's name and its own ("HUD > Action Bars"; over a short menu the
+    /// page hides that menu's title, and a long page takes its place).
     fn open_category(&mut self, vui: &Vui, r: &dyn Raster, c: usize) {
         self.cat = Some(c);
         self.row = 0;
+        self.armed = None;
         let cat = category(c);
-        if cat.items.len() > STANDARD_PAGE_ITEMS {
-            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, cat.items.len(), cat.name);
+        let path = self.path();
+        let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+        let title = titled(&path, cat.name);
+        if long {
+            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, cat.items.len(), &title);
         } else {
             self.page_window(vui, r, menu_rows(cat.items.len()));
+            self.window2.set_title(Some(&wide(&title)));
+        }
+    }
+
+    /// The folders open, from the first menu's: its folder, and the folder
+    /// in it where one is open.
+    fn path(&self) -> Vec<&'static str> {
+        let mut p = Vec::new();
+        let Some(top) = self.grp.and_then(|g| top_folders().get(g).copied()) else { return p };
+        p.push(top);
+        if let Some(Entry::Folder(f)) = self.sub.and_then(|s| entries(&p).get(s).copied()) {
+            p.push(f);
+        }
+        p
+    }
+
+    /// A reset's or a rebuild's press (jibrish, 2026-12-07: what cannot be
+    /// taken back asks twice): the first arms it (sound 11, the page saying
+    /// so, `page_note`), the second, while the row stays chosen, carries it
+    /// out (true).
+    fn arm(&mut self, cues: &mut Vec<i32>) -> bool {
+        if self.armed == Some(self.item) {
+            self.armed = None;
+            true
+        } else {
+            self.armed = Some(self.item);
+            cues.push(11);
+            false
         }
     }
 
@@ -1822,16 +1912,25 @@ impl WndOptions {
     }
 
     /// `Back`: Triangle on a page goes back to the menu (on a category's,
-    /// to its group's categories, from there to Extended's groups, and from
-    /// there to the menu; a lone category's page to the groups); on the
-    /// menu, true to close.
+    /// to its folder's menu, from there to the folder's it is in, if any, to
+    /// Extended's folders, and from there to the menu; a folder's one page to
+    /// the menu above that folder); on the menu, true to close.
     fn back(&mut self, cues: &mut Vec<i32>) -> bool {
         cues.push(8);
+        self.armed = None;
         if self.page == 3 && self.cat.is_some() {
             self.cat = None;
-            if self.grp.is_some_and(|g| lone_category(g).is_some()) {
+            // a folder of one page went with its page
+            if self.sub.is_some() && lone(&self.path()).is_some() {
+                self.sub = None;
+            }
+            if self.sub.is_none() && self.grp.is_some() && lone(&self.path()).is_some() {
                 self.grp = None;
             }
+            return false;
+        }
+        if self.page == 3 && self.sub.is_some() {
+            self.sub = None;
             return false;
         }
         if self.page == 3 && self.grp.is_some() {
@@ -1879,9 +1978,14 @@ impl WndOptions {
             3 => {
                 // A long page has its own title and takes the menu's place.
                 if self.cat.is_none_or(|c| category(c).items.len() <= STANDARD_PAGE_ITEMS) {
-                    match self.grp {
-                        Some(g) if lone_category(g).is_none() => self.draw_categories(vui, r, g),
-                        _ => self.draw_groups(vui, r),
+                    let p = self.path();
+                    // the deepest menu open, a folder's one page over the menu above it
+                    if self.grp.is_none() || p.get(..1).is_some_and(|f| lone(f).is_some()) {
+                        self.draw_groups(vui, r);
+                    } else if self.sub.is_some() && lone(&p).is_none() {
+                        self.draw_inner(vui, r);
+                    } else {
+                        self.draw_categories(vui, r);
                     }
                 }
                 if let Some(c) = self.cat {
@@ -2096,14 +2200,26 @@ impl WndOptions {
         self.back_legend(vui, r, n + 2);
     }
 
-    /// `DrawSoundPage`: Battle Music, Fx Volume, Music Volume, Sound Output.
+    /// `DrawSoundPage`: Battle Music, Fx Volume, Music Volume, Sound Output;
+    /// then the client's sound rows (`SOUND_ROWS`: Master Volume, natively
+    /// Playback Device, Sound in Background), and while Playback Device is
+    /// chosen, beside Back, where the sound plays now (`audio::playing`).
     fn draw_sound(&mut self, vui: &Vui, r: &mut dyn Raster, o: &GameOptions) {
-        self.item = [2, 3, 4, 5].get(self.row as usize).copied().unwrap_or(self.item);
+        let items: Vec<i32> = [2, 3, 4, 5].into_iter().chain(SOUND_ROWS.iter().copied()).collect();
+        self.item = items.get(self.row as usize).copied().unwrap_or(self.item);
+        // Playback Device's round: the system's devices listed while it shows
+        if SOUND_ROWS.contains(&32) {
+            crate::audio::want_listing();
+        }
         let word = |id: i32| Some(wide(vui.words.get(id, vui.language)));
         // sTracks: None, Song 1..8, Random
         let tracks = [517, 795, 796, 797, 798, 799, 1576, 1577, 1578, 1630];
         let track = word(tracks.get(o.battle as usize).copied().unwrap_or(517));
-        self.draw_rows(vui, r, &words(vui, &[751, 772, 782, 801]), &[track, None, None, word(if o.stereo != 0 { 804 } else { 781 })]);
+        let mut labels = words(vui, &[751, 772, 782, 801]);
+        labels.extend(SOUND_ROWS.iter().map(|&i| wide(label_of(i))));
+        let mut values = vec![track, None, None, word(if o.stereo != 0 { 804 } else { 781 })];
+        values.extend(SOUND_ROWS.iter().map(|&i| value_text(vui, i)));
+        self.draw_rows(vui, r, &labels, &values);
         let width = self.window2.size[0];
         self.window2.draw_hscroll(vui, r, width - 180, 2, 140, o.fx_volume.0, if self.row == 1 { 32 } else { 0 });
         self.window2.draw_hscroll(vui, r, width - 180, 3, 140, o.music_volume.0, if self.row == 2 { 32 } else { 0 });
@@ -2114,26 +2230,42 @@ impl WndOptions {
             let mid = at + (v * (140 - knob) as f32) as i32 + knob / 2;
             self.halves(rows_rect(&self.window2, vui, r, width - 180, k + 1, 140, 1), at - 4, mid, at + 144, k);
         }
-        self.back_legend(vui, r, 6);
+        let legend = labels.len() as i32 + 2;
+        self.back_legend(vui, r, legend);
+        if self.item == 32 && !cfg!(target_arch = "wasm32") {
+            self.legend_note(vui, r, legend, &output_note());
+        }
     }
 
-    /// Extended's first menu: its groups (`GROUPS`), the selected one lit,
+    /// Extended's first menu: its folders (`top_folders`), the selected one lit,
     /// and the legend, laid out as the options menu is (`draw_menu`: a row
     /// down, the legend two under the last) in a window as its (`select`),
     /// over it; its rows answer a pointer only while it has the keys (no
     /// group's menu or page open).
     fn draw_groups(&mut self, vui: &Vui, r: &mut dyn Raster) {
-        let names: Vec<&str> = GROUPS.iter().map(|g| g.1).collect();
+        let names = top_folders();
         let (sel, live) = (self.grp_sel, self.grp.is_none());
         Self::draw_menu_of(vui, r, &mut self.window4, &mut self.hits, &names, sel, live);
     }
 
-    /// Group `g`'s menu of its categories, as the groups' (`draw_groups`), in
-    /// its place.
-    fn draw_categories(&mut self, vui: &Vui, r: &mut dyn Raster, g: usize) {
-        let names: Vec<&str> = group_categories(g).into_iter().map(|c| CATEGORIES[c].name).collect();
-        let (sel, live) = (self.cat_sel, self.cat.is_none());
+    /// The open folder's menu, as the folders' (`draw_groups`), in its
+    /// place: its pages, and a folder in it marked " >" (another menu, not
+    /// a page).
+    fn draw_categories(&mut self, vui: &Vui, r: &mut dyn Raster) {
+        let p = self.path();
+        let names = entry_names(&entries(&p[..p.len().min(1)]));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (sel, live) = (self.cat_sel, self.cat.is_none() && self.sub.is_none());
         Self::draw_menu_of(vui, r, &mut self.window5, &mut self.hits, &names, sel, live);
+    }
+
+    /// The menu of the folder open inside a folder, the same, in that one's
+    /// place.
+    fn draw_inner(&mut self, vui: &Vui, r: &mut dyn Raster) {
+        let names = entry_names(&entries(&self.path()));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (sel, live) = (self.sub_sel, self.cat.is_none());
+        Self::draw_menu_of(vui, r, &mut self.window6, &mut self.hits, &names, sel, live);
     }
 
     /// One of Extended's menus in `w`: `names` from its first row, `sel` lit,
@@ -2167,9 +2299,9 @@ impl WndOptions {
         if self.item != TRANSFER_LOAD {
             self.transfer.disarm();
         }
-        // Output Device's round: the system's devices listed while it shows
-        if cat.items.contains(&32) {
-            crate::audio::want_listing();
+        // a reset armed (`arm`) and left by a pointer: put down
+        if self.armed.is_some_and(|a| a != self.item) {
+            self.armed = None;
         }
         let labels: Vec<Vec<u16>> = cat.items.iter().map(|&i| {
             wide(if i == 22 && crate::settings::pc_mode() { "Spell Bar Rows" } else { label_of(i) })
@@ -2191,15 +2323,27 @@ impl WndOptions {
             let mid = at + (t * (140 - knob) as f32) as i32 + knob / 2;
             self.halves(rows_rect(&self.window2, vui, r, width - 180, k + 1, 140, 1), at - 4, mid, at + 144, k);
             if let Some(n) = number {
-                self.window2.text_box(vui, r, &wide(&n.to_string()), 40, k + 1, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
+                // with its unit where that stands clear of the label, bare
+                // where it would not (a long label's: F3 20261025-071119, a
+                // number run into its label)
+                let with = wide(&format!("{n}{}", slider_unit(item)));
+                let clear = 40 + self.window2.text_width(vui, r, &labels[k as usize]) + 6;
+                let s = if end - self.window2.text_width(vui, r, &with) >= clear { with } else { wide(&n.to_string()) };
+                self.window2.text_box(vui, r, &s, 40, k + 1, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
             }
         }
         let legend = cat.items.len() as i32 + 2;
         self.back_legend(vui, r, legend);
         if let Some(note) = self.page_note(c) {
-            let after = 40 + self.window2.text_width(vui, r, &wide(&format!("|t {}", vui.words.get(750, vui.language)))) + 16;
-            self.window2.text_box(vui, r, &wide(&note), after, legend, width - 40 - after, 1, UI_COLORS[0], 0x10 | 2);
+            self.legend_note(vui, r, legend, &note);
         }
+    }
+
+    /// A page's note beside its Back legend on row `legend`, right-aligned.
+    fn legend_note(&mut self, vui: &Vui, r: &mut dyn Raster, legend: i32, note: &str) {
+        let width = self.window2.size[0];
+        let after = 40 + self.window2.text_width(vui, r, &wide(&format!("|t {}", vui.words.get(750, vui.language)))) + 16;
+        self.window2.text_box(vui, r, &wide(note), after, legend, width - 40 - after, 1, UI_COLORS[0], 0x10 | 2);
     }
 
     /// What category `c`'s page says beside its Back legend (`Note`), its
@@ -2211,7 +2355,11 @@ impl WndOptions {
         if crate::settings::qol::item_default_off(self.item) && CATEGORIES[c].items.contains(&self.item) {
             return Some(DEFAULT_OFF_HERE.to_string());
         }
-        // Mercenary Names: what Hide Others keeps, or that this server has
+        // a reset or a rebuild pressed once (`arm`): the second press wanted
+        if self.armed == Some(self.item) && CATEGORIES[c].items.contains(&self.item) {
+            return Some(if self.item == PACK_REBUILD { "Press again to rebuild" } else { "Press again to reset" }.to_string());
+        }
+        // Merc Names: what Hide Others keeps, or that this server has
         // no mercs to hide (it sent no 0x7E5B)
         if self.item == MERC_NAMES && CATEGORIES[c].items.contains(&self.item) {
             return Some(if self.mercs { "Hide Others keeps your own merc's name" } else { "No mercenaries on this server" }.to_string());
@@ -2228,12 +2376,8 @@ impl WndOptions {
                 EDGE_SMOOTHING => Some("Smooths jagged edges".to_string()),
                 _ => None,
             },
-            Note::Output | Note::Textures if cfg!(target_arch = "wasm32") => None,
+            Note::Textures if cfg!(target_arch = "wasm32") => None,
             Note::Textures => crate::texpack::note(self.item),
-            Note::Output => Some(match crate::audio::playing() {
-                Some(d) => format!("Plays on {d}"),
-                None => "No output now".to_string(),
-            }),
             Note::Lighting => match self.item {
                 53 => sun_note(&crate::settings::client()),
                 56 => light_note(&crate::settings::client()),
@@ -2249,7 +2393,10 @@ impl WndOptions {
                 70..=72 | DPS_LINES => self.meter_note.clone(),
                 _ => None,
             },
-            Note::Faction => self.faction_note.clone(),
+            Note::Faction => match self.item {
+                FACTION_TRACK | FACTION_TRACK_STYLE => self.faction_note.clone(),
+                _ => None,
+            },
             Note::Links => match self.item {
                 73 => self.links_note.clone(),
                 CHAT_FADE_DELAY => Some("Off: no fade; otherwise fades after inactivity".to_string()),
@@ -2276,9 +2423,8 @@ impl WndOptions {
             Note::Shortcuts => match self.item {
                 SHARED_SHORTCUTS => Some("L2's menus on every character of the account".to_string()),
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
-                _ => None,
+                item => transfer_row(item).map(|row| self.transfer.note(row)),
             },
-            Note::Transfer => transfer_row(self.item).map(|row| self.transfer.note(row)),
             Note::None => None,
         }
     }
@@ -2302,6 +2448,15 @@ fn touch_note(item: i32, o: &crate::touch::Opts, drawn: impl Fn(&crate::touch::O
         (true, false) => Some(format!("Sticks drawn at {}% here", pct(s))),
         (false, true) => Some(format!("Buttons drawn at {}% here", pct(b))),
         (false, false) => None,
+    }
+}
+
+/// What the Sound page says beside Back while Playback Device is chosen:
+/// where the sound plays now (`audio::playing`).
+fn output_note() -> String {
+    match crate::audio::playing() {
+        Some(d) => format!("Plays on {d}"),
+        None => "No output now".to_string(),
     }
 }
 
@@ -2357,7 +2512,7 @@ const CENTER: [i32; 2] = [320, 246];
 const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (12, "Level of Detail"),
     (13, "Brightness"),
-    (14, "Frame Rate"),
+    (14, "Frame Rate Limit"),
     #[cfg(target_arch = "wasm32")]
     (SHOW_FPS, "Show FPS"),
     (15, "Camera Distance"),
@@ -2368,44 +2523,44 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (20, "Fog"),
     (21, "Sound in Background"),
     (22, "Ability Bars"),
-    (23, "NPC/PC Display"),
-    (24, "NPC/PC Distance"),
-    (25, "Art"),
+    (23, "Characters Shown"),
+    (24, "Draw Distance"),
+    (25, "World Art"),
     (26, "VSync"),
     (27, "Name Distance"),
     (29, "Update Notices"),
-    (30, "Text"),
-    (32, "Output Device"),
-    (33, "Display"),
+    (30, "Text Filter"),
+    (32, "Playback Device"),
+    (33, "Display Mode"),
     (34, "Overlapping Names"),
     (35, "Mipmaps"),
-    (36, "Flora"),
-    (37, "Environment"),
+    (36, "Foliage Shown"),
+    (37, "Ambient Effects"),
     (38, "Loading Screens"),
     (39, "Render Scale"),
-    (40, "HUD"),
+    (40, "HUD Art Filter"),
     (41, "Map"),
     (42, "Minimap"),
-    (43, "Map Markers"),
+    (43, "Camp & Coach Markers"),
     (44, "Quest Helper"),
     (45, "Quest Tracker"),
-    (46, "Shadows"),
-    (47, "Ground Fog"),
+    (46, "Round Shadows"),
+    (47, "Ground Fog Style"),
     (49, "Raid List"),
     (50, "Texture Packs"),
     (51, "Dump Textures"),
     (52, "Dynamic Lighting"),
     (53, "Sun Shadows"),
     (54, "Ambient Occlusion"),
-    (55, "Texture Folder"),
+    (55, "Open Texture Folder"),
     (56, "Light Shadows"),
     (57, "Shadow Distance"),
-    (58, "Pet Effects"),
-    (59, "Touch Stick Size"),
-    (60, "Touch Button Size"),
-    (61, "Touch Opacity"),
-    (62, "Touch Edge"),
-    (63, "Particles"),
+    (58, "Pet Buffs"),
+    (59, "Stick Size"),
+    (60, "Button Size"),
+    (61, "Opacity"),
+    (62, "Edge Margin"),
+    (63, "Particle Style"),
     (64, crate::numcolor::LABELS[0]),
     (65, crate::numcolor::LABELS[1]),
     (66, crate::numcolor::LABELS[2]),
@@ -2417,18 +2572,18 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (72, "Reset DPS Meter"),
     (73, "Item Links"),
     (76, "Move HUD"),
-    (77, "Reset HUD"),
+    (77, "Reset HUD Layout"),
     (78, "Auto-Cast"),
-    (79, "Auto Target"),
+    (79, "Auto-Target"),
     (80, crate::numcolor::LABELS[6]),
     (81, crate::numcolor::LABELS[7]),
-    (SLOW_UNFOCUSED, "Slow When Not Focused"),
+    (SLOW_UNFOCUSED, "Slow in Background"),
     (83, "Buff Window"),
     (84, "Loading Tips"),
-    (85, "Quest Markers"),
+    (85, "Overhead Quest Marks"),
     (86, "Power Bars"),
     (87, "Map Pointer"),
-    (88, "Raid Mercenaries"),
+    (88, "Mercs in Raid List"),
     (89, "Chat Always Shown"),
     (90, "Stacked Spell Bars"),
     (91, "Minimap Scroll Frame"),
@@ -2443,53 +2598,53 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (100, "Experience"),
     (101, "System"),
     (SPELL_BAR_OPACITY, "Spell Bar Opacity"),
-    (PETS_PASS, "Pets Pass Through"),
-    (SHARED_SHORTCUTS, "Same Shortcuts"),
-    (AUTO_SAVE, "Auto Save Options"),
-    (MOVE_TOUCH, "Move Touch Pad"),
-    (RESET_TOUCH, "Reset Touch Pad"),
+    (PETS_PASS, "Walk Through Pets"),
+    (SHARED_SHORTCUTS, "Shared Shortcuts"),
+    (AUTO_SAVE, "Auto-Save Settings"),
+    (MOVE_TOUCH, "Move Controls"),
+    (RESET_TOUCH, "Reset Touch Layout"),
     (TOUCH_LAYOUT, "Button Layout"),
     (CHAT_TAB_RAID, "Raid"),
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
-    (R2_CHANNELS, "R2 Channel Switch"),
-    (PACK_MEMORY, "Texture Pack Memory"),
+    (R2_CHANNELS, "R2 Changes Channel"),
+    (PACK_MEMORY, "Pack Memory"),
     (PACK_PRECACHE, "Precache Textures"),
     (PACK_COMPRESS, "Pack Compression"),
     (PACK_REBUILD, "Rebuild Pack Cache"),
     (SPELL_BAR_LAYOUT, "Spell Bar Layout"),
     (UTILITY_LAYOUT, "Utility Bar Layout"),
     (HEALTH_NUMBERS, "Health Numbers"),
-    (GROUP_EFFECTS, "Group Effects"),
-    (HUD_SCALE, "HUD Scale %"),
-    (NAMEPLATE_SCALE, "Nameplate Size %"),
-    (CHAT_WIDTH, "Chat Width %"),
+    (GROUP_EFFECTS, "Group Buffs"),
+    (HUD_SCALE, "HUD Size"),
+    (NAMEPLATE_SCALE, "Name Plate Size"),
+    (CHAT_WIDTH, "Chat Width"),
     (CHAT_ROWS, "Chat Rows"),
-    (CHAT_OPACITY, "Chat Opacity %"),
-    (INLINE_CHAT, "Inline Keyboard Chat"),
+    (CHAT_OPACITY, "Chat Opacity"),
+    (INLINE_CHAT, "Type in Chat Box"),
     (CHAT_FADE_DELAY, "Chat Fade Delay"),
-    (SPELL_BAR_SIZE, "Spell Bar Size %"),
-    (CHAT_WAKE_ON_MESSAGE, "Wake on New Chat"),
+    (SPELL_BAR_SIZE, "Spell Bar Size"),
+    (CHAT_WAKE_ON_MESSAGE, "Show on New Message"),
     (CHAT_TEXT_SIZE, "Chat Text Size"),
     (AD_KEYS, "A/D Keys"),
     (BUFF_TIMERS, "Buff Timers"),
     (STAT_WINDOW, "Stat Window"),
     (ITEM_ICONS, "Item Slot Icons"),
-    (HOTKEY_LABEL, "Hotkey Label Size %"),
+    (HOTKEY_LABEL, "Hotkey Label Size"),
     (SPELL_COOLDOWNS, "Spell Cooldowns"),
     (HUD_PROFILE, "Load HUD Layout"),
     (MOUSEOVER_CAST, "Mouseover Casting"),
     (ITEM_QUICKBARS, "Item Quickbars"),
     (NPC_DEBUFFS, "Debuff Icons"),
-    (AUTO_LOOT, "Auto Loot"),
+    (AUTO_LOOT, "Auto-Loot"),
     (ATTACK_ABILITIES, "Attack With Abilities"),
     (DPS_COLUMNS, "DPS Meter Columns"),
     (DPS_SORT, "DPS Meter Sort"),
     (INVENTORY_STYLE, "Inventory Style"),
     (BAG_SORT, "Bag Sort"),
     (COMPARE_GEAR, "Compare Gear"),
-    (DPS_HIDE_MERCS, "Hide mercs"),
+    (DPS_HIDE_MERCS, "Hide Mercs"),
     (DPS_MERC_ROWS, "Mercs as Own Rows"),
     (DPS_LINES, "DPS Meter Lines"),
     (crate::numcolor::TAKEN_ITEM, crate::numcolor::LABELS[crate::numcolor::TAKEN]),
@@ -2509,20 +2664,20 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (FOLIAGE_REACTS, "Foliage Reacts"),
     (FOLIAGE_DISTANCE, "Foliage Distance"),
     (FACTION_TRACK, "Faction Tracker"),
-    (FACTION_TRACK_STYLE, "Faction Tracker Shows"),
+    (FACTION_TRACK_STYLE, "Faction Tracker Style"),
     (MASTER_VOLUME, "Master Volume"),
     (HUD_SAVE, "Save HUD Layout"),
     (TOWN_MAP, "Town Map First"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
-    (MERC_NAMES, "Mercenary Names"),
+    (MERC_NAMES, "Merc Names"),
     (crate::numsize::ITEMS[0], crate::numsize::LABELS[0]),
     (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
     (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
     (crate::numsize::ITEMS[3], crate::numsize::LABELS[3]),
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
-    (AUTO_TARGET_SWAP, "Auto Target Swap"),
-    (SPELL_EFFECTS, "Spell Effects"),
+    (AUTO_TARGET_SWAP, "Auto-Target Swap"),
+    (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
     (TEXTURE_FILTERING, "Texture Filtering"),
     (EDGE_SMOOTHING, "Edge Smoothing"),
@@ -2805,8 +2960,6 @@ enum Note {
     /// the scale the frame is drawn at, while Render Scale is chosen and the
     /// window is too large for the one asked (`render::scale::fit`)
     Scale,
-    /// where the sound plays now (`audio::playing`), natively
-    Output,
     /// how many replacements the packs hold and where, how many textures
     /// have been dumped while Dump Textures is chosen, or where the folder
     /// is while Texture Folder is (`texpack::note`), natively
@@ -2830,195 +2983,287 @@ enum Note {
     /// how the touch pad is moved while Move Touch Pad is on and chosen, and
     /// where Button Layout's Bottom puts Select and Start while it is chosen
     TouchLayout,
-    /// what Same Shortcuts does, while it is chosen
-    Shortcuts,
-    /// what a Settings Transfer row does, or what its ✕ said
+    /// what Shared Shortcuts and Auto-Save Settings do, while they are
+    /// chosen; what a Settings Transfer row does, or what its ✕ said
     /// (`acctsettings::Rows::note`)
-    Transfer,
+    Shortcuts,
 }
 
-/// One of Extended's categories: its name, its rows (their items, in the
-/// page's order), its note, and the group whose menu lists it (`Group`).
+/// One of Extended's pages: its name, its rows (their items, in the page's
+/// order, both interfaces' together: `category` gives each its own), its
+/// note, and the folders it is filed in (`folder`: a folder of the first
+/// menu, then a folder inside that one, if any). The folders' menus are made
+/// from the pages (`entries`): a folder lists its pages, and the folders in
+/// it, in the order their first page comes in `ALL_CATEGORIES`.
 #[derive(Clone, Copy)]
 struct Category {
     name: &'static str,
     items: &'static [i32],
     note: Note,
-    group: Group,
+    folder: &'static [&'static str],
 }
 
-/// Extended's first menu (a GM's petitions 1631, "when they open
-/// extended they see 3 options, graphics, UI and other", and 1634, a
-/// "Multi-boxing settings" folder off it): each opens a menu of its
-/// categories, a group of one category its page at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
-    /// how the world is drawn
-    Graphics,
-    /// the HUD, the windows, the words and the figures drawn over the world
-    Ui,
-    /// the rest: input, camera, sound, play's own helpers, the client itself
-    Other,
-    /// what a window of several keeps for itself or shares with the others
-    Multibox,
-    /// the touch screen's pad (petition 2084: "Move all of the mobile / cell
-    /// phone specific controls into its own category under the extended menu")
-    Touch,
-}
+/// Extended's first menu (jibrish, 2026-12-07: "The extended menu is getting
+/// unruly ... make sure everything is categorized together correctly,
+/// obviously named, and easy to navigate", "sub foldered", "industry best
+/// practices"): a folder for each thing on the screen or kind of play, in
+/// place of petition 1631's Graphics, UI and Other (UI had filled its menu's
+/// fifteen rows, and its new rows went wherever a page had room).
+const F_GRAPHICS: &[&str] = &["Graphics"];
+const F_HUD: &[&str] = &["HUD"];
+const F_CHAT: &[&str] = &["Chat"];
+const F_MAP: &[&str] = &["Map & Quests"];
+const F_COMBAT: &[&str] = &["Combat"];
+/// the floating numbers' sizes and colours: a folder in Combat, named as the
+/// game's Game page names them (Damage Numbers)
+const F_DAMAGE_NUMBERS: &[&str] = &["Combat", "Damage Numbers"];
+const F_GAMEPLAY: &[&str] = &["Gameplay"];
+/// the touch screen's pad (petition 2084), listed where a touch screen has
+/// been used (`folder_shown`)
+const F_TOUCH: &[&str] = &["Touch Screen"];
+const F_SYSTEM: &[&str] = &["System"];
 
-/// The groups in their menu's order, and their names.
-const GROUPS: [(Group, &str); 5] = [(Group::Graphics, "Graphics"), (Group::Ui, "UI"), (Group::Other, "Other"), (Group::Touch, "Touch Controls"), (Group::Multibox, "Multi-boxing settings")];
-
-/// Extended's categories, each a page of `MENU_MOST` items at most, listed
-/// in its group's menu in this order (2026-11-11, petition 1631: the fifteen
-/// categories of one menu put in three; Characters' name plate rows became
-/// UI's Name Plates, Combat's meter UI's DPS Meter, UI's Update Notices and
-/// Video's Loading Screens Other's General; petition 1634: Controller Focus,
-/// Capture Controller and Sound in Background the Multi-boxing settings',
-/// Controller's touch rows Other's Touch; petition 2084, 2026-11-14: Touch a
-/// group of its own, Touch Controls, its rows Size & Look and Layout).
-const ALL_CATEGORIES: [Category; 32] = [
-    Category { name: "Video", items: VIDEO, note: Note::Scale, group: Group::Graphics },
-    // Improved Water (2026-12-07, the owner's) at the foot
-    Category { name: "World", items: &[20, 35, 36, 37, 47, 25, IMPROVED_WATER], note: Note::None, group: Group::Graphics },
-    // Spell Effects (2026-12-06) after Particles, the other of the spells' looks
-    // HDR Lighting (2026-12-07) with the rows Dynamic Lighting carries, Glow
-    // at the foot
-    Category { name: "Lighting", items: &[52, 53, 56, 57, HDR_LIGHTING, 54, 63, SPELL_EFFECTS, GLOW], note: Note::Lighting, group: Group::Graphics },
-    Category { name: "Characters", items: &[12, 23, 24, 46, FEET_ON_SLOPES], note: Note::Server, group: Group::Graphics },
-    Category { name: "Textures", items: TEXTURES, note: Note::Textures, group: Group::Graphics },
-    Category { name: "HUD", items: &[22, ITEM_QUICKBARS, 90, 30, 40, 58, 83], note: Note::None, group: Group::Ui },
-    // the group's and the raid's windows (2026-11-12, Power Bars: HUD's page
-    // was full, so Raid List came with it)
-    // Health Numbers (2026-11-21, Live petition 5393) after Power Bars, the
-    // other thing drawn on the same bars
-    Category { name: "Group & Raid", items: &[49, 86, HEALTH_NUMBERS, GROUP_EFFECTS, 88], note: Note::None, group: Group::Ui },
-    // Minimap Scroll Frame (2026-11-13) here: Map's page was full
-    // Spell Bar Opacity (2026-11-13, ticket 1953) here: HUD's page is full
-    // Save and Load HUD Layout (petition 3266) with Move and Reset HUD
-    Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT], note: Note::Hud, group: Group::Ui },
-    // Debuff Icons (petition 2997) with the other things drawn at a plate
-    // Own Name Plate (petition 3081) with the plates' rows
-    Category { name: "Name Plates", items: &[27, 34, 85, TARGET_LEVEL, NPC_DEBUFFS, OWN_PLATE, MERC_NAMES], note: Note::None, group: Group::Ui },
-    // Town Map First (Live petition 5650) at the foot
-    Category { name: "Map", items: &[41, 42, 87, 43, 44, 45, TOWN_MAP], note: Note::None, group: Group::Ui },
-    Category { name: "Number Colors", items: &crate::numcolor::NUMBER_ITEMS, note: Note::None, group: Group::Ui },
-    Category { name: "Merc Colors", items: &crate::numcolor::MERC_ITEMS, note: Note::None, group: Group::Ui },
-    Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, group: Group::Ui },
-    Category { name: "Chat", items: &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY], note: Note::Links, group: Group::Ui },
-    Category { name: "General", items: &[29, 38, 84, SHARED_SHORTCUTS, AUTO_SAVE, AUTO_LOOT], note: Note::Shortcuts, group: Group::Other },
-    Category { name: "Combat", items: &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP, MOUSEOVER_CAST, ATTACK_ABILITIES], note: Note::None, group: Group::Other },
-    Category { name: "Camera", items: &[15, 17, 18, AD_KEYS], note: Note::None, group: Group::Other },
-    Category { name: "Size & Look", items: &[59, 60, 61, 62], note: Note::Reads, group: Group::Touch },
-    Category { name: "Sound", items: SOUND, note: Note::Output, group: Group::Other },
-    Category { name: "Multi-boxing settings", items: MULTIBOX, note: Note::Reads, group: Group::Multibox },
-    // the chat tabs (ticket 1951): each kind of line to Main or a tab of its own
-    Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, group: Group::Ui },
-    // the touch pad's place and buttons (2026-11-14: Move Touch Pad, Button
-    // Layout, petition 2084), its sizes' page full
-    Category { name: "Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, group: Group::Touch },
-    // the rain and the snow (2026-11-15, with Flora's and Environment's
-    // sliders): World's page is full
-    Category { name: "Weather", items: &[WEATHER], note: Note::None, group: Group::Graphics },
-    // a pack's files made ready (2026-11-18, the owner's "lets look at PCSX2
-    // how they do texture packs like precaching"): Textures' page is full;
-    // natively, as Textures (a page's list ends before it)
-    Category { name: "Texture Cache", items: &[PACK_PRECACHE, PACK_COMPRESS, PACK_REBUILD], note: Note::Textures, group: Group::Graphics },
-    // the floating numbers' sizes here (petition 3807, `numsize`): UI's menu is
-    // full, and they are sizes
-    Category { name: "Interface Size", items: &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL], note: Note::None, group: Group::Ui },
-    // what the HUD tells of its own pieces (petitions 2924-2928): HUD's page
-    // is full
-    Category { name: "HUD Extras", items: &[BUFF_TIMERS, STAT_WINDOW, ITEM_ICONS, SPELL_COOLDOWNS, TARGET_OF_TARGET], note: Note::None, group: Group::Ui },
-    // the friendly NPCs' squares on the minimap by role (petition 3092,
-    // `minimapcolor`), and whose spell merchants
-    Category { name: "Minimap Colors", items: &[300, 301, 302, 303, 304, 305, 306, crate::minimapcolor::SPELLS_SHOWN_ITEM], note: Note::None, group: Group::Ui },
-    // the walk's own (petitions 5633, 3091): General's and Combat's pages are full
-    Category { name: "Movement", items: &[STRAFE_SPEED, COACH_TALK], note: Note::None, group: Group::Other },
-    // the item menu's (petition 3118): its grid, its order, the comparison
-    Category { name: "Inventory", items: &[INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, group: Group::Ui },
-    // the radial flora's more and its lean (petition 3197): World's page is full
-    Category { name: "Foliage", items: &[FOLIAGE_DENSITY, FOLIAGE_REACTS, FOLIAGE_DISTANCE], note: Note::None, group: Group::Graphics },
-    // one faction's standing on the HUD (petition 3216), picked in the faction window
-    Category { name: "Faction Tracker", items: &[FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, group: Group::Ui },
-    // the settings taken to another device (jibrish, 2026-12-07,
-    // `acctsettings`): kept on the server for the account, or a code
-    Category { name: "Settings Transfer", items: &[TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_PASTE], note: Note::Transfer, group: Group::Other },
+/// Extended's pages, each a page of `MENU_MOST` rows at most, in their
+/// folders' order. A row the server turns off says so on its page
+/// (`page_note`); a row neither interface shows here is in no page.
+const ALL_CATEGORIES: [Category; 33] = [
+    // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
+    // screen was F11's alone), the picture's quality, the lights with every
+    // row Dynamic Lighting carries under it, the effects, the world, its
+    // plants, the characters, and (natively) the texture packs
+    Category { name: "Display", items: DISPLAY, note: Note::None, folder: F_GRAPHICS },
+    Category { name: "Image Quality", items: &[39, TEXTURE_FILTERING, EDGE_SMOOTHING, 35], note: Note::Scale, folder: F_GRAPHICS },
+    // the lights (jibrish, 2026-12-07: "make sure the new lighting settings
+    // we are working on right now go into the right places, such as glow"):
+    // Dynamic Lighting, the shadows it draws, then how bright light gets,
+    // HDR Lighting with Glow beside it (a glow's strength or halo, when they
+    // come, under Glow), Ambient Occlusion last. Ray tracing's rows (client
+    // pull request 92: Ray Tracing, Traced Light, Traced Reflections) go on
+    // a page of their own after this one, Ray Tracing first:
+    //   Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT,
+    //   TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
+    // its note saying it needs Sun Shadows (`lighting_rows_in_their_places`)
+    Category { name: "Lighting & Shadows", items: &[52, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    // what the effect volumes and spells draw, and the weather
+    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, IMPROVED_WATER, 25], note: Note::None, folder: F_GRAPHICS },
+    Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS], note: Note::None, folder: F_GRAPHICS },
+    Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
+    Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
+    // HUD: its layout, its size and sharpness, the spell and utility bars,
+    // the windows of the player's own state, the group's and raid's bars, the
+    // target's box, the name plates
+    Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
+    Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
+    Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
+    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, STAT_WINDOW, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
+    // the pet's buff icons beside the group's: the server turns both off at once
+    Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49, 88], note: Note::None, folder: F_HUD },
+    // Debuff Icons in the target box by default (petition 3020)
+    Category { name: "Target", items: &[TARGET_OF_TARGET, TARGET_LEVEL, NPC_DEBUFFS], note: Note::None, folder: F_HUD },
+    Category { name: "Name Plates", items: &[27, NAMEPLATE_SCALE, 34, OWN_PLATE, MERC_NAMES], note: Note::None, folder: F_HUD },
+    // Chat: the box and its typing, then where each kind of line goes
+    Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
+    Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
+    // Map & Quests
+    Category { name: "Map", items: &[41, 42, TOWN_MAP, 87, 91, 43], note: Note::None, folder: F_MAP },
+    Category { name: "Quests", items: &[44, 45, 85], note: Note::None, folder: F_MAP },
+    Category { name: "Minimap Colors", items: &[300, 301, 302, 303, 304, 305, 306, crate::minimapcolor::SPELLS_SHOWN_ITEM], note: Note::None, folder: F_MAP },
+    // Combat: the automation, the attacks and weapon sets, the floating
+    // numbers (a folder of their own), the meter
+    Category { name: "Casting & Targeting", items: AUTO_CAST_PAGE, note: Note::None, folder: F_COMBAT },
+    Category { name: "Attacks & Weapons", items: &[ATTACK_ABILITIES, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP], note: Note::None, folder: F_COMBAT },
+    Category { name: "Number Sizes", items: &crate::numsize::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
+    Category { name: "Number Colors", items: &crate::numcolor::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
+    Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
+    // Gameplay
+    Category { name: "Camera", items: &[15, 17, 18], note: Note::None, folder: F_GAMEPLAY },
+    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, COACH_TALK], note: Note::None, folder: F_GAMEPLAY },
+    Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
+    // Touch Screen (petition 2084): the pad's sizes, then its place
+    Category { name: "Size & Opacity", items: &[59, 60, 61, 62], note: Note::Reads, folder: F_TOUCH },
+    Category { name: "Touch Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, folder: F_TOUCH },
+    // System: the client itself, what is kept and shared, several windows
+    Category { name: "Updates & Loading", items: &[29, 38, 84], note: Note::None, folder: F_SYSTEM },
+    // what is kept and shared, Settings Transfer's rows (`acctsettings`) after
+    // the two that were here
+    Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
+    Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
 ];
-#[cfg(not(target_arch = "wasm32"))]
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
-/// A page's: all but Textures and Texture Cache (Sound has Master Volume
-/// alone: Output Device is the browser's).
-#[cfg(target_arch = "wasm32")]
-const CATEGORIES: &[Category] = &{
-    let a = ALL_CATEGORIES;
-    [a[0], a[1], a[2], a[3], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31]]
-};
 
-/// The categories group `g` lists, by their place in `CATEGORIES`.
+/// Action Bars' rows, both interfaces': Item Quickbars next to the bars'
+/// count (the Controller's Ability Bars, the PC's Spell Bar Rows: item 22
+/// either way), the Controller's Stacked Spell Bars and Spell Bar Layout,
+/// the PC's Spell Bar Size and Hotkey Label Size (`category`).
+const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
+const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
+const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS];
+/// Chat Window's: the PC's sizes, fade, wake and typing in the box, the
+/// Controller's R2 Changes Channel.
+const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, R2_CHANNELS, 73];
+const CHAT_WINDOW_PC: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, 73];
+const CHAT_WINDOW_PAD: &[i32] = &[89, CHAT_TEXT_SIZE, R2_CHANNELS, 73];
+/// Casting & Targeting's: Mouseover Casting the mouse's (petition 2960).
+const AUTO_CAST_PAGE: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, MOUSEOVER_CAST];
+const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP];
+
+/// Category `i` as this interface has it: the pages whose rows differ
+/// between the PC's and the Controller's (`ACTION_BARS`, `CHAT_WINDOW`,
+/// `AUTO_CAST_PAGE`) with this one's.
 fn category(i: usize) -> Category {
     let mut cat = CATEGORIES[i];
-    cat.items = match (crate::settings::pc_mode(), cat.name) {
-        // the Controller's: HUD Scale and Nameplate Size (petitions 2912,
-        // 2908) and the numbers' sizes (3807), the chat's sizes the PC's
-        (false, "Interface Size") => &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373],
-        (false, "Chat") => &[73, 89, CHAT_TEXT_SIZE, R2_CHANNELS],
-        (false, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, SPELL_BAR_LAYOUT, UTILITY_LAYOUT],
-        // Mouseover Casting is the mouse's (petition 2960)
-        (false, "Combat") => &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, PETS_PASS, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP, ATTACK_ABILITIES],
-        (true, "Chat") => &[73, 89, CHAT_TEXT_SIZE, INLINE_CHAT, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE],
-        (true, "HUD") => &[22, ITEM_QUICKBARS, 30, 40, 58, 83],
-        (true, "HUD Layout") => &[76, HUD_SAVE, HUD_PROFILE, 77, 91, SPELL_BAR_OPACITY, UTILITY_LAYOUT, SPELL_BAR_SIZE],
+    let pc = crate::settings::pc_mode();
+    cat.items = match cat.name {
+        "Action Bars" if pc => ACTION_BARS_PC,
+        "Action Bars" => ACTION_BARS_PAD,
+        "Chat Window" if pc => CHAT_WINDOW_PC,
+        "Chat Window" => CHAT_WINDOW_PAD,
+        "Casting & Targeting" if !pc => AUTO_CAST_PAD,
         _ => cat.items,
     };
     cat
 }
 
-fn group_categories(g: usize) -> Vec<usize> {
-    let group = GROUPS[g].0;
-    (0..CATEGORIES.len()).filter(|&i| CATEGORIES[i].group == group && !category(i).items.is_empty()).collect()
+/// Whether a folder of the first menu is listed: Touch Screen once a touch
+/// screen has been used here (`touch::used`), every other always.
+fn folder_shown(folder: &str) -> bool {
+    folder != F_TOUCH[0] || crate::touch::used()
 }
 
-/// The group `g`'s one category when it has only one, its page opened from
-/// the groups' menu at once.
-fn lone_category(g: usize) -> Option<usize> {
-    let cats = group_categories(g);
-    (cats.len() == 1).then(|| cats[0])
+/// Whether page `i` is listed: it has rows here and its folder is.
+fn page_shown(i: usize) -> bool {
+    !category(i).items.is_empty() && folder_shown(CATEGORIES[i].folder[0])
 }
 
-/// Video's rows: natively Display first (F3 20261024-201507: full screen was
-/// F11's alone); a page has Show FPS and the browser handles full screen.
-/// Fog and Mipmaps went to World with Art (the user's, 2026-10-25); Text went back to UI beside
-/// HUD when Render Scale came (2026-10-27); Loading Screens to Other's
-/// General (2026-11-11).
-#[cfg(not(target_arch = "wasm32"))]
-const VIDEO: &[i32] = &[33, 13, 14, 26, 39, TEXTURE_FILTERING, EDGE_SMOOTHING, FIELD_OF_VIEW];
-#[cfg(target_arch = "wasm32")]
-const VIDEO: &[i32] = &[13, 14, SHOW_FPS, 26, 39, TEXTURE_FILTERING, EDGE_SMOOTHING, FIELD_OF_VIEW];
+/// What a folder's menu lists: a page (its place in `CATEGORIES`), or a
+/// folder inside it (its name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Page(usize),
+    Folder(&'static str),
+}
 
-/// Sound's rows: Master Volume (petition 3261), then natively Output Device
-/// (a page's output is the browser's).
-#[cfg(not(target_arch = "wasm32"))]
-const SOUND: &[i32] = &[MASTER_VOLUME, 32];
-#[cfg(target_arch = "wasm32")]
-const SOUND: &[i32] = &[MASTER_VOLUME];
+impl Entry {
+    fn name(self) -> &'static str {
+        match self {
+            Entry::Page(c) => CATEGORIES[c].name,
+            Entry::Folder(f) => f,
+        }
+    }
+}
 
-/// The Multi-boxing settings' rows: natively Slow When Not Focused first (a
-/// page's pace in the back is the browser's), then Controller Focus, Capture
-/// Controller and Sound in Background.
-#[cfg(not(target_arch = "wasm32"))]
-const MULTIBOX: &[i32] = &[SLOW_UNFOCUSED, 16, 19, 21];
-#[cfg(target_arch = "wasm32")]
-const MULTIBOX: &[i32] = &[16, 19, 21];
+/// The first menu's folders, in their pages' order: each with a page listed.
+fn top_folders() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
+        let f = CATEGORIES[i].folder[0];
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
 
-/// Textures' rows (natively; a page has none): on a computer Texture Folder
-/// after Texture Packs and Dump Textures, showing the folder beside the
-/// program (`texpack::open_folder`); an Android app's is in its own
-/// storage, which no file manager shows.
-#[cfg(not(target_os = "android"))]
-const TEXTURES: &[i32] = &[50, PACK_MEMORY, 51, 55];
+/// The menu of the folder at `path` (a folder of the first menu, then one in
+/// it): its listed pages, and the folders in it, in their pages' order.
+fn entries(path: &[&str]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
+        let f = CATEGORIES[i].folder;
+        if f.len() < path.len() || f[..path.len()] != *path {
+            continue;
+        }
+        let e = if f.len() == path.len() { Entry::Page(i) } else { Entry::Folder(f[path.len()]) };
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// A menu's words for its entries: a page's name, a folder's marked " >"
+/// (it opens another menu).
+fn entry_names(es: &[Entry]) -> Vec<String> {
+    es.iter()
+        .map(|e| match e {
+            Entry::Page(_) => e.name().to_string(),
+            Entry::Folder(f) => format!("{f} >"),
+        })
+        .collect()
+}
+
+/// The folder at `path`'s one page when it lists nothing else, opened with
+/// it from the menu above.
+fn lone(path: &[&str]) -> Option<usize> {
+    match entries(path)[..] {
+        [Entry::Page(c)] => Some(c),
+        _ => None,
+    }
+}
+
+/// A row's place as a player reads it: "Extended > Combat > DPS Meter", the
+/// folders and the page that list it (both interfaces' rows); "Options >
+/// Sound" for the client's rows on the game's Sound page (`SOUND_ROWS`); none
+/// for a row in no page. Help and chat lines name places by it, so a page
+/// moved is never named where it was.
+pub(crate) fn path_of(item: i32) -> Option<String> {
+    if SOUND_ROWS.contains(&item) {
+        return Some(format!("Options > {}", SOUND_PAGE));
+    }
+    let c = CATEGORIES.iter().find(|c| c.items.contains(&item))?;
+    Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).collect::<Vec<_>>().join(" > "))
+}
+
+/// A window's title naming where it is: a folder's own name, or the folder it
+/// is in and its name ("Combat > Damage Numbers").
+fn titled(path: &[&str], name: &str) -> String {
+    match path.last() {
+        Some(p) => format!("{p} > {name}"),
+        None => name.to_string(),
+    }
+}
+
+/// Display's rows: natively Display Mode first (F3 20261024-201507: full
+/// screen was F11's alone); a page has Show FPS and the browser handles full
+/// screen. Field of View last: a device's, kept with it as the other
+/// Graphics rows are (`acctsettings`'s graphics keys).
+#[cfg(not(target_arch = "wasm32"))]
+const DISPLAY: &[i32] = &[33, 14, 26, 13, FIELD_OF_VIEW];
+#[cfg(target_arch = "wasm32")]
+const DISPLAY: &[i32] = &[SHOW_FPS, 14, 26, 13, FIELD_OF_VIEW];
+
+/// The client's rows on the game's Sound page, after its four (2026-12-07:
+/// all the sound in one place, as Profanity Filter is on Interface's): Master
+/// Volume (petition 3261), natively Playback Device (a page's output is the
+/// browser's), and Sound in Background.
+#[cfg(not(target_arch = "wasm32"))]
+const SOUND_ROWS: &[i32] = &[MASTER_VOLUME, 32, 21];
+#[cfg(target_arch = "wasm32")]
+const SOUND_ROWS: &[i32] = &[MASTER_VOLUME, 21];
+/// The game's Sound page's name (WORDS.TXT 800), as path_of names it.
+const SOUND_PAGE: &str = "Sound";
+
+/// Multi-boxing's rows: natively Slow in Background first (a page's pace in
+/// the back is the browser's), then Controller Focus and Capture Controller
+/// (Sound in Background is the Sound page's).
+#[cfg(not(target_arch = "wasm32"))]
+const MULTIBOX: &[i32] = &[SLOW_UNFOCUSED, 16, 19];
+#[cfg(target_arch = "wasm32")]
+const MULTIBOX: &[i32] = &[16, 19];
+
+/// Texture Packs' rows (natively; a page has none): the packs, their memory,
+/// the cache's making (the owner's of 2026-11-18, "lets look at PCSX2 how
+/// they do texture packs like precaching"), Dump Textures, on a computer
+/// Texture Folder, showing the folder beside the program
+/// (`texpack::open_folder`; an Android app's is in its own storage, which no
+/// file manager shows), and Rebuild Pack Cache last.
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+const TEXTURES: &[i32] = &[50, PACK_MEMORY, PACK_PRECACHE, PACK_COMPRESS, 51, 55, PACK_REBUILD];
 #[cfg(target_os = "android")]
-const TEXTURES: &[i32] = &[50, PACK_MEMORY, 51];
+const TEXTURES: &[i32] = &[50, PACK_MEMORY, PACK_PRECACHE, PACK_COMPRESS, 51, PACK_REBUILD];
+#[cfg(target_arch = "wasm32")]
+const TEXTURES: &[i32] = &[];
 
 /// Texture Pack Memory's value: Auto, or its MB as "512 MB", "1 GB".
 fn pack_memory_text(mb: u16) -> String {
@@ -3033,26 +3278,75 @@ fn pack_memory_text(mb: u16) -> String {
 /// are as tall as the original fifteen-category menu, which fit.
 const MENU_MOST: usize = 15;
 
-/// Whether every group's menu holds its categories (`MENU_MOST`).
-const fn menus_fit(cats: &[Category]) -> bool {
-    let mut g = 0;
-    while g < GROUPS.len() {
-        let (mut i, mut n) = (0, 0);
-        while i < cats.len() {
-            if cats[i].group as u8 == GROUPS[g].0 as u8 {
-                n += 1;
-            }
-            i += 1;
-        }
-        if n == 0 || n > MENU_MOST {
+/// The most pages a folder's menu lists, and the most folders the first
+/// menu does (jibrish's "easy to navigate": a short list at every step,
+/// well under the window's `MENU_MOST`).
+const FOLDER_MOST: usize = 9;
+
+/// Whether two names are the same (a `const fn`'s `==`).
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
             return false;
         }
-        g += 1;
+        i += 1;
     }
     true
 }
 
-const _: () = assert!(menus_fit(CATEGORIES), "a group's menu would be empty or too tall");
+/// Whether every folder lists 1 to `FOLDER_MOST` entries and the first
+/// menu as many folders at most, a folder is at most two deep (a folder of
+/// the first menu, a folder in it), every page's name is its own, and each
+/// folder's pages come together (so its menu reads as the list has them).
+const fn folders_fit(cats: &[Category]) -> bool {
+    let (mut tops, mut i) = (0, 0);
+    while i < cats.len() {
+        let f = cats[i].folder;
+        if f.is_empty() || f.len() > 2 {
+            return false;
+        }
+        // a name its own
+        let mut j = 0;
+        while j < i {
+            if same(cats[j].name, cats[i].name) {
+                return false;
+            }
+            j += 1;
+        }
+        // a new folder of the first menu: the one before it is done with
+        if i == 0 || !same(cats[i - 1].folder[0], f[0]) {
+            let mut k = 0;
+            while k < i {
+                if same(cats[k].folder[0], f[0]) {
+                    return false;
+                }
+                k += 1;
+            }
+            tops += 1;
+            // its entries: its pages and the folders in it
+            let (mut n, mut k) = (0, i);
+            while k < cats.len() && same(cats[k].folder[0], f[0]) {
+                let g = cats[k].folder;
+                if g.len() == 1 || k == i || cats[k - 1].folder.len() == 1 || !same(cats[k - 1].folder[1], g[1]) {
+                    n += 1;
+                }
+                k += 1;
+            }
+            if n > FOLDER_MOST {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    tops > 0 && tops <= FOLDER_MOST
+}
+
+const _: () = assert!(folders_fit(CATEGORIES), "a folder's menu would be too long, too deep or out of order");
 
 /// Extended's menus (`draw_groups`, `draw_categories`): the entries from the
 /// first row, the legend two under the last, as the options menu's six and
@@ -3129,7 +3423,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         43 => on_off(c.map_markers),
         44 => on_off(c.quest_helper),
         45 => on_off(c.quest_tracker),
-        34 => wide(if c.overlapping_names { "Show" } else { "Hide" }),
+        34 => on_off(c.overlapping_names),
         49 => on_off(c.raid_list),
         58 => on_off(c.pet_effects),
         86 => on_off(c.power_bars),
@@ -3138,7 +3432,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         // Off in the game's word, as an on/off row's
         NPC_DEBUFFS if c.npc_debuffs == crate::settings::DebuffIcons::Off => on_off(false),
         NPC_DEBUFFS => wide(c.npc_debuffs.name()),
-        88 => wide(if c.raid_mercs { "Shown" } else { "Hidden" }),
+        88 => on_off(c.raid_mercs),
         83 => on_off(c.buff_window),
         BUFF_TIMERS => on_off(c.buff_timers),
         STAT_WINDOW => on_off(c.stat_window),
@@ -3324,6 +3618,16 @@ fn volume_step(v: F<Ee>, d: i32) -> F<Ee> {
     }
 }
 
+/// What a slider's number counts, after it: percent for a share or a size
+/// (jibrish, 2026-12-07: units in the value, not the label), nothing for a
+/// count or a distance.
+fn slider_unit(item: i32) -> &'static str {
+    match item {
+        HUD_SCALE | NAMEPLATE_SCALE | CHAT_WIDTH | CHAT_OPACITY | SPELL_BAR_SIZE | SPELL_BAR_OPACITY | HOTKEY_LABEL | 370..=373 | 36 | 37 | WEATHER => "%",
+        _ => "",
+    }
+}
+
 fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
     let c = crate::settings::client();
     let at = |v: f32, lo: f32, hi: f32| (v - lo) / (hi - lo);
@@ -3428,7 +3732,7 @@ mod tests {
         use crate::settings::{self, testing};
 
         testing::reset(false);
-        let hud = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "HUD").unwrap();
+        let hud = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "Action Bars").unwrap();
         assert_eq!(&category(hud).items[..2], &[22, ITEM_QUICKBARS]);
         settings::set_ui_mode(true).unwrap();
         assert_eq!(&category(hud).items[..2], &[22, ITEM_QUICKBARS]);
@@ -3452,8 +3756,8 @@ mod tests {
         let piece = crate::hudlayout::Piece::SpellBars;
         testing::reset(false);
         crate::hudlayout::testing_reset();
-        let hud = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "HUD Layout").unwrap();
-        let chat = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "Chat").unwrap();
+        let hud = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "Action Bars").unwrap();
+        let chat = (0..CATEGORIES.len()).find(|&i| CATEGORIES[i].name == "Chat Window").unwrap();
         assert!(!category(hud).items.contains(&SPELL_BAR_SIZE));
         assert!(!category(chat).items.contains(&CHAT_FADE_DELAY));
         assert!(!category(chat).items.contains(&CHAT_WAKE_ON_MESSAGE));
@@ -3461,10 +3765,9 @@ mod tests {
         assert!(category(hud).items.contains(&SPELL_BAR_SIZE));
         assert!(category(chat).items.contains(&CHAT_FADE_DELAY));
         assert!(category(chat).items.contains(&CHAT_WAKE_ON_MESSAGE));
-        // HUD Layout is a long page since Save and Load HUD Layout came to it
-        // (petition 3266): it takes the menu's place, as Chat Tabs does
+        // Action Bars is a long page: it takes the menu's place, as Chat Tabs does
         assert!(category(hud).items.len() <= MENU_MOST);
-        // Chat is a long page too since Chat Text Size came to it
+        // Chat Window is a long page too
         assert!(category(chat).items.len() <= MENU_MOST);
         let vui = vui();
         let mut options = GameOptions::default();
@@ -3602,10 +3905,10 @@ mod tests {
         assert_eq!(click, [key::RIGHT]);
         w.key(&vui, &mut r, &mut o, click[0], 0, &mut cues, &mut ups);
         assert!(!settings::pc_mode());
-        let size = CATEGORIES.iter().position(|c| c.name == "Interface Size").unwrap();
-        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373], "the Controller's: HUD Scale and Nameplate Size (petitions 2912, 2908), the numbers' sizes (3807)");
+        let chat = CATEGORIES.iter().position(|c| c.name == "Chat Window").unwrap();
+        assert_eq!(category(chat).items, CHAT_WINDOW_PAD, "the Controller's: no PC chat sizes");
         w.key(&vui, &mut r, &mut o, 17, 0, &mut cues, &mut ups);
-        assert_eq!(category(size).items, &[HUD_SCALE, NAMEPLATE_SCALE, 370, 371, 372, 373, CHAT_WIDTH, CHAT_ROWS, HOTKEY_LABEL]);
+        assert_eq!(category(chat).items, CHAT_WINDOW_PC, "the PC's");
         w.key(&vui, &mut r, &mut o, 13, 0, &mut cues, &mut ups);
         assert!(!settings::pc_mode());
     }
@@ -3842,15 +4145,89 @@ mod tests {
         assert_eq!(volume_step(f(0.95), 1), F::ONE, "no further than 1");
     }
 
-    /// Master Volume (petition 3261): Other's Sound page, natively before
-    /// Output Device; left and right step it through its percents, stopping
-    /// at the ends with sound 9; kept in the client's options.
+    /// Where the lighting rows still being built go (jibrish, 2026-12-07:
+    /// "make sure the new lighting settings we are working on right now go
+    /// into the right places, such as glow"): Glow right after HDR Lighting on
+    /// Lighting & Shadows, and any row named for glow, HDR, bloom or a halo
+    /// there with them; ray tracing's rows (client pull request 92: Ray
+    /// Tracing, Traced Light, Traced Reflections) on a page of their own,
+    /// "Ray Tracing", after Lighting & Shadows, Ray Tracing first. A branch's
+    /// row put anywhere else fails here once it merges.
+    #[test]
+    fn lighting_rows_in_their_places() {
+        let page = |item: i32| CATEGORIES.iter().find(|c| c.items.contains(&item)).map(|c| c.name);
+        let lit = CATEGORIES.iter().find(|c| c.name == "Lighting & Shadows").unwrap();
+        let at = |item: i32| lit.items.iter().position(|&i| i == item);
+        assert_eq!(at(GLOW), at(HDR_LIGHTING).map(|k| k + 1), "Glow right after HDR Lighting");
+        assert_eq!(lit.items[0], 52, "Dynamic Lighting first, what it carries under it");
+        for &(item, label) in EXTENDED_ITEMS {
+            let l = label.to_ascii_lowercase();
+            if ["glow", "hdr", "bloom", "halo"].iter().any(|w| l.contains(w)) {
+                assert_eq!(page(item), Some("Lighting & Shadows"), "{label}: with Glow and HDR Lighting");
+            }
+            if l.starts_with("ray tracing") || l.starts_with("traced ") {
+                assert_eq!(page(item), Some("Ray Tracing"), "{label}: on Ray Tracing's page");
+            }
+        }
+        if let Some(rt) = CATEGORIES.iter().position(|c| c.name == "Ray Tracing") {
+            assert_eq!((CATEGORIES[rt - 1].name, CATEGORIES[rt].folder), ("Lighting & Shadows", F_GRAPHICS), "Ray Tracing after Lighting & Shadows");
+            assert_eq!(label_of(CATEGORIES[rt].items[0]), "Ray Tracing", "its switch first, what needs it under it");
+        }
+    }
+
+    /// The game's Sound page (2026-12-07: all the sound in one place): its
+    /// four rows, then the client's (`SOUND_ROWS`: Master Volume, natively
+    /// Playback Device, Sound in Background), its window a row taller for
+    /// each; down walks them all and stops at the last with sound 9; Sound in
+    /// Background turns over there; Triangle on the menu puts it back.
+    #[test]
+    fn the_sound_page_has_the_clients_sound_rows() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        let mut press = |w: &mut WndOptions, o: &mut GameOptions, k: i32, cues: &mut Vec<i32>| {
+            w.key(&vui, &mut r, o, k, 0, cues, &mut ups);
+            w.draw(&vui, &mut NullRaster, o, &mut ups);
+        };
+        w.open(&vui, &NullRaster, &o);
+        w.draw(&vui, &mut NullRaster, &o, &mut Vec::new());
+        for k in [key::DOWN, key::DOWN, key::CROSS] {
+            press(&mut w, &mut o, k, &mut cues);
+        }
+        assert_eq!((w.page, w.row, w.item, w.window2.rows), (2, 0, 2, 7 + SOUND_ROWS.len() as i32), "Sound, on Battle Music");
+        let mut seen = vec![w.item];
+        for _ in 0..3 + SOUND_ROWS.len() {
+            press(&mut w, &mut o, key::DOWN, &mut cues);
+            seen.push(w.item);
+        }
+        assert_eq!(seen, [2, 3, 4, 5].into_iter().chain(SOUND_ROWS.iter().copied()).collect::<Vec<_>>(), "the game's four, then the client's");
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.item, cues.last()), (21, Some(&9)), "Sound in Background the last");
+        assert!(crate::settings::background_sound(), "on: a window behind others keeps its sound");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((crate::settings::background_sound(), cues.last()), (false, Some(&11)), "off");
+        assert_eq!(value_text(&vui, 21), Some(wide(vui.words.get(552, vui.language))));
+        assert_eq!(label_of(32), "Playback Device", "beside the game's Sound Output, not a second Output");
+        assert_eq!(path_of(21).as_deref(), Some("Options > Sound"));
+        press(&mut w, &mut o, key::TRIANGLE, &mut cues);
+        press(&mut w, &mut o, key::TRIANGLE, &mut cues);
+        assert!(crate::settings::background_sound(), "Triangle on the menu puts it back");
+        crate::settings::testing::reset(false);
+    }
+
+    /// Master Volume (petition 3261): the Sound page's first client row,
+    /// natively before Playback Device; left and right step it through its
+    /// percents, stopping at the ends with sound 9; kept in the client's
+    /// options.
     #[test]
     fn master_volume_steps_and_is_kept() {
         crate::settings::testing::reset(false);
-        let at = CATEGORIES.iter().position(|c| c.name == "Sound").unwrap();
-        assert_eq!(CATEGORIES[at].items[0], MASTER_VOLUME);
-        let mut w = WndOptions { item: MASTER_VOLUME, page: 3, cat: Some(at), ..Default::default() };
+        assert_eq!(SOUND_ROWS[0], MASTER_VOLUME);
+        let mut w = WndOptions { item: MASTER_VOLUME, page: 2, ..Default::default() };
         let mut o = GameOptions::default();
         let (mut cues, mut ups) = (Vec::new(), Vec::new());
         assert_eq!(crate::settings::client().master_volume, 100, "the game's");
@@ -3943,27 +4320,39 @@ mod tests {
     /// Changes keeps them, and the game's, where nothing was kept before (the
     /// control).
     /// The keys from where `w` is on Extended to `item`'s row: back to the
-    /// groups' menu, to its group and in, to its category and in (a lone
-    /// category's page opens with its group), down to its row.
+    /// folders' menu, to its folder and in, to its page (or the folder in it,
+    /// and in, and to its page) and in (a folder of one page opens with it),
+    /// down to its row.
     fn path_to(w: &WndOptions, item: i32) -> Vec<i32> {
-        let c = CATEGORIES.iter().position(|c| c.items.contains(&item)).expect("a listed row");
-        let g = GROUPS.iter().position(|g| g.0 == CATEGORIES[c].group).unwrap();
+        let c = (0..CATEGORIES.len()).find(|&c| page_shown(c) && category(c).items.contains(&item)).expect("a listed row");
+        let folder = CATEGORIES[c].folder;
         let mut keys = Vec::new();
+        // back to the first menu: the page, then each menu still open
+        let p = w.path();
         if w.cat.is_some() {
             keys.push(key::TRIANGLE);
-            if w.grp.is_some_and(|g| lone_category(g).is_none()) {
-                keys.push(key::TRIANGLE);
-            }
-        } else if w.grp.is_some() {
+        }
+        if w.sub.is_some() && lone(&p).is_none() {
             keys.push(key::TRIANGLE);
         }
-        let d = g as i32 - w.grp_sel;
-        keys.extend(std::iter::repeat_n(if d < 0 { key::UP } else { key::DOWN }, d.unsigned_abs() as usize));
-        keys.push(key::CROSS);
-        if lone_category(g).is_none() {
-            let at = group_categories(g).iter().position(|&k| k == c).unwrap();
-            keys.extend(std::iter::repeat_n(key::DOWN, at));
+        if w.grp.is_some() && p.get(..1).is_none_or(|f| lone(f).is_none()) {
+            keys.push(key::TRIANGLE);
+        }
+        let step = |keys: &mut Vec<i32>, from: i32, to: usize| {
+            let d = to as i32 - from;
+            keys.extend(std::iter::repeat_n(if d < 0 { key::UP } else { key::DOWN }, d.unsigned_abs() as usize));
             keys.push(key::CROSS);
+        };
+        let g = top_folders().iter().position(|&f| f == folder[0]).unwrap();
+        step(&mut keys, w.grp_sel, g);
+        if lone(&folder[..1]).is_none() {
+            let es = entries(&folder[..1]);
+            let at = es.iter().position(|&e| e == if folder.len() == 1 { Entry::Page(c) } else { Entry::Folder(folder[1]) }).unwrap();
+            step(&mut keys, 0, at);
+            if folder.len() == 2 && lone(folder).is_none() {
+                let at = entries(folder).iter().position(|&e| e == Entry::Page(c)).unwrap();
+                step(&mut keys, 0, at);
+            }
         }
         let row = category(c).items.iter().position(|&i| i == item).unwrap();
         keys.extend(std::iter::repeat_n(key::DOWN, row));
@@ -3975,7 +4364,7 @@ mod tests {
     fn go(w: &mut WndOptions, vui: &Vui, o: &mut GameOptions, name: &str) {
         use crate::pointer::testing::NullRaster;
         let c = CATEGORIES.iter().position(|c| c.name == name).expect("a category");
-        for k in path_to(w, CATEGORIES[c].items[0]) {
+        for k in path_to(w, category(c).items[0]) {
             w.key(vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut Vec::new());
             w.draw(vui, &mut NullRaster, o, &mut Vec::new());
         }
@@ -3987,6 +4376,7 @@ mod tests {
         use crate::pointer::testing::{NullRaster, vui};
         use crate::settings::{self, testing};
         testing::reset(false);
+        crate::touch::note_used();
         let vui = vui();
         let mut r = NullRaster;
         let mut o = GameOptions { auto_attack: 0, ..GameOptions::default() };
@@ -4009,20 +4399,20 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             press(&mut w, &mut o, k, &mut cues);
         }
-        assert_eq!((w.sel, w.page, w.grp, w.grp_sel, w.cat, w.item), (3, 3, None, 0, None, -1), "Extended's groups, Graphics lit");
+        assert_eq!((w.sel, w.page, w.grp, w.grp_sel, w.cat, w.item), (3, 3, None, 0, None, -1), "Extended's folders, Graphics lit");
         cues.clear();
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert!(cues.is_empty(), "left and right are nothing on the groups: {cues:?}");
+        assert!(cues.is_empty(), "left and right are nothing on the folders: {cues:?}");
         press(&mut w, &mut o, key::CROSS, &mut cues);
-        assert_eq!((w.grp, w.cat, w.cat_sel, w.item), (Some(0), None, 0, -1), "Graphics' categories, Video lit");
+        assert_eq!((w.grp, w.cat, w.cat_sel, w.item), (Some(0), None, 0, -1), "Graphics' menu, Display lit");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(cues, [8], "left and right are nothing on the categories");
+        assert_eq!(cues, [8], "left and right are nothing on a folder's menu");
         assert_eq!(settings::client(), settings::ClientOptions::default());
-        // Video: Display, Brightness, Frame Rate, VSync, Render Scale
+        // Display: Display Mode, Frame Rate Limit, VSync, Brightness
         press(&mut w, &mut o, key::CROSS, &mut cues);
-        assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(0), 0, 33), "Video, on Display");
+        assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(0), 0, 33), "Display, on Display Mode");
         assert_eq!(cues.last(), Some(&8));
         crate::display::seen(false);
         assert_eq!(value_text(&vui, 33), Some(wide("Window")), "the window as it is");
@@ -4424,10 +4814,10 @@ mod tests {
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::merc_names(), settings::MercNames::Show);
         goto!(88);
-        assert_eq!(w.item, 88, "Raid Mercenaries");
-        assert_eq!((settings::raid_mercs(), value_text(&vui, 88)), (false, Some(wide("Hidden"))), "Hidden by default");
+        assert_eq!(w.item, 88, "Mercs in Raid List");
+        assert_eq!((settings::raid_mercs(), value_text(&vui, 88)), (false, Some(wide(vui.words.get(552, vui.language)))), "Off by default (Hidden before)");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        assert_eq!((settings::raid_mercs(), value_text(&vui, 88), cues.last()), (true, Some(wide("Shown")), Some(&11)), "Shown");
+        assert_eq!((settings::raid_mercs(), value_text(&vui, 88), cues.last()), (true, Some(wide(vui.words.get(551, vui.language))), Some(&11)), "On");
         assert!(settings::raid_list() && settings::power_bars(), "moving no other row");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::raid_mercs(), "and back: two values");
@@ -4526,10 +4916,13 @@ mod tests {
         assert_eq!((value_text(&vui, TOUCH_LAYOUT), settings::touch_options().low_start), (Some(wide("Bottom")), true));
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Bottom: Start and Select between the sticks"));
         press(&mut w, &mut o, key::DOWN, &mut cues);
-        assert_eq!((w.item, value_text(&vui, RESET_TOUCH)), (RESET_TOUCH, Some(wide("Reset"))), "Reset Touch Pad");
+        assert_eq!((w.item, value_text(&vui, RESET_TOUCH)), (RESET_TOUCH, Some(wide("Reset"))), "Reset Touch Layout");
         for k in [key::RIGHT, key::CROSS] {
             settings::set_client(settings::client().with_touch_opts(&crate::touch::Opts { stick: 1.5, moves: [[0.1, 0.0], [0.0, 0.0], [0.0, -0.2]], ..settings::touch_options() }));
             assert_ne!(settings::client().touch_moves, [[0; 2]; 3], "the control: moved");
+            press(&mut w, &mut o, k, &mut cues);
+            assert_eq!((w.page_note(w.cat.unwrap()).as_deref(), cues.last()), (Some("Press again to reset"), Some(&11)), "the first press asks ({k})");
+            assert_ne!(settings::client().touch_moves, [[0; 2]; 3], "nothing reset yet ({k})");
             press(&mut w, &mut o, k, &mut cues);
             let c = settings::client();
             assert_eq!((c.touch_stick, c.touch_buttons, c.touch_edge, c.touch_moves), (100, 100, 0, [[0; 2]; 3]), "back ({k})");
@@ -4625,11 +5018,11 @@ mod tests {
         assert_eq!((settings::client().name_distance, cues.last()), (200, Some(&9)), "its end");
         goto!(34);
         assert_eq!(w.item, 34, "Overlapping Names");
-        assert!(!settings::overlapping_names(), "Hide: the game's");
-        assert_eq!(value_text(&vui, 34), Some(wide("Hide")));
+        assert!(!settings::overlapping_names(), "Off: the game's");
+        assert_eq!(value_text(&vui, 34), Some(wide(vui.words.get(552, vui.language))), "Off, the game's word (Hide before)");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        assert_eq!((settings::overlapping_names(), cues.last()), (true, Some(&11)), "Show");
-        assert_eq!(value_text(&vui, 34), Some(wide("Show")));
+        assert_eq!((settings::overlapping_names(), cues.last()), (true, Some(&11)), "On");
+        assert_eq!(value_text(&vui, 34), Some(wide(vui.words.get(551, vui.language))));
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::overlapping_names(), "and back: two values");
         goto!(46);
@@ -4639,17 +5032,12 @@ mod tests {
         assert_eq!((settings::client().shadows, settings::client().ps2_fog, cues.last()), (false, true, Some(&11)), "off, Ground Fog still PS2");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::client().shadows, "and back: two values");
-        // Sound: Sound in Background
-        goto!(21);
-        assert_eq!(w.item, 21, "Sound, Sound in Background");
-        assert!(settings::background_sound(), "on: a window behind others keeps its sound");
-        press(&mut w, &mut o, key::RIGHT, &mut cues);
-        assert!(!settings::background_sound());
-        assert_eq!(cues.last(), Some(&11));
-        goto!(32);
-        assert_eq!(w.item, 32, "Output Device");
-        assert_eq!(value_text(&vui, 32), Some(wide(SYSTEM_DEFAULT)), "the system's default");
-        assert!(w.page_note(w.cat.unwrap()).is_some_and(|n| n.starts_with("Plays on ") || n == "No output now"), "where it plays, beside Back");
+        // Sound in Background and Playback Device: the game's Sound page's
+        // now (`the_sound_page_has_the_clients_sound_rows`), in no Extended page
+        for item in SOUND_ROWS {
+            assert_eq!(path_of(*item).as_deref(), Some("Options > Sound"), "{}", label_of(*item));
+            assert!(CATEGORIES.iter().all(|c| !c.items.contains(item)), "{}: in no Extended page", label_of(*item));
+        }
         // Textures (natively): Texture Packs and Dump Textures, each Off
         // then On; a test keeps no folder, so the note says there is none
         goto!(50);
@@ -4691,11 +5079,14 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(settings::client().pack_compress, 2, "and the other way");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        press(&mut w, &mut o, key::DOWN, &mut cues);
-        assert_eq!((w.item, value_text(&vui, PACK_REBUILD)), (PACK_REBUILD, Some(wide("Rebuild"))));
+        goto!(PACK_REBUILD);
+        assert_eq!((w.item, value_text(&vui, PACK_REBUILD)), (PACK_REBUILD, Some(wide("Rebuild"))), "Rebuild Pack Cache, the page's last");
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Cache: 0 MB on disk"));
         press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert_eq!((cues.last(), w.page_note(w.cat.unwrap()).as_deref()), (Some(&11), Some("Press again to rebuild")), "the first press asks for a second");
+        press(&mut w, &mut o, key::CROSS, &mut cues);
         assert_eq!(cues.last(), Some(&8), "rebuilt");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Cache: 0 MB on disk"), "and asks no more");
         goto!(51);
         assert_eq!(w.item, 51, "Dump Textures");
         press(&mut w, &mut o, key::LEFT, &mut cues);
@@ -4712,23 +5103,12 @@ mod tests {
             assert_eq!(cues.last(), Some(&9), "none to show ({k})");
         }
         assert!(crate::texpack::testing::shown().is_empty());
-        // Map: the Map, Minimap, Map Markers, the Quest Helper and Quest
-        // Tracker, each On then Off, one moving no other; Map Pointer
-        // (after Minimap) Facing then Camera, moving none of them
-        goto!(41);
-        assert_eq!(w.item, 41, "Map, the Map");
-        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker), (TOWN_MAP, settings::town_map)] {
-            if item == 43 {
-                use crate::map::Pointer;
-                assert_eq!(w.item, 87, "Map Pointer, after Minimap");
-                assert_eq!((settings::map_pointer(), value_text(&vui, 87)), (Pointer::Facing, Some(wide("Facing"))), "Facing by default");
-                press(&mut w, &mut o, key::RIGHT, &mut cues);
-                assert_eq!((settings::map_pointer(), value_text(&vui, 87), cues.last()), (Pointer::Camera, Some(wide("Camera")), Some(&11)), "Camera");
-                assert!(settings::map() && settings::minimap(), "Map Pointer moves no other row");
-                press(&mut w, &mut o, key::LEFT, &mut cues);
-                assert_eq!(settings::map_pointer(), Pointer::Facing, "and back: two values");
-                press(&mut w, &mut o, key::DOWN, &mut cues);
-            }
+        // Map & Quests: the Map, Minimap, Town Map First, Camp & Coach
+        // Markers, the Quest Helper and Quest Tracker, each On then Off, one
+        // moving no other (each reached on its page); Map Pointer Facing then
+        // Camera, moving none of them
+        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (TOWN_MAP, settings::town_map), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker)] {
+            goto!(item);
             assert_eq!(w.item, item, "{}", label_of(item));
             assert!(on(), "{}: on by default", label_of(item));
             assert_eq!(value_text(&vui, item), Some(wide(vui.words.get(551, vui.language))), "{}: On, the game's word", label_of(item));
@@ -4737,16 +5117,29 @@ mod tests {
             assert_eq!(value_text(&vui, item), Some(wide(vui.words.get(552, vui.language))));
             press(&mut w, &mut o, key::LEFT, &mut cues);
             assert!(on(), "{}: and back, two values", label_of(item));
-            press(&mut w, &mut o, key::DOWN, &mut cues);
         }
-        assert_eq!((w.row, cues.last()), (6, Some(&9)), "Map's last row, Town Map First");
-        // Number Colors: six rows, each Default (the game's colour, drawn as
-        // any value) then round the palette either way, each drawn in its
-        // colour, one moving no other
+        {
+            use crate::map::Pointer;
+            goto!(87);
+            assert_eq!(w.item, 87, "Map Pointer");
+            assert_eq!((settings::map_pointer(), value_text(&vui, 87)), (Pointer::Facing, Some(wide("Facing"))), "Facing by default");
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            assert_eq!((settings::map_pointer(), value_text(&vui, 87), cues.last()), (Pointer::Camera, Some(wide("Camera")), Some(&11)), "Camera");
+            assert!(settings::map() && settings::minimap(), "Map Pointer moves no other row");
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(settings::map_pointer(), Pointer::Facing, "and back: two values");
+        }
+        goto!(43);
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.item, cues.last()), (43, Some(&9)), "Map's last row, Camp & Coach Markers");
+        // Number Colors: the player's, the pet's and Damage Taken, each
+        // Default (the game's colour, drawn as any value) then round the
+        // palette either way, each drawn in its colour, one moving no other
         goto!(64);
         assert_eq!(w.item, 64, "Number Colors, Your Damage");
         let last = crate::numcolor::PALETTE.len() as u8;
-        for item in crate::numcolor::NUMBER_ITEMS {
+        for item in crate::numcolor::ITEMS.into_iter().filter(|i| !matches!(i, 80 | 81)) {
+            goto!(item);
             let row = crate::numcolor::row_of_item(item).unwrap();
             assert_eq!((w.item, label_of(item)), (item, crate::numcolor::LABELS[row]));
             assert_eq!(settings::number_colors(), crate::numcolor::DEFAULTS, "{}: every row as it came", label_of(item));
@@ -4761,15 +5154,15 @@ mod tests {
             assert_eq!(value_text(&vui, item), Some(wide("Gray")));
             press(&mut w, &mut o, key::RIGHT, &mut cues);
             assert_eq!(settings::number_colors()[row], 0, "{}: and round to Default", label_of(item));
-            press(&mut w, &mut o, key::DOWN, &mut cues);
         }
-        assert_eq!((w.row, cues.last()), (6, Some(&9)), "Number Colors' last row: Damage Taken");
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.row, cues.last()), (8, Some(&9)), "Number Colors' last row: Damage Taken, after the merc's");
         // Merc Colors: Merc Damage Light Blue and Merc Heals Purple as they
         // come (the owner, petition 1613: distinct from the player's own
         // without a pick), each drawn in its colour, then round the palette,
         // Default the game's
         goto!(80);
-        assert_eq!(w.item, 80, "Merc Colors, Merc Damage");
+        assert_eq!(w.item, 80, "Number Colors, Merc Damage");
         for (k, (item, start, next)) in [(80, "Light Blue", "Cyan"), (81, "Purple", "Blue")].into_iter().enumerate() {
             let row = 6 + k;
             assert_eq!((w.item, label_of(item)), (item, crate::numcolor::LABELS[row]));
@@ -4789,7 +5182,7 @@ mod tests {
             assert_eq!(settings::number_colors()[row], crate::numcolor::DEFAULTS[row], "{}: and back", label_of(item));
             press(&mut w, &mut o, key::DOWN, &mut cues);
         }
-        assert_eq!((w.row, cues.last()), (1, Some(&9)), "Merc Colors' last row");
+        assert_eq!((w.row, w.item, cues.last()), (8, crate::numcolor::TAKEN_ITEM, Some(&11)), "the merc's rows on Number Colors, Damage Taken after them");
         // Combat: the DPS Meter Off then On, what it shows Fight then Overall,
         // and Reset DPS Meter asking the meter's reset either way, as ✕ does
         goto!(70);
@@ -4869,8 +5262,19 @@ mod tests {
         assert!(!crate::dpsmeter::take_reset(), "none asked yet");
         for k in [key::RIGHT, key::LEFT, key::CROSS] {
             press(&mut w, &mut o, k, &mut cues);
+            assert_eq!((crate::dpsmeter::take_reset(), cues.last()), (false, Some(&11)), "the first press asks ({k})");
+            press(&mut w, &mut o, k, &mut cues);
             assert_eq!((crate::dpsmeter::take_reset(), cues.last()), (true, Some(&8)), "a reset asked ({k}), its sound");
         }
+        // moved off and back: asked again
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        press(&mut w, &mut o, key::UP, &mut cues);
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert!(!crate::dpsmeter::take_reset(), "the row left: the first press put down");
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Press again to reset"), "armed again");
+        press(&mut w, &mut o, key::UP, &mut cues);
+        press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!(w.page_note(w.cat.unwrap()), None, "no note off a server");
         w.meter_note = Some("This server keeps no meter".into());
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("This server keeps no meter"), "a server that keeps none said");
@@ -5069,18 +5473,22 @@ mod tests {
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!((w.item, value_text(&vui, HUD_PROFILE)), (HUD_PROFILE, Some(wide("None saved"))), "Load HUD Layout");
         press(&mut w, &mut o, key::DOWN, &mut cues);
-        assert_eq!((w.item, value_text(&vui, 77)), (77, Some(wide("Reset"))), "Reset HUD");
+        assert_eq!((w.item, value_text(&vui, 77)), (77, Some(wide("Reset"))), "Reset HUD Layout");
         for k in [key::RIGHT, key::LEFT, key::CROSS] {
             testing::put("hud.opt", b"chat l 1 t 1\n");
             crate::hudlayout::testing_reset();
             assert!(crate::hudlayout::layout().get(crate::hudlayout::Piece::Chat).is_some(), "the control: moved");
             press(&mut w, &mut o, k, &mut cues);
+            assert!(crate::hudlayout::layout().get(crate::hudlayout::Piece::Chat).is_some(), "the first press asks ({k})");
+            assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Press again to reset"));
+            press(&mut w, &mut o, k, &mut cues);
             assert_eq!(crate::hudlayout::layout(), Default::default(), "every piece back ({k})");
             assert_eq!((testing::kept("hud.opt"), cues.last()), (Some(Vec::new()), Some(&8)), "kept so, its sound ({k})");
         }
-        // Minimap Scroll Frame: On by default, Off and back, moving no other
-        press(&mut w, &mut o, key::DOWN, &mut cues);
-        assert_eq!(w.item, 91, "Minimap Scroll Frame, after Reset HUD");
+        // Minimap Scroll Frame (Map's since 2026-12-07): On by default, Off
+        // and back, moving no other
+        goto!(91);
+        assert_eq!(w.item, 91, "Minimap Scroll Frame, on Map");
         assert!(settings::minimap_scroll(), "on by default");
         assert_eq!(value_text(&vui, 91), Some(wide(vui.words.get(551, vui.language))));
         press(&mut w, &mut o, key::RIGHT, &mut cues);
@@ -5088,60 +5496,43 @@ mod tests {
         assert!(settings::minimap() && !crate::hudlayout::unlocked(), "moving no other row");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(settings::minimap_scroll(), "and back: two values");
-        // Triangle: UI's categories, the groups, the menu, then closed with
-        // every setting put back
+        // Triangle: Map & Quests' menu, the folders, the menu, then closed
+        // with every setting put back
         press(&mut w, &mut o, key::TRIANGLE, &mut cues);
-        assert_eq!((w.grp, w.cat), (Some(1), None), "UI's categories");
+        assert_eq!((w.grp, w.cat), (Some(3), None), "Map & Quests' menu");
         press(&mut w, &mut o, key::TRIANGLE, &mut cues);
-        assert_eq!((w.grp, w.grp_sel), (None, 1), "the groups, UI lit");
+        assert_eq!((w.grp, w.grp_sel), (None, 3), "the folders, Map & Quests lit");
         press(&mut w, &mut o, key::TRIANGLE, &mut cues);
         assert_eq!((w.page, w.sel), (-1, 3), "the menu, on Extended");
         press(&mut w, &mut o, key::TRIANGLE, &mut cues);
         assert_eq!(settings::client(), settings::ClientOptions::default());
         assert_eq!(testing::kept("client.opt"), None, "nothing kept yet");
-        // again, and saved this time, Auto Attack with it
+        // again, and saved this time, Auto Attack with it; each page reached
+        // by its place in its folder's menu, so a page added elsewhere moves
+        // nothing here
         w.open(&vui, &NullRaster, &o);
-        for k in [
-            key::DOWN,
-            key::CROSS,
-            key::RIGHT,
-            key::TRIANGLE,
-            key::DOWN,
-            key::DOWN,
-            key::CROSS,
-            // Graphics > Video: Brightness a step down (past Display)
-            key::CROSS,
-            key::CROSS,
-            key::DOWN,
-            key::LEFT,
-            key::TRIANGLE,
-            // Graphics > World: Fog a step down
-            key::DOWN,
-            key::CROSS,
-            key::LEFT,
-            key::TRIANGLE,
-            key::TRIANGLE,
-            // Other > Camera: Camera Turn Speed a step up (past General
-            // and Combat)
-            key::DOWN,
-            key::DOWN,
-            key::CROSS,
-            key::DOWN,
-            key::DOWN,
-            key::CROSS,
-            key::DOWN,
-            key::RIGHT,
-            key::TRIANGLE,
-            key::TRIANGLE,
-            key::TRIANGLE,
+        let place = |path: &[&str], name: &str| entries(path).iter().position(|e| e.name() == name).unwrap();
+        let downs = |n: usize| std::iter::repeat_n(key::DOWN, n);
+        let (world, gameplay) = (place(&["Graphics"], "World"), top_folders().iter().position(|&f| f == "Gameplay").unwrap());
+        let (brightness, turn) = (DISPLAY.iter().position(|&i| i == 13).unwrap(), place(&["Gameplay"], "Camera"));
+        let keys: Vec<i32> = [key::DOWN, key::CROSS, key::RIGHT, key::TRIANGLE, key::DOWN, key::DOWN, key::CROSS]
+            .into_iter()
+            // Graphics > Display: Brightness a step down
+            .chain([key::CROSS, key::CROSS])
+            .chain(downs(brightness))
+            .chain([key::LEFT, key::TRIANGLE])
+            // Graphics > World: Fog (its first row) a step down
+            .chain(downs(world))
+            .chain([key::CROSS, key::LEFT, key::TRIANGLE, key::TRIANGLE])
+            // Gameplay > Camera: Camera Turn Speed (its second row) a step up
+            .chain(downs(gameplay))
+            .chain([key::CROSS])
+            .chain(downs(turn))
+            .chain([key::CROSS, key::DOWN, key::RIGHT, key::TRIANGLE, key::TRIANGLE, key::TRIANGLE])
             // Save Changes (past Controls and Macros), Yes
-            key::DOWN,
-            key::DOWN,
-            key::DOWN,
-            key::CROSS,
-            key::LEFT,
-            key::CROSS,
-        ] {
+            .chain([key::DOWN, key::DOWN, key::DOWN, key::CROSS, key::LEFT, key::CROSS])
+            .collect();
+        for k in keys {
             press(&mut w, &mut o, k, &mut cues);
         }
         assert_eq!(w.save_count, 3, "Saving... (one frame drawn)");
@@ -5200,18 +5591,20 @@ mod tests {
         assert_eq!(d.output, None);
     }
 
-    /// Extended opens on its groups: Graphics, UI, Other and the
-    /// Multi-boxing settings (a GM's petitions 1631 and 1634), a
-    /// window as the options menu's with its bottom where that one's is. Each
-    /// group opens its categories' menu (the Multi-boxing settings, a group
-    /// of one, its page at once), each category its page on its first row,
-    /// its window its rows and three high, and down walks the rows in the
-    /// table's order; Triangle goes back a step at a time: the group's
-    /// categories with that one still lit, the groups with it lit, then the
-    /// menu on Extended, then closed. (Planted: a Back from a page straight
-    /// to the groups or the menu, or a page opening on the category before.)
+    /// Extended opens on its folders (jibrish, 2026-12-07): Graphics, HUD,
+    /// Chat, Map & Quests, Combat, Gameplay, Touch Screen (once a touch
+    /// screen is used) and System, a window as the options menu's with its
+    /// bottom where that one's is, titled Extended. Each folder opens its
+    /// menu, titled with it; a page there opens on its first row, titled
+    /// with its name (over its folder's menu) or the folder's and its own (a
+    /// long page, in the menu's place); a folder in it (Combat's Damage
+    /// Numbers, marked " >") opens its own menu titled "Combat > Damage
+    /// Numbers". Down walks a page's rows in the table's order; Triangle goes
+    /// back a step at a time, the entry left still lit, then to the menu on
+    /// Extended, then closed. (Planted: a Back from a page straight to the
+    /// folders, or a page opening on the one before.)
     #[test]
-    fn each_group_and_category_opens_and_back_goes_up_a_step() {
+    fn each_folder_and_page_opens_and_back_goes_up_a_step() {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
         let vui = vui();
@@ -5219,131 +5612,226 @@ mod tests {
         let mut o = GameOptions::default();
         let mut w = WndOptions::default();
         let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        assert!(!top_folders().contains(&"Touch Screen"), "no touch screen used: no Touch Screen");
+        crate::touch::note_used();
         w.open(&vui, &r, &o);
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
-        let names: Vec<&str> = GROUPS.iter().map(|g| g.1).collect();
-        assert_eq!(names, ["Graphics", "UI", "Other", "Touch Controls", "Multi-boxing settings"], "five entries, in the petitions' order");
-        // the groups' window holds them and, a row clear, the legend
-        assert_eq!(w.window4.rows, GROUPS.len() as i32 + 3, "the groups' window");
+        let tops = top_folders();
+        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Touch Screen", "System"], "eight folders, each a thing on screen or a kind of play");
+        // the folders' window holds them and, a row clear, the legend
+        assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 3, wide(EXTENDED)), "the folders' window");
         let bottom = |w: &Window| w.top_left()[1] + w.size[1];
         assert_eq!(bottom(&w.window4), bottom(&w.window), "its bottom where the menu's is (the title's menu under it in view)");
         let mut keys = |w: &mut WndOptions, k: i32, cues: &mut Vec<i32>| {
             w.key(&vui, &mut r, &mut o, k, 0, cues, &mut ups);
             w.draw(&vui, &mut NullRaster, &o, &mut ups);
         };
+        // a page opened from where `w` is: its rows walked, Back to its menu
+        let walk = |w: &mut WndOptions, c: usize, menu: &[&str], keys: &mut dyn FnMut(&mut WndOptions, i32, &mut Vec<i32>), cues: &mut Vec<i32>| {
+            let cat = category(c);
+            let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+            assert_eq!((w.cat, w.row), (Some(c), 0), "{}: its page", cat.name);
+            assert_eq!(w.window2.rows, if long { cat.items.len() as i32 + 3 } else { menu_rows(cat.items.len()) }, "{}: its window", cat.name);
+            assert_eq!(w.window2.title.chars(), wide(&titled(menu, cat.name)), "{}: titled where it is", cat.name);
+            let mut seen = Vec::new();
+            for _ in 0..cat.items.len() {
+                seen.push(w.item);
+                keys(w, key::DOWN, cues);
+            }
+            assert_eq!(seen, cat.items, "{}: its rows in order", cat.name);
+            assert_eq!((w.row, cues.last()), (cat.items.len() as i32 - 1, Some(&9)), "{}: stopped at its last", cat.name);
+            keys(w, key::TRIANGLE, cues);
+            assert_eq!(w.cat, None, "{}: back to its menu", cat.name);
+        };
         let mut pages = 0;
-        for (g, (_, gname)) in GROUPS.iter().enumerate() {
-            assert_eq!((w.page, w.grp, w.grp_sel, w.cat), (3, None, g as i32, None), "{gname}: on the groups");
+        for (g, &top) in tops.iter().enumerate() {
+            assert_eq!((w.page, w.grp, w.grp_sel, w.cat), (3, None, g as i32, None), "{top}: on the folders");
             keys(&mut w, key::CROSS, &mut cues);
-            let cats = group_categories(g);
-            let lone = cats.len() == 1;
-            if !lone {
-                assert_eq!((w.grp, w.cat, w.cat_sel), (Some(g), None, 0), "{gname}: its categories");
-                assert_eq!(w.window5.rows, cats.len() as i32 + 3, "{gname}: its menu's window");
-                assert!(w.window5.rows <= menu_rows(MENU_MOST), "{gname}: no taller than the one menu was");
-                assert_eq!(bottom(&w.window5), bottom(&w.window), "{gname}: its bottom where the menu's is");
-                assert!(w.window5.top_left()[1] > 24, "{gname}: its title tab on the picture");
-            }
-            for (k, &c) in cats.iter().enumerate() {
-                let cat = category(c);
-                if !lone {
-                    keys(&mut w, key::CROSS, &mut cues);
+            let es = entries(&[top]);
+            assert!(es.len() > 1 && es.len() <= FOLDER_MOST, "{top}: a short menu of its own");
+            assert_eq!((w.grp, w.sub, w.cat, w.cat_sel), (Some(g), None, None, 0), "{top}: its menu");
+            assert_eq!((w.window5.rows, w.window5.title.chars()), (es.len() as i32 + 3, wide(top)), "{top}: its menu's window, titled");
+            assert_eq!(bottom(&w.window5), bottom(&w.window), "{top}: its bottom where the menu's is");
+            assert!(w.window5.top_left()[1] > 24, "{top}: its title tab on the picture");
+            for (k, &e) in es.iter().enumerate() {
+                keys(&mut w, key::CROSS, &mut cues);
+                match e {
+                    Entry::Page(c) => {
+                        walk(&mut w, c, &[top], &mut keys, &mut cues);
+                        pages += 1;
+                    }
+                    Entry::Folder(f) => {
+                        let inner = entries(&[top, f]);
+                        assert_eq!((w.sub, w.sub_sel, w.cat), (Some(k), 0, None), "{f}: its menu");
+                        assert_eq!((w.window6.rows, w.window6.title.chars()), (inner.len() as i32 + 3, wide(&format!("{top} > {f}"))), "{f}: its window, titled where it is");
+                        assert_eq!(bottom(&w.window6), bottom(&w.window), "{f}: its bottom where the menu's is");
+                        for (j, &e) in inner.iter().enumerate() {
+                            let Entry::Page(c) = e else { panic!("{f}: a folder in a folder") };
+                            keys(&mut w, key::CROSS, &mut cues);
+                            walk(&mut w, c, &[top, f], &mut keys, &mut cues);
+                            pages += 1;
+                            assert_eq!((w.sub, w.sub_sel), (Some(k), j as i32), "{f}: back to its menu, the page still lit");
+                            keys(&mut w, key::DOWN, &mut cues);
+                        }
+                        assert_eq!(cues.last(), Some(&9), "{f}: no page past its last");
+                        keys(&mut w, key::TRIANGLE, &mut cues);
+                    }
                 }
-                assert_eq!((w.grp, w.cat, w.row, w.window2.rows), (Some(g), Some(c), 0, cat.items.len() as i32 + 3), "{}: its page", cat.name);
-                let mut seen = Vec::new();
-                for _ in 0..cat.items.len() {
-                    seen.push(w.item);
-                    keys(&mut w, key::DOWN, &mut cues);
-                }
-                assert_eq!(seen, cat.items, "{}: its rows in order", cat.name);
-                assert_eq!((w.row, cues.last()), (cat.items.len() as i32 - 1, Some(&9)), "{}: stopped at its last", cat.name);
-                keys(&mut w, key::TRIANGLE, &mut cues);
-                pages += 1;
-                if lone {
-                    assert_eq!((w.page, w.grp, w.grp_sel, w.cat), (3, None, g as i32, None), "{}: back to the groups, it still lit", cat.name);
-                } else {
-                    assert_eq!((w.page, w.grp, w.cat, w.cat_sel), (3, Some(g), None, k as i32), "{}: back to its group's categories, it still lit", cat.name);
-                    keys(&mut w, key::DOWN, &mut cues);
-                }
+                assert_eq!((w.page, w.grp, w.sub, w.cat, w.cat_sel), (3, Some(g), None, None, k as i32), "{}: back to {top}'s menu, it still lit", e.name());
+                keys(&mut w, key::DOWN, &mut cues);
             }
-            if !lone {
-                assert_eq!(cues.last(), Some(&9), "{gname}: no category past its last");
-                keys(&mut w, key::TRIANGLE, &mut cues);
-                assert_eq!((w.page, w.grp, w.grp_sel), (3, None, g as i32), "{gname}: back to the groups, it still lit");
-            }
+            assert_eq!(cues.last(), Some(&9), "{top}: no entry past its last");
+            keys(&mut w, key::TRIANGLE, &mut cues);
+            assert_eq!((w.page, w.grp, w.grp_sel), (3, None, g as i32), "{top}: back to the folders, it still lit");
             keys(&mut w, key::DOWN, &mut cues);
         }
-        assert_eq!(pages, (0..CATEGORIES.len()).filter(|&i| !category(i).items.is_empty()).count(), "every visible category reached");
-        assert_eq!(cues.last(), Some(&9), "no group past the last");
-        assert!(!w.back(&mut cues), "the groups go back to the menu");
+        assert_eq!(pages, (0..CATEGORIES.len()).filter(|&i| page_shown(i)).count(), "every listed page reached");
+        assert_eq!(cues.last(), Some(&9), "no folder past the last");
+        assert!(!w.back(&mut cues), "the folders go back to the menu");
         assert_eq!((w.page, w.sel), (-1, 3));
         assert!(w.back(&mut cues), "and the menu closes");
     }
 
-    /// Each group's categories and their rows, the petitions' grouping
-    /// (natively; a page has no Textures or Sound, Video has Show FPS in place
-    /// of Display, and Multi-boxing has a row less).
+    /// No folder of this tree is a single page (`lone` would open it with
+    /// its folder), titles name the folder a page is in, and a folder in a
+    /// folder is marked as one.
+    #[test]
+    fn no_folder_is_one_page_and_titles_name_the_place() {
+        // in this tree no folder has one page; the rule, on a made-up list
+        assert_eq!(lone(&["Graphics"]), None);
+        assert_eq!(lone(&["Combat", "Damage Numbers"]), None);
+        crate::touch::note_used();
+        assert!(CATEGORIES.iter().all(|c| entries(c.folder).len() > 1), "every folder a menu of its own");
+        assert_eq!(titled(&["Combat"], "DPS Meter"), "Combat > DPS Meter");
+        assert_eq!(titled(&[], "Extended"), "Extended");
+        assert_eq!(entry_names(&[Entry::Page(0), Entry::Folder("Damage Numbers")]), ["Display", "Damage Numbers >"]);
+    }
+
+    /// Each folder's pages and their rows, natively, in each interface (a
+    /// page has no Texture Packs, Show FPS in Display Mode's place and
+    /// Multi-boxing a row less): sorted by what the player looks at, no
+    /// folder lists more than `FOLDER_MOST` and no page more than nine rows
+    /// but Chat Tabs' eleven.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn each_group_holds_its_kind() {
+    fn each_folder_holds_its_kind() {
         crate::settings::testing::reset(false);
-        let of = |g: usize| group_categories(g).into_iter().map(category).map(|c| (c.name, c.items.iter().map(|&i| label_of(i)).collect::<Vec<_>>())).collect::<Vec<_>>();
-        let textures: Vec<&str> = if cfg!(target_os = "android") { vec!["Texture Packs", "Texture Pack Memory", "Dump Textures"] } else { vec!["Texture Packs", "Texture Pack Memory", "Dump Textures", "Texture Folder"] };
-        assert_eq!(
-            of(0),
-            vec![
-                ("Video", vec!["Display", "Brightness", "Frame Rate", "VSync", "Render Scale", "Texture Filtering", "Edge Smoothing", "Field of View"]),
-                ("World", vec!["Fog", "Mipmaps", "Flora", "Environment", "Ground Fog", "Art", "Improved Water"]),
-                ("Lighting", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Ambient Occlusion", "Particles", "Spell Effects", "Glow"]),
-                ("Characters", vec!["Level of Detail", "NPC/PC Display", "NPC/PC Distance", "Shadows", "Feet on Slopes"]),
-                ("Textures", textures),
-                ("Weather", vec!["Weather"]),
-                ("Texture Cache", vec!["Precache Textures", "Pack Compression", "Rebuild Pack Cache"]),
-                ("Foliage", vec!["Foliage Density", "Foliage Reacts", "Foliage Distance"]),
-            ],
-            "Graphics: how the world is drawn"
-        );
-        let n = crate::numcolor::LABELS;
-        assert_eq!(
-            of(1),
-            vec![
-                ("HUD", vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Text", "HUD", "Pet Effects", "Buff Window"]),
-                ("Group & Raid", vec!["Raid List", "Power Bars", "Health Numbers", "Group Effects", "Raid Mercenaries"]),
-                ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD", "Minimap Scroll Frame", "Spell Bar Opacity", "Spell Bar Layout", "Utility Bar Layout"]),
-                ("Name Plates", vec!["Name Distance", "Overlapping Names", "Quest Markers", "Target Level", "Debuff Icons", "Own Name Plate", "Mercenary Names"]),
-                ("Map", vec!["Map", "Minimap", "Map Pointer", "Map Markers", "Quest Helper", "Quest Tracker", "Town Map First"]),
-                ("Number Colors", [&n[..6], &n[8..]].concat()),
-                ("Merc Colors", n[6..8].to_vec()),
-                ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
-                ("Chat", vec!["Item Links", "Chat Always Shown", "Chat Text Size", "R2 Channel Switch"]),
-                ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid"]),
-                ("Interface Size", ["HUD Scale %", "Nameplate Size %"].into_iter().chain(crate::numsize::LABELS).collect()),
-                ("HUD Extras", vec!["Buff Timers", "Stat Window", "Item Slot Icons", "Spell Cooldowns", "Target of Target"]),
-                ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
-                ("Inventory", vec!["Inventory Style", "Bag Sort", "Compare Gear"]),
-                ("Faction Tracker", vec!["Faction Tracker", "Faction Tracker Shows"]),
-            ],
-            "UI: what is drawn over the world"
-        );
-        assert_eq!(
-            of(2),
-            vec![
-                ("General", vec!["Update Notices", "Loading Screens", "Loading Tips", "Same Shortcuts", "Auto Save Options", "Auto Loot"]),
-                ("Combat", vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto Target", "Auto Target Swap", "Pets Pass Through", "Weapon Swap Back", "Auto Weapon Swap", "Attack With Abilities"]),
-                ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "A/D Keys"]),
-                ("Sound", vec!["Master Volume", "Output Device"]),
-                ("Movement", vec!["Strafe Speed", "Coach Talk on Arrival"]),
-                ("Settings Transfer", vec!["Save to Account", "Load from Account", "Copy Settings Code", "Paste Settings Code"]),
-            ],
-            "Other: the rest"
-        );
-        assert_eq!(
-            of(3),
-            vec![("Size & Look", vec!["Touch Stick Size", "Touch Button Size", "Touch Opacity", "Touch Edge"]), ("Layout", vec!["Move Touch Pad", "Button Layout", "Reset Touch Pad"])],
-            "petition 2084: every touch row in a group of its own"
-        );
-        assert_eq!(of(4), vec![("Multi-boxing settings", vec!["Slow When Not Focused", "Controller Focus", "Capture Controller", "Sound in Background"])], "petition 1634's folder");
+        crate::touch::note_used();
+        let of = |path: &[&str]| {
+            entries(path)
+                .into_iter()
+                .map(|e| match e {
+                    Entry::Page(c) => (CATEGORIES[c].name, category(c).items.iter().map(|&i| label_of(i)).collect::<Vec<_>>()),
+                    Entry::Folder(f) => (f, Vec::new()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let textures: Vec<&str> = if cfg!(target_os = "android") {
+            vec!["Texture Packs", "Pack Memory", "Precache Textures", "Pack Compression", "Dump Textures", "Rebuild Pack Cache"]
+        } else {
+            vec!["Texture Packs", "Pack Memory", "Precache Textures", "Pack Compression", "Dump Textures", "Open Texture Folder", "Rebuild Pack Cache"]
+        };
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            // (a Ray Tracing page, where its rows have come, is
+            // `lighting_rows_in_their_places`')
+            assert_eq!(
+                of(&["Graphics"]).into_iter().filter(|p| p.0 != "Ray Tracing").collect::<Vec<_>>(),
+                vec![
+                    ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
+                    ("Image Quality", vec!["Render Scale", "Texture Filtering", "Edge Smoothing", "Mipmaps"]),
+                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
+                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
+                    ("World", vec!["Fog", "Improved Water", "World Art"]),
+                    ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
+                    ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
+                    ("Texture Packs", textures.clone()),
+                ],
+                "Graphics: how the world is drawn, every row Dynamic Lighting carries on its page, under it"
+            );
+            let bars = if pc {
+                vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
+            } else {
+                vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns"]
+            };
+            assert_eq!(
+                of(&["HUD"]),
+                vec![
+                    ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
+                    ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
+                    ("Action Bars", bars),
+                    ("Status Windows", vec!["Buff Window", "Buff Timers", "Stat Window", "Faction Tracker", "Faction Tracker Style"]),
+                    ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List", "Mercs in Raid List"]),
+                    ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
+                    ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate", "Merc Names"]),
+                ],
+                "HUD: what is drawn over the world, pc={pc}"
+            );
+            let chat = if pc {
+                vec!["Chat Always Shown", "Chat Text Size", "Chat Width", "Chat Rows", "Chat Opacity", "Chat Fade Delay", "Show on New Message", "Type in Chat Box", "Item Links"]
+            } else {
+                vec!["Chat Always Shown", "Chat Text Size", "R2 Changes Channel", "Item Links"]
+            };
+            assert_eq!(
+                of(&["Chat"]),
+                vec![("Chat Window", chat), ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid"])],
+                "Chat, pc={pc}"
+            );
+            assert_eq!(
+                of(&["Map & Quests"]),
+                vec![
+                    ("Map", vec!["Map", "Minimap", "Town Map First", "Map Pointer", "Minimap Scroll Frame", "Camp & Coach Markers"]),
+                    ("Quests", vec!["Quest Helper", "Quest Tracker", "Overhead Quest Marks"]),
+                    ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
+                ],
+                "Map & Quests"
+            );
+            let auto = if pc { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap", "Mouseover Casting"] } else { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap"] };
+            assert_eq!(
+                of(&["Combat"]),
+                vec![
+                    ("Casting & Targeting", auto),
+                    ("Attacks & Weapons", vec!["Attack With Abilities", "Weapon Swap Back", "Auto Weapon Swap"]),
+                    ("Damage Numbers", vec![]),
+                    ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide Mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
+                ],
+                "Combat, pc={pc}"
+            );
+            assert_eq!(
+                of(&["Combat", "Damage Numbers"]),
+                vec![("Number Sizes", crate::numsize::LABELS.to_vec()), ("Number Colors", crate::numcolor::LABELS.to_vec())],
+                "the floating numbers, as the Game page names them"
+            );
+            assert_eq!(
+                of(&["Gameplay"]),
+                vec![
+                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake"]),
+                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Coach Talk on Arrival"]),
+                    ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
+                ],
+                "Gameplay"
+            );
+            assert_eq!(
+                of(&["Touch Screen"]),
+                vec![("Size & Opacity", vec!["Stick Size", "Button Size", "Opacity", "Edge Margin"]), ("Touch Layout", vec!["Move Controls", "Button Layout", "Reset Touch Layout"])],
+                "petition 2084: every touch row in a folder of its own"
+            );
+            assert_eq!(
+                of(&["System"]),
+                vec![
+                    ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
+                    ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Paste Settings Code"]),
+                    ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
+                ],
+                "System: the client itself"
+            );
+            for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
+                let c = category(i);
+                assert!(c.items.len() <= 9 || c.name == "Chat Tabs", "{}: {} rows", c.name, c.items.len());
+            }
+        }
+        crate::settings::testing::reset(false);
     }
 
     /// Slow When Not Focused (petition 1634): Off by default, turned by left
@@ -5362,7 +5850,7 @@ mod tests {
         w.open(&vui, &r, &o);
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
-        go(&mut w, &vui, &mut o, "Multi-boxing settings");
+        go(&mut w, &vui, &mut o, "Multi-boxing");
         assert_eq!(w.item, SLOW_UNFOCUSED, "its first row");
         assert!(!crate::settings::slow_unfocused(), "off by default");
         assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(552, vui.language))));
@@ -5372,16 +5860,19 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::LEFT, 0, &mut cues, &mut ups);
         assert!(!crate::settings::slow_unfocused(), "and back: two values");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        for _ in 0..3 {
+        // the page, System's menu, the folders, then Triangle on the menu
+        for _ in 0..4 {
             w.key(&vui, &mut r, &mut o, key::TRIANGLE, 0, &mut cues, &mut ups);
         }
         assert!(!crate::settings::slow_unfocused(), "Triangle on the menu puts it back");
         crate::settings::testing::reset(false);
     }
 
-    /// Extended's rows are its categories' between them, every one on one
-    /// page and none twice, each with its label, no page more than
-    /// `MENU_MOST`.
+    /// Extended's rows are its pages' between them (and the Sound page's,
+    /// `SOUND_ROWS`), every one on one page and none twice in either
+    /// interface, each with its label, short enough to stand clear of its
+    /// value, no page more than `MENU_MOST`, the folders as `folders_fit`
+    /// asks; each page the interfaces split lists both's rows and no other.
     #[test]
     fn every_row_on_one_page_and_no_page_scrolls() {
         let listed = |cats: &[Category]| {
@@ -5391,13 +5882,16 @@ mod tests {
         };
         // Check the menus the player can actually open in each profile.
         crate::settings::testing::reset(false);
+        crate::touch::note_used();
         let mut available = Vec::new();
         for pc in [false, true] {
             crate::settings::set_ui_mode(pc).unwrap();
-            let categories: Vec<_> = (0..CATEGORIES.len()).map(category).filter(|c| !c.items.is_empty()).collect();
-            let rows = listed(&categories);
+            let categories: Vec<_> = (0..CATEGORIES.len()).filter(|&i| page_shown(i)).map(category).collect();
+            let mut rows = listed(&categories);
+            rows.extend(SOUND_ROWS);
+            rows.sort();
             assert!(rows.windows(2).all(|pair| pair[0] != pair[1]), "duplicate row, pc={pc}");
-            assert!(pages_fit(&categories) && menus_fit(&categories));
+            assert!(pages_fit(&categories));
             available.extend(rows);
         }
         available.sort();
@@ -5405,13 +5899,39 @@ mod tests {
         // An Android app has no Texture Folder.
         let all: Vec<i32> = EXTENDED_ITEMS.iter().map(|&(i, _)| i)
             .filter(|&i| !(cfg!(target_os = "android") && i == 55)).collect();
-        assert_eq!(available, all);
+        let mut all_sorted = all.clone();
+        all_sorted.sort();
+        assert_eq!(available, all_sorted);
         assert!(EXTENDED_ITEMS.iter().all(|&(i, l)| !l.is_empty() && label_of(i) == l));
-        let short = [Category { name: "Video", items: &[13, 20], note: Note::None, group: Group::Graphics }];
-        assert_ne!(listed(&short), all, "the control: rows left out");
-        let long = [Category { name: "Video", items: &[13; MENU_MOST + 1], note: Note::None, group: Group::Graphics }];
+        // the longest a label has been drawn clear of its value: 21 letters
+        for &(_, l) in EXTENDED_ITEMS {
+            assert!(l.chars().count() <= 21, "{l}: longer than a row's label has room for");
+        }
+        for (name, union, pc, pad) in [("Action Bars", ACTION_BARS, ACTION_BARS_PC, ACTION_BARS_PAD), ("Chat Window", CHAT_WINDOW, CHAT_WINDOW_PC, CHAT_WINDOW_PAD), ("Casting & Targeting", AUTO_CAST_PAGE, AUTO_CAST_PAGE, AUTO_CAST_PAD)] {
+            assert!(union.iter().all(|i| pc.contains(i) || pad.contains(i)) && pc.iter().chain(pad).all(|i| union.contains(i)), "{name}: both interfaces' rows");
+            let at = |i: &i32| union.iter().position(|u| u == i).unwrap();
+            assert!(pc.windows(2).all(|w| at(&w[0]) < at(&w[1])) && pad.windows(2).all(|w| at(&w[0]) < at(&w[1])), "{name}: in its order");
+        }
+        assert!(folders_fit(CATEGORIES));
+        // a menu's entry on one row of its 300-wide window: "Auto-Cast &
+        // Targeting" (21 letters) wrapped there, "Attacks & Weapons" fits
+        for c in CATEGORIES {
+            for name in c.folder.iter().copied().chain([c.name]) {
+                assert!(name.chars().count() + 2 <= 21, "{name}: longer than a menu's row has room for (with a folder's \" >\")");
+            }
+        }
+        let short = [Category { name: "Display", items: &[13, 20], note: Note::None, folder: F_GRAPHICS }];
+        assert_ne!(listed(&short), all_sorted, "the control: rows left out");
+        let long = [Category { name: "Display", items: &[13; MENU_MOST + 1], note: Note::None, folder: F_GRAPHICS }];
         assert!(!pages_fit(&long), "the control: a page too tall for the window");
-        assert!(!menus_fit(&long), "the control: groups with no category");
+        let deep = [Category { name: "Display", items: &[13], note: Note::None, folder: &["Graphics", "Video", "Display"] }];
+        assert!(!folders_fit(&deep), "the control: a folder three deep");
+        let page = |name: &'static str, folder: &'static [&'static str]| Category { name, items: &[13], note: Note::None, folder };
+        assert!(!folders_fit(&[page("A", F_GRAPHICS), page("B", F_HUD), page("C", F_GRAPHICS)]), "the control: a folder's pages apart");
+        assert!(!folders_fit(&[page("A", F_GRAPHICS), page("A", F_HUD)]), "the control: two pages of one name");
+        let ten: Vec<Category> = (0..FOLDER_MOST + 1).map(|_| page("A", F_GRAPHICS)).enumerate().map(|(k, c)| Category { name: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][k], ..c }).collect();
+        assert!(!folders_fit(&ten), "the control: a folder of ten pages");
+        crate::settings::testing::reset(false);
     }
 
     /// A page of `STANDARD_PAGE_ITEMS` items, one row more than the game's
@@ -5601,36 +6121,46 @@ mod tests {
         let label = |w: &WndOptions, k: i32| mid(rows_rect(&w.window2, &vui, &NullRaster, 40, k + 1, 100, 1));
         let y = |w: &WndOptions, k: i32| w.window2.row_center(&vui, &NullRaster, k + 1)[1] as f32;
         let down = |n: usize, last: i32| std::iter::repeat_n(key::DOWN, n).chain([last]).collect::<Vec<_>>();
-        // the groups: Other chosen at once
-        assert_eq!(w.point(group(&w, 2)), vec![key::CROSS]);
-        assert_eq!(w.grp_sel, 2, "Other");
-        assert_eq!(w.point(group(&w, 3)), vec![key::CROSS]);
-        assert_eq!(w.grp_sel, 3, "Multi-boxing settings");
+        let tops = top_folders();
+        let at = |name: &str| tops.iter().position(|&f| f == name).unwrap() as i32;
+        // the folders: Chat chosen at once
+        assert_eq!(w.point(group(&w, at("Chat"))), vec![key::CROSS]);
+        assert_eq!(w.grp_sel, at("Chat"), "Chat");
+        assert_eq!(w.point(group(&w, at("Map & Quests"))), vec![key::CROSS]);
+        assert_eq!(w.grp_sel, at("Map & Quests"), "Map & Quests");
         assert!(w.point([5.0, 5.0]).is_empty());
-        w.point(group(&w, 2));
+        w.point(group(&w, at("Gameplay")));
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!((w.grp, w.cat), (Some(2), None), "Other's categories");
-        // the groups' menu is not drawn under it: its place is the categories'
-        assert_eq!(w.point(group(&w, 1)), vec![key::CROSS]);
-        assert_eq!((w.grp, w.grp_sel), (Some(2), 2), "a row there is a category's, not a group's");
-        // Other's categories: Camera chosen at once
-        let camera = group_categories(2).iter().position(|&c| CATEGORIES[c].name == "Camera").unwrap() as i32;
+        let gameplay = at("Gameplay") as usize;
+        assert_eq!((w.grp, w.cat), (Some(gameplay), None), "Gameplay's menu");
+        // the folders' menu is not drawn under it: its place is Gameplay's
+        // (a shorter window, so a folder's row there is a page's or nothing)
+        for k in 0..tops.len() as i32 {
+            let behind = w.point(group(&w, k));
+            assert!(behind.is_empty() || behind == vec![key::CROSS], "{behind:?}");
+            assert_eq!((w.grp, w.grp_sel), (Some(gameplay), gameplay as i32), "a row there is a page's, not a folder's");
+        }
+        w.cat_sel = 0;
+        // Gameplay's menu: Camera chosen at once
+        let pages = entries(&["Gameplay"]);
+        let camera = pages.iter().position(|e| e.name() == "Camera").unwrap() as i32;
+        let loot = pages.iter().position(|e| e.name() == "Loot & Inventory").unwrap() as i32;
+        assert_eq!(w.point(category(&w, loot)), vec![key::CROSS]);
+        assert_eq!(w.cat_sel, loot, "Loot & Inventory");
         assert_eq!(w.point(category(&w, camera)), vec![key::CROSS]);
         assert_eq!(w.cat_sel, camera, "Camera");
-        assert_eq!(w.point(category(&w, 0)), vec![key::CROSS]);
-        assert_eq!(w.cat_sel, 0, "General");
-        w.point(category(&w, camera));
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         w.draw(&vui, &mut r, &o, &mut ups);
         assert_eq!(w.cat.map(|c| CATEGORIES[c].name), Some("Camera"), "Camera's page");
-        for k in 0..group_categories(2).len() as i32 {
-            assert!(w.hits.at(category(&w, k)).is_none_or(|h| h >= LABEL), "category {k} behind the page answers nothing");
+        for k in 0..pages.len() as i32 {
+            assert!(w.hits.at(category(&w, k)).is_none_or(|h| h >= LABEL), "entry {k} behind the page answers nothing");
         }
         let width = w.window2.size[0];
         let left = w.window2.top_left()[0] as f32;
         let frame = left + (width - 176) as f32;
         let slider = left + (width - 180) as f32;
+        // Camera: Camera Distance, Camera Turn Speed, Screen Shake
         assert_eq!(w.point(label(&w, 2)), vec![key::DOWN, key::DOWN], "Screen Shake's label");
         assert_eq!(w.point(label(&w, 0)), vec![key::RIGHT], "Camera Distance's, selected: stepped on");
         // Camera Distance at 11 of 8..50: its knob near the left end
@@ -5641,43 +6171,53 @@ mod tests {
         assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
         assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");
         assert_eq!(w.point([frame + 20.0, y(&w, 2)]), down(2, key::LEFT));
-        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "A/D Keys' value (petition 2909)");
-        assert!(w.point([frame + 110.0, y(&w, 4)]).is_empty(), "the row under the last: nothing");
-        assert!(w.point([slider + 70.0, y(&w, 5)]).is_empty(), "the legend's row: nothing");
-        // Video: Display's value, Brightness at 5 of 10 (its knob mid-bar),
-        // Frame Rate's value
-        go(&mut w, &vui, &mut o, "Video");
-        assert_eq!(w.point([frame + 20.0, y(&w, 0)]), vec![key::LEFT], "Display's value, left");
-        assert_eq!(w.point([slider + 10.0, y(&w, 1)]), down(1, key::LEFT), "Brightness down");
-        assert_eq!(w.point([slider + 130.0, y(&w, 1)]), down(1, key::RIGHT), "Brightness up");
-        assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Frame Rate's value");
-        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "VSync's value");
-        assert!(w.point([frame + 110.0, y(&w, VIDEO.len() as i32)]).is_empty(), "the row under the last: nothing");
-        // World: Fog at 5 of 10 (its knob mid-bar), Flora's, Environment's and Art's
+        assert!(w.point([frame + 110.0, y(&w, 3)]).is_empty(), "the row under the last: nothing");
+        assert!(w.point([slider + 70.0, y(&w, 4)]).is_empty(), "the legend's row: nothing");
+        // Movement & Travel: A/D Keys' value (petition 2909)
+        go(&mut w, &vui, &mut o, "Movement & Travel");
+        assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "A/D Keys' value");
+        // Display: Display Mode's value, Frame Rate Limit's, VSync's, then
+        // Brightness at 5 of 10 (its knob mid-bar)
+        go(&mut w, &vui, &mut o, "Display");
+        assert_eq!(w.point([frame + 20.0, y(&w, 0)]), vec![key::LEFT], "Display Mode's value, left");
+        assert_eq!(w.point([frame + 110.0, y(&w, 1)]), down(1, key::RIGHT), "Frame Rate Limit's value");
+        assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "VSync's value");
+        assert_eq!(w.point([slider + 10.0, y(&w, 3)]), down(3, key::LEFT), "Brightness down");
+        assert_eq!(w.point([slider + 130.0, y(&w, 3)]), down(3, key::RIGHT), "Brightness up");
+        // Field of View at the game's 55 of 45..95: its knob a fifth of the way
+        assert_eq!(w.point([slider + 2.0, y(&w, 4)]), down(4, key::LEFT));
+        assert_eq!(w.point([slider + 110.0, y(&w, 4)]), down(4, key::RIGHT));
+        assert!(w.point([frame + 110.0, y(&w, DISPLAY.len() as i32)]).is_empty(), "the row under the last: nothing");
+        // World: Fog at 5 of 10 (its knob mid-bar)
         go(&mut w, &vui, &mut o, "World");
         assert_eq!(w.point([slider + 10.0, y(&w, 0)]), vec![key::LEFT], "Fog thinner");
         assert_eq!(w.point([slider + 130.0, y(&w, 0)]), vec![key::RIGHT], "Fog thicker");
-        // Flora and Environment at all of it: their knobs at the right end
-        assert_eq!(w.point([slider + 10.0, y(&w, 2)]), down(2, key::LEFT), "Flora less");
-        assert_eq!(w.point([slider + 10.0, y(&w, 3)]), down(3, key::LEFT), "Environment less");
-        assert_eq!(w.point([frame + 20.0, y(&w, 4)]), down(4, key::LEFT), "Ground Fog's value");
-        // Characters: NPC/PC Display's knob at its left end (the game's 24),
-        // then at 128 near its middle
+        // Effects: Ambient Effects' and Weather's at all of it (their knobs
+        // at the right end), Ground Fog Style's value
+        go(&mut w, &vui, &mut o, "Effects");
+        assert_eq!(w.point([slider + 10.0, y(&w, 2)]), down(2, key::LEFT), "Ambient Effects less");
+        assert_eq!(w.point([frame + 20.0, y(&w, 3)]), down(3, key::LEFT), "Ground Fog Style's value");
+        assert_eq!(w.point([slider + 10.0, y(&w, 4)]), down(4, key::LEFT), "Weather less");
+        // Foliage: Foliage Shown at all of it
+        go(&mut w, &vui, &mut o, "Foliage");
+        assert_eq!(w.point([slider + 10.0, y(&w, 0)]), vec![key::LEFT], "Foliage Shown less");
+        // Characters: Characters Shown's knob at its left end (the game's
+        // 24), then at 128 near its middle
         go(&mut w, &vui, &mut o, "Characters");
-        assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "Level of Detail's value");
-        assert_eq!(w.point([slider + 30.0, y(&w, 1)]), down(1, key::RIGHT));
-        assert_eq!(w.point([slider - 2.0, y(&w, 1)]), down(1, key::LEFT), "left of the knob at the bar's end");
+        assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::RIGHT]);
+        assert_eq!(w.point([slider - 2.0, y(&w, 0)]), vec![key::LEFT], "left of the knob at the bar's end");
         crate::settings::set_client(ClientOptions { entity_slots: 128, ..crate::settings::client() });
         w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!(w.point([slider + 30.0, y(&w, 1)]), down(1, key::LEFT), "left of the knob at 128");
-        assert_eq!(w.point([slider + 110.0, y(&w, 1)]), down(1, key::RIGHT), "right of it");
-        // NPC/PC Distance: its knob at the left end (the game's 100),
+        assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::LEFT], "left of the knob at 128");
+        assert_eq!(w.point([slider + 110.0, y(&w, 0)]), vec![key::RIGHT], "right of it");
+        // Draw Distance: its knob at the left end (the game's 100),
         // then at 1000 at the right end
-        assert_eq!(w.point([slider + 30.0, y(&w, 2)]), down(2, key::RIGHT));
+        assert_eq!(w.point([slider + 30.0, y(&w, 1)]), down(1, key::RIGHT));
         crate::settings::set_client(ClientOptions { entity_view: 1000, ..crate::settings::client() });
         w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!(w.point([slider + 110.0, y(&w, 2)]), down(2, key::LEFT), "left of the knob at 1000");
-        // UI > Name Plates: Name Distance's knob at the left end (the game's
+        assert_eq!(w.point([slider + 110.0, y(&w, 1)]), down(1, key::LEFT), "left of the knob at 1000");
+        assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Level of Detail's value");
+        // HUD > Name Plates: Name Distance's knob at the left end (the game's
         // 22), then at 200 at the right end
         go(&mut w, &vui, &mut o, "Name Plates");
         assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::RIGHT]);
@@ -5686,7 +6226,7 @@ mod tests {
         w.draw(&vui, &mut r, &o, &mut ups);
         assert_eq!(w.point([slider + 110.0, y(&w, 0)]), vec![key::LEFT], "left of the knob at 200");
         go(&mut w, &vui, &mut o, "Chat Tabs");
-        assert_eq!(w.window2.title.chars(), wide("Chat Tabs"));
+        assert_eq!(w.window2.title.chars(), wide("Chat > Chat Tabs"), "a long page in its menu's place: titled with its folder");
         let bottom = |window: &Window| window.top_left()[1] + window.size[1];
         assert!(w.window2.top_left()[1] > 24, "the page and its title fit on screen");
         assert_eq!(bottom(&w.window2), bottom(&w.window), "keeps the title screen's menu clear");
@@ -5699,9 +6239,8 @@ mod tests {
         let routes = crate::settings::client().chat_tabs;
         assert_eq!(routes[crate::chat::Kind::Raid.index()], 1);
         assert_eq!(routes[crate::chat::Kind::System.index()], 0);
-        // Multi-boxing settings (its page straight from the groups):
-        // Controller Focus's halves, Capture Controller's
-        go(&mut w, &vui, &mut o, "Multi-boxing settings");
+        // System > Multi-boxing: Controller Focus's halves, Capture Controller's
+        go(&mut w, &vui, &mut o, "Multi-boxing");
         let focus = MULTIBOX.iter().position(|&i| i == 16).unwrap();
         let first = |n: usize, last: i32| if n == 0 { vec![last] } else { down(n, last) };
         assert_eq!(w.point([frame + 20.0, y(&w, focus as i32)]), first(focus, key::LEFT), "Controller Focus's value, left");
@@ -5710,63 +6249,82 @@ mod tests {
     }
 
     /// The notes beside a page's Back legend: what this window reads on
-    /// Controller's, what this server gives on Characters' while NPC/PC
-    /// Display or Distance is chosen (not on Level of Detail), where the
-    /// sound plays on Sound's, none on Video's (the control: the note there
-    /// before the split).
+    /// Multi-boxing's and the touch pages', what this server gives on
+    /// Characters' while Characters Shown or Distance is chosen (not on Level
+    /// of Detail), the faction followed on Status Windows' while a Faction
+    /// Tracker row is (not on Buff Window), where the sound plays on the
+    /// Sound page's Playback Device, none on Display's (the control).
     #[test]
     fn each_note_on_its_page() {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
+        crate::touch::note_used();
         let vui = vui();
         let mut r = NullRaster;
         let mut o = GameOptions::default();
-        let mut w = WndOptions { server_note: Some("This server: 24 (the game's)".into()), ..Default::default() };
+        let mut w = WndOptions { server_note: Some("This server: 24 (the game's)".into()), faction_note: Some("Following: Freeport".into()), ..Default::default() };
         let (mut cues, mut ups) = (Vec::new(), Vec::new());
         let note = |w: &WndOptions, c: usize| w.page_note(c);
         w.open(&vui, &r, &o);
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let by_name = |n: &str| CATEGORIES.iter().position(|c| c.name == n).unwrap();
-        assert_eq!(CATEGORIES[by_name("Multi-boxing settings")].note, Note::Reads);
-        assert_eq!(CATEGORIES[by_name("Size & Look")].note, Note::Reads);
-        assert_eq!(CATEGORIES[by_name("Layout")].note, Note::TouchLayout);
-        assert_eq!(CATEGORIES[by_name("Characters")].note, Note::Server);
-        assert_eq!(CATEGORIES[by_name("Video")].note, Note::Scale);
-        assert_eq!(CATEGORIES[by_name("Lighting")].note, Note::Lighting);
-        assert_eq!(CATEGORIES[by_name("DPS Meter")].note, Note::Meter);
-        assert_eq!(CATEGORIES[by_name("Chat")].note, Note::Links);
-        assert_eq!(CATEGORIES[by_name("Chat Tabs")].note, Note::ChatTabs);
-        assert_eq!(CATEGORIES[by_name("HUD Layout")].note, Note::Hud);
-        assert_eq!(CATEGORIES[by_name("Faction Tracker")].note, Note::Faction);
-        assert_eq!(CATEGORIES[by_name("Settings Transfer")].note, Note::Transfer);
-        assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), if cfg!(target_arch = "wasm32") { 13 } else { 16 }, "the notes only");
-        assert_eq!(CATEGORIES.iter().find(|c| c.name == "Texture Cache").map(|c| c.note), if cfg!(target_arch = "wasm32") { None } else { Some(Note::Textures) });
+        for (page, kind) in [
+            ("Multi-boxing", Note::Reads),
+            ("Size & Opacity", Note::Reads),
+            ("Touch Layout", Note::TouchLayout),
+            ("Characters", Note::Server),
+            ("Image Quality", Note::Scale),
+            ("Lighting & Shadows", Note::Lighting),
+            ("Effects", Note::Lighting),
+            ("DPS Meter", Note::Meter),
+            ("Chat Window", Note::Links),
+            ("Chat Tabs", Note::ChatTabs),
+            ("HUD Layout", Note::Hud),
+            ("Action Bars", Note::Hud),
+            ("Status Windows", Note::Faction),
+            ("Texture Packs", Note::Textures),
+            ("Saving & Sharing", Note::Shortcuts),
+            // ray tracing's page, where its rows have come (client pull request 92)
+            ("Ray Tracing", Note::Lighting),
+        ] {
+            match CATEGORIES.iter().position(|c| c.name == page) {
+                Some(c) => assert_eq!(CATEGORIES[c].note, kind, "{page}"),
+                None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
+            }
+        }
+        let listed = 15 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // Textures: nothing to say while both are off (a test keeps no
-            // folder, so with Texture Packs on there is none to read)
-            assert_eq!(CATEGORIES[by_name("Textures")].note, Note::Textures);
-            assert_eq!(CATEGORIES[by_name("Textures")].items, &[50, PACK_MEMORY, 51, 55]);
-            assert_eq!(note(&w, by_name("Textures")), None, "both off: no note");
+            // Texture Packs: nothing to say while both are off (a test keeps
+            // no folder, so with Texture Packs on there is none to read)
+            assert_eq!(note(&w, by_name("Texture Packs")), None, "both off: no note");
             crate::settings::set_client(crate::settings::ClientOptions { texture_packs: true, ..crate::settings::client() });
-            assert_eq!(note(&w, by_name("Textures")).as_deref(), Some("No folder here"), "on, with no folder to read");
+            assert_eq!(note(&w, by_name("Texture Packs")).as_deref(), Some("No folder here"), "on, with no folder to read");
             crate::settings::set_client(crate::settings::ClientOptions { texture_packs: false, ..crate::settings::client() });
         }
         go(&mut w, &vui, &mut o, "Characters");
-        assert_eq!(note(&w, by_name("Characters")), None, "Level of Detail: no note");
+        assert_eq!(note(&w, by_name("Characters")).as_deref(), Some("This server: 24 (the game's)"), "Characters Shown: the server's");
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
         w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!(note(&w, by_name("Characters")).as_deref(), Some("This server: 24 (the game's)"), "NPC/PC Display: the server's");
-        go(&mut w, &vui, &mut o, "Multi-boxing settings");
-        assert_eq!(note(&w, by_name("Multi-boxing settings")), Some(crate::input::reads()), "Multi-boxing settings: what this window reads");
-        assert_eq!(note(&w, by_name("Video")), None, "the control: none on Video's");
-        // no output in a test (no device opened): said so
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            assert_eq!(CATEGORIES[by_name("Sound")].note, Note::Output);
-            assert_eq!(note(&w, by_name("Sound")).as_deref(), Some("No output now"), "Sound: where it plays");
+        assert_eq!((w.item, note(&w, by_name("Characters"))), (12, None), "Level of Detail: no note");
+        go(&mut w, &vui, &mut o, "Status Windows");
+        assert_eq!((w.item, note(&w, by_name("Status Windows"))), (83, None), "Buff Window: not the faction's");
+        for item in [FACTION_TRACK, FACTION_TRACK_STYLE] {
+            for k in path_to(&w, item) {
+                w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
+                w.draw(&vui, &mut r, &o, &mut ups);
+            }
+            assert_eq!(note(&w, by_name("Status Windows")).as_deref(), Some("Following: Freeport"), "{}: the faction's", label_of(item));
         }
+        go(&mut w, &vui, &mut o, "Multi-boxing");
+        assert_eq!(note(&w, by_name("Multi-boxing")), Some(crate::input::reads()), "Multi-boxing: what this window reads");
+        assert_eq!(note(&w, by_name("Display")), None, "the control: none on Display's");
+        // no output in a test (no device opened): said so
+        assert_eq!(output_note(), "No output now", "Playback Device: where it plays");
+        crate::settings::testing::reset(false);
     }
 
     /// Texture Folder (55) on a computer: its value Open; right, left and ✕
@@ -5788,16 +6346,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("eqoa-options-texture-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         testing::set_place(Some(Place { dir: d.join("textures"), also: None, beside: Beside::Program("eqoa.exe".into()), moved: None, why: None }));
-        let textures = CATEGORIES.iter().position(|c| c.name == "Textures").unwrap();
+        let textures = CATEGORIES.iter().position(|c| c.name == "Texture Packs").unwrap();
         w.open(&vui, &r, &o);
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
-        go(&mut w, &vui, &mut o, "Textures");
-        for _ in 0..3 {
-            w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        for k in path_to(&w, 55) {
+            w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
             w.draw(&vui, &mut r, &o, &mut ups);
         }
-        assert_eq!((w.cat, w.item), (Some(textures), 55), "Texture Folder, the fourth row");
+        assert_eq!((w.cat, w.item), (Some(textures), 55), "Open Texture Folder, before Rebuild Pack Cache");
         assert_eq!(w.page_note(textures).as_deref(), Some("Beside eqoa.exe"));
         for k in [key::RIGHT, key::LEFT, key::CROSS] {
             cues.clear();
@@ -6006,11 +6564,11 @@ mod tests {
         assert_eq!((reds[0].1, reds[1].1), ([0.0, 0.0, 0.0, 1.0], red), "a black shadow under it, then it in red");
         assert_eq!(reds[0].0, [reds[1].0[0] + 2, reds[1].0[1] + 2], "the shadow 2 down and right");
         let defaults = of("Default");
-        assert_eq!(defaults.len(), 6, "six rows Default (Damage Taken's too), no shadows: {defaults:?}");
+        assert_eq!(defaults.len(), 8, "eight rows Default (the merc's, set so here, and Damage Taken's too), no shadows: {defaults:?}");
         assert!(defaults.iter().all(|d| d.1 == UI_COLORS[0]), "Default in the window's black");
         let plain = page([0; crate::numcolor::ROWS]);
-        assert!(plain.iter().filter(|d| d.2 == "Default").all(|d| d.1 == UI_COLORS[0]) && plain.iter().filter(|d| d.2 == "Default").count() == 7);
-        for p in crate::numcolor::LABELS[..6].iter().chain(&crate::numcolor::LABELS[8..]) {
+        assert!(plain.iter().filter(|d| d.2 == "Default").all(|d| d.1 == UI_COLORS[0]) && plain.iter().filter(|d| d.2 == "Default").count() == crate::numcolor::ROWS);
+        for p in crate::numcolor::LABELS.iter() {
             assert!(plain.iter().any(|d| d.2 == *p), "{p}'s label on the page");
         }
         crate::settings::testing::reset(false);
@@ -6042,7 +6600,7 @@ mod tests {
             keys
         };
         let mut seen = BTreeSet::new();
-        for c in CATEGORIES.iter().filter(|c| c.group == Group::Graphics) {
+        for c in CATEGORIES.iter().filter(|c| c.folder[0] == F_GRAPHICS[0]) {
             for &item in c.items.iter().filter(|&&i| !matches!(i, 33 | 55 | PACK_REBUILD)) {
                 let keys = changed_keys(item);
                 assert!(!keys.is_empty(), "{}'s row {item} changes a line", c.name);
@@ -6092,7 +6650,7 @@ mod tests {
             press(&mut w, &mut o, k, &mut cues, &mut ups);
         }
         let note = |w: &WndOptions| w.page_note(w.cat.unwrap()).unwrap_or_default();
-        assert_eq!((w.item, CATEGORIES[w.cat.unwrap()].name, CATEGORIES[w.cat.unwrap()].group), (TRANSFER_SAVE, "Settings Transfer", Group::Other));
+        assert_eq!((w.item, CATEGORIES[w.cat.unwrap()].name, CATEGORIES[w.cat.unwrap()].folder), (TRANSFER_SAVE, "Saving & Sharing", F_SYSTEM));
         ups.clear();
         // the title's: refused, said
         for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
@@ -6246,7 +6804,7 @@ mod tests {
         press(&mut w, &mut o, key::TRIANGLE, &mut ups);
         let kept = String::from_utf8(testing::kept("client.opt").expect("kept at the step back")).unwrap();
         assert!(kept.ends_with("auto_save_options=on\n"), "{kept}");
-        assert_eq!((w.grp, w.cat), (Some(2), None), "Other's categories");
+        assert_eq!((w.grp, w.cat), (top_folders().iter().position(|&f| f == "System"), None), "System's menu");
         for _ in 0..2 {
             press(&mut w, &mut o, key::TRIANGLE, &mut ups);
         }

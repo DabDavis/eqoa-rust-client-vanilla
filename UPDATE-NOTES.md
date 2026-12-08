@@ -5,9 +5,25 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-07 · The Extended menu, reorganised
+
+Every option is still there and keeps what you set; many are in a new place, sorted by what they change, and some have clearer names.
+
+- **Eight folders** in place of Graphics, UI, Other, Touch Controls and Multi-boxing settings: **Graphics**, **HUD**, **Chat**, **Map & Quests**, **Combat**, **Gameplay**, **Touch Screen** and **System**. No folder lists more than nine pages, and every window's title says where you are, for example "HUD > Action Bars" or "Combat > Damage Numbers".
+- **Graphics**: Display, Image Quality (Render Scale, Texture Filtering, Edge Smoothing, Mipmaps), Lighting & Shadows (every row that needs Dynamic Lighting is now on its page, under it, and Glow is next to HDR Lighting), Effects (Spell Effect Limit, Particle Style, Ambient Effects, Ground Fog Style and Weather), World (Fog, Improved Water, World Art), Foliage, Characters, and Texture Packs (Textures and Texture Cache together).
+- **HUD**: HUD Layout, Size & Sharpness, Action Bars (every spell, utility and item bar row, Hotkey Label Size and Spell Cooldowns), Status Windows (Buff Window, Buff Timers, Stat Window, Faction Tracker), Group & Raid (Pet Buffs is next to Group Buffs), Target (Target of Target, Target Level, Debuff Icons) and Name Plates.
+- **Chat**: Chat Window (every chat box row, its sizes included) and Chat Tabs. **Map & Quests**: Map (Minimap Scroll Frame is here now), Quests (Quest Helper, Quest Tracker and the overhead quest marks) and Minimap Colors.
+- **Combat**: Casting & Targeting, Attacks & Weapons, **Damage Numbers** (a folder: Number Sizes and Number Colors, the merc colours with the rest) and DPS Meter. **Gameplay**: Camera, Movement & Travel (A/D Keys is here now) and Loot & Inventory (Auto-Loot is here now).
+- **System**: Updates & Loading, Saving & Sharing (Auto-Save Settings, Shared Shortcuts and the four Settings Transfer rows, which were under Other) and Multi-boxing.
+- **Master Volume, Playback Device and Sound in Background are on the game's own Sound page** (Options → Sound), under its four rows: all the sound in one place.
+- **Touch Screen** is listed on phones and once you've touched the screen; a computer that has never been touched doesn't list it.
+- **Reset HUD Layout, Reset Touch Layout, Reset DPS Meter and Rebuild Pack Cache ask twice**: the first press says "Press again", the second does it. Moving off the row cancels.
+- **Sizes show their unit in the value** ("HUD Size 120%") instead of in the name, where it fits beside the name.
+- **Renamed** (the old name in brackets): Display Mode (Display), Frame Rate Limit (Frame Rate), Characters Shown (NPC/PC Display), Draw Distance (NPC/PC Distance), Round Shadows (Shadows), World Art (Art), Foliage Shown (Flora), Ambient Effects (Environment), Ground Fog Style (Ground Fog), Particle Style (Particles), Spell Effect Limit (Spell Effects), HUD Art Filter (HUD), Text Filter (Text), HUD Size (HUD Scale %), Name Plate Size (Nameplate Size %), Overhead Quest Marks (Quest Markers: it was always the ! and ? over heads), Camp & Coach Markers (Map Markers), Mercs in Raid List (Raid Mercenaries), Pet Buffs (Pet Effects), Group Buffs (Group Effects), Merc Names (Mercenary Names), Show on New Message (Wake on New Chat), Type in Chat Box (Inline Keyboard Chat), R2 Changes Channel (R2 Channel Switch), Walk Through Pets (Pets Pass Through), Shared Shortcuts (Same Shortcuts), Auto-Save Settings (Auto Save Options), Slow in Background (Slow When Not Focused), Playback Device (Output Device), Reset HUD Layout (Reset HUD), and on Touch Screen Stick Size, Button Size, Opacity, Edge Margin, Move Controls and Reset Touch Layout. Overlapping Names and Mercs in Raid List now say On and Off.
+
 ## 2026-12-07 · Click Target of Target to target it
 
-- **Click the Target of Target bar to target what it shows.** A left click or a tap on the bar (Extended → UI → HUD Extras → Target of Target) targets your target's target: the player a monster is hitting, or the monster a friend is fighting. Where you moved or resized the bar, the click works there.
+- **Click the Target of Target bar to target what it shows.** A left click or a tap on the bar (Extended → HUD → Target → Target of Target) targets your target's target: the player a monster is hitting, or the monster a friend is fighting. Where you moved or resized the bar, the click works there.
 - A click anywhere else works as before.
 
 ## 2026-12-07 · The new-version notice no longer stops you
@@ -15,7 +31,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **"A new version is ready" is now a small notice at the top of the screen**, as on the browser page, instead of a big window in the middle. It no longer takes your keys, your controller or the camera: you keep moving, fighting and casting while it is up.
 - **Click or tap Restart now** to play the new version (you sign in again), or **Later** to put it away for half an hour. Scroll its list of what is new with the mouse wheel over it, or drag it.
 - **Or ignore it**: it goes away by itself after a minute, and the new version starts the next time you start the game anyway.
-- Extended → Other → General → Update Notices still turns it off.
+- Extended → System → Updates & Loading → Update Notices still turns it off.
 
 ## 2026-12-07 · Take your settings to another device
 

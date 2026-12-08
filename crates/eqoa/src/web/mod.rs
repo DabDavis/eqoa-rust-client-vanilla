@@ -874,8 +874,8 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
     crate::settings::set_platform_rate(rate);
     // the rate the page keeps (the options' Frame Rate, else the platform's)
     match crate::settings::frame_rate() {
-        crate::settings::FrameRate::Thirty => status("drawn at 30 frames a second (Options > Extended > Graphics > Video > Frame Rate)"),
-        crate::settings::FrameRate::Sixty => status("drawn at 60 frames a second (Options > Extended > Graphics > Video > Frame Rate)"),
+        crate::settings::FrameRate::Thirty => status(&format!("drawn at 30 frames a second (Options > {} > Frame Rate Limit)", crate::options::path_of(14).unwrap_or_default())),
+        crate::settings::FrameRate::Sixty => status(&format!("drawn at 60 frames a second (Options > {} > Frame Rate Limit)", crate::options::path_of(14).unwrap_or_default())),
         crate::settings::FrameRate::Display => {}
     }
     let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -1132,9 +1132,9 @@ pub fn give_up(why: &str) {
     }
     let lighting = crate::settings::client();
     let heavy = if lighting.dynamic_lighting && (lighting.light_shadows || lighting.sun_shadows) {
-        " If it happens again, turn off Light Shadows and Sun Shadows (Options, Extended, Lighting): they ask the most of the graphics card."
+        format!(" If it happens again, turn off Light Shadows and Sun Shadows (Options > {}): they ask the most of the graphics card.", crate::options::path_of(53).unwrap_or_default())
     } else {
-        ""
+        String::new()
     };
     crash("The graphics stopped", &format!("{why}.{heavy}"));
 }

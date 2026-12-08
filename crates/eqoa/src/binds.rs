@@ -250,8 +250,8 @@ pub const ROWS: &[Row] = &[
     row("settings", "Settings", &["f10"], Pad::None, "Opens Settings from play."),
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
-    row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Map page does, and keeps it."),
-    row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's HUD Extras page and /stats do, and keeps it."),
+    row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
+    row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
     row("controls", "Controls", &["f1"], Pad::None, "This page, from play."),
 ];
 
@@ -260,8 +260,8 @@ const BAR_HELP: &str = "Uses the equipped spell in this slot. PC mode defaults 1
 const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it in the spell book and wait for server confirmation. Bind a key or combination such as Shift+1 or Ctrl+2 here.";
 
 /// What a key on an item quick slot's row does (`bar_slot`).
-const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > UI > HUD > Stacked Spell Bars shows them). No key until you give it one.";
-const ITEM_BAR_2_HELP: &str = "Uses this slot when the second item quickbar is visible. Choose 2 under Extended > UI > HUD > Item Quickbars.";
+const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > HUD > Action Bars > Stacked Spell Bars shows them). No key until you give it one.";
+const ITEM_BAR_2_HELP: &str = "Uses this slot when the second item quickbar is visible. Choose 2 under Extended > HUD > Action Bars > Item Quickbars.";
 
 /// What a key on a weapon set's row does (`bar_slot`).
 const SET_HELP: &str = "Takes up this weapon set, on a server that keeps weapon sets, as clicking it on the Utility Bars does. No key until you give it one.";
@@ -1939,6 +1939,22 @@ impl WheelNotches {
 
 #[cfg(test)]
 mod tests {
+    /// The help naming an option's place names where Extended has it now
+    /// (`options::path_of`), so a page moved is not named where it was.
+    #[test]
+    fn help_names_the_options_where_they_are() {
+        use super::*;
+        use crate::options::path_of;
+        let named = |item: i32, label: &str| format!("{} > {label}", path_of(item).expect("a listed row"));
+        assert!(ITEM_HELP.contains(&named(90, "Stacked Spell Bars")), "{ITEM_HELP}");
+        assert!(ITEM_BAR_2_HELP.contains(&named(crate::options::ITEM_QUICKBARS, "Item Quickbars")), "{ITEM_BAR_2_HELP}");
+        let page = |item: i32| path_of(item).expect("a listed row").rsplit(" > ").next().unwrap().to_string();
+        let help = |id: &str| ROWS.iter().find(|r| r.id == id).map(|r| r.help).expect(id);
+        assert!(help("minimap").contains(&format!("Extended's {} page", page(42))));
+        assert!(help("quest_helper").contains(&format!("Extended's {} page", page(44))));
+        assert!(help("stat_window").contains(&format!("Extended's {} page", page(crate::options::STAT_WINDOW))));
+    }
+
     #[test]
     fn settings_shortcut_is_rebindable_and_preserves_old_f10_macros() {
         use super::*;

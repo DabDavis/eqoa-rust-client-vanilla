@@ -53,13 +53,10 @@ pub const TAKEN: usize = 8;
 pub const TAKEN_ITEM: i32 = 290;
 
 /// The Extended page's items for the rows (`options::EXTENDED_ITEMS`), in the
-/// rows' order.
+/// rows' order: Extended > Combat > Damage Numbers > Number Colors (the
+/// player's, the pet's, the merc's, then Damage Taken; one page since
+/// 2026-12-07, Merc Colors' two rows a page of their own before).
 pub const ITEMS: [i32; ROWS] = [64, 65, 66, 67, 68, 69, 80, 81, TAKEN_ITEM];
-/// Number Colors' page: the player's and the pet's rows, then Damage Taken
-/// (seven: the page takes the menu's place, as Chat Tabs').
-pub const NUMBER_ITEMS: [i32; 7] = [64, 65, 66, 67, 68, 69, TAKEN_ITEM];
-/// Merc Colors' page: the merc's rows.
-pub const MERC_ITEMS: [i32; 2] = [80, 81];
 
 /// The row of an Extended item, none for another's.
 pub fn row_of_item(item: i32) -> Option<usize> {
@@ -250,11 +247,6 @@ mod tests {
         assert_eq!(rgb(tag(9, false), &c), None, "a kind not known: the game's");
         assert_eq!(rgb(merc(1), &c), None, "Merc Damage set to Default: the game's");
         assert!(LABELS.iter().zip(KEYS).all(|(l, k)| LABELS.iter().filter(|&&m| m == *l).count() == 1 && KEYS.iter().filter(|&&j| j == k).count() == 1));
-        let mut paged: Vec<i32> = NUMBER_ITEMS.iter().chain(&MERC_ITEMS).copied().collect();
-        paged.sort();
-        let mut all = ITEMS.to_vec();
-        all.sort();
-        assert_eq!(paged, all, "the two pages hold every row once");
         assert_eq!(ITEMS.map(|i| row_of_item(i)), core::array::from_fn(Some));
     }
 
@@ -299,7 +291,7 @@ mod tests {
             assert_eq!(rgb(Some(NumberTag { kind: k, pet: true, merc: false }), &c), None);
         }
         assert_eq!((row_of_item(TAKEN_ITEM), LABELS[TAKEN], KEYS[TAKEN]), (Some(TAKEN), "Damage Taken", "taken"));
-        assert!(NUMBER_ITEMS.contains(&TAKEN_ITEM) && !MERC_ITEMS.contains(&TAKEN_ITEM));
+        assert_eq!(ITEMS.last(), Some(&TAKEN_ITEM), "Damage Taken the page's last row");
         // the control: another row chosen asks for the tags
         c[0] = 1;
         assert!(wanted(&c));

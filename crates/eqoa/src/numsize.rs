@@ -13,7 +13,7 @@
 
 /// The rows, in the page's order, and each one's key in `client.opt`.
 pub const ROWS: usize = 4;
-pub const LABELS: [&str; ROWS] = ["Damage Dealt %", "Damage Taken %", "Healing Done %", "Healing Taken %"];
+pub const LABELS: [&str; ROWS] = ["Damage Dealt", "Damage Taken", "Healing Done", "Healing Taken"];
 pub const KEYS: [&str; ROWS] = ["dealt", "taken", "healing_done", "healing_taken"];
 
 /// The rows' Extended items (370, not the next free: sibling lanes take the

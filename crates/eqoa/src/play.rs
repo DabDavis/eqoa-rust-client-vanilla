@@ -12898,7 +12898,7 @@ impl Play {
         let Some(c) = self.wnd_chat.as_mut() else { return };
         let tabs: Vec<_> = c.tab_names().into_iter().filter(|(t, _, _)| *t == 0 || c.pane(*t).is_none()).collect();
         if tabs.len() < 2 {
-            self.add_chat("There are no chat tabs: Extended > UI > Chat Tabs sends a kind of line to one.".to_string(), [1.0; 4]);
+            self.add_chat(format!("There are no chat tabs: {} sends a kind of line to one.", crate::options::path_of(92).unwrap_or_default()), [1.0; 4]);
             return;
         }
         let a = arg.trim();
@@ -13041,7 +13041,7 @@ impl Play {
         };
         self.add_chat(line.to_string(), [1.0; 4]);
         if offer && !crate::settings::dps_meter() && matches!(cmd, Command::Toggle | Command::Show(_) | Command::Reset | Command::Sort(_) | Command::Columns) {
-            self.add_chat("The DPS meter is off: Extended > Combat, or /dps on.".to_string(), [1.0; 4]);
+            self.add_chat(format!("The DPS meter is off: {}, or /dps on.", crate::options::path_of(70).unwrap_or_default()), [1.0; 4]);
         }
     }
 
@@ -17309,7 +17309,7 @@ mod commands {
         assert_eq!(ours(&mut p), vec![vec![0x3B, 0x7E, 0]], "off: stopped");
         assert!(p.meter.shown(View::Fight, "").rows.is_empty(), "off: its fights forgotten");
         p.chat_line("/dps overall");
-        assert_eq!(said(&p), "The DPS meter is off: Extended > Combat, or /dps on.");
+        assert_eq!(said(&p), "The DPS meter is off: Extended > Combat > DPS Meter, or /dps on.");
         crate::settings::testing::reset(false);
     }
 

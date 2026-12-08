@@ -74,7 +74,7 @@ or a browser (each described where it lives below):
   In Controller mode, use Start → Options. The client starts in Controller mode
   and remembers the mode and each layout.
 - **PC spell gems and equipment**. Keys **1–9** and **0** activate equipped gems
-  1–10. Set **Extended → UI → HUD → Spell Bar Rows** to show one to four
+  1–10. Set **Extended → HUD → Action Bars → Spell Bar Rows** to show one to four
   ten-slot rows. In **Options → Controls**, choose a bar and gem, press its key
   combination (for example **Shift+1** or **Ctrl+2**), then **Save Changes**.
   In a supporting browser, use the game's fullscreen mode for combinations
@@ -82,33 +82,34 @@ or a browser (each described where it lives below):
   slot. Servers supporting expanded bars can keep **40 distinct equipped gems**
   per character. Hiding a row preserves its equipped spells. On servers with weapon sets,
   the **Equipment Switch** bar lets you click a prepared set or bare hands.
-- **Item quickbars**. Set **Extended → UI → HUD → Item Quickbars** to **2** for
+- **Item quickbars**. Set **Extended → HUD → Action Bars → Item Quickbars** to **2** for
   four more slots. In the inventory, choose **Prepare** on an item and select a
   slot in **Bar 2**. Prepare the same item there again to clear that slot.
   Assignments are saved per character on the device and kept when you return to
   one bar. Type `/hud` and drag **Utility Bars** to move both bars together.
   The second bar appears on the PC HUD and with **Stacked Spell Bars**
   in the controller interface. You can bind its slots in **Options → Controls**.
-- **PC HUD layout**. In **Extended → UI → Interface Size**, adjust the HUD and
-  overhead names independently. Type `/hud` to arrange the HUD. Drag a piece
+- **PC HUD layout**. In **Extended → HUD → Size & Sharpness** (the HUD) and **Extended → HUD →
+  Name Plates** (the overhead names), adjust them independently. Type `/hud` to arrange the HUD. Drag a piece
   to move it or drag a gold corner arrow to scale it from **50% to 200%**.
   Each piece remembers its own size, including the target, minimap, character
-  frame and equipment switch bar. **Extended → UI → HUD Layout → Spell Bar Size %**
+  frame and equipment switch bar. **Extended → HUD → Action Bars → Spell Bar Size**
   also scales the full stack of spell bars. Click **Pin** to lock a piece against dragging,
   **Unpin** to edit it again, and **Lock** at the top to return to play.
-- **Target of Target**. Turn it on under **Extended → UI → HUD Extras** to
+- **Target of Target**. Turn it on under **Extended → HUD → Target** to
   see the name and health of whoever your selected target is targeting.
   Use **Move HUD** to position the bar and drag a corner to scale it from
   **50% to 200%**. PC and Controller each remember the bar's layout.
-- **HUD Scale and Nameplate Size in either interface**. **Extended → UI → Interface
-  Size → HUD Scale %** sizes the whole HUD from **50% to 150%** (100%, the game's, by
-  default), each piece about its own corner, and clicks follow it; **Nameplate Size %**
+- **HUD Scale and Nameplate Size in either interface**. **Extended → HUD → Size &
+  Sharpness → HUD Size** sizes the whole HUD from **50% to 150%** (100%, the game's, by
+  default), each piece about its own corner, and clicks follow it; **Name Plate Size**
+  (Name Plates)
   sizes the names over heads from **30% to 200%** (100% by default). The Controller
   interface keeps its own of each (`controller_hud_scale`, petition 2912;
   `controller_nameplate_scale`, petition 2908), so a PC choice never changes it;
   there the raid prompts and the target info, drawn as windows, keep their size.
-- **Number sizes** (petition 3807, `numsize`). On the same page, **Damage Dealt %**,
-  **Damage Taken %**, **Healing Done %** and **Healing Taken %** size the floating
+- **Number sizes** (petition 3807, `numsize`). On **Extended → Combat → Damage Numbers → Number Sizes**, **Damage Dealt**,
+  **Damage Taken**, **Healing Done** and **Healing Taken** size the floating
   numbers from **50% to 200%** by tens (100%, the game's, by default), each on its own,
   from the next number. Your pet's and your mercenaries' numbers reach you as your own,
   so they count as dealt and done, and so does what you do to yourself. Either interface
@@ -125,9 +126,9 @@ or a browser (each described where it lives below):
 - **PC chat**. Click a tab along the top edge of the chat window and click
   **Detach tab** to open it separately. **Dock** brings it back with its history.
   In `/hud`, drag **Resize** to change a pane's width and line count, or use a
-  corner arrow to scale the frame and text together. Under **Extended → UI → Chat**,
+  corner arrow to scale the frame and text together. Under **Extended → Chat → Chat Window**,
   set **Chat Fade Delay** to **Off** or **1–120 seconds**. Each pane fades after
-  you leave it idle. Hover over it to bring it back. Turn on **Wake on New Chat**
+  you leave it idle. Hover over it to bring it back. Turn on **Show on New Message**
   to also show a pane when it receives a message. Press Enter to type, Enter again
   to send, or Escape to cancel.
   A shortcut by itself selects Say (`/sa`), Shout (`/s`), Group (`/g`) or
@@ -159,7 +160,20 @@ or a browser (each described where it lives below):
 - **1,000 lines of chat history** (the game's ring holds 31).
 - **The start menu's windows over the world**, with no green backdrop behind
   them.
-- **The Extended options**, a page for each of Video (Display: a window or full
+- **The Extended options, by folder** (2026-12-07, `options::ALL_CATEGORIES`, each
+  page naming its folders): **Graphics** (Display, Image Quality, Lighting & Shadows with
+  Glow beside HDR Lighting, Effects, World, Foliage, Characters, natively Texture Packs; ray
+  tracing's rows a Ray Tracing page after Lighting & Shadows), **HUD** (HUD Layout,
+  Size & Sharpness, Action Bars, Status Windows, Group & Raid, Target, Name Plates),
+  **Chat** (Chat Window, Chat Tabs), **Map & Quests** (Map, Quests, Minimap Colors),
+  **Combat** (Casting & Targeting, Attacks & Weapons, the folder Damage Numbers with
+  Number Sizes and Number Colors, DPS Meter), **Gameplay** (Camera, Movement & Travel,
+  Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
+  screen is used, `touch::used`) and **System** (Updates & Loading, Saving & Sharing with
+  Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
+  Sound page. `options::path_of` names a row's place for help and chat lines. The
+  entries below name a row's place as it was when the row came, and its name then.
+- **The Extended options** (as first built), a page for each of Video (Display: a window or full
   screen, as F11 and Alt+Enter toggle it; Brightness, Frame Rate, VSync, Render
   Scale: x1, x2 or x4, Loading Screens: Longer or Instant), World (Fog, Mipmaps,
   Flora and Environment: sliders, 0 to 100% of the plants and of the effect volumes, 100 the game's, Ground Fog: PS2
