@@ -16,10 +16,11 @@
 // put in the world as the camera moves and as the sun turns, so nothing
 // shimmers and a shadow moves with the sun a little every frame
 // (`sunshadow::fit`, `Grid`). A fragment takes the cascade its depth before
-// the camera falls in, looked up from a point moved off the surface along its
-// normal (more as the sun grazes it) and a little toward the sun, four
-// bilinear comparisons a texel apart; past `params.y` the shadow fades out,
-// gone by `params.z`, the cascades' end.
+// the camera falls in (the last `SUN_BLEND` of a slice blended into the
+// next's), looked up from a point moved off the surface along its normal
+// (more as the sun grazes it) and a little toward the sun, four bilinear
+// comparisons a texel apart; past `params.y` the shadow fades out, gone by
+// `params.z`, the cascades' end.
 
 struct SunShadow {
     // each cascade's matrix: a position less the eye to its clip space
@@ -45,6 +46,28 @@ struct SunShadow {
 const SUN_NORMAL_OFFSET: f32 = 1.5;
 const SUN_DEPTH_BIAS: f32 = 1.0;
 
+// The last share of each cascade's slice (before the next's) across which a
+// fragment takes both and blends them: cut at the slice's end, a shadow came
+// in at the next cascade's texels (two to three times as coarse) on a line
+// across the ground that went with the camera, the shadows on either side of
+// it changing as it passed them.
+const SUN_BLEND: f32 = 0.12;
+
+// Cascade `c`'s visibility at the fragment: four bilinear comparisons a
+// texel apart, looked up off the surface (`SUN_NORMAL_OFFSET`, ..._BIAS).
+fn sun_cascade(i: LitOut, n: vec3<f32>, c: u32, sinl: f32) -> f32 {
+    let t = sun.texel[c];
+    let p = sun.m[c] * vec4<f32>(i.rel + n * (t * SUN_NORMAL_OFFSET * sinl), 1.0);
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    let z = p.z - t * SUN_DEPTH_BIAS * sun.inv_depth[c];
+    let e = 0.5 * sun.params.w;
+    var v = textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(-e, -e), c, z);
+    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(e, -e), c, z);
+    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(-e, e), c, z);
+    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(e, e), c, z);
+    return v * 0.25;
+}
+
 // The sun's visibility at the fragment, 0 (in shadow) to 1, for a surface
 // facing `n` (a unit, or the plant's up).
 fn sun_shadow(i: LitOut, n: vec3<f32>) -> f32 {
@@ -62,17 +85,16 @@ fn sun_shadow(i: LitOut, n: vec3<f32>) -> f32 {
     if (d < sun.ends.x) {
         c = 0u;
     }
-    let t = sun.texel[c];
     let cosl = clamp(-dot(n, frame.sun_dir.xyz), 0.0, 1.0);
     let sinl = sqrt(1.0 - cosl * cosl);
-    let p = sun.m[c] * vec4<f32>(i.rel + n * (t * SUN_NORMAL_OFFSET * sinl), 1.0);
-    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    let z = p.z - t * SUN_DEPTH_BIAS * sun.inv_depth[c];
-    let e = 0.5 * sun.params.w;
-    var v = textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(-e, -e), c, z);
-    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(e, -e), c, z);
-    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(-e, e), c, z);
-    v += textureSampleCompareLevel(sun_map, sun_cmp, uv + vec2<f32>(e, e), c, z);
+    var v = sun_cascade(i, n, c, sinl);
+    if (c < 3u) {
+        let end = sun.ends[c];
+        let blend_from = end * (1.0 - SUN_BLEND);
+        if (d > blend_from) {
+            v = mix(v, sun_cascade(i, n, c + 1u, sinl), smoothstep(blend_from, end, d));
+        }
+    }
     let fade = smoothstep(sun.params.y, sun.params.z, d);
-    return mix(1.0, v * 0.25, sun.params.x * (1.0 - fade));
+    return mix(1.0, v, sun.params.x * (1.0 - fade));
 }

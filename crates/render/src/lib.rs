@@ -2924,6 +2924,8 @@ impl Renderer {
         let ao = rect.is_none() && self.ao.take(depth);
         // Traced Light's passes go there too, over the same depth (`rtgi`):
         // drawn through Sun Shadows' traced receivers, which read them
+        // the frame's time, for Traced Light's eye (its step by the seconds passed)
+        let time = self.scroll_time.unwrap_or_else(|| self.start.elapsed().as_secs_f32());
         let gi = match (shade, lit, rt::gi()) {
             (Shade::Sun(s), Some(l), Some(g)) if rect.is_none() => s.rt.as_ref().and_then(|r| r.gi.as_ref().filter(|x| x.take()).map(|x| (r, x, l, g))),
             _ => None,
@@ -2933,7 +2935,7 @@ impl Renderer {
                 drop(pass);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
                 if let Some((r, x, l, g)) = gi {
-                    x.run(r, encoder, queue, depth, &l.buf, rel, view, &g);
+                    x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time);
                 }
                 if ao {
                     self.ao.run(queue, encoder, target, rel, view.fog);

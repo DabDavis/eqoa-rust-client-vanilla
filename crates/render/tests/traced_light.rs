@@ -645,6 +645,73 @@ fn bounce_light_lights_what_a_quick_turn_brings_into_view_by_night() {
     assert!(w2 < 0.15, "the frame after the turn against the settled: off by {:.0}% in a band\nnext    {}\nsettled {}", w2 * 100.0, show(&next), show(&settled));
 }
 
+/// A room by day lit through a slit in its roof (jibrish, 2026-12-09:
+/// speckles, flicker and shadows that move in one spot, every lighting option
+/// on): the sun lights a strip of the floor, and the rest of the room only by
+/// what bounces off that strip, which a texel's one ray meets now and then and
+/// then many times brighter than the room (a long tail). The view held still,
+/// its light alone (debug view 1): settled, each pixel holds still from frame
+/// to frame and the walls are even, not speckled; and the light it settles to
+/// is the room's (`settled_light`, the mean, within a little of what the
+/// frames before the change gathered).
+#[test]
+fn bounce_light_in_a_room_lit_through_a_slit_holds_still() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let mut models = room(Vec3::new(0.0, 3.0, 0.0), Vec3::new(8.0, 3.0, 8.0));
+    // the roof (the +y face) in two halves either side of a slit 1.2 wide
+    models.remove(3);
+    let plaster = layer([200, 190, 170, 255]);
+    models.push(quad([Vec3::new(-8.0, 6.0, -8.0), Vec3::new(-8.0, 6.0, 8.0), Vec3::new(-0.6, 6.0, 8.0), Vec3::new(-0.6, 6.0, -8.0)], Vec3::NEG_Y, plaster.clone()));
+    models.push(quad([Vec3::new(0.6, 6.0, -8.0), Vec3::new(0.6, 6.0, 8.0), Vec3::new(8.0, 6.0, 8.0), Vec3::new(8.0, 6.0, -8.0)], Vec3::NEG_Y, plaster));
+    let uploaded: Vec<_> = models.iter().map(|m| r.upload(&d, &q, m, &[Mat4::IDENTITY.to_cols_array_2d()], &none)).collect();
+    let draws: Vec<Draw> = uploaded.iter().map(Draw::Model).collect();
+    // from a corner, across the room to the far wall and the floor before it
+    let eye = Vec3::new(-6.5, 2.5, 6.5);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+    let look = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(4.0, 1.5, -4.0), Vec3::Y);
+    let mut v = View { view_proj: proj * look, eye, ..view(Vec3::splat(0.9), 0.4) };
+    v.sun_dir = Vec3::new(0.1, -1.0, 0.15).normalize();
+    frames(&d, &q, &mut r, &v, &draws, 48);
+    let shots: Vec<Vec<u8>> = (0..16).map(|_| frames(&d, &q, &mut r, &v, &draws, 1)).collect();
+    let luma = |p: &[u8]| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0;
+    let n = (SIZE * SIZE) as usize;
+    // each pixel's largest one-frame change, and the frames' mean picture
+    let mut most = vec![0.0f32; n];
+    let mut mean = vec![0.0f32; n];
+    for (k, s) in shots.iter().enumerate() {
+        for i in 0..n {
+            let y = luma(&s[i * 4..i * 4 + 3]);
+            mean[i] += y / shots.len() as f32;
+            if k > 0 {
+                most[i] = most[i].max((y - luma(&shots[k - 1][i * 4..i * 4 + 3])).abs());
+            }
+        }
+    }
+    // a speck: a pixel of the last frame off the 3 × 3 round it (their median) by more than 10
+    let last = &shots[shots.len() - 1];
+    let mut specks = 0;
+    for y in 1..SIZE as usize - 1 {
+        for x in 1..SIZE as usize - 1 {
+            let mut round: Vec<f32> = (0..9).map(|k| luma(&last[((y + k / 3 - 1) * SIZE as usize + x + k % 3 - 1) * 4..][..3])).collect();
+            round.sort_by(f32::total_cmp);
+            if (luma(&last[(y * SIZE as usize + x) * 4..][..3]) - round[4]).abs() > 10.0 {
+                specks += 1;
+            }
+        }
+    }
+    let over = |by: f32| most.iter().filter(|&&m| m > by).count();
+    let worst = most.iter().fold(0.0f32, |a, &b| a.max(b));
+    let lit = mean.iter().sum::<f32>() / n as f32;
+    eprintln!("room by a slit: moved by more than 4: {}, 8: {}, 16: {} of {n}, at most {worst:.0}; specks {specks}; mean {lit:.2}", over(4.0), over(8.0), over(16.0));
+    assert!(lit > 6.0, "the room lit by what bounces off the sunlit strip: mean {lit:.2}");
+    assert!(over(8.0) * 200 < n, "{} pixels moved by more than 8 from one frame to the next", over(8.0));
+    assert!(specks * 200 < n, "{specks} specks in a settled frame");
+}
+
 /// Klick'Anon's halls (jibrish, 2026-12-08: in first person "a big square
 /// shadow moving around" as he turned): a closed room lit by a dim lamp, the
 /// day outside. The camera turns half its view at once; the sky's light

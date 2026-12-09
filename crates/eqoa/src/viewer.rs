@@ -1293,10 +1293,13 @@ pub fn shot_with(
             if renderer.dynamic_lighting() {
                 let mut raw = Vec::new();
                 crate::lights::from_batches(&batches[world_end.min(bulbs_at)..bulbs_at], &mut raw);
-                crate::lights::from_bulbs(&batches[bulbs_at..], render::hdr(), &mut raw);
                 crate::lights::from_strips(&shot_bolts, &mut raw);
                 moment_lights.clear();
                 parts.lighting.moment.frame(&raw, t, &mut moment_lights);
+                // the strings' as the window holds them (`lights::Lighting`)
+                let mut strung = Vec::new();
+                crate::lights::from_bulbs(&batches[bulbs_at..], render::hdr(), &mut strung);
+                parts.lighting.bulbs.frame_as(&strung, t, &mut moment_lights, true, crate::lights::BULB_KEY);
             }
             // the atmosphere every frame; the last frame's lights and render
             // are the shot's
