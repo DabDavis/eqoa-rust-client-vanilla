@@ -5,6 +5,20 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · A Mercenaries menu, and hiding other people's mercs
+
+- **Every mercenary option is now in one place: Options → Extended → Mercenaries.** It has two pages:
+  - **Visibility**: Others' Mercs, Group Mercs, Raid Mercs (see below), then **Merc Names** (was under HUD → Name Plates) and **Mercs in Raid List** (was under HUD → Group & Raid).
+  - **Numbers & DPS Meter**: **Mercenary Numbers** (was on the Game page of Options), the **Merc Damage** and **Merc Heals** number colours (were under Combat → Damage Numbers → Number Colors), and the DPS meter's merc options, renamed for their new page: **Hide in DPS Meter** (was "Hide Mercs") and **Own DPS Meter Rows** (was "Mercs as Own Rows").
+- Your settings carry over: nothing you had set changes, only where you find it.
+- **Others' Mercs, Group Mercs and Raid Mercs**, each Shown or Hidden:
+  - **Others' Mercs** (Hidden to start, as the server already had them): mercenaries hired by players who are not in your group or raid. This is the `/hide mercs` and `/show mercs` commands as an option: changing it sends the command for you when you close Options, and typing either command changes the option to match. **If you had typed `/show mercs`, set Others' Mercs to Shown once.**
+  - **Group Mercs** (new, Shown to start): your group members' mercenaries.
+  - **Raid Mercs** (new, Shown to start): mercenaries in your raid's other groups.
+  - **Your own mercenary is always shown.**
+- A hidden mercenary isn't drawn at all: no body, gear, shadow or name, and its spells, swings and sounds don't play. Your clicks go through it to whatever is behind, and you walk through it. You can still target a hidden group or raid mercenary from the group window or the raid list, to heal or buff it.
+- The Mercenaries menu only appears on servers that have mercenaries.
+
 ## 2026-12-09 · Less processor work each frame in busy places, same picture
 
 - **The game asks a little less of your computer's processor each frame where characters are around, and the picture is exactly the same, to the pixel.** Every frame, each character's position and pose, and those of what it wears and holds, go to the graphics card, along with the moving parts of the scenery (flags, boats and the like). Before, each went on its own, through a small buffer made and thrown away every time: on Freeport's docks, about 120 a frame. Now a frame's all go together, in one.
