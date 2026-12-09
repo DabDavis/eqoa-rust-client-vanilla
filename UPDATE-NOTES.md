@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Three settings codes: options, UI and keybinds
+
+- **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.
+- **New: Copy UI Code** copies your UI alone: HUD layouts, window positions and sizes, HUD and nameplate size, chat box layout, action bars and whether you play the PC or controller interface.
+- **New: Copy Keybinds Code** copies your keys, controller buttons and macros alone.
+- **Paste Settings Code** loads any of the three codes and changes only what that code holds. Find them all in Extended → System → Saving & Sharing.
+- Save to Account still saves all of it (options, UI and keybinds) together.
+
 ## 2026-12-08 · Painted Fill without the blue sparkles
 
 - **Fixed: with Traced Light on Bounce and Dark Places on Painted Fill, the wall under an awning or canopy sparkled** (Freeport's gate by its violet braziers: blue specks that came and went, plain from across the square). Painted Fill adds the game's own painted light where a spot can't see the sky overhead, and how much of the sky a spot sees is now gathered over more frames, so the fill there is even and holds still. Under an awning that still lets some sky in, the fill is a little softer than before; caves and rooms are as they were.
