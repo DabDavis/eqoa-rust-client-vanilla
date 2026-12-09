@@ -6211,16 +6211,28 @@ impl Play {
     fn cycle_target_with(&mut self, group: bool, from: CycleFrom, game: glam::Mat4, view_proj: glam::Mat4) {
         let me = self.self_id32();
         let mut members: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
-        // a raid group's others the client can see (the Raid List)
+        // a raid group's others the client can see (the Raid List). With
+        // Mercs in Raid List Off (the default) the other groups' mercs are
+        // left out of L1's cycle, as they are out of the list (a raid
+        // player's ticket, 2026-12-08: "after everyone I have to cycle
+        // through all the mercs too"). A merc of the player's own group (its
+        // roster's, or the raid's under the player's group number) stays,
+        // and Tab still passes every raid member by, mercs too.
+        let show_mercs = crate::settings::raid_mercs();
+        let my_group = self.group.raid.iter().find(|m| Some(m.id) == me).map(|m| m.group).filter(|&g| g != 0);
+        let mut hidden_mercs: Vec<u32> = Vec::new();
         for m in &self.group.raid {
             if !members.contains(&m.id) && self.entities.slots.iter().flatten().any(|e| e.id == m.id) {
                 members.push(m.id);
+                if m.merc && !show_mercs && Some(m.group) != my_group {
+                    hidden_mercs.push(m.id);
+                }
             }
         }
         let mut cand: Vec<(f32, u32)> = Vec::new();
         if group {
             cand.extend(me.map(|id| (0.0, id)));
-            cand.extend(members.iter().filter(|&&id| Some(id) != me).map(|&id| (0.0, id)));
+            cand.extend(members.iter().filter(|&&id| Some(id) != me && !hidden_mercs.contains(&id)).map(|&id| (0.0, id)));
             // the pet, but a familiar (`is_familiar`: a wizard's Familiar)
             let familiar = self.entities.slots.iter().flatten().find(|e| e.id == self.pet_id).and_then(|e| e.creature.as_ref()).is_some_and(is_familiar);
             if self.pet_id != u32::MAX && !familiar {
@@ -15875,9 +15887,13 @@ mod commands {
         };
         let group = cycle(&mut p, true);
         assert!(group.contains(&0x103), "L1 reaches the raid member it sees: {group:x?}");
-        assert!(group.contains(&0x105), "and the raid's merc it sees: {group:x?}");
+        assert!(!group.contains(&0x105), "but, Mercs in Raid List Off, not another group's merc: {group:x?}");
         assert!(!group.contains(&0x7F00_0104), "not one out of sight: {group:x?}");
         assert!(!group.contains(&0x200), "not a stranger: {group:x?}");
+        crate::settings::set_client(crate::settings::ClientOptions { raid_mercs: true, ..Default::default() });
+        let shown = cycle(&mut p, true);
+        assert!(shown.contains(&0x105), "On, the raid's merc it sees: {shown:x?}");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
         let tab = cycle(&mut p, false);
         assert!(tab.contains(&0x200), "Tab finds the stranger: {tab:x?}");
         assert!(!tab.contains(&0x103), "and passes the raid member: {tab:x?}");
@@ -15892,7 +15908,8 @@ mod commands {
 
     /// Raid Mercenaries (the owner, 2026-11-13: "lets hide mercs from raid group
     /// display"): Hidden by default, the raid list's rows are its players' alone
-    /// while the roster keeps its merc, which L1's group cycle still reaches;
+    /// while the roster keeps its merc, which L1's group cycle still reaches
+    /// (the player's own group's; the others' see the next test);
     /// Shown, the merc's row too, with its coin. The control: every player's row
     /// either way.
     #[test]
@@ -15931,6 +15948,64 @@ mod commands {
         assert_eq!(ids(&shown), [me, 0x101, 0x105, 0x102, 0x103], "Shown: the merc's row in its place");
         assert_eq!(crate::raidlist::row_role(&shown[2]), crate::raidlist::Role::Merc, "with its coin");
         assert_eq!(crate::raidlist::row_role(&shown[1]), crate::raidlist::Role::Healer, "a player of its class keeps its role");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    /// L1's group cycle in a raid (a raid player's ticket, 2026-12-08: "after
+    /// everyone I have to cycle through all the mercs too"): with Mercs in
+    /// Raid List Off (the default) it passes the other groups' mercs by, as
+    /// the list does, but keeps the player's own group's merc and the other
+    /// groups' players; On, every merc in sight again. Tab passes every raid
+    /// member by either way, and a click still targets the merc.
+    #[test]
+    fn l1_passes_the_other_groups_mercs_unless_shown() {
+        use net::entity::{Entity, TYPE_CREATURE};
+        use net::session::RaidMember;
+        let mut p = play();
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let me = 0x1DCD_6501;
+        p.session.self_id = Some(u64::from(me));
+        grouped(&mut p, &[me, 0x101]);
+        let at = |id: u32, x: f32| {
+            Some(Entity { id, kind: TYPE_CREATURE, creature: Some(net::entity::Creature { name: format!("{id:x}"), ..Default::default() }), p18: 1, actor_pos: [x, 0.0, -12.0], ..Default::default() })
+        };
+        // in sight: the own group's merc, another group's player and its merc,
+        // a third group's merc, and a stranger
+        let (own_merc, other_player, other_merc, third_merc, stranger) = (0x105, 0x201, 0x205, 0x305, 0x900);
+        for (i, (id, x)) in [(own_merc, -4.0), (other_player, -2.0), (other_merc, 0.0), (third_merc, 2.0), (stranger, 4.0)].into_iter().enumerate() {
+            p.entities.slots[i] = at(id, x);
+        }
+        let row = |id: u32, group: u8| RaidMember { id, name: format!("m{id}"), class: 9, group, ..Default::default() };
+        let merc = |id: u32, group: u8| RaidMember { merc: true, ..row(id, group) };
+        p.group.raid_page(6, 0, vec![row(me, 1), row(0x101, 1), merc(own_merc, 1), row(other_player, 2), merc(other_merc, 2), merc(third_merc, 3)]);
+        let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, glam::Vec3::NEG_Z, glam::Vec3::Y);
+        let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
+        let cycle = |p: &mut Play, group: bool| -> Vec<u32> {
+            (0..10)
+                .map(|_| {
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, m, m);
+                    p.target
+                })
+                .collect()
+        };
+
+        let l1 = cycle(&mut p, true);
+        assert!(!l1.contains(&other_merc) && !l1.contains(&third_merc), "Off: L1 passes the other groups' mercs by: {l1:x?}");
+        assert!(l1.contains(&me) && l1.contains(&0x101) && l1.contains(&own_merc) && l1.contains(&other_player), "but keeps the player, its group, its merc and the raid's players: {l1:x?}");
+        let tab = cycle(&mut p, false);
+        assert_eq!(tab.iter().copied().collect::<std::collections::BTreeSet<_>>(), [stranger].into(), "Tab: the stranger alone, as before: {tab:x?}");
+
+        crate::settings::set_client(crate::settings::ClientOptions { raid_mercs: true, ..Default::default() });
+        let l1 = cycle(&mut p, true);
+        assert!(l1.contains(&other_merc) && l1.contains(&third_merc) && l1.contains(&own_merc), "On: every merc in sight again: {l1:x?}");
+        let tab = cycle(&mut p, false);
+        assert!(!tab.contains(&other_merc), "and Tab still passes them by: {tab:x?}");
+
+        // the control: a click on another group's merc targets it, Off too
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let c = m * glam::Vec4::new(0.0, 1.0, -12.0, 1.0);
+        let px = ((c.x / c.w + 1.0) * 0.5 * 640.0, (1.0 - c.y / c.w) * 0.5 * 480.0);
+        assert_eq!(p.creature_at((f64::from(px.0), f64::from(px.1)), (640, 480), m), Some(other_merc), "a click still targets it");
         crate::settings::set_client(crate::settings::ClientOptions::default());
     }
 
