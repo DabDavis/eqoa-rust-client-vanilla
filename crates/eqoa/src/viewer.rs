@@ -2568,9 +2568,11 @@ fn follow_catch_up(w: &mut Walker, p: &mut crate::play::Play, sticks: [f32; 4], 
 const CATCH_UP_FRAMES: usize = 60;
 
 /// When a window that gave nothing to draw on takes its next frame: at
-/// `HIDDEN_GAP` with this window's Slow When Not Focused on (a
-/// GM's petition 1634: a box in the back slowed so far its follow
-/// went wrong), else at its Frame Rate as in front (`settings::awake_gap`);
+/// `HIDDEN_GAP` with this window's Slow in Background on (the default, as a
+/// window merely not in front: `settings::frame_gap`; a GM's petition 1634
+/// had it off when a box in the back slowed so far its follow went wrong,
+/// before `follow_catch_up`), else at its Frame Rate as in front
+/// (`settings::awake_gap`);
 /// a hidden page's come from its ticker at `HIDDEN_GAP` (`web::hidden_tick`),
 /// none held back.
 fn hidden_gap() -> Option<Instant> {
@@ -6316,6 +6318,9 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 use winit::event_loop::ControlFlow;
+                // a window come to the front (or gone to the back) since its
+                // last frame takes its pace now (Slow in Background)
+                crate::settings::set_in_back(!self.pads.in_front());
                 if let Some(d) = crate::settings::frame_wait() {
                     _el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + d));
                     return;
@@ -7094,7 +7099,12 @@ impl App {
                 // is heard only while it is the one in front (has the focus:
                 // a minimised window has not; one merely covered by another
                 // while it has it is still the player's)
-                crate::audio::set_heard(crate::settings::background_sound() || self.pads.in_front());
+                let in_front = self.pads.in_front();
+                crate::audio::set_heard(crate::settings::background_sound() || in_front);
+                // Slow in Background: natively a window not in front draws at
+                // the game's 30 (`settings::frame_gap`, checked just below)
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::settings::set_in_back(!in_front);
                 // Master Volume (Extended > Other > Sound)
                 crate::audio::set_master(crate::settings::master_gain());
                 // macOS: Settings… (⌘,): the Options where the player is, in

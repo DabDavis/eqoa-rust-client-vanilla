@@ -483,9 +483,10 @@ pub struct Play {
     pet_id: u32,
     pet_name: String,
     info_window: vi::ui::Window,
-    /// Chat lines waiting for the chat box, with when they came and their item
-    /// links (`itemlink`).
-    chat_pending: Vec<(String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>)>,
+    /// Chat lines waiting for the chat box, with when they came, their item
+    /// links (`itemlink`), their speaker, and whether the line is for the box
+    /// the player is looking at rather than its kind's tab (`add_chat_here`).
+    chat_pending: Vec<(String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>, bool)>,
     /// Item links (`itemlink`): the windows open; the chat line kept with its
     /// links (cancelled with a link in it: until it is sent or emptied); the
     /// events read this frame counted, and the links of the line the next one
@@ -8054,6 +8055,17 @@ impl Play {
     /// until the box, which measures with the font, takes it), and for the
     /// plain log shown when there is no HUD.
     fn add_chat(&mut self, text: String, color: [f32; 4]) {
+        self.add_chat_to(text, color, false);
+    }
+
+    /// `add_chat` for the box the player is looking at, whatever tab its kind
+    /// goes to (`WndChat::add_line_here`): the chat mode's word, which answers
+    /// a key the player pressed there (Heirloom petition 4282).
+    fn add_chat_here(&mut self, text: String, color: [f32; 4]) {
+        self.add_chat_to(text, color, true);
+    }
+
+    fn add_chat_to(&mut self, text: String, color: [f32; 4], here: bool) {
         if std::env::var_os("EQOA_CHAT_LOG").is_some() {
             eprintln!("chat: {text}");
         }
@@ -8072,7 +8084,7 @@ impl Play {
             }
         }
         let name = self.speaker_of(&text, color);
-        self.chat_pending.push((text.clone(), color, self.session.now(), links, name));
+        self.chat_pending.push((text.clone(), color, self.session.now(), links, name, here));
         self.chat.push_back((text, color));
         while self.chat.len() > 8 {
             self.chat.pop_front();
@@ -8880,12 +8892,18 @@ impl Play {
         }
     }
 
-    /// `GroupChanged`: the channel plain text goes to (0x000E), and its word.
+    /// `GroupChanged`: the channel plain text goes to (0x000E), and its word
+    /// ("Chat Mode: Shout.") in the box the player is looking at
+    /// (`add_chat_here`): R2 Channel Switch steps it with R2 held, whose view
+    /// kept a routed line out of sight until R2 was let go, and the word, a
+    /// "Name: words" line to `chat::kind_of`, went to Say's tab with tabs on
+    /// (Heirloom petition 4282).
     fn group_changed(&mut self, state: u8) {
         self.channel = state;
         self.session.send_op_byte(0x000E, state);
         if state <= 4 {
-            self.show_word(595 + state as i32);
+            let text = self.word_text(595 + state as i32);
+            self.add_chat_here(text, [1.0; 4]);
         }
     }
 
@@ -10557,8 +10575,13 @@ impl Play {
 
     /// `ShowText(word)`: a word to the chat log.
     fn show_word(&mut self, id: i32) {
-        let text = self.words.as_ref().map_or_else(|| format!("(word {id})"), |w| w.get(id, 0).to_string());
+        let text = self.word_text(id);
         self.add_chat(text, [1.0; 4]);
+    }
+
+    /// Word `id`'s text (`(word <id>)` with no words).
+    fn word_text(&self, id: i32) -> String {
+        self.words.as_ref().map_or_else(|| format!("(word {id})"), |w| w.get(id, 0).to_string())
     }
 
     /// `Msg00B4`: the ability at display index `index` goes onto `slot` or
@@ -12442,9 +12465,13 @@ impl Play {
                 for t in 1..=crate::chat::TABS {
                     c.set_detached(t, pc && opts.chat_detached[t - 1]);
                 }
-                for (text, color, at, links, name) in self.chat_pending.drain(..) {
+                for (text, color, at, links, name, here) in self.chat_pending.drain(..) {
                     let rr = &r;
-                    c.add_line_named(&text, color, at, |s| measure(rr, s), &links, name);
+                    if here {
+                        c.add_line_here(&text, color, at, |s| measure(rr, s), &links, name);
+                    } else {
+                        c.add_line_named(&text, color, at, |s| measure(rr, s), &links, name);
+                    }
                 }
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Chat);
@@ -17988,6 +18015,28 @@ mod commands {
         // with R2 not held the d-pad is play's: no channel
         p.window_key(137, true);
         assert_eq!(p.channel, 4);
+        crate::settings::testing::reset(false);
+    }
+
+    /// Heirloom petition 4282: R2 Channel Switch's word goes to the box the
+    /// player is looking at (`add_chat_here`, `WndChat::add_line_here`), not
+    /// to its kind's tab. The control: the game's other lines go by their
+    /// kinds as ever.
+    #[test]
+    fn the_r2_channel_word_is_for_the_box_looked_at() {
+        crate::settings::testing::reset(false);
+        crate::settings::set_client(crate::settings::ClientOptions { r2_channels: true, ..crate::settings::client() });
+        let mut p = play();
+        p.chat_history_key(143, true);
+        assert_eq!(p.mode, 33, "R2 held");
+        p.window_key(137, true);
+        p.window_key(137, false);
+        let (text, .., here) = p.chat_pending.last().unwrap();
+        assert_eq!((text.as_str(), *here), ("(word 598)", true), "Shout, for the box looked at");
+        p.add_chat("Bob: hi".into(), [1.0; 4]);
+        assert!(!p.chat_pending.last().unwrap().5, "the control: a line by its kind");
+        p.chat_history_key(143, false);
+        assert_eq!(p.mode, 0);
         crate::settings::testing::reset(false);
     }
 

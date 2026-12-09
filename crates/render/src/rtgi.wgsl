@@ -10,7 +10,8 @@
 //             there where it was on screen, and its glow)
 //   temporal  that added to the texel's history (last frame's, at where the
 //             texel's surface was then, its depth and normal the same), so a
-//             still view gathers up to `HISTORY` frames
+//             still view gathers up to `HISTORY` frames (the dark places'
+//             sky up to `SHARES_HISTORY`)
 //   atrous    three passes of an edge-stopping blur (steps 1, 2 and 4 texels:
 //             the depth and the normal must agree), the first's kept as next
 //             frame's history, the last's what the receivers read, with each
@@ -20,8 +21,9 @@
 // whether it ran `NEAR` clear (the painted fill's corners), whether it went
 // up, and whether, up, it met nothing (the sky). The trace keeps them as
 // bits in its light's w; temporal and the blurs gather and blur them beside
-// the light, by its history and weights, as shares (r, g, b; w 1 where a
-// surface is), into the receivers' second texture. Before the last blur
+// the light, by its history and weights (the sky's over `SHARES_HISTORY`
+// frames), as shares (r, g, b; w 1 where a surface is), into the receivers'
+// second texture. Before the last blur
 // `adapt` reads the shares at a grid of the frame's places and moves the
 // eye a step toward how much of it sees no sky (`EYE_ROW`).
 //
@@ -57,7 +59,8 @@ struct Gi {
     // the eye less the structure's origin; w how far a bounce looks
     eye_off: vec4<f32>,
     // x 1 where the lamps' strength and reach (sun.w, zenith.w) are the
-    // torches', theirs as far as the eye is indoors (`lamp_boost`)
+    // torches', theirs as far as the eye is indoors (`lamp_boost`); y the
+    // exposure outdoors, z the most indoors, w the eye's key (`own_boost`)
     dark: vec4<f32>,
 };
 
@@ -75,6 +78,8 @@ struct Light {
 };
 
 struct Lights {
+    // `lit.wgsl`'s: w the fixed ones' mask, bit 31 the first is the
+    // personal light
     count: vec4<u32>,
     l: array<Light, 16>,
     tiles: array<vec4<u32>, 96>,
@@ -102,6 +107,9 @@ const PI: f32 = 3.14159265;
 const RT_MASK: f32 = 64.0;
 // the frames a texel's history holds at most
 const HISTORY: f32 = 24.0;
+// the frames its share of the sky seen overhead gathers at most (`temporal`;
+// its history counts them in w, the light taking up to `HISTORY`)
+const SHARES_HISTORY: f32 = 256.0;
 // how far a ray runs clear for its spot to count as open to the painted
 // fill (the look test's: `look.wgsl`)
 const NEAR: f32 = 6.0;
@@ -359,11 +367,36 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// The personal light's strength and reach: the lamps' own where the
+// torches boost none, the game's (1) where they do (`lit::PERSONAL_BIT`; by
+// night indoors, boosted, it lit the whole room from the player outward),
+// its strength less the torches' raised exposure (`gi.wgsl`'s
+// `gi_exposure`, from the eye's texel as `lamp_boost` reads it), as
+// `gi_own_exposure` takes it off its direct light.
+fn own_boost() -> vec2<f32> {
+    if (u.dark.x <= 0.0) {
+        return vec2<f32>(u.sun.w, u.zenith.w);
+    }
+    let e = textureLoad(tb, vec2<i32>(0, EYE_ROW), 0);
+    let base = u.dark.y;
+    var inside = max(u.dark.z, base);
+    if (e.b > 0.0) {
+        inside = clamp(u.dark.w / e.b, base, inside);
+    }
+    let exposure = mix(base, inside, clamp(e.r, 0.0, 1.0));
+    return vec2<f32>(base / max(exposure, 1e-4), 1.0);
+}
+
 // What point light `j` gives at `x` (the structure's space) facing `n`,
 // nothing in its way: its colour by the game's falloff and cosine, its
-// strength and reach `boost` (x, y: `lamp_boost`'s, read once a ray).
-fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>, boost: vec2<f32>) -> vec3<f32> {
+// strength and reach `boost` (x, y: `lamp_boost`'s, read once a ray), the
+// personal light's `own_boost`.
+fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>, lamps: vec2<f32>) -> vec3<f32> {
     let p = lights.l[j];
+    var boost = lamps;
+    if (j == 0u && (lights.count.w & 0x80000000u) != 0u) {
+        boost = own_boost();
+    }
     let l = (p.at.xyz + u.eye_off.xyz) - x;
     let d2 = dot(l, l);
     let range = p.at.w * max(boost.y, 0.01);
@@ -582,10 +615,21 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    len = min(len + 1.0, HISTORY);
-    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
-    // the dark places' shares gathered the same way
-    textureStore(out1, h, vec4<f32>(mix(ohist, shares_of(now.w), 1.0 / len), 1.0));
+    len = min(len + 1.0, SHARES_HISTORY);
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / min(len, HISTORY)), len));
+    // the dark places' shares gathered the same way; the sky seen overhead
+    // (g over b) over more frames. A spot's share of the sky is the place's
+    // and holds still, but a frame's one ray gives a texel a little of it:
+    // gathered over the light's 24 frames it stayed grainy, texel by texel,
+    // and the fill's darkness (`dark_of`: none to all over a share of 0.4)
+    // steepened the grains. Under an awning by day, where a wall sees some
+    // of the sky, Painted Fill's painted light came and went texel by texel
+    // and boiled from frame to frame (Freeport's gate: the wall the PS2
+    // painted blue by its violet braziers, sparkling blue, 2026-12-08); and
+    // as the grains lifted it more than they lowered it, it stood brighter
+    // there than the place's share gives. The ray run clear (r) keeps the
+    // light's 24: a body passing near a spot changes it, and it is to follow.
+    textureStore(out1, h, vec4<f32>(mix(ohist, shares_of(now.w), vec3<f32>(1.0 / min(len, HISTORY), 1.0 / len, 1.0 / len)), 1.0));
 }
 
 // What the blur compares a tap's light by: Sky Light's open share, Bounce

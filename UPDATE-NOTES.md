@@ -5,12 +5,42 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-08 · Character Reflections: characters reflect in the water
+## 2026-12-09 · Character Reflections: characters reflect in the water
 
 - **New option: Character Reflections** (Extended → Graphics → World, under Improved Water; Off by default, on in the **Ultra** graphics preset, and it needs **Improved Water** on). Characters near the water, you, other players, NPCs and pets, are reflected in it, upside down under the waterline, swaying with the ripples: a foot at the waterline holds still while a head sways.
 - With it on, the water reflects the way real water does, and the way most games draw it: how much it reflects depends only on the angle you look at it. Looking down into it you mostly see into the water (your legs, the sand); looking across it, it turns into a mirror. So someone wading farther out shows a clear reflection, while your own, seen from the camera above and behind you, stays faint, as it would in real life. The open water far out also mirrors the sky and the shore more strongly than before.
 - Everything shows in the one reflection, nearest first, so the shore, a pier and the characters line up as they should. A reflected character is lit as the character is, by the sun, and at night by the lamps around it.
 - It works with or without Ray Tracing. Characters swimming are under the water, so they have no reflection. The desktop game only for now; the browser page draws Improved Water as before. Off, the water is exactly as it was.
+
+## 2026-12-09 · No more speckles on characters as they move under Bounce
+
+- **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.
+
+## 2026-12-08 · Three settings codes: options, UI and keybinds
+
+- **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.
+- **New: Copy UI Code** copies your UI alone: HUD layouts, window positions and sizes, HUD and nameplate size, chat box layout, action bars and whether you play the PC or controller interface.
+- **New: Copy Keybinds Code** copies your keys, controller buttons and macros alone.
+- **Paste Settings Code** loads any of the three codes and changes only what that code holds. Find them all in Extended → System → Saving & Sharing.
+- Save to Account still saves all of it (options, UI and keybinds) together.
+
+## 2026-12-08 · Your own light no longer floods dark places at night
+
+- **Fixed: at night indoors, your own light lit up the whole room** and washed out everything around you (Guk, Klick'Anon, Blackburrow and other dark places). With Traced Light's Dark Places set to **Torches Only**, the torches indoors are made stronger, reach further and the view is brightened, and the light that follows your character at night was getting all of that too. It now shines just as it does outdoors at night. The torches and the daytime look are unchanged.
+
+## 2026-12-08 · Painted Fill without the blue sparkles
+
+- **Fixed: with Traced Light on Bounce and Dark Places on Painted Fill, the wall under an awning or canopy sparkled** (Freeport's gate by its violet braziers: blue specks that came and went, plain from across the square). Painted Fill adds the game's own painted light where a spot can't see the sky overhead, and how much of the sky a spot sees is now gathered over more frames, so the fill there is even and holds still. Under an awning that still lets some sky in, the fill is a little softer than before; caves and rooms are as they were.
+
+## 2026-12-08 · R2 Changes Channel shows the new channel right away
+
+- **Fixed: with R2 Changes Channel on, changing the channel looked like it did nothing**, most of all with chat tabs. Hold **R2** and press **right** or **left** on the D-pad to step through Say, Group, Shout and Guild. The "Chat Mode" line now shows at once in the chat box you're looking at, even while R2 is still held. Before, it stayed hidden until you let go of R2, and with chat tabs it went to the tab that gets Say lines. Turn the option on in Options > Extended > UI > Chat > **R2 Changes Channel**.
+
+## 2026-12-08 · Multiboxing is much lighter: windows in the back draw at 30
+
+- On PC, a game window that isn't the one you're playing in now draws **30 frames a second**, the game's own pace, instead of your screen's full refresh (144 or more on many laptops and handhelds). Three boxes on a handheld's built-in graphics went from pegging the graphics chip to using a small part of it each, so the machine stays cool and quiet. The window you're playing in is unchanged.
+- Autofollow and everything else in the back boxes work as before: 30 a second is the speed the game itself runs at.
+- This is **Slow in Background** (Extended → System → Multi-boxing), now **On by default**, and it now covers a window that's merely behind the one you're using, not just a minimised or covered one. Turn it Off in a window to keep that window at its full frame rate in the back.
 
 ## 2026-12-08 · Chaotic Flux no longer starts a fight
 

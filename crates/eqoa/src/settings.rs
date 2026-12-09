@@ -810,10 +810,45 @@ pub mod transfer {
         if entry == "hud-profiles-pc" { "hud-profiles-pc.opt" } else { "hud-profiles.opt" }
     }
 
-    /// This device's set's entries now, `o` the Options window's settings as
-    /// the game holds them.
-    pub fn entries(o: &GameOptions) -> Vec<(&'static str, Vec<u8>)> {
-        let mut out = vec![("game", o.to_card().to_vec()), ("client", without_graphics(&super::kept_client().rows_text()).into_bytes())];
+    /// What a set holds (jibrish, 2026-12-08: "Copy settings code should
+    /// just be default no UI ... and no keybinds", "a second code to copy UI
+    /// specifically, and only UI (No keybinds)", "a third for 'Copy keybinds'
+    /// alone"). Save to Account's holds all of it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// Save to Account's: the options, the UI and the keys
+        Account,
+        /// Copy Settings Code's: the Options window's and the Extended rows,
+        /// no HUD layout, window, interface or key
+        Options,
+        /// Copy UI Code's: the HUD layouts, the PC's windows, both
+        /// interfaces' settings (`ClientOptions::with_interface`) and the
+        /// named HUD layouts, nothing else
+        Ui,
+        /// Copy Keybinds Code's: the keys, buttons and macros alone
+        Keys,
+    }
+
+    /// This device's set's entries now, of `kind`, `o` the Options window's
+    /// settings as the game holds them.
+    pub fn entries(o: &GameOptions, kind: Kind) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        if matches!(kind, Kind::Account | Kind::Options) {
+            out.push(("game", o.to_card().to_vec()));
+            out.push(("client", without_graphics(&super::kept_client().rows_text()).into_bytes()));
+        }
+        if kind == Kind::Keys {
+            // even the defaults' (no text): the code then puts the defaults back
+            out.push(("keys", super::binds().to_text().into_bytes()));
+        }
+        if matches!(kind, Kind::Options | Kind::Keys) {
+            return out;
+        }
+        if kind == Kind::Ui {
+            // the interface played now, as client.opt keeps it (its
+            // interface-* file is the one it had when last left)
+            out.push(("interface", ClientOptions::default().with_interface(super::kept_client()).to_text().into_bytes()));
+        }
         let pc = super::pc_mode();
         for (name, played) in [("hud", !pc), ("hud-pc", pc)] {
             let kept = super::account_read(name).or_else(|| store::read(&own_file(name, place())));
@@ -838,16 +873,18 @@ pub mod transfer {
                 out.push((name, b));
             }
         }
-        let keys = super::binds().to_text();
-        if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
-            out.push(("keys", keys.into_bytes()));
+        if kind == Kind::Account {
+            let keys = super::binds().to_text();
+            if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
+                out.push(("keys", keys.into_bytes()));
+            }
         }
         out
     }
 
-    /// This device's set now, packed (`acctsettings::pack`).
-    pub fn build(o: &GameOptions) -> Vec<u8> {
-        crate::acctsettings::pack(&entries(o))
+    /// This device's set of `kind` now, packed (`acctsettings::pack`).
+    pub fn build(o: &GameOptions, kind: Kind) -> Vec<u8> {
+        crate::acctsettings::pack(&entries(o, kind))
     }
 
     /// What a set loaded put in place, and which of its entries did not read.
@@ -871,8 +908,10 @@ pub mod transfer {
     /// Set `set` put in place of this device's settings: each entry read
     /// first, then kept where its own path keeps it; the graphics and the
     /// window's own lines this device's. Nothing changes when the set does
-    /// not read (what to say), nor when not one of its entries does.
-    pub fn load(set: &[u8]) -> Result<Loaded, &'static str> {
+    /// not read (what to say), nor when not one of its entries does. A
+    /// code's (`code`) Extended rows keep this device's interface settings
+    /// too: only a UI code's `interface` entry changes them.
+    pub fn load(set: &[u8], code: bool) -> Result<Loaded, &'static str> {
         let entries = crate::acctsettings::unpack(set)?;
         let device = super::kept_client();
         let mut loaded = Loaded::default();
@@ -881,7 +920,11 @@ pub mod transfer {
             let text = std::str::from_utf8(b).ok();
             let keep = match (name.as_str(), text) {
                 ("game", _) => GameOptions::from_card(b).map(Keep::Game),
-                ("client", Some(t)) => Some(Keep::Client(ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device))),
+                ("client", Some(t)) => {
+                    let c = ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device);
+                    Some(Keep::Client(if code { c.with_interface(device) } else { c }))
+                }
+                ("interface", Some(t)) => Some(Keep::Client(device.with_interface(ClientOptions::from_text(t)))),
                 ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
@@ -935,7 +978,7 @@ pub mod transfer {
     }
 
     /// The entries a set holds, in a set's order.
-    pub const ENTRIES: [&str; 10] = ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
+    pub const ENTRIES: [&str; 11] = ["game", "client", "interface", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
 }
 
 // ---- game.opt's home shard (`VIGameOptions::m_homeShard`) ---------------------------
@@ -1413,11 +1456,15 @@ pub struct ClientOptions {
     pub first_person_body: bool,
     /// Controller Focus, each window's by its place (`focus`)
     pub controller: [Focus; crate::multibox::PLACES],
-    /// Slow When Not Focused (a GM's petition 1634), each window's
-    /// by its place as Controller Focus is: on, a window the system reports
-    /// covered or minimised takes its frames at the game's 30 a second
-    /// (`viewer`'s `HIDDEN_GAP`); off, the default, at its Frame Rate as in
-    /// front, so a box in the back keeps its pace
+    /// Slow in Background (Slow When Not Focused, a GM's petition 1634), each
+    /// window's by its place as Controller Focus is: on, the default since
+    /// 2026-12-08 (the owner: "cap windows not used at 30"; three boxes at a
+    /// 144 Hz handheld's refresh each pegged its graphics), natively a window
+    /// not in front draws at most the game's 30 a second (`frame_gap`), as
+    /// does one the system reports covered or minimised (`viewer`'s
+    /// `HIDDEN_GAP`): the game's own frame, so a box following steps every
+    /// console frame as before (`viewer::follow_catch_up`); off, at its
+    /// Frame Rate as in front
     pub slow_unfocused: [bool; crate::multibox::PLACES],
     /// Capture Controller, one setting for every window: a Pad that several
     /// windows open share is read only by the one in front (`input::captured`)
@@ -2380,7 +2427,7 @@ impl Default for ClientOptions {
             ad_turn: false,
             first_person_body: false,
             controller: [Focus::Auto; crate::multibox::PLACES],
-            slow_unfocused: [false; crate::multibox::PLACES],
+            slow_unfocused: [true; crate::multibox::PLACES],
             capture: false,
             background_sound: true,
             ability_bars: ABILITY_BARS_GAME,
@@ -2535,8 +2582,10 @@ impl ClientOptions {
     /// `client.opt`: a line a setting, `name=value`; Camera Turn Speed and
     /// Fog only when they are not the game's, Screen Shake only when off, a
     /// window's Controller Focus as `controller.<window>` (from 1) only when
-    /// it is not Auto, a window's Slow When Not Focused as
-    /// `slow_unfocused.<window>=on` only when on, Capture Controller only when on, Sound in Background
+    /// it is not Auto, a window's Slow in Background as
+    /// `slow_unfocused.<window>=off` only when off (the builds before
+    /// 2026-12-08, off by default, wrote `=on` only when on: read as ever),
+    /// Capture Controller only when on, Sound in Background
     /// only when off, Ability Bars, NPC/PC Display, NPC/PC Distance and
     /// Name Distance only when not the game's, Overlapping Names only when
     /// Show, each Number Colors row only when not Default
@@ -2585,8 +2634,8 @@ impl ClientOptions {
         for (k, f) in self.controller.iter().enumerate().filter(|(_, f)| **f != Focus::Auto) {
             s.push_str(&format!("controller.{}={}\n", k + 1, f.key()));
         }
-        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| **on) {
-            s.push_str(&format!("slow_unfocused.{}=on\n", k + 1));
+        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| !**on) {
+            s.push_str(&format!("slow_unfocused.{}=off\n", k + 1));
         }
         if self.capture {
             s.push_str("capture_controller=on\n");
@@ -3576,7 +3625,7 @@ impl ClientOptions {
     /// the lines the windows share (Controller Focus, Capture Controller,
     /// Sound in Background, Update Notices) left to client.opt.
     fn rows_text(self) -> String {
-        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [false; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
+        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
     }
 }
 
@@ -3756,6 +3805,8 @@ thread_local! {
     static FRAME_DUE: Cell<f64> = const { Cell::new(0.0) };
     /// The display's refresh, in ms (`set_display_refresh`).
     static DISPLAY_GAP: Cell<f64> = const { Cell::new(1000.0 / 60.0) };
+    /// Whether this window is not the one in front (`set_in_back`, natively).
+    static IN_BACK: Cell<bool> = const { Cell::new(false) };
     /// What the windows share as `client.opt` last had it (`look_shared`):
     /// Capture Controller, Sound in Background and Update Notices.
     static FILE_SHARED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
@@ -4843,11 +4894,23 @@ pub fn loading_longer() -> bool {
     client().loading_longer
 }
 
-/// This window's Slow When Not Focused (petition 1634): its place's, off
-/// unless chosen.
+/// This window's Slow in Background (petition 1634): its place's, on unless
+/// turned off.
 pub fn slow_unfocused() -> bool {
     client().slow_unfocused[place()]
 }
+
+/// Natively, the window's loop says each turn whether this window is not
+/// the one in front (`input::Gamepads::in_front`: the focus, and no other
+/// window of the client come to the front since), for `frame_gap`. A page
+/// never says so: its pace in the back is the browser's.
+pub fn set_in_back(back: bool) {
+    IN_BACK.with(|b| b.set(back));
+}
+
+/// The most frames a second a window not in front draws with Slow in
+/// Background on: the game's own (`frames::FRAME_MS`).
+pub const BACK_GAP_MS: f64 = crate::frames::FRAME_MS;
 
 /// Changes it (the Extended page); kept only by Save Changes, beside the
 /// other windows' own.
@@ -4931,12 +4994,14 @@ fn take(due: f64, now: f64, gap: f64) -> Option<f64> {
 
 /// The gap the frames keep, in ms (0: none): the Frame Rate's; with the
 /// display's and VSync off, the display's refresh, so that a loop no present
-/// paces never spins through thousands of frames a second.
+/// paces never spins through thousands of frames a second; a window not in
+/// front with Slow in Background on, at least the game's own (`BACK_GAP_MS`).
 fn frame_gap() -> f64 {
-    match frame_rate().gap_ms() {
+    let g = match frame_rate().gap_ms() {
         0.0 if !vsync() => DISPLAY_GAP.with(|g| g.get()),
         g => g,
-    }
+    };
+    if IN_BACK.with(|b| b.get()) && slow_unfocused() { g.max(BACK_GAP_MS) } else { g }
 }
 
 /// Whether this frame is drawn under the Frame Rate: always without a cap;
@@ -5155,6 +5220,7 @@ pub mod testing {
         super::RECOMMENDED.with(|r| r.set(None));
         super::FRAME_DUE.with(|d| d.set(0.0));
         super::DISPLAY_GAP.with(|g| g.set(1000.0 / 60.0));
+        super::IN_BACK.with(|b| b.set(false));
         super::FILE_SHARED.with(|f| f.set(None));
         super::qol::set_off(0);
     }
@@ -7259,31 +7325,70 @@ mod tests {
     /// (here the first: no place taken) and keeps another window's as the
     /// file has it, though this one read the file before that window saved
     /// (its own copy says Auto there: written as it is, it would be lost).
-    /// Slow When Not Focused (petition 1634) is each window's, as Controller
-    /// Focus is: off by default and no line, `slow_unfocused.<window>=on` in
-    /// client.opt beside the other windows' own (one saved meanwhile kept),
-    /// never in a window's own file or the account's (the control: a
-    /// window's rows are). A line that is not on or off reads as off.
+    /// Slow in Background (petition 1634) is each window's, as Controller
+    /// Focus is: on by default (since 2026-12-08) and no line,
+    /// `slow_unfocused.<window>=off` in client.opt beside the other windows'
+    /// own (one saved meanwhile kept), never in a window's own file or the
+    /// account's (the control: a window's rows are). A line that is not on
+    /// or off reads as the default; the earlier builds' `=on` lines read on.
     #[test]
-    fn each_window_keeps_its_own_slow_when_not_focused() {
+    fn each_window_keeps_its_own_slow_in_background() {
         testing::reset(false);
-        assert!(!slow_unfocused(), "off by default");
-        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while off");
-        set_slow_unfocused(true);
-        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n").unwrap();
+        assert!(slow_unfocused(), "on by default");
+        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while on");
+        set_slow_unfocused(false);
+        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n").unwrap();
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=on\nslow_unfocused.3=on\n");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=off\nslow_unfocused.3=off\n");
         let both = ClientOptions::from_text(&kept);
-        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (true, false, true));
+        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (false, true, false));
         assert!(!both.rows_text().contains("slow_unfocused"), "a window's own file and the account's: never");
         assert!(both.rows_text().contains("brightness=5"), "the control: its rows are");
-        assert!(!ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=on\nslow_unfocused.99=on").slow_unfocused.iter().any(|&on| on), "odd lines: off");
-        set_slow_unfocused(false);
+        assert!(ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=off\nslow_unfocused.99=off").slow_unfocused.iter().all(|&on| on), "odd lines: on");
+        let old = ClientOptions::from_text("slow_unfocused.2=on\n");
+        assert!(old.slow_unfocused.iter().all(|&on| on), "an earlier build's line: on");
+        assert!(!old.to_text().contains("slow_unfocused"), "and written as none");
+        set_slow_unfocused(true);
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n", "this window's line gone, the other's kept");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n", "this window's line gone, the other's kept");
         testing::reset(false);
+    }
+
+    /// A window not in front draws at most the game's 30 a second with Slow
+    /// in Background on, whatever its Frame Rate and VSync, and as it chose
+    /// with it off; in front, as it chose (the control); the cap lifts at
+    /// once when it comes to the front.
+    #[test]
+    fn a_window_in_the_back_draws_at_the_games_30() {
+        testing::reset(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "the control: in front, VSync on, the present paces it");
+        set_in_back(true);
+        assert_eq!(frame_gap(), BACK_GAP_MS, "in the back: the game's 30");
+        assert!(frame_due(), "the first frame in the back is due");
+        assert!(!frame_due(), "the next not before a game frame later");
+        assert!(frame_wait().is_some(), "the loop sleeps meanwhile");
+        set_in_back(false);
+        assert!(frame_due(), "in front again: every frame, at once");
+        assert!(frame_wait().is_none());
+        set_in_back(true);
+        set_client(ClientOptions { vsync: false, ..client() });
+        set_display_refresh(Some(144_000));
+        assert_eq!(frame_gap(), BACK_GAP_MS, "VSync off at 144 Hz: 30 still");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), vsync: true, ..client() });
+        assert_eq!(frame_gap(), BACK_GAP_MS, "Frame Rate 60: 30");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Thirty), ..client() });
+        assert_eq!(frame_gap(), crate::frames::FRAME_MS, "Frame Rate 30: its own");
+        set_slow_unfocused(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), ..client() });
+        assert_eq!(frame_gap(), 1000.0 / 60.0, "Slow in Background off: its Frame Rate");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "and the display's");
+        set_display_refresh(None);
+        testing::reset(false);
+        assert_eq!(frame_gap(), 0.0, "a reset window is in front");
     }
 
     #[test]
@@ -7920,7 +8025,7 @@ mod tests {
     #[test]
     fn a_set_carries_the_settings_and_not_the_devices_own() {
         use crate::multibox::testing::set_place;
-        use transfer::{GRAPHICS_KEYS, build, entries, load};
+        use transfer::{GRAPHICS_KEYS, Kind, build, entries, load};
         testing::reset(false);
         set_place(Some(0));
         // device A: a login and a home shard on the card, an account's files
@@ -7950,7 +8055,7 @@ mod tests {
         testing::put("waypoints.opt", b"3 10 20\n");
         bump_generation();
         crate::hudlayout::testing_reset();
-        let e = entries(&a);
+        let e = entries(&a, Kind::Account);
         let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
         assert!(e[0].1[0x10..0x91].iter().all(|&b| b == 0) && e[0].1[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].iter().all(|&b| b == 0), "never the login or the home shard");
@@ -7959,7 +8064,7 @@ mod tests {
         assert!(client_text.contains("chat_always=on") && client_text.contains("auto_loot=on") && !client_text.contains("capture_controller"), "{client_text}");
         assert!(!client_text.contains("output="), "never the Output Device: {client_text}");
         assert_eq!(e[2].1, b"chat l 1 t 1\n", "the HUD as it is");
-        let set = build(&a);
+        let set = build(&a, Kind::Account);
         // device B: its own login, shard, graphics, window lines and layouts
         testing::reset(false);
         set_place(Some(0));
@@ -7978,10 +8083,10 @@ mod tests {
         testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
         bump_generation();
         let before: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
-        assert_eq!(load(b"not a set"), Err(crate::acctsettings::UNREADABLE), "the control");
+        assert_eq!(load(b"not a set", false), Err(crate::acctsettings::UNREADABLE), "the control");
         let after: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
         assert_eq!(before, after, "nothing changed");
-        let l = load(&set).unwrap();
+        let l = load(&set, false).unwrap();
         assert_eq!((l.kept.len(), l.unread.len()), (8, 0), "{l:?}");
         // the set's settings
         assert_eq!(GameOptions { compact: 0, ..game_options() }, GameOptions { compact: 0, ..a }, "the game's options");
@@ -8006,10 +8111,101 @@ mod tests {
         assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");
         // a later client's entry left, one that does not read skipped
         let odd = crate::acctsettings::pack(&[("later", b"x".to_vec()), ("game", vec![1; 10]), ("client", b"chat_always=off\n".to_vec())]);
-        let l = load(&odd).unwrap();
+        let l = load(&odd, false).unwrap();
         assert_eq!((l.kept, l.unread), (vec!["client".to_string()], vec!["game".to_string()]));
         assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
-        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])])), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])]), false), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        testing::reset(false);
+    }
+
+    /// The three codes (jibrish, 2026-12-08): Copy Settings Code's holds the
+    /// options and no UI or key, and pasted leaves the UI as it was here,
+    /// the interface's own settings (HUD scale, PC or controller) too; Copy
+    /// UI Code's holds the UI alone and pasted changes the UI and nothing
+    /// else; Copy Keybinds Code's holds the keys alone (the defaults' too)
+    /// and pasted changes the keys alone. The control: Save to Account's set
+    /// still holds all three.
+    #[test]
+    fn the_codes_hold_their_part_alone() {
+        use crate::multibox::testing::set_place;
+        use transfer::{Kind, build, entries, load};
+        let names = |kind: Kind, o: &GameOptions| -> Vec<&'static str> { entries(o, kind).iter().map(|(n, _)| *n).collect() };
+        testing::reset(false);
+        set_place(Some(0));
+        set_account("eqoaclassic.com", "dab");
+        // device A: options, a UI and keys of its own
+        let a = GameOptions { battle: 4, ..changed() };
+        let mut c = client();
+        (c.auto_loot, c.hud_scale, c.chat_width) = (true, 80, 60);
+        set_client(c);
+        assert!(save(&a));
+        let mut keys = crate::binds::Binds::default();
+        keys.bind_key(crate::binds::row_named("autorun").unwrap(), "wheelup");
+        set_binds(keys.clone());
+        let acct = |what: &str| account_file("eqoaclassic.com+dab", what);
+        testing::put(&acct("hud"), b"chat l 1 t 1
+");
+        testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3
+");
+        bump_generation();
+        crate::hudlayout::testing_reset();
+        assert_eq!(names(Kind::Options, &a), ["game", "client"], "the options: no UI, no keys");
+        assert_eq!(names(Kind::Ui, &a), ["interface", "hud", "windows-pc"], "the UI alone");
+        assert_eq!(names(Kind::Keys, &a), ["keys"], "the keys alone");
+        assert_eq!(names(Kind::Account, &a), ["game", "client", "hud", "windows-pc", "keys"], "the control: the account's holds all of it");
+        let (options, ui, key_code) = (build(&a, Kind::Options), build(&a, Kind::Ui), build(&a, Kind::Keys));
+        // device B: its own of each
+        let b_device = || {
+            testing::reset(false);
+            set_place(Some(0));
+            set_account("eqoaclassic.com", "jib");
+            let b = GameOptions { battle: 1, ..GameOptions::default() };
+            let mut c = client();
+            (c.auto_loot, c.hud_scale, c.chat_width) = (false, 120, 90);
+            set_client(c);
+            assert!(save(&b));
+            testing::put(&account_file("eqoaclassic.com+jib", "hud"), b"chat r 7 b 7
+");
+            bump_generation();
+            crate::hudlayout::testing_reset();
+        };
+        let jib = |what: &str| testing::kept(&account_file("eqoaclassic.com+jib", what));
+        // the options code
+        b_device();
+        let l = load(&options, true).unwrap();
+        assert_eq!(l.kept, ["game", "client"]);
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot), (4, true), "the options taken");
+        assert_eq!((c.hud_scale, c.chat_width), (120, 90), "the interface's settings stay this device's");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]), "the HUD stays");
+        assert_eq!((jib("windows-pc"), binds()), (None, crate::binds::Binds::default()), "no windows, no keys");
+        // the UI code
+        b_device();
+        let l = load(&ui, true).unwrap();
+        assert_eq!(l.kept, ["interface", "hud", "windows-pc"]);
+        let c = client();
+        assert_eq!((c.hud_scale, c.chat_width), (80, 60), "the interface's settings taken");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat l 1 t 1
+"[..]), "the HUD taken");
+        assert_eq!(jib("windows-pc").as_deref(), Some(&b"3 0.5 0.25 300 200 100 1 3
+"[..]), "the windows taken");
+        assert_eq!((game_options().battle, c.auto_loot, binds()), (1, false, crate::binds::Binds::default()), "the options and keys stay");
+        // the keybinds code
+        b_device();
+        let l = load(&key_code, true).unwrap();
+        assert_eq!(l.kept, ["keys"]);
+        assert_eq!(binds(), keys, "the keys taken");
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot, c.hud_scale), (1, false, 120), "nothing else");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]));
+        // the defaults' keys copied put the defaults back
+        set_binds(crate::binds::Binds::default());
+        let defaults = build(&GameOptions::default(), Kind::Keys);
+        set_binds(keys.clone());
+        load(&defaults, true).unwrap();
+        assert_eq!(binds(), crate::binds::Binds::default(), "the defaults back");
         testing::reset(false);
     }
 

@@ -280,16 +280,19 @@
 //!   among the sets the account keeps, "PC - Dec 7"; ✕ once asks, ✕ again
 //!   puts the set in place of the settings here, the graphics staying this
 //!   device's), both "Not on this server" where no server offers it (a PS2's
-//!   server, the title); Copy Settings Code (the same set as text on the
-//!   clipboard, natively the system's, in a page the browser's; Android has
-//!   none, which the page says) and Paste Settings Code (the game's edit box
-//!   for a code, Enter loading it), in the world on any server. What was
+//!   server, the title); Copy Settings Code (the options as text on the
+//!   clipboard, no UI and no keys), Copy UI Code (the UI alone) and Copy
+//!   Keybinds Code (the keys, buttons and macros alone; jibrish, 2026-12-08),
+//!   natively the system's clipboard, in a page the browser's (Android has
+//!   none, which the page says), and Paste Settings Code (the game's edit box
+//!   for any of the codes, Enter loading it), in the world on any server. What was
 //!   loaded is what Triangle on the menu puts back (`WndOptions::loaded`).
-//! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow When Not
-//!   Focused (Off by default: a window covered or minimised takes its frames
-//!   at its Frame Rate as in front; On: at the game's 30 a second, as every
-//!   window did before; each window's own, as Controller Focus is), then
-//!   Controller Focus, Capture Controller and Sound in Background.
+//! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow in
+//!   Background (On by default since 2026-12-08: a window not in front, or
+//!   covered or minimised, draws at the game's 30 a second; Off: at its
+//!   Frame Rate as in front, the default from 2026-11-11; each window's own,
+//!   as Controller Focus is), then Controller Focus, Capture Controller and
+//!   Sound in Background.
 //! Triangle goes back a step: a page to its group's categories (a lone
 //! category's to the groups), the categories to the groups, the groups to
 //! the options menu. They change as they are moved, Triangle on the options
@@ -1002,7 +1005,8 @@ impl WndOptions {
     /// the Number Colors rows (64 to 69) go round Default and
     /// `numcolor::PALETTE`; Settings Transfer's Load from Account (431) goes
     /// round the account's sets, and its Save to Account (430), Copy Settings
-    /// Code (432) and Paste Settings Code (433) do what their ✕ does
+    /// Code (432), Copy UI Code (434), Copy Keybinds Code (435) and Paste
+    /// Settings Code (433) do what their ✕ does
     /// (`transfer_act`). A slider (`slider_at`) makes its own
     /// sound, as a volume does; every other row sound 11.
     fn change(&mut self, o: &mut GameOptions, d: i32, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>) {
@@ -1060,7 +1064,7 @@ impl WndOptions {
                 c.merc_numbers = !c.merc_numbers;
                 crate::settings::set_client(c);
             }
-            // Slow When Not Focused: this window's (petition 1634)
+            // Slow in Background: this window's (petition 1634)
             SLOW_UNFOCUSED => crate::settings::set_slow_unfocused(!crate::settings::slow_unfocused()),
             16 => {
                 let all = Focus::ALL;
@@ -2126,8 +2130,8 @@ impl WndOptions {
         let refused = match row {
             Row::Save | Row::Load if !t.offered => Some(NOT_HERE),
             Row::Load if t.picked().is_none() => Some("None saved on this account"),
-            Row::Copy if cfg!(target_os = "android") => Some("Use Save to Account"),
-            Row::Copy | Row::Paste if !t.in_world => Some("Only in the world"),
+            Row::Copy | Row::CopyUi | Row::CopyKeys if cfg!(target_os = "android") => Some("Use Save to Account"),
+            Row::Copy | Row::CopyUi | Row::CopyKeys | Row::Paste if !t.in_world => Some("Only in the world"),
             _ => None,
         };
         if let Some(why) = refused {
@@ -2142,7 +2146,7 @@ impl WndOptions {
         t.said = match row {
             Row::Save => Some((row, "Saving...".to_string())),
             Row::Load => Some((row, "Loading...".to_string())),
-            Row::Copy | Row::Paste => None,
+            Row::Copy | Row::CopyUi | Row::CopyKeys | Row::Paste => None,
         };
         ups.push(OptionsUp::Transfer(row));
         cues.push(8);
@@ -2958,6 +2962,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TRANSFER_SAVE, "Save to Account"),
     (TRANSFER_LOAD, "Load from Account"),
     (TRANSFER_COPY, "Copy Settings Code"),
+    (TRANSFER_COPY_UI, "Copy UI Code"),
+    (TRANSFER_COPY_KEYS, "Copy Keybinds Code"),
     (TRANSFER_PASTE, "Paste Settings Code"),
     (FIRST_PERSON_BODY, "First Person Body"),
 ];
@@ -3005,12 +3011,17 @@ const WEAPON_SWAP_BACK: i32 = 140;
 /// not the next free, as Weapon Swap Back's 140 (402 onward are Picture's).
 const AUTO_WEAPON_SWAP: i32 = 420;
 /// Settings Transfer's rows (jibrish, 2026-12-07, `acctsettings`): Save to
-/// Account, Load from Account, Copy Settings Code and Paste Settings Code,
+/// Account, Load from Account, Copy Settings Code (Copy UI Code and Copy
+/// Keybinds Code after it, below) and Paste Settings Code,
 /// Other's last category. 430 on, not the next free, as Auto Weapon Swap's 420.
 const TRANSFER_SAVE: i32 = 430;
 const TRANSFER_LOAD: i32 = 431;
 const TRANSFER_COPY: i32 = 432;
 const TRANSFER_PASTE: i32 = 433;
+/// Copy UI Code and Copy Keybinds Code (jibrish, 2026-12-08), shown between
+/// Copy Settings Code and Paste Settings Code: 434 and 435, the next free.
+const TRANSFER_COPY_UI: i32 = 434;
+const TRANSFER_COPY_KEYS: i32 = 435;
 
 /// The Settings Transfer row of an item, if it is one.
 fn transfer_row(item: i32) -> Option<crate::acctsettings::Row> {
@@ -3019,6 +3030,8 @@ fn transfer_row(item: i32) -> Option<crate::acctsettings::Row> {
         TRANSFER_SAVE => Row::Save,
         TRANSFER_LOAD => Row::Load,
         TRANSFER_COPY => Row::Copy,
+        TRANSFER_COPY_UI => Row::CopyUi,
+        TRANSFER_COPY_KEYS => Row::CopyKeys,
         TRANSFER_PASTE => Row::Paste,
         _ => return None,
     })
@@ -3301,8 +3314,9 @@ const HUD_PROFILE: i32 = 256;
 /// Hotkey Label Size % (petition 2945), with the PC's Interface Size rows.
 const HOTKEY_LABEL: i32 = 254;
 
-/// Slow When Not Focused's item (a GM's petition 1634; natively:
-/// a page's pace in the back is the browser's).
+/// Slow in Background's item (a GM's petition 1634; on by default since
+/// 2026-12-08: a window not in front draws at the game's 30; natively: a
+/// page's pace in the back is the browser's).
 const SLOW_UNFOCUSED: i32 = 82;
 
 /// What a category's page says beside its Back legend.
@@ -3458,7 +3472,7 @@ const ALL_CATEGORIES: [Category; 35] = [
     Category { name: "Updates & Loading", items: &[29, 38, 84], note: Note::None, folder: F_SYSTEM },
     // what is kept and shared, Settings Transfer's rows (`acctsettings`) after
     // the two that were here
-    Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
+    Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
 ];
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
@@ -6300,7 +6314,7 @@ mod tests {
                 of(&["System"]),
                 vec![
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
-                    ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Paste Settings Code"]),
+                    ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                 ],
                 "System: the client itself"
@@ -6313,12 +6327,12 @@ mod tests {
         crate::settings::testing::reset(false);
     }
 
-    /// Slow When Not Focused (petition 1634): Off by default, turned by left
-    /// and right on its page, this window's alone (another window's place
-    /// kept as it was), and back with Triangle on the menu.
+    /// Slow in Background (petition 1634): On by default (since 2026-12-08),
+    /// turned by left and right on its page, this window's alone (another
+    /// window's place kept as it was), and back with Triangle on the menu.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn slow_when_not_focused_is_off_and_this_windows() {
+    fn slow_in_background_is_on_and_this_windows() {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
         let vui = vui();
@@ -6331,19 +6345,20 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         go(&mut w, &vui, &mut o, "Multi-boxing");
         assert_eq!(w.item, SLOW_UNFOCUSED, "its first row");
-        assert!(!crate::settings::slow_unfocused(), "off by default");
-        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(552, vui.language))));
+        assert!(crate::settings::slow_unfocused(), "on by default");
+        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(551, vui.language))));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(crate::settings::slow_unfocused(), "on");
-        assert_eq!(crate::settings::client().slow_unfocused.iter().filter(|&&on| on).count(), 1, "this window's alone");
+        assert!(!crate::settings::slow_unfocused(), "off");
+        assert_eq!(value_text(&vui, SLOW_UNFOCUSED), Some(wide(vui.words.get(552, vui.language))));
+        assert_eq!(crate::settings::client().slow_unfocused.iter().filter(|&&on| !on).count(), 1, "this window's alone");
         w.key(&vui, &mut r, &mut o, key::LEFT, 0, &mut cues, &mut ups);
-        assert!(!crate::settings::slow_unfocused(), "and back: two values");
+        assert!(crate::settings::slow_unfocused(), "and back: two values");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         // the page, System's menu, the folders, then Triangle on the menu
         for _ in 0..4 {
             w.key(&vui, &mut r, &mut o, key::TRIANGLE, 0, &mut cues, &mut ups);
         }
-        assert!(!crate::settings::slow_unfocused(), "Triangle on the menu puts it back");
+        assert!(crate::settings::slow_unfocused(), "Triangle on the menu puts it back");
         crate::settings::testing::reset(false);
     }
 
@@ -7175,7 +7190,7 @@ mod tests {
         assert_eq!((w.item, CATEGORIES[w.cat.unwrap()].name, CATEGORIES[w.cat.unwrap()].folder), (TRANSFER_SAVE, "Saving & Sharing", F_SYSTEM));
         ups.clear();
         // the title's: refused, said
-        for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
+        for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::CopyUi, TRANSFER_COPY_UI, "Only in the world"), (Row::CopyKeys, TRANSFER_COPY_KEYS, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
             assert_eq!(w.item, item);
             if matches!(row, Row::Save | Row::Load) {
                 assert_eq!(w.transfer.value(row), NOT_HERE);
@@ -7228,11 +7243,14 @@ mod tests {
         press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
         assert_eq!((cues.as_slice(), ups.as_slice(), note(&w).as_str()), (&[8][..], &[OptionsUp::Transfer(Row::Load)][..], "Loading..."), "the second loads");
         ups.clear();
-        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
-        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        for (row, note_text) in [(Row::Copy, "Copies your options"), (Row::CopyUi, "Copies your UI layout"), (Row::CopyKeys, "Copies keys and macros")] {
+            press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+            assert_eq!((w.transfer.value(row).as_str(), note(&w).as_str()), ("Copy", note_text), "{row:?}");
+            press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        }
         press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
         press(&mut w, &mut o, key::LEFT, &mut cues, &mut ups);
-        assert_eq!(ups, [OptionsUp::Transfer(Row::Copy), OptionsUp::Transfer(Row::Paste)]);
+        assert_eq!(ups, [OptionsUp::Transfer(Row::Copy), OptionsUp::Transfer(Row::CopyUi), OptionsUp::Transfer(Row::CopyKeys), OptionsUp::Transfer(Row::Paste)]);
         // a set loaded is Triangle's baseline; a change after it is put back
         let mut c = settings::client();
         c.chat_always = true;
