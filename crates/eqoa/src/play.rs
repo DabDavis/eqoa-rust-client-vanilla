@@ -5285,7 +5285,7 @@ impl Play {
         self.agree_item_links();
         // Options > Interface's Profanity Filter, to a server that asks (0x7E60)
         self.session.agree_profanity_filter(crate::settings::profanity_filter().wire());
-        self.drop_dead_target_info();
+        self.refresh_target_state();
         self.drop_lost_focus();
         self.drop_stale_mob_info(now);
         if self.has_self() {
@@ -11387,7 +11387,6 @@ impl Play {
         }
         eprintln!("play: an attack ability taken: the auto-attack on (Attack With Abilities)");
         self.attack_press();
-        self.attack.by_ability = self.auto_attack;
     }
 
     /// Whether `id` is a creature to fight: not the player nor its side
@@ -11402,22 +11401,8 @@ impl Play {
         e.p18 & 2 == 0 && e.p19 != 0 && c.npc_flags & 0x80 == 0 && c.p256 != 2 && !self.own_side(e)
     }
 
-    /// `VIClient::Process`'s part of the options: with Auto Attack on, a
-    /// target gone, not to be fought or oneself stops it; the faction and
-    /// loot filters sent when they change (201, 202: off, then 1), and once
-    /// after the world entry (then 0).
+    /// Send the faction and loot filters after world entry and when either changes.
     fn options_tick(&mut self) {
-        // an auto-attack an ability started (petition 3015) ends with its
-        // target, as the Auto Attack option's does
-        if !self.auto_attack {
-            self.attack.by_ability = false;
-        }
-        if (self.options.auto_attack != 0 || self.attack.by_ability) && self.target != u32::MAX && self.auto_attack {
-            let alive = self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| e.p19 != 0);
-            if !alive || Some(self.target) == self.self_id32() {
-                self.auto_attack = false;
-            }
-        }
         let on = (self.options.no_faction == 0, self.options.no_loot == 0);
         let sent = self.filters_sent;
         let mut send = |op: u16, on: bool, b: u8| {
@@ -13788,9 +13773,20 @@ impl Play {
         true
     }
 
-    fn drop_dead_target_info(&mut self) {
-        if self.target != u32::MAX && self.entities.slots.iter().flatten().any(|e| e.id == self.target && e.p19 == 0) {
+    /// Process the target's latest entity update before the client animates
+    /// a swing. Keep the corpse selected so the next press can loot it.
+    fn refresh_target_state(&mut self) {
+        if self.target == u32::MAX {
+            self.auto_attack = false;
+            return;
+        }
+        let target = self.entities.slots.iter().flatten().find(|e| e.id == self.target);
+        let dead = target.is_some_and(|e| e.p19 == 0 || e.p18 & 2 != 0 || e.creature.as_ref().is_some_and(|c| c.state == 14));
+        if dead {
             self.target_info = None;
+        }
+        if self.auto_attack && (dead || target.is_none() || Some(self.target) == self.self_id32()) {
+            self.auto_attack = false;
         }
     }
 
@@ -15515,7 +15511,6 @@ mod commands {
         sent_000f(&mut p);
         assert_eq!(try_(&mut p, 10, foe), (false, true), "on: started when the server took it");
         assert!(sent_000f(&mut p), "as the attack button: 0x000F");
-        assert!(p.attack.by_ability);
         assert_eq!(try_(&mut p, 11, foe), (false, false), "a heal");
         assert_eq!(try_(&mut p, 10, pet), (false, false), "at the pet");
         p.auto_attack = false;
@@ -15527,6 +15522,44 @@ mod commands {
         assert_eq!(try_(&mut p, 10, foe), (false, false), "locked off by the server");
         qol::set_off(0);
         crate::settings::testing::reset(false);
+    }
+
+    #[test]
+    fn a_finished_fight_stops_local_swings_and_keeps_the_corpse_lootable() {
+        for toggle in [0, 1] {
+            let mut p = play();
+            let id: u32 = 0x200;
+            p.options.auto_attack = toggle;
+            p.session.record = Some(Vec::new());
+            p.entities.slots[4] = Some(net::entity::Entity {
+                id, kind: net::entity::TYPE_CREATURE, p18: 1, p19: 255,
+                creature: Some(Default::default()), ..Default::default()
+            });
+            p.target_id(id);
+            p.attack_press();
+            p.refresh_target_state();
+            assert!(p.auto_attack, "a live target is still being fought");
+
+            // The server keeps the same entity and ID for looting.
+            let corpse = p.entities.slots[4].as_mut().unwrap();
+            corpse.p18 = 3;
+            corpse.p19 = 0;
+            corpse.creature.as_mut().unwrap().state = 14;
+            p.refresh_target_state();
+            assert!(!p.auto_attack, "swings continued on the corpse with toggle={toggle}");
+            assert_eq!(p.target, id);
+            p.attack_press();
+            assert!(p.session.record.as_ref().unwrap().iter().any(|(_, m)| m.starts_with(&[0x15, 0])));
+
+            let foe = p.entities.slots[4].as_mut().unwrap();
+            foe.p18 = 1;
+            foe.p19 = 255;
+            foe.creature.as_mut().unwrap().state = 0;
+            p.attack_press();
+            p.clear_target();
+            p.refresh_target_state();
+            assert!(!p.auto_attack, "swings continued after clearing the target");
+        }
     }
 
     /// Heirloom 2897: a dead pickclaw shaman with the player's merc standing
@@ -18014,18 +18047,18 @@ mod commands {
         p.target = 0x13B875E;
         p.target_info = Some(1);
         p.entities.slots[4] = Some(net::entity::Entity { id: 0x13B875E, kind: 130, p19: 40, ..Default::default() });
-        p.drop_dead_target_info();
+        p.refresh_target_state();
         assert_eq!(p.target_info, Some(1), "the control: alive, the face stays");
         p.entities.slots[4].as_mut().unwrap().p19 = 0;
-        p.drop_dead_target_info();
+        p.refresh_target_state();
         assert_eq!(p.target_info, None, "dead: no face");
         p.entities.slots[4].as_mut().unwrap().p19 = 40;
-        p.drop_dead_target_info();
+        p.refresh_target_state();
         assert_eq!(p.target_info, None, "and not back before a 0x0010");
         // another creature at 0 is not the target's death
         p.target_info = Some(1);
         p.entities.slots[5] = Some(net::entity::Entity { id: 0x42, kind: 130, p19: 0, ..Default::default() });
-        p.drop_dead_target_info();
+        p.refresh_target_state();
         assert_eq!(p.target_info, Some(1));
     }
 
