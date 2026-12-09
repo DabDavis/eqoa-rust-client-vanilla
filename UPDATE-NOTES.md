@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Higher frame rates where many characters are around, same picture
+
+- **More frames a second in busy places, and the picture is exactly the same, to the pixel.** On a gaming graphics card the game is usually held back by the computer's processor rather than the card, and this cuts the processor's work for each frame.
+- **Characters, NPCs and pets behind you or off the side of the screen are no longer drawn into the picture.** Before, every character within view distance was drawn every frame, even the ones the camera could not see. They still cast their shadows and show in the water as before. On Freeport's docks with every lighting option on, each frame now sends about a third as many drawing commands, and the frame rate went from about 57 to about 75 on an RTX 5070 laptop.
+- **Sun Shadows draw only what can cast a shadow into your view**, and only the part of each shadow layer your view can use. On a laptop's built-in graphics the sun's shadows cost 20 to 40% less: in Neriak, from about 3.8 ms of each frame to about 2.3 ms.
+- Nothing else changes. Characters you can see are drawn exactly as before.
+
 ## 2026-12-09 · A Mercenaries menu, and hiding other people's mercs
 
 - **Every mercenary option is now in one place: Options → Extended → Mercenaries.** It has two pages:
