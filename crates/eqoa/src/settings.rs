@@ -1967,6 +1967,10 @@ pub struct ClientOptions {
     /// Quest Markers (under the Quest Helper, on by default): the map's and
     /// the minimap's quest marks; the map's own key (J, R3) turns it.
     pub quest_markers: bool,
+    /// The map's quest filter (its Quests list, `map::quests::Filter`; every
+    /// quest by default), told to a server that takes one; kept as
+    /// `quest_filter=<key>` when not every quest.
+    pub quest_filter: crate::map::quests::Filter,
     /// Quest Tracker (under the Quest Helper, on by default): the HUD's list
     /// of the quests under way under the minimap, each step's objectives
     /// counted ("Bat Eye 0/3"); off, none.
@@ -2542,6 +2546,7 @@ impl Default for ClientOptions {
             town_map: true,
             quest_helper: true,
             quest_markers: true,
+            quest_filter: crate::map::quests::Filter::All,
             quest_tracker: true,
             art: esf::Era::Frontiers,
             vsync: true,
@@ -2962,6 +2967,11 @@ impl ClientOptions {
             if on {
                 s.push_str(&format!("{key}=on\n"));
             }
+        }
+        // the map's quest filter only when not every quest
+        if self.quest_filter != crate::map::quests::Filter::All {
+            s.push_str(&format!("quest_filter={}
+", self.quest_filter.key()));
         }
         // Map Pointer only when Camera
         if self.map_pointer != crate::map::Pointer::Facing {
@@ -3439,6 +3449,7 @@ impl ClientOptions {
                 ("quest_helper", "off") => c.quest_helper = false,
                 ("quest_markers", "on") => c.quest_markers = true,
                 ("quest_markers", "off") => c.quest_markers = false,
+                ("quest_filter", v) => c.quest_filter = crate::map::quests::Filter::from_key(v),
                 ("quest_tracker", "on") => c.quest_tracker = true,
                 ("quest_tracker", "off") => c.quest_tracker = false,
                 ("overlapping_names", "show") => c.overlapping_names = true,
@@ -4900,6 +4911,21 @@ pub fn quest_markers() -> bool {
 pub fn set_quest_markers(on: bool) -> Result<(), String> {
     let mut c = client();
     c.quest_markers = on;
+    set_client(c);
+    save_client()
+}
+
+/// The map's quest filter (its Quests list).
+pub fn quest_filter() -> crate::map::quests::Filter {
+    client().quest_filter
+}
+
+/// The map's quest filter taken from its Quests list, the marks shown with
+/// it, kept at once.
+pub fn set_quest_filter(f: crate::map::quests::Filter) -> Result<(), String> {
+    let mut c = client();
+    c.quest_filter = f;
+    c.quest_markers = true;
     set_client(c);
     save_client()
 }
@@ -7271,6 +7297,30 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
         assert_eq!(ClientOptions::from_text("map_pointer=facing"), d);
         assert_eq!(ClientOptions::from_text("map_pointer=sideways"), d, "anything else: the default");
+    }
+
+    /// The map's quest filter: every quest by default and then written
+    /// nothing; each other filter kept by its key and read back; an unknown
+    /// key every quest. Taking one shows the marks.
+    #[test]
+    fn the_quest_filter_is_kept_when_not_every_quest() {
+        use crate::map::quests::Filter;
+        let d = ClientOptions::default();
+        assert_eq!(d.quest_filter, Filter::All);
+        assert!(!d.to_text().contains("quest_filter"), "the default writes nothing");
+        for f in [Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt] {
+            let c = ClientOptions { quest_filter: f, ..Default::default() };
+            let t = c.to_text();
+            assert!(t.contains(&format!("quest_filter={}
+", f.key())), "{t}");
+            assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        }
+        assert_eq!(ClientOptions::from_text("quest_filter=sideways"), d, "anything else: every quest");
+        testing::reset(false);
+        set_quest_markers(false).unwrap();
+        set_quest_filter(Filter::Epic).unwrap();
+        assert!(quest_markers() && quest_filter() == Filter::Epic, "taken: shown with it");
+        testing::reset(false);
     }
 
     #[test]

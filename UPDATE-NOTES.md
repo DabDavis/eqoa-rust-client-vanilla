@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Quest filters on the map
+
+- **New: the map's Quests button opens a list of quest filters**: All Quests, **Spells**, **Armor**, **New Places**, **Epic & Path**, **Hunt & Gather**, and Hide Quests. J on a keyboard and R3 on a pad open it too; up and down move through it, Enter (✕) or a click picks a row, Escape (△) or J closes it. A line under the map's title then names the filter, for example *Quests: Spells*, and the filter is kept for next time.
+- With a filter on, the map and the minimap mark only that kind of quest: Spells, quests that give your class a spell or ability; Armor, quests that give you armor or a shield; New Places, quests that open travel to a new place (the Plane of Disease, the Plane of Sky, Zaoran Plateau and the rest); Epic & Path, the 30, 40 and 49 path quests, the tank exemplars and the level 60 epics; Hunt & Gather, the hunt and gather quests.
+- **Each filter also marks the quests that lead to those**, the earlier quests of the same chain, and their card says where they lead, such as *Leads to Further Training (level 3)* or *Leads to travel to the Plane of Sky*. A quest that opens a place says *Opens travel to ...*.
+- **The next quest of each chain shows before you can take it**: if you have finished the level 30 path quest and are not level 40 yet, the level 40 path quest is marked, faded, and its card says *For level 40: not yet*. A quest that needs no earlier quest shows this way when it is within ten levels of yours. A filter also shows quests below your level that you haven't done, not only those near it.
+- On a server without filters the Quests button shows or hides the quest marks as before. All Quests is exactly the map you had.
+
 ## 2026-12-09 · Higher frame rates where many characters are around, same picture
 
 - **More frames a second in busy places, and the picture is exactly the same, to the pixel.** On a gaming graphics card the game is usually held back by the computer's processor rather than the card, and this cuts the processor's work for each frame.

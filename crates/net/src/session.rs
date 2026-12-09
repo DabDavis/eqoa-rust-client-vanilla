@@ -692,8 +692,14 @@ pub const ARMOR_GEAR_SIZE: usize = LIVE_GEAR_SIZE + 24;
 /// the player is in the world, answered 1 to have them and 0 to stop
 /// (`agree_quest_marks`, the Quest Helper's). A PS2 ignores the offer, as it
 /// does [`OP_ENTITY_VIEW`]'s; a client with the Quest Helper off answers
-/// nothing, and nothing is asked of a server that made none.
+/// nothing, and nothing is asked of a server that made none. An offer with
+/// [`QUEST_MARKS_FILTERS`] takes the map's quest filter in the answer's
+/// second byte (`map::quests::Filter::bits`: the filter's quests alone, and
+/// the next of each chain for later, [`QUEST_FLAG_LATER`]).
 pub const OP_QUEST_MARKERS: u16 = 0x7E03;
+/// [`OP_QUEST_MARKERS`]' offer bit: the server takes a quest filter in the
+/// answer (go-eqoa-server's `questMarksOfferFilters`).
+pub const QUEST_MARKS_FILTERS: u32 = 2;
 /// go-eqoa-server's own, no retail message: others' power, for the Power Bars
 /// the client draws under its group members' and its pet's health (the game
 /// shows no one's but the player's own). A u32 after the opcode, both ways:
@@ -733,6 +739,10 @@ pub const OP_QUEST_MARKERS_DATA: u16 = 0x7E04;
 /// its rewards for the class), which the map, the minimap and the tracker mark
 /// in their own colour.
 pub const QUEST_FLAG_ABILITY: u8 = 1;
+/// A quest's flag after [`OP_QUEST_MARKERS_DATA`]'s set: a filter's quest
+/// the player's level alone keeps from it, to be taken at its lowest level
+/// (go-eqoa-server's `questFlagLater`; the map says "for level N").
+pub const QUEST_FLAG_LATER: u8 = 2;
 /// go-eqoa-server's own too: the quest tracker the HUD draws (each quest
 /// under way and what its step asks, counted: "Bat Eye 0/3"), offered and
 /// answered as [`OP_QUEST_MARKERS`] is (`agree_quest_progress`).
@@ -1509,6 +1519,9 @@ pub struct MarkQuest {
     pub detail: String,
     /// it gives the player's class an ability ([`QUEST_FLAG_ABILITY`])
     pub ability: bool,
+    /// a filter's quest for later: taken at its lowest level
+    /// ([`QUEST_FLAG_LATER`])
+    pub later: bool,
 }
 
 impl QuestMark {
@@ -1516,6 +1529,12 @@ impl QuestMark {
     /// is drawn in the ability quests' colour (`map::quests::ABILITY`).
     pub fn ability(&self) -> bool {
         self.quests.iter().any(|q| q.ability)
+    }
+
+    /// Whether every quest on it is for later ([`QUEST_FLAG_LATER`]): the
+    /// mark is drawn faded (`map::quests::LATER`).
+    pub fn later(&self) -> bool {
+        !self.quests.is_empty() && self.quests.iter().all(|q| q.later)
     }
 }
 
@@ -1535,7 +1554,7 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
             .map(|_| {
                 let name = text(r);
                 let levels = (r.u8(), r.u8());
-                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false }
+                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false, later: false }
             })
             .collect();
         out.push(QuestMark { kind, world, x, z, npc, quests });
@@ -1547,7 +1566,9 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
     let n: usize = out.iter().map(|m| m.quests.len()).sum();
     if r.data.len() >= r.pos + n {
         for q in out.iter_mut().flat_map(|m| m.quests.iter_mut()) {
-            q.ability = r.u8() & QUEST_FLAG_ABILITY != 0;
+            let f = r.u8();
+            q.ability = f & QUEST_FLAG_ABILITY != 0;
+            q.later = f & QUEST_FLAG_LATER != 0;
         }
     }
     Some(out)
@@ -2038,11 +2059,13 @@ pub struct Session {
     /// map's Ctrl+click asks for its spot (`map_travel_to`); gone with the
     /// connection, as the GM's channel goes with its login.
     pub map_travel: bool,
-    /// Whether the server offered quest marks ([`OP_QUEST_MARKERS`]), what it
-    /// was last told (none since the offer), and the set it last sent
+    /// Whether the server offered quest marks ([`OP_QUEST_MARKERS`]), with a
+    /// filter taken ([`QUEST_MARKS_FILTERS`]), what it was last told (the
+    /// answer's u32; none since the offer), and the set it last sent
     /// ([`OP_QUEST_MARKERS_DATA`]).
     pub quest_marks_offer: bool,
-    quest_marks_asked: Option<bool>,
+    pub quest_marks_filters: bool,
+    quest_marks_asked: Option<u32>,
     pub quest_marks: Vec<QuestMark>,
     /// The same for the quest tracker ([`OP_QUEST_PROGRESS`],
     /// [`OP_QUEST_PROGRESS_DATA`]).
@@ -2340,6 +2363,7 @@ impl Session {
             jumps: false,
             map_travel: false,
             quest_marks_offer: false,
+            quest_marks_filters: false,
             quest_marks_asked: None,
             quest_marks: Vec::new(),
             quest_progress_offer: false,
@@ -2751,17 +2775,24 @@ impl Session {
     /// stop when that changes; one that made no offer is told nothing, nor is
     /// one never asked for them (the Quest Helper off from the start: as a
     /// client without it, it answers nothing). Off, the set it sent is
-    /// forgotten.
-    pub fn agree_quest_marks(&mut self, want: bool) {
+    /// forgotten. `filter` is the map's quest filter (`map::quests::Filter`'s
+    /// bits, 0 every quest), told only to a server that takes one
+    /// ([`QUEST_MARKS_FILTERS`]) and again when it changes.
+    pub fn agree_quest_marks(&mut self, want: bool, filter: u8) {
         if !want {
             self.quest_marks.clear();
         }
-        if !self.quest_marks_offer || self.quest_marks_asked.unwrap_or(false) == want {
+        let value = match (want, self.quest_marks_filters) {
+            (false, _) => 0,
+            (true, true) => 1 | (filter as u32) << 8,
+            (true, false) => 1,
+        };
+        if !self.quest_marks_offer || self.quest_marks_asked.unwrap_or(0) == value {
             return;
         }
-        self.quest_marks_asked = Some(want);
+        self.quest_marks_asked = Some(value);
         let mut w = Writer::op(OP_QUEST_MARKERS);
-        w.u32(want as u32);
+        w.u32(value);
         self.send(&w.data);
     }
 
@@ -3469,6 +3500,7 @@ impl Session {
                 // the old connection's channels go with it
                 self.early_states.clear();
                 self.quest_marks_offer = false;
+                self.quest_marks_filters = false;
                 self.quest_marks_asked = None;
                 // others' power: offered again at the next world entry
                 self.power_bars_offer = false;
@@ -4176,9 +4208,10 @@ impl Session {
             // entry): told afresh what the client wants (`agree_quest_marks`,
             // `agree_quest_progress`), the server's player being a new one
             OP_QUEST_MARKERS => {
-                r.u32();
+                let offer = r.u32();
                 if !r.error {
                     self.quest_marks_offer = true;
+                    self.quest_marks_filters = offer & QUEST_MARKS_FILTERS != 0;
                     self.quest_marks_asked = None;
                 }
             }
@@ -6317,13 +6350,13 @@ mod tests {
             sent.borrow_mut().clear();
             m
         };
-        s.agree_quest_marks(true);
+        s.agree_quest_marks(true, 0);
         assert_eq!(answers(&mut s), [], "no offer, nothing asked");
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 1, 0, 0, 0]);
-        s.agree_quest_marks(false);
+        s.agree_quest_marks(false, 0);
         assert_eq!(answers(&mut s), [], "the Quest Helper off from the start: nothing answered, as today's");
-        s.agree_quest_marks(true);
-        s.agree_quest_marks(true);
+        s.agree_quest_marks(true, 0);
+        s.agree_quest_marks(true, 0);
         assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "asked once");
 
         let text = |b: &mut Vec<u8>, t: &str| {
@@ -6348,7 +6381,7 @@ mod tests {
                 x: 25403.5,
                 z: 15725.5,
                 npc: "Malsis".into(),
-                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false }],
+                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false, later: false }],
             }]
         );
         assert!(!s.quest_marks[0].ability(), "a set without flags: none an ability quest");
@@ -6363,9 +6396,67 @@ mod tests {
         assert!(!s.quest_marks[0].ability(), "the control: a clear flag");
         deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 4].to_vec());
         assert_eq!(s.quest_marks.len(), 1, "a short set is not taken");
-        s.agree_quest_marks(false);
+        s.agree_quest_marks(false, 0);
         assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 0, 0, 0, 0])], "and stopped");
         assert!(s.quest_marks.is_empty(), "off: the set forgotten");
+    }
+
+    // The map's quest filters: a server whose offer has no filters bit is
+    // told 1 whatever the filter (the control: as before them); one with it
+    // is told the filter in the answer's second byte, again when it changes
+    // and not when it stays; a set's later flag read beside the ability's.
+    #[test]
+    fn quest_marks_filter_answer_and_later_flag() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0x03, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 1, 0, 0, 0]);
+        assert!(!s.quest_marks_filters);
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "no filters offered: 1");
+        s.agree_quest_marks(true, 8);
+        assert_eq!(answers(&mut s), [], "nor again for another filter");
+        // a server that takes them (offered again at a world entry)
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 3, 0, 0, 0]);
+        assert!(s.quest_marks_offer && s.quest_marks_filters);
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 4, 0, 0])], "the filter in the second byte");
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [], "the same: nothing");
+        s.agree_quest_marks(true, 0);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "every quest again");
+        s.agree_quest_marks(false, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 0, 0, 0, 0])], "off: 0 whatever the filter");
+
+        let text = |b: &mut Vec<u8>, t: &str| {
+            b.push(t.len() as u8);
+            b.extend_from_slice(t.as_bytes());
+        };
+        let mut m = vec![0x04, 0x7E, 1, 1, 0];
+        m.extend_from_slice(&0f32.to_le_bytes());
+        m.extend_from_slice(&0f32.to_le_bytes());
+        text(&mut m, "Guildmaster");
+        m.push(2);
+        for (name, lv) in [("Path", 40u8), ("Spark", 3)] {
+            text(&mut m, name);
+            m.extend_from_slice(&[lv, 60]);
+            text(&mut m, "");
+            text(&mut m, "");
+        }
+        m.extend_from_slice(&[QUEST_FLAG_LATER, QUEST_FLAG_ABILITY | QUEST_FLAG_LATER]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
+        let q = &s.quest_marks[0].quests;
+        assert!(q[0].later && !q[0].ability && q[1].later && q[1].ability, "{q:?}");
+        assert!(s.quest_marks[0].later(), "every quest for later: the mark's");
+        let n = m.len();
+        m[n - 2] = 0;
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m);
+        assert!(!s.quest_marks[0].later(), "the control: one to take now");
     }
 
     // The pet's effects (go-eqoa-server's 0x7E32/0x7E33): nothing asked with

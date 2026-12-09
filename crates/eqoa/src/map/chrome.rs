@@ -23,6 +23,9 @@ const KEY_LEGEND: [&str; 10] = ["M Close", "Space Center", "+ - or wheel Zoom", 
 /// map's: how it is moved through, taken from and closed.
 const PAD_LEGEND_PLACES: [(i32, &str); 3] = [(-1, "Up, down: a place"), (66, "Show it"), (65, "Close the list")];
 const KEY_LEGEND_PLACES: [&str; 3] = ["Up, down: a place", "Enter or click Show it", "Escape or P Close the list"];
+/// The legend while the Quests list is up (`quests::FilterList`).
+const PAD_LEGEND_QUESTS: [(i32, &str); 3] = [(-1, "Up, down: a filter"), (66, "Choose it"), (65, "Close the list")];
+const KEY_LEGEND_QUESTS: [&str; 3] = ["Up, down: a filter", "Enter or click Choose it", "Escape or J Close the list"];
 /// In a group, the legend's words for the waypoint keys, the group's beside
 /// the player's own (`group_waypoint`): □ held, a finger held, O or a click
 /// with Shift.
@@ -57,6 +60,13 @@ pub struct Chrome {
     /// while a server offers quest marks (`quests`): whether they are shown,
     /// for their button and the legend's R3 (J on a keyboard)
     pub quests: Option<bool>,
+    /// the quest filter shown (`quests::Filter`'s label), none for every
+    /// quest: a line under the title names it, in the lit camps' gold
+    /// (`quest_filter_line`)
+    pub quest_filter: Option<&'static str>,
+    /// the Quests list, while it is up (`quests::FilterList`): its rows as
+    /// the list of places' are drawn, each row's hit `KEY_QUEST_ROW` past
+    pub quest_list: Option<Places>,
     /// the world's place under the pointer (or a pad's cross once the map is
     /// panned), as words, under the title (F3 20261026-090726, a player's
     /// ask: "X, Y coordinates of cursor position displayed on map")
@@ -91,6 +101,14 @@ pub struct Places {
 /// The list's selected row's words, and a row that is what the map shows.
 const SELECTED: [f32; 4] = [1.0, 0.82, 0.25, 1.0];
 const CURRENT: [f32; 4] = [0.6, 0.9, 1.0, 1.0];
+
+/// The quest filter's line under the title while one is shown with the
+/// marks ("Quests: Spells (J or Quests to change)"), none for every quest or
+/// with the marks hidden.
+pub fn quest_filter_line(c: &Chrome) -> Option<String> {
+    let f = c.quest_filter.filter(|_| c.quests == Some(true))?;
+    Some(format!("Quests: {f} ({}Quests to change)", if c.keyboard { "J or " } else { "" }))
+}
 
 /// A panel the size of `w` x `h` at `at` (VIWndGoto's).
 pub fn panel(vui: &Vui, r: &mut dyn Raster, at: [i32; 2], w: i32, h: i32) {
@@ -211,16 +229,19 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
     vui.draw_string_ex(r, &s, tl[0] + m + 6, y + 3, NAME, true);
     let mut y = y;
     let lines = [c.progress.map(|(done, of)| format!("Drawing the map: {done} of {of} areas")), c.pointer.clone()].into_iter().flatten().map(|w| (w, NAME));
-    for (words, color) in lines.chain(c.filter.clone().map(|n| (n, super::markers::LIT))).chain(c.notice.clone().map(|n| (n, NOTICE))) {
+    let quest_filter = quest_filter_line(c).map(|n| (n, super::markers::LIT));
+    for (words, color) in lines.chain(c.filter.clone().map(|n| (n, super::markers::LIT))).chain(quest_filter).chain(c.notice.clone().map(|n| (n, NOTICE))) {
         let s = wide(&words);
         let tw = r.string_width(&s).max(0);
         y += line + 4;
         panel(vui, r, [tl[0] + m, y], tw + 12, line);
         vui.draw_string_ex(r, &s, tl[0] + m + 6, y + 3, color, true);
     }
-    // the list of places under them (`places`): one panel as wide as its
-    // widest row, the rows shown from `top`, each a hit of its own
-    if let Some(p) = &c.places {
+    // the list of places under them (`places`), or the Quests list
+    // (`quests::FilterList`): one panel as wide as its widest row, the rows
+    // shown from `top`, each a hit of its own
+    for (list, row_key) in [(&c.places, super::KEY_PLACE_ROW), (&c.quest_list, super::KEY_QUEST_ROW)] {
+        let Some(p) = list else { continue };
         let shown: Vec<(usize, &(String, bool))> = p.rows.iter().enumerate().skip(p.top).take(super::places::SHOWN).collect();
         let more = (p.top > 0, p.top + super::places::SHOWN < p.rows.len());
         let wide_rows: Vec<Vec<u16>> = shown.iter().map(|(_, (w, _))| wide(w)).collect();
@@ -240,7 +261,7 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
                 vui.draw_string_ex(r, &wide(">"), tl[0] + m + 4, ry + 3, SELECTED, true);
             }
             vui.draw_string_ex(r, s, tl[0] + m + 14, ry + 3, color, true);
-            hits.push(([tl[0] + m, ry, tl[0] + m + lw, ry + line], super::KEY_PLACE_ROW + *i as i32));
+            hits.push(([tl[0] + m, ry, tl[0] + m + lw, ry + line], row_key + *i as i32));
             ry += line;
         }
         if more.1 {
@@ -248,13 +269,16 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
         }
     }
     // the legend: its pieces (a glyph or none, and words) in lines that fit
-    let mut pieces: Vec<(i32, &str)> = match (c.keyboard, c.places.is_some()) {
-        (true, false) => KEY_LEGEND.iter().map(|s| (-1, *s)).collect(),
-        (false, false) => PAD_LEGEND.to_vec(),
-        (true, true) => KEY_LEGEND_PLACES.iter().map(|s| (-1, *s)).collect(),
-        (false, true) => PAD_LEGEND_PLACES.to_vec(),
+    let list_up = c.places.is_some() || c.quest_list.is_some();
+    let mut pieces: Vec<(i32, &str)> = match (c.keyboard, c.places.is_some(), c.quest_list.is_some()) {
+        (true, false, false) => KEY_LEGEND.iter().map(|s| (-1, *s)).collect(),
+        (false, false, false) => PAD_LEGEND.to_vec(),
+        (true, true, _) => KEY_LEGEND_PLACES.iter().map(|s| (-1, *s)).collect(),
+        (false, true, _) => PAD_LEGEND_PLACES.to_vec(),
+        (true, false, true) => KEY_LEGEND_QUESTS.iter().map(|s| (-1, *s)).collect(),
+        (false, false, true) => PAD_LEGEND_QUESTS.to_vec(),
     };
-    if c.town && c.places.is_none() {
+    if c.town && !list_up {
         // the town's map: M (✕) goes to the world's
         for p in &mut pieces {
             if p.1 == "M Close" {
@@ -264,7 +288,7 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
             }
         }
     }
-    if c.places.is_some() {
+    if list_up {
         // the list's keys alone
     } else if c.group {
         // the group's waypoint beside the player's own
@@ -281,13 +305,13 @@ pub fn draw(r: &mut dyn Raster, vui: &Vui, c: &Chrome) -> Vec<Button> {
             }
         }
     }
-    if c.travel && c.places.is_none() {
+    if c.travel && !list_up {
         // a GM's: after the waypoints' keys, a keyboard's and a pad's alike
         // (a mouse goes with either)
         let at = pieces.iter().rposition(|p| p.1.contains("aypoint")).map_or(pieces.len(), |i| i + 1);
         pieces.insert(at, (-1, LEGEND_TRAVEL));
     }
-    if c.quests.is_some() && c.places.is_none() {
+    if c.quests.is_some() && !list_up {
         // after the towns' key (R3's glyph, 215, inline)
         let at = pieces.iter().position(|p| p.1.ends_with("Towns")).map_or(pieces.len(), |i| i + 1);
         pieces.insert(at, if c.keyboard { (-1, "J Quests") } else { (215, "Quests") });
@@ -376,7 +400,7 @@ mod tests {
     }
 
     fn chrome(keyboard: bool) -> Chrome {
-        Chrome { corners: [[-106.0, 0.0], [746.0, 448.0]], title: "Tunaria: Freeport (North)".into(), names: Vec::new(), keyboard, progress: Some((3, 175)), quests: None, pointer: None, notice: None, group: false, travel: false, places: None, town: false, filter: None }
+        Chrome { corners: [[-106.0, 0.0], [746.0, 448.0]], title: "Tunaria: Freeport (North)".into(), names: Vec::new(), keyboard, progress: Some((3, 175)), quests: None, quest_filter: None, quest_list: None, pointer: None, notice: None, group: false, travel: false, places: None, town: false, filter: None }
     }
 
     /// The chrome's footprint covers its title (top left), its buttons (top
@@ -452,6 +476,67 @@ mod tests {
             map.buttons.clear();
         }
         assert!(draw(&mut NullRaster, &vui(), &chrome(true)).iter().all(|h| h.1 != key::R3), "no marks, no button");
+    }
+
+    /// The Quests list (a server that takes a filter) is drawn as the list of
+    /// places is, each row a hit of its own past `KEY_QUEST_ROW`, with its
+    /// own legend; a line under the title names the filter shown, the button
+    /// saying "Quests" as ever. The controls: the list down, no row hits and
+    /// the map's legend; every quest, or the marks hidden, no filter line.
+    #[test]
+    fn the_quests_list_and_the_filter_on_its_button() {
+        #[derive(Default)]
+        struct Words(Vec<String>);
+        impl crate::ui::Layout for Words {}
+        impl Raster for Words {
+            fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+            fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], s: &[u16]) {
+                self.0.push(String::from_utf16_lossy(s));
+            }
+            fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], s: &[u16], _: u32) {
+                self.0.push(String::from_utf16_lossy(s));
+            }
+            fn string_width(&self, s: &[u16]) -> i32 {
+                s.len() as i32 * 12
+            }
+            fn point_size(&self) -> i32 {
+                16
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 640, 448]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+        use super::super::quests::{row_label, rows, Filter, Row};
+        let list = Places { rows: rows().into_iter().map(|r| (row_label(r).to_string(), r == Row::Show(Filter::Spells))).collect(), sel: 1, top: 0 };
+        for keyboard in [true, false] {
+            let c = Chrome { quests: Some(true), quest_filter: Some(Filter::Spells.label()), quest_list: Some(list.clone()), ..chrome(keyboard) };
+            let hits = draw(&mut NullRaster, &vui(), &c);
+            let rows_hit: Vec<i32> = hits.iter().map(|h| h.1).filter(|k| (super::super::KEY_QUEST_ROW..super::super::KEY_QUEST_ROW + 100).contains(k)).collect();
+            assert_eq!(rows_hit, (0..7).map(|i| super::super::KEY_QUEST_ROW + i).collect::<Vec<_>>());
+            let mut w = Words::default();
+            draw(&mut w, &vui(), &c);
+            let line = if keyboard { "Quests: Spells (J or Quests to change)" } else { "Quests: Spells (Quests to change)" };
+            assert!(w.0.iter().any(|s| s == line) && w.0.iter().any(|s| s == "Quests") && w.0.iter().any(|s| s == "Hunt & Gather") && w.0.iter().any(|s| s == "Hide Quests"), "{:?}", w.0);
+            let legend = if keyboard { KEY_LEGEND_QUESTS[2] } else { PAD_LEGEND_QUESTS[2].1 };
+            assert!(w.0.iter().any(|s| s == legend), "its legend: {:?}", w.0);
+            // the control: down
+            let mut w = Words::default();
+            let hits = draw(&mut w, &vui(), &Chrome { quest_list: None, ..c });
+            assert!(hits.iter().all(|h| h.1 < super::super::KEY_QUEST_ROW), "no rows");
+            assert!(!w.0.iter().any(|s| s == legend) && w.0.iter().any(|s| s.contains("aypoint")), "the map's legend: {:?}", w.0);
+        }
+        for (shown, filter) in [(true, None), (false, Some(Filter::Spells.label()))] {
+            let mut w = Words::default();
+            draw(&mut w, &vui(), &Chrome { quests: Some(shown), quest_filter: filter, ..chrome(true) });
+            assert!(w.0.iter().any(|s| s == "Quests") && !w.0.iter().any(|s| s.starts_with("Quests:")), "{:?}", w.0);
+        }
+        // the button keeps its width whatever the filter (the controls' own)
+        let width = |f| draw(&mut NullRaster, &vui(), &Chrome { quests: Some(true), quest_filter: f, ..chrome(true) }).into_iter().find(|h| h.1 == key::R3).map(|h| h.0[2] - h.0[0]);
+        assert_eq!(width(Some(Filter::Epic.label())), width(None));
     }
 
     /// In a group the legend names the group's waypoint beside the player's

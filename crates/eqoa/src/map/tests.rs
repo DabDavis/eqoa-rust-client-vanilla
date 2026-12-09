@@ -915,7 +915,7 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     let ronks = COACHES.iter().position(|c| c.coachman == "Coachman Ronks").unwrap();
     let at = COACHES[ronks].at;
     let p = v.to_window(size, at);
-    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false }] };
+    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false, later: false }] };
     m.quests.set(std::slice::from_ref(&giver));
     m.mouse_moved(p);
     assert_eq!(m.cards(true), (Some(0), None), "the mark's card over the coach's");
@@ -944,6 +944,59 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     assert!(m.quests.marks.is_empty() && m.cards(true).0.is_none(), "nothing answers");
     assert!(m.key(key::R3, true));
     assert!(crate::settings::quest_markers(), "shown again");
+}
+
+/// On a server that takes a quest filter, J (R3, the Quests button) opens the
+/// Quests list on what is shown; up and down move it and ✕ takes a row: a
+/// filter is kept and the marks shown with it, Hide Quests hides them, and
+/// the list closes; a click on a row takes it too; R3 and △ close it, taking
+/// nothing. The list of places and the Quests list close each other. The
+/// control: on a server that takes none, R3 shows or hides the marks as before
+/// (`the_quest_marks_answer_the_pointer_over_the_markers`).
+#[test]
+fn the_quests_list_takes_a_filter() {
+    use super::quests::Filter;
+    crate::settings::testing::reset(false);
+    let mut m = up((1280, 720));
+    m.quest_filters = true;
+    assert!(m.key(key::R3, true));
+    assert!(m.quest_list.open && m.quest_list.sel == 0, "opened on every quest");
+    assert!(crate::settings::quest_markers(), "nothing taken yet");
+    m.key(key::DOWN, true);
+    m.key(key::DOWN, true);
+    assert!(m.key(key::CROSS, true));
+    assert!(!m.quest_list.open, "taken: closed");
+    assert_eq!(crate::settings::quest_filter(), Filter::Armor);
+    // opened again on the filter shown; R3 closes it, nothing taken
+    m.key(key::R3, true);
+    assert_eq!((m.quest_list.open, m.quest_list.sel), (true, 2));
+    m.key(key::R3, true);
+    assert!(!m.quest_list.open);
+    assert_eq!(crate::settings::quest_filter(), Filter::Armor, "closed, nothing taken");
+    // Hide Quests by a click on its row (the chrome's hit), and shown again
+    // by a filter's
+    m.key(key::R3, true);
+    assert!(m.key(KEY_QUEST_ROW + 6, true));
+    assert!(!crate::settings::quest_markers() && !m.quest_list.open, "hidden");
+    m.key(key::R3, true);
+    assert_eq!(m.quest_list.sel, 6, "opened on Hide Quests");
+    m.key(KEY_QUEST_ROW + 5, true);
+    assert!(crate::settings::quest_markers(), "a filter shows them again");
+    assert_eq!(crate::settings::quest_filter(), Filter::Hunt);
+    // the lists close each other
+    m.key(key::R3, true);
+    m.key(KEY_PLACES, true);
+    assert!(m.places.open && !m.quest_list.open);
+    m.key(key::TRIANGLE, true);
+    m.key(key::R3, true);
+    assert!(m.quest_list.open && !m.places.open);
+    m.key(key::TRIANGLE, true);
+    assert!(!m.quest_list.open && m.open, "△ closes the list, not the map");
+    // the control: no filters taken, R3 hides as before
+    m.quest_filters = false;
+    m.key(key::R3, true);
+    assert!(!m.quest_list.open && !crate::settings::quest_markers());
+    crate::settings::testing::reset(false);
 }
 
 /// The map names the world's place under the pointer (x and z, as the game

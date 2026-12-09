@@ -20,6 +20,18 @@
 //! `net::session::QUEST_FLAG_ABILITY`, or the guide's own `ability`) is ringed
 //! and lettered green ([`ABILITY`]) whatever its kind, its name on the card in
 //! green with " - Ability" after it, as on the minimap and the tracker.
+//!
+//! The quest filters (the owner, 2026-12-09: "When they click quests lets add
+//! some filters ... spell quests ... armor quests ... quests that eventually
+//! unlock a new place ... Epic/path quests ... Hunt & Gather quests", "show you
+//! the next one on the chain ... it should say that its for level 40"): on a
+//! server that takes one (`net::session::QUEST_MARKS_FILTERS`), the Quests
+//! button (J, R3) opens a list ([`FilterList`]) of [`Filter`]'s rows and Hide
+//! Quests; a filter is kept (`settings::quest_filter`) and told to the server,
+//! whose set is then the filter's quests and the quests that lead to them, and
+//! the next of each chain the player's level keeps from it, flagged for later
+//! (`net::session::QUEST_FLAG_LATER`): such a mark is faded ([`LATER`]) and
+//! its card says the level ("For level 40").
 
 use super::view::View;
 use net::session::QuestMark;
@@ -37,6 +49,112 @@ pub const HUNT: [f32; 4] = [1.0, 0.6, 0.35, 1.0];
 pub const ABILITY: [f32; 4] = [0.4, 1.0, 0.55, 1.0];
 /// What an ability quest's name says after it on a card.
 pub const ABILITY_TAG: &str = " - Ability";
+/// A mark whose quests are all for later (a filter's, `QUEST_FLAG_LATER`):
+/// faded, whatever its kind.
+pub const LATER: [f32; 4] = [0.62, 0.6, 0.55, 1.0];
+/// A quest for later's line on a card: the level it is taken at.
+const LATER_LINE: [f32; 4] = [1.0, 0.6, 0.35, 1.0];
+
+/// The map's quest filters (the Quests list), each kept by its key
+/// (`settings::quest_filter`): every quest, or one kind of quest and the
+/// quests that lead to it (go-eqoa-server's `markFilter*` bits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Spells,
+    Armor,
+    Places,
+    Epic,
+    Hunt,
+}
+
+impl Filter {
+    /// The list's filters, in its order.
+    pub const LIST: [Filter; 6] = [Filter::All, Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt];
+
+    /// Its row in the list and on the Quests button.
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "All Quests",
+            Filter::Spells => "Spells",
+            Filter::Armor => "Armor",
+            Filter::Places => "New Places",
+            Filter::Epic => "Epic & Path",
+            Filter::Hunt => "Hunt & Gather",
+        }
+    }
+
+    /// Its key in the options file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Filter::All => "all",
+            Filter::Spells => "spells",
+            Filter::Armor => "armor",
+            Filter::Places => "places",
+            Filter::Epic => "epic",
+            Filter::Hunt => "hunt",
+        }
+    }
+
+    /// The filter a key names (every quest for one it does not).
+    pub fn from_key(k: &str) -> Filter {
+        Filter::LIST.into_iter().find(|f| f.key() == k).unwrap_or_default()
+    }
+
+    /// Its bit as the server takes it (0 every quest).
+    pub fn bits(self) -> u8 {
+        match self {
+            Filter::All => 0,
+            Filter::Spells => 1,
+            Filter::Armor => 2,
+            Filter::Places => 4,
+            Filter::Epic => 8,
+            Filter::Hunt => 16,
+        }
+    }
+}
+
+/// A row of the Quests list: a filter, or the marks hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Show(Filter),
+    Hide,
+}
+
+/// The list's rows: the filters, then Hide Quests.
+pub fn rows() -> Vec<Row> {
+    Filter::LIST.into_iter().map(Row::Show).chain([Row::Hide]).collect()
+}
+
+/// A row's words.
+pub fn row_label(r: Row) -> &'static str {
+    match r {
+        Row::Show(f) => f.label(),
+        Row::Hide => "Hide Quests",
+    }
+}
+
+/// The Quests list: whether it is up and its selected row.
+#[derive(Clone, Debug, Default)]
+pub struct FilterList {
+    pub open: bool,
+    pub sel: usize,
+}
+
+impl FilterList {
+    /// Up, on the row of what is shown now: the marks hidden, or the filter.
+    pub fn show(&mut self, shown: bool, filter: Filter) {
+        let now = if shown { Row::Show(filter) } else { Row::Hide };
+        self.open = true;
+        self.sel = rows().iter().position(|&r| r == now).unwrap_or(0);
+    }
+
+    /// Up (`d` -1) or down (1) a row, stopping at the ends.
+    pub fn step(&mut self, d: i32) {
+        self.sel = (self.sel as i32 + d).clamp(0, rows().len() as i32 - 1) as usize;
+    }
+}
 /// A badge's inside under its glyph, and its outline.
 const BADGE: [f32; 4] = [0.08, 0.07, 0.05, 0.92];
 const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
@@ -83,14 +201,15 @@ impl QuestMarks {
     }
 }
 
-/// A mark's glyph and colour: its kind's, green for an ability quest's.
-pub fn look(kind: u8, ability: bool) -> (&'static str, [f32; 4]) {
+/// A mark's glyph and colour: its kind's, green for an ability quest's,
+/// faded for one whose quests are all for later (`QuestMark::later`).
+pub fn look(kind: u8, ability: bool, later: bool) -> (&'static str, [f32; 4]) {
     let (glyph, color) = match kind {
         1 => ("!", TAKE),
         3 => ("?", HUNT),
         _ => ("?", STEP),
     };
-    (glyph, if ability { ABILITY } else { color })
+    (glyph, if later { LATER } else if ability { ABILITY } else { color })
 }
 
 /// Mark `m`'s card: its lines and their colours (wrapped when drawn,
@@ -109,6 +228,10 @@ pub fn card(m: &QuestMark) -> Vec<(String, [f32; 4])> {
         } else {
             out.push((format!("{}{levels}", q.name), NAME));
         }
+        // a filter's quest for later: the level it is taken at
+        if q.later {
+            out.push((format!("For level {}: not yet", q.levels.0.max(1)), LATER_LINE));
+        }
         for (text, color) in [(&q.line, LINE), (&q.detail, DETAIL)] {
             if !text.trim().is_empty() {
                 out.push((text.clone(), color));
@@ -125,7 +248,7 @@ pub fn mini_marks(marks: &[QuestMark]) -> Vec<super::mini::Mark> {
     use super::mini::{Mark, MarkKind};
     marks
         .iter()
-        .map(|m| Mark { kind: if m.kind == 1 { MarkKind::QuestOffer } else { MarkKind::QuestStep }, world: m.world as i32, at: [m.x, m.z], tip: card(m), ability: m.ability() })
+        .map(|m| Mark { kind: if m.kind == 1 { MarkKind::QuestOffer } else { MarkKind::QuestStep }, world: m.world as i32, at: [m.x, m.z], tip: card(m), ability: m.ability(), later: m.later() })
         .collect()
 }
 
@@ -133,19 +256,23 @@ fn rect(ui: &mut Ui, white: usize, r: [f32; 4], color: [f32; 4]) {
     ui.push(Quad { tex: white, blend: 3, pos: [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]], uv: [[0.5, 0.5]; 4], color, clip: None });
 }
 
-/// The marks at their frame points (their kinds, and whether an ability
-/// quest's), `r` frame pixels from a badge's middle to its edge and `o` its
-/// ring: dark inside a ring of the mark's colour, its glyph over it in the
-/// map's words.
-pub fn draw_marks(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, shown: &[(u8, bool, [f32; 2])], r: f32, o: f32) {
-    for &(kind, ability, p) in shown {
-        for (grow, color) in [(o * 2.0, OUTLINE), (o, look(kind, ability).1), (0.0, BADGE)] {
+/// A mark as drawn: its kind, whether an ability quest's and whether all for
+/// later (`look`), and its frame point.
+pub type Shown = (u8, bool, bool, [f32; 2]);
+
+/// The marks at their frame points (their kinds, whether an ability quest's,
+/// whether for later), `r` frame pixels from a badge's middle to its edge and
+/// `o` its ring: dark inside a ring of the mark's colour, its glyph over it in
+/// the map's words.
+pub fn draw_marks(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, shown: &[Shown], r: f32, o: f32) {
+    for &(kind, ability, later, p) in shown {
+        for (grow, color) in [(o * 2.0, OUTLINE), (o, look(kind, ability, later).1), (0.0, BADGE)] {
             rect(ui, white, [p[0] - r - grow, p[1] - r - grow, p[0] + r + grow, p[1] + r + grow], color);
         }
     }
     let mut raster = assets.raster(ui);
-    for &(kind, ability, p) in shown {
-        let (glyph, color) = look(kind, ability);
+    for &(kind, ability, later, p) in shown {
+        let (glyph, color) = look(kind, ability, later);
         vui.draw_centered_string_ex(&mut raster, &vi::ui::wide(glyph), p[0].round() as i32, p[1].round() as i32, color, 0, true);
     }
 }
@@ -162,7 +289,7 @@ mod tests {
             x,
             z,
             npc: "Malsis".into(),
-            quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there, will you prove your worth?".into(), detail: "430 XP, Smoldering Aura".into(), ability: false }],
+            quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there, will you prove your worth?".into(), detail: "430 XP, Smoldering Aura".into(), ability: false, later: false }],
         }
     }
 
@@ -206,11 +333,11 @@ mod tests {
     /// detail; the control: an empty detail adds no line.
     #[test]
     fn the_card_is_the_marks_quests() {
-        assert_eq!(look(1, false), ("!", TAKE));
-        assert_eq!(look(2, false), ("?", STEP));
-        assert_eq!(look(3, false), ("?", HUNT));
+        assert_eq!(look(1, false, false), ("!", TAKE));
+        assert_eq!(look(2, false, false), ("?", STEP));
+        assert_eq!(look(3, false, false), ("?", HUNT));
         let mut m = mark(1, 0, 0.0, 0.0);
-        m.quests.push(MarkQuest { name: "Kellina's ring".into(), levels: (4, 4), line: "Find my ring.".into(), detail: String::new(), ability: false });
+        m.quests.push(MarkQuest { name: "Kellina's ring".into(), levels: (4, 4), line: "Find my ring.".into(), detail: String::new(), ability: false, later: false });
         let lines = card(&m);
         let text: Vec<&str> = lines.iter().map(|(s, _)| s.as_str()).collect();
         assert_eq!(text, ["Malsis", "The pincers (levels 1-10)", "You there, will you prove your worth?", "430 XP, Smoldering Aura", "Kellina's ring (level 4)", "Find my ring."]);
@@ -225,17 +352,64 @@ mod tests {
     #[test]
     fn an_ability_quest_is_marked_apart() {
         for kind in [1, 2, 3] {
-            assert_eq!(look(kind, true), (look(kind, false).0, ABILITY), "kind {kind}");
-            assert_ne!(look(kind, false).1, ABILITY);
+            assert_eq!(look(kind, true, false), (look(kind, false, false).0, ABILITY), "kind {kind}");
+            assert_ne!(look(kind, false, false).1, ABILITY);
         }
         let mut m = mark(1, 0, 0.0, 0.0);
         assert!(!m.ability());
-        m.quests.push(MarkQuest { name: "Kick".into(), levels: (5, 5), line: "Learn to kick.".into(), detail: "Kick".into(), ability: true });
+        m.quests.push(MarkQuest { name: "Kick".into(), levels: (5, 5), line: "Learn to kick.".into(), detail: "Kick".into(), ability: true, later: false });
         assert!(m.ability(), "one ability quest on it");
         let lines = card(&m);
         assert_eq!(lines[1], ("The pincers (levels 1-10)".to_string(), NAME), "the other quest as it was");
         assert_eq!(lines[4], (format!("Kick (level 5){ABILITY_TAG}"), ABILITY));
         let mini = mini_marks(&[m, mark(2, 0, 1.0, 1.0)]);
         assert_eq!(mini.iter().map(|k| k.ability).collect::<Vec<_>>(), [true, false]);
+    }
+
+    /// A filter's quest for later (the owner's "it should say that its for
+    /// level 40"): its card says the level under its name, and a mark whose
+    /// quests are all for later is faded whatever its kind or ability, on
+    /// the map and the minimap. The controls: a mark with a quest to take now
+    /// keeps its colour, and a quest to take now says no level.
+    #[test]
+    fn a_quest_for_later_says_its_level_and_is_faded() {
+        let mut m = mark(1, 0, 0.0, 0.0);
+        m.quests[0] = MarkQuest { name: "Path of the Warrior".into(), levels: (40, 60), line: String::new(), detail: "Leads to the epic".into(), ability: true, later: true };
+        assert!(m.later());
+        let lines = card(&m);
+        assert_eq!(lines[2], ("For level 40: not yet".to_string(), LATER_LINE), "{lines:?}");
+        for kind in [1, 2, 3] {
+            assert_eq!(look(kind, true, true).1, LATER);
+        }
+        assert!(mini_marks(&[m.clone()])[0].later);
+        m.quests.push(MarkQuest { name: "Spark".into(), levels: (3, 60), ..Default::default() });
+        assert!(!m.later(), "one to take now");
+        assert!(!card(&m).iter().any(|(s, _)| s.contains("level 3:")), "the control: no level said for it");
+    }
+
+    /// The list's rows are the filters and Hide Quests, opened on what is
+    /// shown; a filter's key comes back as itself, an unknown one as every
+    /// quest; the bits are the server's.
+    #[test]
+    fn the_quests_list_and_its_filters() {
+        let r = rows();
+        assert_eq!(r.len(), 7);
+        assert_eq!((r[0], r[6]), (Row::Show(Filter::All), Row::Hide));
+        assert_eq!(r.iter().map(|&x| row_label(x)).collect::<Vec<_>>(), ["All Quests", "Spells", "Armor", "New Places", "Epic & Path", "Hunt & Gather", "Hide Quests"]);
+        let mut l = FilterList::default();
+        l.show(true, Filter::Epic);
+        assert_eq!((l.open, r[l.sel]), (true, Row::Show(Filter::Epic)));
+        l.show(false, Filter::Epic);
+        assert_eq!(r[l.sel], Row::Hide, "hidden: on Hide Quests");
+        l.step(1);
+        assert_eq!(l.sel, 6, "stops at the end");
+        l.sel = 0;
+        l.step(-1);
+        assert_eq!(l.sel, 0, "and the start");
+        for f in Filter::LIST {
+            assert_eq!(Filter::from_key(f.key()), f);
+        }
+        assert_eq!(Filter::from_key("nonsense"), Filter::All);
+        assert_eq!(Filter::LIST.map(Filter::bits), [0, 1, 2, 4, 8, 16]);
     }
 }
