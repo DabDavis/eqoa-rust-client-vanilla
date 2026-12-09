@@ -38,6 +38,16 @@
 // (`rt::Gi::dark`, their strength and reach in the uniform: `gi_boost`) and
 // raises the exposure (`gi_exposure`) as far as the eye is indoors, the
 // look test's A (which boosted them in its dark scenes alone).
+//
+// Bounce Light on a body its bones pose (a character's, `gi_posed`): the
+// frame's light round the eye for the way the fragment faces (`gi_round`),
+// as a game lights a moving character from a probe, not its own texels.
+// Those follow the eye alone: last frame's texel where a walking body's face
+// is now was another spot of it, or what stood behind it, and its own
+// texels kept no history (their depth changes every frame), one ray's light
+// each, so its face and hands came out speckled as it walked (jibrish's
+// video of 2026-12-09). The sun and the lamps on it are its own, traced at
+// each fragment, as ever.
 
 @group(3) @binding(10) var gi_irr: texture_2d<f32>;
 @group(3) @binding(11) var gi_dark: texture_2d<f32>;
@@ -119,14 +129,25 @@ fn gi_stand_in(n: vec3<f32>, both: bool) -> GiTaps {
     return out;
 }
 
+// A fragment of a body its bones pose (`vs_lit`'s misc.w 0; a plant's is
+// its scale's inverse, the rest's 1).
+fn gi_posed(i: LitOut) -> bool {
+    return layer.flags.w < 0.5 && i.misc.w < 0.5;
+}
+
 // `gi_fetch` for a fragment facing `n`, and with `both` the dark places'
-// shares by the same taps (w 1 where found, 0.5 where they stand in).
+// shares by the same taps (w 1 where found, 0.5 where they stand in). A
+// posed body under Bounce Light takes the light round the eye alone (the
+// header's last paragraph).
 fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
     var out: GiTaps;
     out.light = vec4<f32>(0.0);
     out.shares = vec4<f32>(0.0);
     if (sun.gi.w < 0.5) {
         return out;
+    }
+    if (sun.gi.x > 1.5 && gi_posed(i)) {
+        return gi_stand_in(n, both);
     }
     let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
     if (q.w <= 1e-4) {
