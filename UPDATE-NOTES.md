@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Torches Only: torch light no longer cuts out or pops in
+
+- **Fixed: with Traced Light's Dark Places on Torches Only, a room could go black the moment you turned away from its torch.** Torches Only makes torches reach two and a half times as far, but a torch behind you or just off the edge of the screen was still being dropped by its old, shorter reach, even while it lit the wall in front of you. Turning in place in a cave or dungeon now keeps the room lit.
+- **Fixed: a torch-lit archway at the end of a long dark hall stayed black until you got close, then switched on.** Torches stopped giving light once you were 100 units away, where the game stops drawing their flames. With Torches Only that left far halls pitch black, so torches now keep lighting their surroundings from much further off, the way they already did with Painted Fill.
+- Painted Fill and every other lighting choice are unchanged, and outdoors at night looks the same.
+
 ## 2026-12-09 · No more speckles on characters as they move under Bounce
 
 - **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.

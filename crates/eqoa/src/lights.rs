@@ -62,6 +62,30 @@ pub const QUERY_RADIUS: f32 = 500.0;
 pub const FIRE_REACH: f32 = 100.0;
 pub const FIRE_FADE: f32 = 15.0;
 
+/// How far, times its own range, the frame draws a lamp's light: Traced
+/// Light's Dark Places Torches Only stretches the lamps' reach (2.5 times,
+/// a place's own 2 in Klick'Anon and Guk: `render::rt::Torches`, `gi.wgsl`'s
+/// `gi_boost`, `rtgi.wgsl`'s `lamp_at`) as far as the eye is indoors; 1
+/// under every other choice. [`choose`] keeps a lamp by this reach: by its
+/// own, a torch behind the camera that lit the wall before it was left out
+/// as the view turned from its own sphere, and the room went dark in a
+/// frame (jibrish, 2026-12-09, Greyvax's cave).
+pub fn lamp_reach(gi: Option<render::rt::Gi>) -> f32 {
+    gi.and_then(|g| g.torches_knobs()).map_or(1.0, |t| t.reach.max(1.0))
+}
+
+/// How far from the eye a fire casts light with the frame's lamps drawn
+/// out to `reach` times their range ([`lamp_reach`]). Torches Only lights
+/// the dark places with the lamps alone, the painted light that held a far
+/// fire's glow dropped: a fire past `FIRE_REACH` (its flame purged) still
+/// lights the hall it stands in, out to the world's query (`QUERY_RADIUS`),
+/// or the arch at a long hall's end sat black until the player came within
+/// 100 of its torch, then lit (jibrish, 2026-12-09). The game's
+/// `FIRE_REACH` under every other choice, whose paint holds that glow.
+pub fn fire_reach(reach: f32) -> f32 {
+    if reach > 1.0 { QUERY_RADIUS } else { FIRE_REACH }
+}
+
 /// How near an actor's flames are to be one light (`Fixed::lights`).
 pub const MERGE: f32 = 4.0;
 
@@ -204,17 +228,18 @@ impl Fixed {
 
     /// Makes the lights of the sprites found since the last call, then puts
     /// those that reach the eye at `eye` into `out`, a fire flickering by
-    /// the time `now` (ms).
-    pub fn lights(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, out: &mut Vec<PointLight>) {
+    /// the time `now` (ms), the frame's lamps drawn out to `reach` times
+    /// their range ([`lamp_reach`]: how far a fire casts, [`fire_reach`]).
+    pub fn lights(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, reach: f32, out: &mut Vec<PointLight>) {
         let mut keyed = Vec::new();
-        self.keyed(world, lib, eye, now, &mut keyed);
+        self.keyed(world, lib, eye, now, reach, &mut keyed);
         out.extend(keyed.into_iter().map(|(_, l)| l));
     }
 
     /// `lights`, each with its key (its place in the list, which a zone
     /// coming in only adds to, from 1: 0 is no key's, `render::PointLight::key`):
     /// a `Chooser`'s.
-    pub fn keyed(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, out: &mut Vec<(u64, PointLight)>) {
+    pub fn keyed(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, reach: f32, out: &mut Vec<(u64, PointLight)>) {
         while self.made < self.placed.len() {
             let p = &self.placed[self.made];
             self.made += 1;
@@ -256,11 +281,12 @@ impl Fixed {
             }
         }
         let t = now as f32 / 1000.0;
+        let far = fire_reach(reach);
         for (key, l) in self.lamps.iter().enumerate() {
             let d = (l.at - eye).length();
             let k = match l.fire {
                 Some(s) => {
-                    let fade = ((FIRE_REACH - d) / FIRE_FADE).clamp(0.0, 1.0);
+                    let fade = ((far - d) / FIRE_FADE).clamp(0.0, 1.0);
                     fade * flicker(t, s)
                 }
                 None if d < QUERY_RADIUS + l.range => 1.0,
@@ -563,12 +589,14 @@ pub fn budget() -> usize {
 /// The frame's lights out of `candidates`, as `SetupTimeOfDayLights` would
 /// choose them with more lights to give (`VIEmitterQuery`): of those whose
 /// sphere is in the view (`view_proj`) and within `QUERY_RADIUS` of the eye,
-/// the most by radius over distance from it, `budget()` at most.
+/// the most by radius over distance from it, `budget()` at most; each
+/// sphere as far as the frame draws its light, `reach` times its range
+/// ([`lamp_reach`]).
 /// Where more are in view than are taken, each one taken dims to nothing as
 /// its key comes down to the first one's left out, so a light comes and goes
 /// without a jump as the camera moves.
-pub fn choose(candidates: &[PointLight], eye: Vec3, view_proj: Mat4) -> render::Lights {
-    let chosen: Vec<PointLight> = ranked(candidates.iter().map(|&l| (0, l)), eye, view_proj).into_iter().take(budget()).map(|(_, l, share)| PointLight { color: l.color * share, ..l }).collect();
+pub fn choose(candidates: &[PointLight], eye: Vec3, view_proj: Mat4, reach: f32) -> render::Lights {
+    let chosen: Vec<PointLight> = ranked(candidates.iter().map(|&l| (0, l)), eye, view_proj, reach).into_iter().take(budget()).map(|(_, l, share)| PointLight { color: l.color * share, ..l }).collect();
     render::Lights::new(&chosen)
 }
 
@@ -594,12 +622,12 @@ impl Chooser {
     /// The frame at `now` (ms): `candidates` (each with its own key)
     /// chosen as [`choose`] chooses them, each drawn as much as it was last
     /// frame, moved toward what `choose` would give it by a `BUDGET_FADE`'s
-    /// share of the time since.
-    pub fn choose(&mut self, candidates: &[(u64, PointLight)], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
+    /// share of the time since. `reach` as `choose`'s.
+    pub fn choose(&mut self, candidates: &[(u64, PointLight)], eye: Vec3, view_proj: Mat4, reach: f32, now: i64) -> render::Lights {
         let dt = self.last.map_or(0.0, |t| ((now - t) as f32 / 1000.0).clamp(0.0, 0.25));
         self.last = Some(now);
         let step = dt / BUDGET_FADE;
-        let ranked = ranked(candidates.iter().copied(), eye, view_proj);
+        let ranked = ranked(candidates.iter().copied(), eye, view_proj, reach);
         let most = budget();
         let mut drawn: HashMap<u64, f32> = HashMap::new();
         // those drawn last frame keep their places, eased toward their share
@@ -638,11 +666,17 @@ fn approach(x: f32, to: f32, by: f32) -> f32 {
 /// The candidates (each with its key) in view and within reach, the most
 /// by radius over distance first, each with its share as [`choose`] gives
 /// it: whole well inside the budget, dimmed toward the first left out, none
-/// past it.
-fn ranked(candidates: impl Iterator<Item = (u64, PointLight)>, eye: Vec3, view_proj: Mat4) -> Vec<(u64, PointLight, f32)> {
+/// past it. In view and within reach as far as the frame draws each light,
+/// `reach` times its range; ranked alike (every lamp's reach is stretched
+/// by as much, so the order and the shares are the same).
+fn ranked(candidates: impl Iterator<Item = (u64, PointLight)>, eye: Vec3, view_proj: Mat4, reach: f32) -> Vec<(u64, PointLight, f32)> {
     let planes = crate::particles::frustum(view_proj);
+    let reach = reach.max(1.0);
     let mut keyed: Vec<(f32, u64, PointLight)> = candidates
-        .filter(|(_, l)| l.range > 0.0 && (l.at - eye).length() < QUERY_RADIUS + l.range && planes.iter().all(|p| p.dot(l.at.extend(1.0)) >= -l.range))
+        .filter(|(_, l)| {
+            let r = l.range * reach;
+            l.range > 0.0 && (l.at - eye).length() < QUERY_RADIUS + r && planes.iter().all(|p| p.dot(l.at.extend(1.0)) >= -r)
+        })
         .map(|(key, l)| (l.range / (l.at - eye).length().max(0.01), key, l))
         .collect();
     keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -679,15 +713,16 @@ impl Lighting {
     /// of the moment of `batches` (the spells', the held items', the
     /// creatures'), `bulbs` (the decorations' and a worn String of Lights',
     /// [`from_bulbs`]) and `strips` (the spells' bolts), for a camera at
-    /// `eye` seeing through `view_proj`.
+    /// `eye` seeing through `view_proj`, the lamps drawn out to `reach`
+    /// times their range ([`lamp_reach`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], bulbs: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
+    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], bulbs: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, reach: f32, now: i64) -> render::Lights {
         let mut raw = Vec::new();
         from_batches(batches, &mut raw);
         from_bulbs(bulbs, render::hdr(), &mut raw);
         from_strips(strips, &mut raw);
         self.moment.frame(&raw, now, &mut fixed);
-        self.chooser.choose(&fixed, eye, view_proj, now)
+        self.chooser.choose(&fixed, eye, view_proj, reach, now)
     }
 }
 
@@ -818,7 +853,7 @@ mod tests {
         c.push(light(Vec3::new(0.0, 0.0, 40.0), 10.0)); // behind the camera, out of reach of the view
         c.push(light(Vec3::new(0.0, 0.0, 5.0), 10.0)); // behind, but its sphere reaches in front
         c.push(light(Vec3::new(0.0, 0.0, -600.0), 50.0)); // past the query
-        let l = choose(&c, eye, camera());
+        let l = choose(&c, eye, camera(), 1.0);
         let got = l.as_slice();
         assert_eq!(got.len(), budget());
         assert_eq!(got[0].at, Vec3::new(0.0, 0.0, 5.0), "the one behind whose sphere reaches into the view, nearest");
@@ -830,8 +865,65 @@ mod tests {
         assert!(last.color.x < 0.5, "dimmed near the cut: {last:?}");
         assert_eq!(got[1].color, Vec3::ONE, "well above it: whole");
         // fewer than can be taken: none dimmed
-        let few = choose(&c[..5], eye, camera());
+        let few = choose(&c[..5], eye, camera(), 1.0);
         assert!(few.as_slice().iter().all(|p| p.color == Vec3::ONE));
+    }
+
+    /// Torches Only draws the lamps out to 2.5 times their range (`gi.wgsl`'s
+    /// `gi_boost`): a torch (reach 21) 30 behind the camera lights the floor
+    /// 15 before it (45 from the torch), and one 25 off the view's right edge
+    /// the wall there. Chosen by their own reach they were left out, and the
+    /// room went dark as the view turned from them (jibrish's Greyvax cave,
+    /// 2026-12-09); chosen by the reach drawn they stay, held whole from
+    /// frame to frame. The controls: one 60 behind, past even the stretched
+    /// reach, left out under both; the game's reach (1) as before.
+    #[test]
+    fn a_torch_out_of_view_is_kept_while_its_stretched_reach_lights_the_view() {
+        let eye = Vec3::ZERO;
+        let behind = light(Vec3::new(0.0, 0.0, 30.0), 21.0);
+        let right = light(Vec3::new(45.0, 0.0, -10.0), 21.0);
+        let far = light(Vec3::new(0.0, 0.0, 60.0), 21.0);
+        let c = [behind, right, far];
+        let at = |l: &render::Lights| l.as_slice().iter().map(|p| p.at).collect::<Vec<_>>();
+        assert!(choose(&c, eye, camera(), 1.0).is_empty(), "by their own reach: none");
+        let torches = choose(&c, eye, camera(), 2.5);
+        assert_eq!(at(&torches), vec![behind.at, right.at], "by the reach drawn: the two that light the view");
+        assert!(torches.as_slice().iter().all(|p| p.color == Vec3::ONE), "whole");
+        // the floor 15 before the camera is within the stretched reach of the
+        // one behind, and in view
+        let floor = Vec3::new(0.0, -5.0, -15.0);
+        assert!((floor - behind.at).length() < 21.0 * 2.5 && (floor - behind.at).length() > 21.0);
+        let clip = camera() * floor.extend(1.0);
+        assert!(clip.w > 0.0 && (clip.x / clip.w).abs() < 1.0 && (clip.y / clip.w).abs() < 1.0, "the floor in view");
+        // turning: in view at first, then turned half round from it
+        let ahead = light(Vec3::new(0.0, 0.0, -30.0), 21.0);
+        for (reach, kept) in [(1.0, false), (2.5, true)] {
+            let mut ch = Chooser::default();
+            let first = ch.choose(&[(7, ahead)], eye, camera(), reach, 0);
+            assert_eq!(first.len(), 1, "in view at first");
+            let turned = camera() * Mat4::from_rotation_y(std::f32::consts::PI);
+            let then = ch.choose(&[(7, ahead)], eye, turned, reach, 16);
+            assert_eq!(then.len() == 1 && then.as_slice()[0].color == Vec3::ONE, kept, "reach {reach}: {:?}", then.as_slice());
+        }
+    }
+
+    /// How far the lamps are drawn ([`lamp_reach`]): Torches Only's reach,
+    /// a place's own (Klick'Anon's 2), the game's 1 under Painted Fill, with
+    /// no Dark Places and with no Traced Light; and how far a fire casts
+    /// ([`fire_reach`]): the world's query under Torches Only, the flame's
+    /// 100 under the rest.
+    #[test]
+    fn the_lamps_reach_follows_dark_places() {
+        use render::rt::{Dark, Gi, GiMode, Torches, TORCHES};
+        let bounce = Gi::with(GiMode::Bounce);
+        assert_eq!(lamp_reach(None), 1.0);
+        assert_eq!(lamp_reach(Some(bounce)), 1.0);
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Fill))), 1.0);
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Torches))), TORCHES.reach);
+        let own = Torches { points: 2.0, reach: 2.0, indoor: 3.0, key: 0.035 };
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Torches).torches(own))), 2.0);
+        assert_eq!(fire_reach(1.0), FIRE_REACH);
+        assert_eq!(fire_reach(TORCHES.reach), QUERY_RADIUS);
     }
 
     /// Freeport's torches off the disc (SKIPs without it): the row on the
@@ -840,7 +932,8 @@ mod tests {
     /// the flames' 100 from the eye. The control: from 150 away, none of them.
     #[test]
     fn freeports_torches_light_their_wall() {
-        let iso = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("run/eqoa.iso"));
         if !iso.exists() {
             eprintln!("SKIP: no run/eqoa.iso");
             return;
@@ -855,7 +948,7 @@ mod tests {
         f.add_from(&world, 0);
         let eye = Vec3::new(x, 60.0, z);
         let mut near = Vec::new();
-        f.lights(&world, &lib, eye, 0, &mut near);
+        f.lights(&world, &lib, eye, 0, 1.0, &mut near);
         let torches: Vec<&PointLight> = near.iter().filter(|l| (l.at.x - 25364.7).abs() < 1.5 && (15520.0..15650.0).contains(&l.at.z) && (l.at.y - 64.4).abs() < 0.3).collect();
         assert!(torches.len() >= 8, "the wall's torches: {torches:?}");
         for t in &torches {
@@ -865,8 +958,17 @@ mod tests {
         assert!(near.iter().all(|l| (l.at - eye).length() < FIRE_REACH), "none past the flames' reach");
         assert!(f.len() > torches.len(), "the zones' other flames made too");
         let mut far = Vec::new();
-        f.lights(&world, &lib, eye + Vec3::new(150.0, 0.0, 0.0), 0, &mut far);
+        f.lights(&world, &lib, eye + Vec3::new(150.0, 0.0, 0.0), 0, 1.0, &mut far);
         assert!(far.iter().all(|l| (l.at.x - 25364.7).abs() > 1.5 || !(15520.0..15650.0).contains(&l.at.z)), "the control: the wall's torches from 150 away");
+        // Torches Only (the lamps drawn out to 2.5 their range, the paint
+        // that held a far fire's glow dropped): from 150 away the wall's
+        // torches still light it, none past the world's query
+        let mut torches_only = Vec::new();
+        let from = eye + Vec3::new(150.0, 0.0, 0.0);
+        f.lights(&world, &lib, from, 0, 2.5, &mut torches_only);
+        let wall = torches_only.iter().filter(|l| (l.at.x - 25364.7).abs() < 1.5 && (15520.0..15650.0).contains(&l.at.z)).count();
+        assert!(wall >= 8, "Torches Only: the wall's torches from 150 away ({wall})");
+        assert!(torches_only.iter().all(|l| (l.at - from).length() < QUERY_RADIUS), "none past the query");
     }
 
     /// Guk's lanterns (SKIPs without the disc): the 20 round the room at
@@ -891,7 +993,7 @@ mod tests {
         let mut f = Fixed::default();
         f.add_from(&world, 0);
         let mut near = Vec::new();
-        f.lights(&world, &lib, Vec3::new(x, -25.0, z), 0, &mut near);
+        f.lights(&world, &lib, Vec3::new(x, -25.0, z), 0, 1.0, &mut near);
         let room = |l: &&PointLight| (l.at.x - x).abs() < 25.0 && (l.at.z - z).abs() < 25.0;
         let lanterns: Vec<&PointLight> = near.iter().filter(room).filter(|l| l.color.z > l.color.x).collect();
         let torches: Vec<&PointLight> = near.iter().filter(|l| l.color.x > l.color.z).collect();
@@ -1108,8 +1210,8 @@ mod tests {
             let batches = cloud(k);
             let mut found = Vec::new();
             from_batches(&batches, &mut found);
-            each.push(choose(&found, eye, vp).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), &batches, &[], &[], eye, vp, now).as_slice().to_vec());
+            each.push(choose(&found, eye, vp, 1.0).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), &batches, &[], &[], eye, vp, 1.0, now).as_slice().to_vec());
         }
         (each, held)
     }
@@ -1272,8 +1374,8 @@ mod tests {
                 all.push(spell(k));
             }
             let plain: Vec<PointLight> = all.iter().map(|a| a.1).collect();
-            let each = choose(&plain, eye, vp).as_slice().to_vec();
-            let held = chooser.choose(&all, eye, vp, now).as_slice().to_vec();
+            let each = choose(&plain, eye, vp, 1.0).as_slice().to_vec();
+            let held = chooser.choose(&all, eye, vp, 1.0, now).as_slice().to_vec();
             assert!(held.len() <= budget(), "the budget passed at frame {k}: {}", held.len());
             if k < 30 {
                 let shown: Vec<PointLight> = each.iter().copied().filter(|l| l.color.max_element() > 0.0).collect();
@@ -1321,8 +1423,8 @@ mod tests {
             let mut found = Vec::new();
             from_batches(stage.batches(), &mut found);
             from_strips(stage.strips(), &mut found);
-            each.push(choose(&found, view.eye, view.view_proj).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), stage.batches(), &[], stage.strips(), view.eye, view.view_proj, *clock).as_slice().to_vec());
+            each.push(choose(&found, view.eye, view.view_proj, 1.0).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), stage.batches(), &[], stage.strips(), view.eye, view.view_proj, 1.0, *clock).as_slice().to_vec());
         }
         (each, held)
     }
