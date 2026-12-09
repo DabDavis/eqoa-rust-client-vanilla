@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Ray Tracing on AMD Radeon cards: no more black screen
+
+- **Fixed: on AMD Radeon graphics, Traced Light on Bounce turned the picture black** within a second or two (the Ultra preset turns it on). A rare ray hitting a sliver of a triangle came back with no usable direction on Radeon cards, and that one bad spot spread across the whole screen. Such rays are now skipped, and Bounce on a Radeon looks the same as on other cards. Nothing changes on other cards.
+- **Fixed: a crash entering the world with Ray Tracing on** when the graphics driver had just reset. The game now recovers and carries on, as it already did elsewhere.
+- **Fixed: on a card that can ray trace but doesn't support Traced Light, having Traced Light or Traced Reflections saved in your options** (from the Ultra preset, say) **stopped the game as you entered the world.** Ray Tracing now runs on its own there.
+
 ## 2026-12-09 · No more speckles on characters as they move under Bounce
 
 - **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.

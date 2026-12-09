@@ -95,7 +95,7 @@ struct Gpu {
 /// is on (`packed::device_descriptor`).
 fn gpu() -> Option<Gpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else {
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance), ..Default::default() })) else {
         eprintln!("SKIP: no graphics adapter");
         return None;
     };
@@ -103,6 +103,8 @@ fn gpu() -> Option<Gpu> {
         eprintln!("SKIP: {} does not trace rays", adapter.get_info().name);
         return None;
     }
+    // the card it runs on (`WGPU_POWER_PREF=low`: a laptop's built-in one, an AMD Radeon here)
+    eprintln!("GPU: {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
     render::rt::set_wanted(true);
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).unwrap();
     assert!(render::rt::device_has(&device), "asked for while wanted");

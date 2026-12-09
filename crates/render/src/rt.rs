@@ -331,10 +331,15 @@ pub fn look() -> Option<Look> {
     LOOK.lock().ok().and_then(|l| *l)
 }
 
-/// A bottom or top level's flags, with the hit's vertices kept in the look
-/// test (`look.wgsl` takes a hit's normal from them).
-fn as_flags(f: wgpu::AccelerationStructureFlags) -> wgpu::AccelerationStructureFlags {
-    if colored() { f | wgpu::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN } else { f }
+/// A bottom or top level's flags, with the hit's vertices kept where a
+/// bounce, the look test or a traced reflection takes a hit's normal from
+/// them and `device` gives them back. On a device that traces but does not
+/// (a card or driver without them: Traced Light and Traced Reflections are
+/// then not offered, though the options may still hold them, as Ultra sets
+/// them), the flag is refused, and the top level with it, and the game
+/// stopped as it went into the world.
+fn as_flags(device: &wgpu::Device, f: wgpu::AccelerationStructureFlags) -> wgpu::AccelerationStructureFlags {
+    if colored() && device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN) { f | wgpu::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN } else { f }
 }
 
 /// A texture's mean colour in linear light (the sRGB curve taken off each
@@ -397,7 +402,14 @@ pub fn adapter_api() -> Option<wgpu::Backend> {
 /// Whether `adapter` can take Traced Light: it traces, and gives a hit's
 /// vertices back.
 pub fn gi_adapter(adapter: &wgpu::Adapter) -> bool {
-    supported(adapter) && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
+    supported(adapter) && gives_vertices(adapter)
+}
+
+/// Whether `adapter` gives a hit's vertices back. `EQOA_RT_NO_VERTICES`
+/// (natively) takes it as not, as a card or driver without them is: Ray
+/// Tracing alone, Traced Light and Traced Reflections not offered.
+fn gives_vertices(adapter: &wgpu::Adapter) -> bool {
+    adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN) && (cfg!(target_arch = "wasm32") || std::env::var_os("EQOA_RT_NO_VERTICES").is_none())
 }
 
 /// Whether the game window's adapter can take Traced Light (it traces, and
@@ -440,7 +452,7 @@ pub(crate) fn ask(adapter: &wgpu::Adapter, d: &mut wgpu::DeviceDescriptor<'stati
         return;
     }
     d.required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-    if colored() && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN) {
+    if colored() && gives_vertices(adapter) {
         d.required_features |= wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN;
     }
     d.required_limits = d.required_limits.clone().using_acceleration_structure_values(adapter.limits());
@@ -996,7 +1008,7 @@ impl Rt {
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("ray tracing"),
             max_instances: INSTANCES,
-            flags: as_flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE),
+            flags: as_flags(device, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE),
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
         let pool = |label, bytes: u64| {
@@ -1170,11 +1182,16 @@ impl Rt {
         }
         if !sizes.is_empty() {
             let custom = if cutouts { Self::table(&mut pools, &mut out.held, &table) } else { NONE };
-            let transforms = wgpu::util::DeviceExt::create_buffer_init(&self.device, &wgpu::util::BufferInitDescriptor { label: Some("ray tracing placements"), contents: bytemuck::cast_slice(&mats), usage: wgpu::BufferUsages::BLAS_INPUT });
+            // as every upload's (`BufferInit`): on a device the driver has
+            // just lost, wgpu's own panicked as the zone's group came in
+            // (Live crash report 5952, an RX 6900 XT on Vulkan, a second
+            // after entering the world), where the game is to make a new
+            // device (eqoa's `gpulost`)
+            let transforms = crate::BufferInit::buffer_init(&self.device, &wgpu::util::BufferInitDescriptor { label: Some("ray tracing placements"), contents: bytemuck::cast_slice(&mats), usage: wgpu::BufferUsages::BLAS_INPUT });
             let blas = self.device.create_blas(
                 &wgpu::CreateBlasDescriptor {
                     label: Some("ray tracing group"),
-                    flags: as_flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::USE_TRANSFORM),
+                    flags: as_flags(&self.device, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::USE_TRANSFORM),
                     update_mode: wgpu::AccelerationStructureUpdateMode::Build,
                 },
                 wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
@@ -1752,7 +1769,7 @@ impl Renderer {
     /// model's) built fast, the rest traced fast. Never `PreferUpdate`: wgpu
     /// 30 rebuilds all the same, and says so in the log at every build.
     fn rt_device_blas(&self, device: &wgpu::Device, sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor], posed: bool) -> wgpu::Blas {
-        let flags = as_flags(if posed { wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD } else { wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE });
+        let flags = as_flags(device, if posed { wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD } else { wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE });
         device.create_blas(&wgpu::CreateBlasDescriptor { label: Some("ray tracing"), flags, update_mode: wgpu::AccelerationStructureUpdateMode::Build }, wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.to_vec() })
     }
 }

@@ -530,6 +530,22 @@ mod tests {
         check("the receivers", &receivers_wgsl(&text).expect("the lines are there"));
     }
 
+    /// No traced shader takes a unit of a hit's placed normal unchecked: a
+    /// sliver of a triangle has none once placed, and its unit is no number
+    /// on an AMD Radeon, which blacked out Bounce Light (`rtgi.wgsl`'s
+    /// `placed_normal`, Live petition 5951). The trace keeps a light that is
+    /// no number out of the history.
+    #[test]
+    fn a_hits_normal_is_checked_once_placed() {
+        for (name, src) in [("rtgi.wgsl", include_str!("rtgi.wgsl")), ("look.wgsl", include_str!("look.wgsl")), ("waterrt.wgsl", include_str!("waterrt.wgsl"))] {
+            assert!(src.contains("object_to_world"), "{name}");
+            assert!(!src.contains("normalize(c.object_to_world"), "{name}: a placed normal's unit unchecked");
+        }
+        let rtgi = include_str!("rtgi.wgsl");
+        assert_eq!(rtgi.matches("placed_normal(c.object_to_world").count(), 2, "closest and surface");
+        assert!(rtgi.contains("    if (!finite3(l)) {\n        l = vec3<f32>(0.0);\n    }\n    // w the bits"));
+    }
+
     /// The receivers' lines are there to change, once each.
     #[test]
     fn the_receivers_take_traced_light() {

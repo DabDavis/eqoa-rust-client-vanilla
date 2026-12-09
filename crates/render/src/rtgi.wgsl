@@ -192,6 +192,36 @@ fn blocked(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> bool {
     return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
+// A float that is a number and not infinite (its exponent not all ones).
+fn finite3(v: vec3<f32>) -> bool {
+    let e = bitcast<vec3<u32>>(v) & vec3<u32>(0x7F800000u);
+    return all(e != vec3<u32>(0x7F800000u));
+}
+
+// A hit triangle's normal in the structure's space: its own (`local`, the
+// cross of its vertices as the bottom level holds them) through its
+// placement, as a unit, w 1; w 0 where it has none, a triangle that is a
+// sliver once placed (or past a float's range), whose unit came back no
+// number on an AMD Radeon (RDNA 2 and 3.5 on Vulkan; an NVIDIA card's did
+// not). A bounce's light there was no number, and the history and the
+// blurs carried it on, texel to texel, until the frame was black within a
+// second of Bounce Light (Live petition 5951, an RX 6900 XT, 2026-12-08).
+fn placed_normal(m: mat4x3<f32>, local: vec3<f32>) -> vec4<f32> {
+    if (!(dot(local, local) > 1e-20)) {
+        return vec4<f32>(0.0);
+    }
+    let w = m * vec4<f32>(local, 0.0);
+    let len2 = dot(w, w);
+    if (!(len2 > 1e-20 && len2 < 1e30)) {
+        return vec4<f32>(0.0);
+    }
+    let n = w * inverseSqrt(len2);
+    if (!finite3(n)) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(n, 1.0);
+}
+
 struct Hit {
     hit: bool,
     t: f32,
@@ -227,8 +257,9 @@ fn closest(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> Hit {
         h.glow = lin(unpack4x8unorm(g.emissive).rgb);
     }
     var n = -d;
-    if (dot(local, local) > 1e-20) {
-        n = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+    let placed = placed_normal(c.object_to_world, local);
+    if (placed.w > 0.0) {
+        n = placed.xyz;
         if (dot(n, d) > 0.0) {
             n = -n;
         }
@@ -258,11 +289,11 @@ fn surface(o: vec3<f32>, d: vec3<f32>, at: f32) -> Hit {
         return h;
     }
     let p = getCommittedHitVertexPositions(&rq);
-    let local = cross(p[1] - p[0], p[2] - p[0]);
-    if (dot(local, local) <= 1e-20) {
+    let placed = placed_normal(c.object_to_world, cross(p[1] - p[0], p[2] - p[0]));
+    if (placed.w <= 0.0) {
         return h;
     }
-    var n = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+    var n = placed.xyz;
     if (dot(n, d) > 0.0) {
         n = -n;
     }
@@ -550,6 +581,12 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             l = hit.albedo * (bounce + hit.glow * u.horizon.w);
         }
+    }
+    // a light that is no number never goes into the history: one texel's
+    // spreads through the blurs and the frames after until all are black
+    // (`placed_normal`)
+    if (!finite3(l)) {
+        l = vec3<f32>(0.0);
     }
     // w the bits, one more (a whole number half floats hold exactly)
     textureStore(out0, h, vec4<f32>(l, f32(bits + 1u)));
