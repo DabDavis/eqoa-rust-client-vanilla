@@ -15,6 +15,36 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Torches Only's eye adjusts at the same speed at any frame rate.** It adjusted four times slower at 30 frames a second than at 120.
 - Painted Fill and Sky Light keep their look. With these options off, nothing changes.
 
+## 2026-12-09 · Higher frame rates where many characters are around, same picture
+
+- **More frames a second in busy places, and the picture is exactly the same, to the pixel.** On a gaming graphics card the game is usually held back by the computer's processor rather than the card, and this cuts the processor's work for each frame.
+- **Characters, NPCs and pets behind you or off the side of the screen are no longer drawn into the picture.** Before, every character within view distance was drawn every frame, even the ones the camera could not see. They still cast their shadows and show in the water as before. On Freeport's docks with every lighting option on, each frame now sends about a third as many drawing commands, and the frame rate went from about 57 to about 75 on an RTX 5070 laptop.
+- **Sun Shadows draw only what can cast a shadow into your view**, and only the part of each shadow layer your view can use. On a laptop's built-in graphics the sun's shadows cost 20 to 40% less: in Neriak, from about 3.8 ms of each frame to about 2.3 ms.
+- Nothing else changes. Characters you can see are drawn exactly as before.
+
+## 2026-12-09 · A Mercenaries menu, and hiding other people's mercs
+
+- **Every mercenary option is now in one place: Options → Extended → Mercenaries.** It has two pages:
+  - **Visibility**: Others' Mercs, Group Mercs, Raid Mercs (see below), then **Merc Names** (was under HUD → Name Plates) and **Mercs in Raid List** (was under HUD → Group & Raid).
+  - **Numbers & DPS Meter**: **Mercenary Numbers** (was on the Game page of Options), the **Merc Damage** and **Merc Heals** number colours (were under Combat → Damage Numbers → Number Colors), and the DPS meter's merc options, renamed for their new page: **Hide in DPS Meter** (was "Hide Mercs") and **Own DPS Meter Rows** (was "Mercs as Own Rows").
+- Your settings carry over: nothing you had set changes, only where you find it.
+- **Others' Mercs, Group Mercs and Raid Mercs**, each Shown or Hidden:
+  - **Others' Mercs** (Hidden to start, as the server already had them): mercenaries hired by players who are not in your group or raid. This is the `/hide mercs` and `/show mercs` commands as an option: changing it sends the command for you when you close Options, and typing either command changes the option to match. **If you had typed `/show mercs`, set Others' Mercs to Shown once.**
+  - **Group Mercs** (new, Shown to start): your group members' mercenaries.
+  - **Raid Mercs** (new, Shown to start): mercenaries in your raid's other groups.
+  - **Your own mercenary is always shown.**
+- A hidden mercenary isn't drawn at all: no body, gear, shadow or name, and its spells, swings and sounds don't play. Your clicks go through it to whatever is behind, and you walk through it. You can still target a hidden group or raid mercenary from the group window or the raid list, to heal or buff it.
+- The Mercenaries menu only appears on servers that have mercenaries.
+
+## 2026-12-09 · Texture packs: sharper compressed textures, and an 8 GB memory choice
+
+- **Compressed texture packs look much closer to the pack itself.** With Pack Compression on (or on Auto with a pack too large for your graphics card's memory), a pack's textures are now kept as BC7 instead of BC3. They take the same memory, a quarter of the uncompressed size, with far less of BC3's blocky colour and banding: on a 4x test pack, about 7 to 8 dB closer to the original.
+- **See-through edges stay exactly as the pack made them.** Leaves, fences and other cut-out textures keep their solid and clear parts exactly, so no holes or new speckles appear where the old compression kept them too.
+- The first time each texture is compressed it takes longer than before (it is then kept in the game's cache folder, so it is quick every time after). Textures you already had cached as BC3 are compressed again once, as you come across them.
+- **Pack Memory has an 8 GB choice** (Extended > Graphics > Texture Packs), shown as **8 GB (Heavy)**: it lets a large upscaled pack keep far more of its textures in your graphics card's memory, so fewer are let go or drawn smaller. It is heavy on graphics memory and meant for cards with 12 GB or more; the page says so beside it. Auto stays the default, and is unchanged.
+- On a graphics card with less room, a size you pick is held to what the card can spare (its memory less a quarter, at least 2 GB, for the game's own drawing, but never less than Auto would give), and shared between game windows open together; the page then says how much, such as "Heavy: 6144 MB on this card" on an 8 GB card.
+- Choosing 8 GB does not turn Pack Compression's Auto off for a large pack: a pack over 4 GB is still compressed, so the extra memory holds more of it.
+
 ## 2026-12-09 · Less processor work each frame in busy places, same picture
 
 - **The game asks a little less of your computer's processor each frame where characters are around, and the picture is exactly the same, to the pixel.** Every frame, each character's position and pose, and those of what it wears and holds, go to the graphics card, along with the moving parts of the scenery (flags, boats and the like). Before, each went on its own, through a small buffer made and thrown away every time: on Freeport's docks, about 120 a frame. Now a frame's all go together, in one.

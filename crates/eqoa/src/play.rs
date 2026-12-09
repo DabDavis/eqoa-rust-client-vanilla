@@ -5271,6 +5271,8 @@ impl Play {
         // Quest Markers: the server told what its row says (off, none drawn)
         self.session.agree_head_marks(crate::settings::head_marks());
         self.agree_number_tags();
+        // Others' Mercs: a change told as /hide mercs or /show mercs
+        self.agree_hide_mercs();
         // Spell Effects: the server told the number (it may send more past 24)
         self.agree_spell_effects();
         self.agree_dps_meter();
@@ -5423,6 +5425,8 @@ impl Play {
         // the far characters' turns, by how many were far the last frame
         let every = far_pose_every(self.far_last);
         let mut far = 0;
+        // Mercenaries > Visibility's rows, read once a frame
+        let merc_shown = crate::settings::mercs_shown();
         let creatures_at = web_time::Instant::now();
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             // each one as the game draws it: its `GetModel()` as `Changed`
@@ -5460,6 +5464,9 @@ impl Play {
                 self.puppets[slot] = None;
                 continue;
             };
+            // Extended > Mercenaries > Visibility: a merc of a kind hidden is
+            // neither drawn nor posed, as one past its distance (`merc_hidden_by`)
+            let hidden = self.merc_hidden_by(e, merc_shown);
             let look = e.creature.as_ref().map(look_of);
             if let Some(mut old) = apply(lib, &mut g, &mut self.puppets[slot], e, look, slot, game_ms, self.session.creation.as_ref(), self.session.mercs.as_ref(), self.session.jumps)
                 && let Some(s) = sound.as_deref_mut()
@@ -5496,8 +5503,8 @@ impl Play {
             let at = Vect3::new(f(e.actor_pos[0]), f(e.actor_pos[1]), f(e.actor_pos[2]));
             let eye = crate::lod::eye(&walker.cam, &walker.eye.position);
             let lod_on = crate::settings::client().lod;
-            let shown = crate::lod::within(&at, &eye, crate::lod::view_dist(&p.gpu.lod_dists));
-            let near = crate::lod::within(&at, &eye, crate::lod::off_dist(&p.gpu.lod_dists));
+            let shown = !hidden && crate::lod::within(&at, &eye, crate::lod::view_dist(&p.gpu.lod_dists));
+            let near = !hidden && crate::lod::within(&at, &eye, crate::lod::off_dist(&p.gpu.lod_dists));
             far += (shown && !near) as u32;
             let pose = p.first || near || (shown && self.drawn.wrapping_add(slot as u32).is_multiple_of(every));
             let (matrix, palette) = match p.sprite.as_mut() {
@@ -5552,7 +5559,8 @@ impl Play {
                     // 24 heard (`heard_slots`) within earshot; past them it is
                     // quiet, its loops stopped (`hush`)
                     if let Some(s) = sound.as_deref_mut() {
-                        let heard = heard[slot] && CSprite::calc_volume_and_pan(&walker.eye.position, &walker.eye.direction, &at).0 > F::ZERO;
+                        // (a hidden merc unheard as well as unseen)
+                        let heard = !hidden && heard[slot] && CSprite::calc_volume_and_pan(&walker.eye.position, &walker.eye.direction, &at).0 > F::ZERO;
                         if heard && p.wisp {
                             // a Wisp's moving makes no sound (`wisp::Hushed`)
                             let quiet = crate::wisp::step_sounds(cs);
@@ -5589,7 +5597,11 @@ impl Play {
                             && crate::lod::within(&at, &eye, crate::feet::NEAR);
                         p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
                     }
-                    crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &m, game_ms);
+                    if hidden {
+                        crate::trails::stop(&mut self.trails, &mut p.trail);
+                    } else {
+                        crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &m, game_ms);
+                    }
                     if pose {
                         cs.h.set_blend_matrices();
                     }
@@ -5815,6 +5827,7 @@ impl Play {
         let me = self.self_id32();
         let refresh = std::mem::take(&mut self.refresh_collision);
         let pets_pass = crate::settings::client().pets_pass;
+        let merc_shown = crate::settings::mercs_shown();
         for slot in 0..MAX_SLOTS {
             let e = self.entities.slots[slot].as_ref().filter(|e| Some(e.id) != me);
             let want = e.filter(|e| e.drawn_model != 0).map(|e| {
@@ -5837,6 +5850,8 @@ impl Play {
             // and a pet in a zone's prop (`petart`): its mesh, not a capsule,
             // walked through always (it would hem its owner in)
             let passes = passes || walk_on == Some(net::decor::WALK_PASS) || e.is_some_and(|e| crate::decorlights::pet_art(e.drawn_model).is_some());
+            // and a merc Extended > Mercenaries hides: nothing unseen to bump
+            let passes = passes || e.is_some_and(|e| self.merc_hidden_by(e, merc_shown));
             if let Some(a) = a {
                 let deck = walk_on == Some(net::decor::WALK_DECK);
                 if (walker.scene.actors[a.actor].flags & vi::world::FLOOR_ONLY != 0) != deck {
@@ -5859,6 +5874,13 @@ impl Play {
     /// every playback run (`VISpellEffectSystem::Process`).
     fn spells_frame(&mut self, walker: &mut Walker, lib: &Library, game_ms: i64, sound: Option<&mut crate::sound::Sound>) {
         use crate::spells::{Body, SELF, Spells};
+        // Extended > Mercenaries > Visibility: a hidden merc's casts and
+        // swings not played (their effects would hang where no body is drawn)
+        let merc_shown = crate::settings::mercs_shown();
+        if merc_shown != (true, true, true) && !self.casts.is_empty() {
+            let hidden: Vec<u32> = self.entities.slots.iter().flatten().filter(|e| self.merc_hidden_by(e, merc_shown)).map(|e| e.id).collect();
+            self.casts.retain(|c| !hidden.contains(&c.caster));
+        }
         let spells = self.spells.get_or_insert_with(|| Spells::load(lib, game_ms));
         // Spell Effects: the playbacks and particles at once, as the row says now
         spells.set_limit(crate::settings::spell_effects());
@@ -6085,7 +6107,7 @@ impl Play {
             if c.name.is_empty() || !p.shown {
                 continue;
             }
-            // Mercenary Names (Name Plates): a merc's, hidden on Hide All, or
+            // Mercenary Names (Mercenaries > Visibility): a merc's, hidden on Hide All, or
             // on Hide Others when not the player's own (`merc_name_hidden`)
             if self.merc_name_hidden(c) {
                 continue;
@@ -6598,13 +6620,15 @@ impl Play {
     fn target_centre(&mut self, walker: &Walker, view_proj: glam::Mat4) -> bool {
         let (proj, view) = walker.game_view(4.0 / 3.0);
         let eye = walker.eye_position();
+        let merc_shown = crate::settings::mercs_shown();
         let seen: Vec<Seen> = self
             .entities
             .slots
             .iter()
             .enumerate()
             .filter_map(|(k, e)| {
-                let e = e.as_ref().filter(|e| self.in_scene(e))?;
+                // (a merc Extended > Mercenaries hides is not in sight)
+                let e = e.as_ref().filter(|e| self.in_scene(e) && !self.merc_hidden_by(e, merc_shown))?;
                 let at = self.slot4_of(k).unwrap_or(e.actor_pos);
                 let d2 = (glam::Vec3::from(e.actor_pos) - eye).length_squared();
                 let side = e.creature.as_ref().is_some_and(|c| self.centre_skips_side(c)) && !self.is_dueling(e.id);
@@ -7055,11 +7079,13 @@ impl Play {
         };
         let cursor = glam::Vec2::new(at.0 as f32, at.1 as f32);
         let me = self.self_id32();
+        let merc_shown = crate::settings::mercs_shown();
         let mut best: Option<(u32, u8, f32)> = None;
         for (slot, e) in self.entities.slots.iter().enumerate() {
             // any with an actor, a body or none (its upright two high)
             let Some(e) = e.as_ref().filter(|e| self.in_scene(e)) else { continue };
-            if Some(e.id) == me {
+            // (but a merc Extended > Mercenaries hides: the click passes through)
+            if Some(e.id) == me || self.merc_hidden_by(e, merc_shown) {
                 continue;
             }
             let foot = glam::Vec3::from(e.actor_pos);
@@ -7879,6 +7905,9 @@ impl Play {
         if wide.len() >= 128 {
             return;
         }
+        // a typed /hide mercs or /show mercs (the server's) sets Extended's
+        // Others' Mercs to match; the line goes as ever
+        self.note_typed_hide_mercs(text);
         let target = self.target;
         if wide.first() != Some(&(b'/' as u16)) {
             // a PS2's spelling of /bug: the note goes first (`send_bug_note`)
@@ -9518,7 +9547,7 @@ impl Play {
         if self.options.no_damage != 0 {
             return;
         }
-        // Mercenary Numbers off (Options > Game): the figure alone is not
+        // Mercenary Numbers off (Extended > Mercenaries): the figure alone is not
         // drawn; all that follows the hit above went as ever
         let tag = if patch { None } else { net::session::number_tag(rest, tags) };
         if self.merc_numbers_hidden() && self.merc_number(attacker, tag) {
@@ -13051,7 +13080,8 @@ impl Play {
     fn agree_number_tags(&mut self) {
         let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden();
         self.session.agree_number_tags(want);
-        self.options_wnd.mercs = self.session.mercs.is_some();
+        // Extended's Mercenaries folder listed where the server has mercs
+        crate::options::set_mercs_here(self.session.mercs.is_some());
     }
 
     /// Spell Effects: a server that offered to hear it told the client's
@@ -15529,6 +15559,90 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// Extended > Mercenaries > Visibility (jibrish, 2026-12-09: "toggle
+    /// visibility of other peoples, group, raid mercenary's"): a merc is the
+    /// player's own (always drawn), the group's (hired by a group member, or
+    /// on the raid's roster under the player's group), the raid's (another raid
+    /// group's on the roster, or hired by a raid member) or another's; each row
+    /// hides its kind alone; a hidden merc is passed over by a click (what is
+    /// behind it picked). The controls: a player, an NPC
+    /// and a pet of a merc's look are never mercs here.
+    #[test]
+    fn mercs_are_hidden_by_whose_they_are() {
+        use super::mercplay::MercKind;
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        let me: u32 = 0x1DCD_6501;
+        p.session.self_id = Some(u64::from(me));
+        p.player.name = "Rollotomasi".into();
+        let creature = |id: u32, z: f32, name: &str, p256: u8| net::entity::Entity {
+            id,
+            kind: 130,
+            p18: 1,
+            p19: 1,
+            pos: [0.0, 0.0, z],
+            actor_pos: [0.0, 0.0, z],
+            creature: Some(net::entity::Creature { name: name.into(), p256, ..Default::default() }),
+            ..Default::default()
+        };
+        let (own, mates, quiet, hired, byname, stranger, mate, raider, goblin, pet) =
+            (0x0010_0001, 0x0010_0002, 0x0010_0003, 0x0010_0004, 0x0010_0005, 0x0010_0006, 0x1DCD_6502, 0x1DCD_6503, 0x0010_0007, 0x0010_0008);
+        let names = ["Ralthas", "Brann", "Quiet", "Hired", "Byname", "Stranger"];
+        let owners = ["Rollotomasi", "Groupmate", "", "Raider", "Raider", "Someone"];
+        p.session.mercs = Some(net::session::Mercs { own: true, names: names.map(String::from).to_vec(), owners: owners.map(String::from).to_vec(), ..Default::default() });
+        p.group.in_group = true;
+        p.group.members = vec![crate::group::Member { id: mate, name: "Groupmate".into(), ..Default::default() }];
+        let row = |id: u32, name: &str, group: u8, merc: bool| net::session::RaidMember { id, name: name.into(), group, merc, ..Default::default() };
+        p.group.raid = vec![row(me, "Rollotomasi", 1, false), row(mate, "Groupmate", 1, false), row(raider, "Raider", 2, false), row(quiet, "Quiet", 1, true), row(hired, "Hired", 2, true)];
+        for (k, (id, name)) in [(own, "Ralthas"), (mates, "Brann"), (quiet, "Quiet"), (hired, "Hired"), (byname, "Byname"), (stranger, "Stranger")].into_iter().enumerate() {
+            p.entities.slots[k] = Some(creature(id, -9.0 - k as f32, name, 3));
+        }
+        p.entities.slots[6] = Some(creature(mate, -20.0, "Groupmate", 2));
+        p.entities.slots[7] = Some(creature(goblin, -21.0, "pickclaw warrior", 0));
+        p.entities.slots[8] = Some(creature(pet, -22.0, "Stranger", 0));
+        let kind = |p: &Play, slot: usize| p.merc_kind(p.entities.slots[slot].as_ref().unwrap());
+        assert_eq!(
+            (0..9).map(|k| kind(&p, k)).collect::<Vec<_>>(),
+            vec![None, Some(MercKind::Group), Some(MercKind::Group), Some(MercKind::Raid), Some(MercKind::Raid), Some(MercKind::Others), None, None, None],
+            "own; hired by a group member; on the roster under my group; another group's; hired by a raider; a stranger's; the controls"
+        );
+        let hidden = |p: &Play| (0..9).filter(|&k| p.merc_hidden(p.entities.slots[k].as_ref().unwrap())).collect::<Vec<_>>();
+        assert_eq!(hidden(&p), vec![5], "by default others' alone, as the server hides them");
+        let set = |others: bool, group: bool, raid: bool| {
+            let mut c = crate::settings::client();
+            (c.merc_others, c.merc_group, c.merc_raid) = (others, group, raid);
+            crate::settings::set_client(c);
+        };
+        set(false, true, true);
+        assert_eq!(hidden(&p), vec![5], "others' alone");
+        set(true, false, true);
+        assert_eq!(hidden(&p), vec![1, 2], "the group's alone, the player's own kept");
+        set(true, true, false);
+        assert_eq!(hidden(&p), vec![3, 4], "the raid's alone");
+        set(false, false, false);
+        assert_eq!(hidden(&p), vec![1, 2, 3, 4, 5], "all but the player's own");
+        // out of the raid and the group: every merc but the own another's
+        p.group.raid.clear();
+        p.group.in_group = false;
+        set(false, true, true);
+        assert_eq!(hidden(&p), vec![1, 2, 3, 4, 5], "no group, no raid: others' all");
+        // a click through a hidden stranger's merc to the goblin behind it
+        for k in 0..7 {
+            p.entities.slots[k] = None;
+        }
+        p.entities.slots[5] = Some(creature(stranger, -12.0, "Stranger", 3));
+        p.entities.slots[7] = Some(creature(goblin, -14.0, "pickclaw warrior", 0));
+        p.entities.slots[8] = None;
+        let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::new(0.0, 1.0, 0.0), glam::Vec3::NEG_Z, glam::Vec3::Y);
+        let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
+        let c = m * glam::Vec4::new(0.0, 0.5, -12.0, 1.0);
+        let at = (((c.x / c.w + 1.0) * 0.5 * 640.0) as f64, ((1.0 - c.y / c.w) * 0.5 * 480.0) as f64);
+        assert_eq!(p.creature_at(at, (640, 480), m), Some(goblin), "the hidden merc passed over");
+        set(true, true, true);
+        assert_eq!(p.creature_at(at, (640, 480), m), Some(stranger), "the control: shown, the nearest");
+        crate::settings::testing::reset(false);
+    }
+
     /// Heirloom 2897: a dead pickclaw shaman with the player's merc standing
     /// over it could not be right-clicked to loot. A right click passes the
     /// player's own side over (its merc, its pet, a group member, a group
@@ -15588,6 +15702,11 @@ mod commands {
         p.click(right(&p), true);
         assert_eq!(p.target, goblin, "the merchant targeted and talked to");
         // a stranger's merc in front of the corpse is not the player's side
+        // (shown: Others' Mercs, Hidden by default, passes it by altogether,
+        // `mercs_are_hidden_by_whose_they_are`)
+        let mut c = crate::settings::client();
+        c.merc_others = true;
+        crate::settings::set_client(c);
         p.entities.slots[5] = Some(creature(goblin, -11.0, "Stranger", 1, 3, 0));
         assert_eq!(right(&p), Some(goblin), "a stranger's merc competes as anyone");
         // with only the player's side under the cursor, its nearest
@@ -15595,6 +15714,7 @@ mod commands {
         p.entities.slots[5] = None;
         p.entities.slots[1] = Some(creature(merc, -9.0, "Ralthas", 1, 3, 0));
         assert_eq!(right(&p), Some(merc), "only the side: its nearest");
+        crate::settings::testing::reset(false);
     }
 
     /// A small body's upright is picked `MIN_PICK_HEIGHT` tall at least (a
@@ -17528,7 +17648,7 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
-    /// Mercenary Numbers off (Options > Game): its merc's hits, ticks, procs
+    /// Mercenary Numbers off (Extended > Mercenaries): its merc's hits, ticks, procs
     /// and heals are not drawn, nor its merc's pet's hits, nor another player's merc's heal on it; its
     /// own, its pet's, a player's heal and a hit taken are. The controls: On
     /// draws all of them, and Off on a server with no mercenaries too.
@@ -17683,6 +17803,93 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// Others' Mercs told to the server as go-eqoa-server's /hide mercs and
+    /// /show mercs (petition 1858; the same mercs): on the first frame in a
+    /// world with mercs, Hidden (the default, as the server's) tells nothing
+    /// and Shown is told; a change told once the Options window (mode 34) is
+    /// closed, a change put back before then nothing; a typed /hide mercs or
+    /// #show mercs sets the row (kept) and nothing more is sent for it. The
+    /// controls: a server with no mercs is told nothing; /hide mercenaries is
+    /// not the command.
+    #[test]
+    fn others_mercs_tells_the_server_hide_mercs() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        crate::settings::testing::reset(false);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let mut p = Play::new(s, Player::default(), Box::default());
+        // the chat lines sent (0x000B: the line, wide, and the target)
+        let lines = |p: &mut Play| -> Vec<String> {
+            p.session.flush();
+            let m = guaranteed(&sent.borrow()).into_iter().filter(|m| m.starts_with(&[0x0B, 0x00])).map(|m| net::stream::Reader::new(&m[2..]).wide(200)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let others = |shown: bool| {
+            let mut c = crate::settings::client();
+            c.merc_others = shown;
+            crate::settings::set_client(c);
+        };
+        // no mercs here: nothing, whatever the row
+        others(true);
+        p.agree_hide_mercs();
+        p.agree_hide_mercs();
+        assert!(lines(&mut p).is_empty(), "the control: no mercs, nothing told");
+        // in a world with mercs, Hidden (the default): the first frame tells
+        // nothing, the server has them hidden by default
+        others(false);
+        p.session.mercs = Some(Default::default());
+        p.agree_hide_mercs();
+        assert!(lines(&mut p).is_empty(), "Hidden: nothing told on entering");
+        // shown in the Options window: told once it is closed, once
+        p.mode = 34;
+        others(true);
+        p.agree_hide_mercs();
+        p.mode = 0;
+        p.agree_hide_mercs();
+        p.agree_hide_mercs();
+        assert_eq!(lines(&mut p), vec!["/show mercs".to_string()], "told once, the window closed");
+        // hidden and put back while it is open: nothing
+        p.mode = 34;
+        others(false);
+        p.agree_hide_mercs();
+        others(true);
+        p.mode = 0;
+        p.agree_hide_mercs();
+        // hidden: told
+        others(false);
+        p.agree_hide_mercs();
+        assert_eq!(lines(&mut p), vec!["/hide mercs".to_string()], "a change put back tells nothing; then hidden");
+        // another world entered with Shown: told on its first frame, once
+        others(true);
+        p.session.mercs = None;
+        p.agree_hide_mercs();
+        p.session.mercs = Some(Default::default());
+        p.agree_hide_mercs();
+        p.agree_hide_mercs();
+        // a typed /hide mercs: the row follows, kept, and nothing more is sent
+        p.session.self_id = Some(0x1DCD_6501);
+        p.chat_line("/HIDE mercs");
+        p.agree_hide_mercs();
+        assert_eq!(lines(&mut p), vec!["/show mercs".to_string(), "/HIDE mercs".to_string()], "Shown told on entering; the typed line as typed, alone");
+        assert!(!crate::settings::mercs_shown().0, "the row follows the typed line");
+        p.chat_line("#show Mercs");
+        assert!(crate::settings::mercs_shown().0, "#show mercs too");
+        let kept = String::from_utf8(crate::settings::testing::kept("client.opt").unwrap_or_default()).unwrap();
+        assert!(kept.lines().any(|l| l == "merc_others=shown"), "kept at once: {kept}");
+        p.chat_line("/hide mercenaries");
+        assert!(crate::settings::mercs_shown().0, "the control: not the command");
+        crate::settings::testing::reset(false);
+    }
+
     /// Mercenary Numbers off asks for the tags with every colour Default, where
     /// there are mercenaries alone (the control: nothing asked), and on again
     /// stops them.
@@ -17723,11 +17930,11 @@ mod commands {
         p.session.number_tags_offer = true;
         p.agree_number_tags();
         assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 0]], "the control: a server with no mercenaries");
-        assert!(!p.options_wnd.mercs, "nor the row");
+        assert!(!crate::options::mercs_here(), "nor the Mercenaries folder");
         p.session.mercs = Some(Default::default());
         p.agree_number_tags();
         assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 1]], "mercenaries: asked");
-        assert!(p.options_wnd.mercs, "and the row");
+        assert!(crate::options::mercs_here(), "and the Mercenaries folder");
         mercs(true);
         p.agree_number_tags();
         assert_eq!(answers(&mut p), vec![vec![0x39, 0x7E, 0]], "on again: stopped");

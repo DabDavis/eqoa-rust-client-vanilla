@@ -219,6 +219,10 @@ mod openurl;
 // Graphics Preset: Low, Medium, High, Ultra, and a new install's by its device
 mod presets;
 mod settings;
+// a pack's levels compressed to BC7 (`texcache`); a page and a phone draw
+// no BCn (and Intel's encoder has no x86_64 Android kernel)
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod bc7;
 mod texcache;
 mod texpack;
 mod social;

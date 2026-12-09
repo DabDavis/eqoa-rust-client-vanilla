@@ -1419,10 +1419,14 @@ or a browser (each described where it lives below):
   budget the new one is made a level smaller each way at a time down to its
   surface's size, and only past that is the game's own (made again at its
   size once nothing holds it and there is room). Extended > Textures'
-  Texture Pack Memory sets the budget (Auto, 512 MB, 1, 2 or 4 GB); Auto is
-  256 MB on an integrated chip and on a card a third of its memory where
-  Vulkan says it (`render::device_memory`), 1 to 4 GB, else 1 GB; each
-  out-of-memory error halves it (`gpulost`). Its note says what the pack
+  Texture Pack Memory sets the budget (Auto, 512 MB, 1, 2, 4 or 8 GB, the
+  last shown as Heavy, its note saying it is for cards of 12 GB or more);
+  Auto is 256 MB on an integrated chip and on a card a third of its memory
+  where Vulkan says it (`render::device_memory`), 1 to 4 GB, else 1 GB; a
+  size set by hand is held within a discrete card's room where its memory is
+  known (`render::pack_room`: its memory less a quarter, 2 GB at least, split
+  between the windows open, never under Auto's); each out-of-memory error
+  halves it (`gpulost`). Its note says what the pack
   takes ("Pack textures: 812 of 1024 MB", "(held)" once one was let go or
   made smaller); a 4x pack of the textures a run to Freeport makes (1,391)
   is about 2 to 2.6 GB with its levels. The `textures`
@@ -1476,10 +1480,15 @@ or a browser (each described where it lives below):
   decoded; slices of the file mapped read-only) and made a BCn texture, a
   level dropped at a time where the budget is short; **Pack Compression**
   (Auto, Off, On; Auto when the pack at its size is more than the card's
-  budget) makes a decoded PNG BC3 (texpresso's range fit; BC3's alpha keeps
-  the GS's 0x80 exact): a quarter of the memory, so four times as much of a
-  pack fits. A card without BCn (a page's, most phones) is given RGBA as
-  before. A file decoded is written to a disk cache (`eqoa-rs/texpack` in
+  budget, counted at 4 GB at most) makes a decoded PNG BC7 (`bc7`: Intel's
+  ISPC Texture Compressor through `intel_tex_2`'s prebuilt kernels, and
+  each block checked so that a block of one alpha, a cutout's solid and
+  clear, and every texel's side of the GS's 0x80 come back exact; BC3 before
+  2026-12-09, whose cache files are made again as BC7): a quarter of the
+  memory, so four times as much of a pack fits. A card without BCn (a
+  page's, most phones) is given RGBA as before, and so is a PNG on Android
+  (no encoder there: no x86_64 Android kernel, and a phone draws no BCn; a
+  DDS's own blocks are still kept where the device draws them). A file decoded is written to a disk cache (`eqoa-rs/texpack` in
   the platform's cache folder, never the pack's; keyed by its path, size,
   time of change and form) and mapped from it in later runs instead of
   decoded; **Rebuild Pack Cache** deletes it. Several windows (each a

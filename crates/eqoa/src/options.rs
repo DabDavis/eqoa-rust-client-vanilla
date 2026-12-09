@@ -16,11 +16,15 @@
 //! `Session::agree_profanity_filter`), taken by Save Changes and put back by
 //! Triangle as an Extended row is.
 //!
-//! And on its Game page, where the server has mercenaries (go-eqoa-server's
-//! 0x7E5B heard, `WndOptions::mercs`): Mercenary Numbers under Damage Numbers
-//! (On by default; Off, the floating numbers mercenaries make are not drawn:
-//! `Play::damage_indication`), kept and put back as Profanity Filter is. On
-//! any other server, and before a login, the page is the game's three rows.
+//! Its Game page is the game's three rows: the client's Mercenary Numbers,
+//! a fourth there from 2026-11-28, went with every other mercenary row to
+//! Extended's Mercenaries folder on 2026-12-09 (jibrish: "put mercenary menu
+//! options in a new mercenary menu under options > extended"), listed where
+//! the server has mercenaries (go-eqoa-server's 0x7E5B heard, `mercs_here`):
+//! Visibility (Others' Mercs, Group Mercs and Raid Mercs, whether those mercs
+//! are drawn in the world, `Play::merc_hidden`; Merc Names; Mercs in Raid
+//! List) and Numbers & DPS Meter (Mercenary Numbers, the merc's two number
+//! colours, Hide in DPS Meter, Own DPS Meter Rows).
 //!
 //! The client's own, beside the game's: an Extended row between Sound and
 //! Save Changes (the menu a row longer), its words the client's (no
@@ -214,7 +218,8 @@
 //!   (`texpack::open_folder`); Precache Textures (On by default; On: every file of a
 //!   pack made ready in memory as the pack is read, within its budget, the
 //!   zones' and what is drawn first, `texcache`), Pack Compression (Auto, a
-//!   pack larger than the card's budget kept as BC3; Off; On) and Rebuild
+//!   pack larger than the card's budget kept as BC7, the budget counted at 4
+//!   GB at most; Off; On) and Rebuild
 //!   Pack Cache (Rebuild: the disk cache's files taken away and the pack
 //!   read anew);
 //! - Map (2026-11-09, the user's "also add the map and quest helper we had in
@@ -553,11 +558,6 @@ pub struct WndOptions {
     /// Mercs as Own Rows' note: the server sends no merc's own figures (a
     /// layout before 5).
     pub meter_merc_rows_note: Option<&'static str>,
-    /// Whether the server has mercenaries (`Play::agree_number_tags`), so
-    /// Game's page has Mercenary Numbers.
-    pub mercs: bool,
-    /// `mercs` when Game's page opened: its rows stay while it is up.
-    merc_row: bool,
     /// The Faction Tracker page's legend (`Play::agree_faction_track` sets
     /// it): that this server keeps none, or the faction followed, or how to
     /// pick one
@@ -959,8 +959,6 @@ impl WndOptions {
                 }
                 // the client's Profanity Filter under the game's rows
                 last[1] += 1;
-                // and Mercenary Numbers under Game's
-                last[0] += self.merc_row as i32;
                 // and the client's sound rows under Sound's
                 last[2] += SOUND_ROWS.len() as i32;
                 last[page as usize]
@@ -1055,13 +1053,6 @@ impl WndOptions {
             PROFANITY => {
                 let mut c = crate::settings::client();
                 c.profanity_filter = c.profanity_filter.step(d);
-                crate::settings::set_client(c);
-            }
-            // Mercenary Numbers (Game, the client's row): kept as Profanity
-            // Filter is
-            MERC_NUMBERS => {
-                let mut c = crate::settings::client();
-                c.merc_numbers = !c.merc_numbers;
                 crate::settings::set_client(c);
             }
             // Slow in Background: this window's (petition 1634)
@@ -1187,6 +1178,16 @@ impl WndOptions {
                     // Mercenary Names: Show, Hide Others, Hide All round, the
                     // plates from the next frame (`Play::plates`)
                     MERC_NAMES => c.merc_names = c.merc_names.step(d),
+                    // Mercenaries > Visibility: others', the group's and the
+                    // raid's mercs drawn or not from the next frame
+                    // (`Play::merc_hidden`)
+                    MERC_OTHERS => c.merc_others = !c.merc_others,
+                    MERC_GROUP => c.merc_group = !c.merc_group,
+                    MERC_RAID => c.merc_raid = !c.merc_raid,
+                    // Mercenary Numbers (on the game's Game page until
+                    // 2026-12-09): the floating numbers mercs make drawn or
+                    // not, the server told (`Play::agree_number_tags`)
+                    MERC_NUMBERS => c.merc_numbers = !c.merc_numbers,
                     // Coach Talk on Arrival: from the next coach's arrival
                     // (`Play::coach_talk_frame`)
                     COACH_TALK => c.coach_talk = !c.coach_talk,
@@ -1254,7 +1255,7 @@ impl WndOptions {
                     51 => c.dump_textures = !c.dump_textures,
                     // Texture Pack Memory: the pack's budget from the next
                     // texture made (`viewer`, `render::set_pack_memory`),
-                    // round Auto, 512 MB, 1, 2 and 4 GB
+                    // round Auto, 512 MB, 1, 2, 4 and 8 GB (Heavy)
                     PACK_MEMORY => {
                         let all = crate::settings::PACK_MEMORIES;
                         let at = all.iter().position(|&k| k == c.pack_memory).unwrap_or(0);
@@ -1838,12 +1839,7 @@ impl WndOptions {
         cues.push(8);
         self.row = 0;
         let rows = match self.sel {
-            // with the client's Mercenary Numbers a row more, where the
-            // server has mercenaries
-            0 => {
-                self.merc_row = self.mercs;
-                6 + self.merc_row as i32
-            }
+            0 => 6,
             // with the client's Profanity Filter a row more
             1 => {
                 if FEATURES & 0x200 != 0 {
@@ -2236,19 +2232,14 @@ impl WndOptions {
         self.window2.text(vui, r, &s, 40, row, UI_COLORS[0], 0);
     }
 
-    /// `DrawGamePage`: Faction Messages, Loot Messages, Damage Numbers; then,
-    /// on a server with mercenaries, the client's Mercenary Numbers, its
-    /// words the client's.
+    /// `DrawGamePage`: Faction Messages, Loot Messages, Damage Numbers, the
+    /// game's three (the client's Mercenary Numbers was a fourth until
+    /// 2026-12-09: it is on Extended > Mercenaries now).
     fn draw_game(&mut self, vui: &Vui, r: &mut dyn Raster, o: &GameOptions) {
         let on_off = |v: u8| Some(wide(vui.words.get(if v != 0 { 551 } else { 552 }, vui.language)));
-        let mut items = vec![8, 9, 7];
-        let mut labels = words(vui, &[738, 739, 759]);
-        let mut values = vec![on_off(self.edit[0]), on_off(self.edit[1]), on_off((o.no_damage == 0) as u8)];
-        if self.merc_row {
-            items.push(MERC_NUMBERS);
-            labels.push(wide(MERC_NUMBERS_LABEL));
-            values.push(on_off(crate::settings::merc_numbers() as u8));
-        }
+        let items = [8, 9, 7];
+        let labels = words(vui, &[738, 739, 759]);
+        let values = vec![on_off(self.edit[0]), on_off(self.edit[1]), on_off((o.no_damage == 0) as u8)];
         self.item = items.get(self.row as usize).copied().unwrap_or(self.item);
         let n = labels.len() as i32;
         self.draw_rows(vui, r, &labels, &values);
@@ -2446,11 +2437,6 @@ impl WndOptions {
             }
             .to_string());
         }
-        // Merc Names: what Hide Others keeps, or that this server has
-        // no mercs to hide (it sent no 0x7E5B)
-        if self.item == MERC_NAMES && CATEGORIES[c].items.contains(&self.item) {
-            return Some(if self.mercs { "Hide Others keeps your own merc's name" } else { "No mercenaries on this server" }.to_string());
-        }
         match CATEGORIES[c].note {
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
@@ -2476,9 +2462,22 @@ impl WndOptions {
             },
             Note::Meter => match self.item {
                 DPS_COLUMNS | DPS_SORT => self.meter_note.clone().or_else(|| self.meter_heal_note.clone()),
-                DPS_HIDE_MERCS => self.meter_note.clone().or_else(|| self.meter_merc_note.map(str::to_string)),
-                DPS_MERC_ROWS => self.meter_note.clone().or_else(|| self.meter_merc_rows_note.map(str::to_string)),
                 70..=72 | DPS_LINES => self.meter_note.clone(),
+                _ => None,
+            },
+            // the Mercenaries pages: whose mercs a Visibility row covers,
+            // what Merc Names' Hide Others keeps, and the meter's rows' notes
+            // as they had on the DPS Meter's page (30 letters at most: the
+            // page's width beside Back, as the real window draws it)
+            Note::Mercs => match self.item {
+                MERC_OTHERS => Some("Not in your group or raid".to_string()),
+                MERC_GROUP => Some("Your own merc always shows".to_string()),
+                MERC_RAID => Some("Your raid's other groups".to_string()),
+                MERC_NAMES => Some("Hide Others keeps your own".to_string()),
+                88 => Some("Raid list rows, group cycling".to_string()),
+                MERC_NUMBERS => Some("Floating numbers mercs make".to_string()),
+                DPS_HIDE_MERCS => self.meter_note.clone().or_else(|| self.meter_merc_note.map(str::to_string)),
+                DPS_MERC_ROWS => self.meter_note.clone().or_else(|| self.meter_merc_rows_note.map(str::to_string)).or_else(|| Some("Off: in its hirer's row".to_string())),
                 _ => None,
             },
             Note::Faction => match self.item {
@@ -2906,8 +2905,9 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (INVENTORY_STYLE, "Inventory Style"),
     (BAG_SORT, "Bag Sort"),
     (COMPARE_GEAR, "Compare Gear"),
-    (DPS_HIDE_MERCS, "Hide Mercs"),
-    (DPS_MERC_ROWS, "Mercs as Own Rows"),
+    // (on Mercenaries > Numbers & DPS Meter, named for the meter there)
+    (DPS_HIDE_MERCS, "Hide in DPS Meter"),
+    (DPS_MERC_ROWS, "Own DPS Meter Rows"),
     (DPS_LINES, "DPS Meter Lines"),
     (crate::numcolor::TAKEN_ITEM, crate::numcolor::LABELS[crate::numcolor::TAKEN]),
     (OWN_PLATE, "Own Name Plate"),
@@ -2933,6 +2933,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
     (MERC_NAMES, "Merc Names"),
+    (MERC_OTHERS, "Others' Mercs"),
+    (MERC_GROUP, "Group Mercs"),
+    (MERC_RAID, "Raid Mercs"),
+    (MERC_NUMBERS, "Mercenary Numbers"),
     (crate::numsize::ITEMS[0], crate::numsize::LABELS[0]),
     (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
     (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
@@ -3134,9 +3138,16 @@ const SHOW_FPS: i32 = 274;
 /// Own Name Plate's item (Heirloom petition 3081), with Name Plates' rows.
 /// 291, not the next free, as Damage Taken's 290 (`numcolor::TAKEN_ITEM`).
 const OWN_PLATE: i32 = 291;
-/// Mercenary Names' item, with Name Plates' rows. 365, beside Mercenary
-/// Numbers' 360, not the next free (sibling lanes take the next ones).
+/// Mercenary Names' item, on Name Plates' page until 2026-12-09 (now
+/// Mercenaries > Visibility). 365, beside Mercenary Numbers' 360, not the
+/// next free (sibling lanes take the next ones).
 const MERC_NAMES: i32 = 365;
+/// Mercenaries > Visibility's (2026-12-09): others', the group's and the
+/// raid's mercs drawn or not (`settings::mercs_shown`). 470 on, clear of the
+/// numbers open branches take.
+const MERC_OTHERS: i32 = 470;
+const MERC_GROUP: i32 = 471;
+const MERC_RAID: i32 = 472;
 /// Coach Talk on Arrival's (Heirloom petition 3091) and Strafe Speed's (Live
 /// petition 5633) items, on Other's Movement page; the server's
 /// `qol::AUTO_CAST` turns them off with the automation.
@@ -3343,6 +3354,9 @@ enum Note {
     /// that this server keeps no meter, while a DPS Meter row is chosen
     /// (`WndOptions::meter_note`, which play sets)
     Meter,
+    /// the Mercenaries pages': whose mercs a Visibility row covers, what a
+    /// merc row does, and the meter's notes for its merc rows
+    Mercs,
     /// that this server has no item links, while Item Links is chosen
     /// (`WndOptions::links_note`, which play sets)
     Links,
@@ -3394,6 +3408,10 @@ const F_COMBAT: &[&str] = &["Combat"];
 /// game's Game page names them (Damage Numbers)
 const F_DAMAGE_NUMBERS: &[&str] = &["Combat", "Damage Numbers"];
 const F_GAMEPLAY: &[&str] = &["Gameplay"];
+/// every mercenary row together (jibrish, 2026-12-09: "put mercenary menu
+/// options in a new mercenary menu under options > extended"), listed where
+/// the server has mercs (`folder_shown`)
+const F_MERCS: &[&str] = &["Mercenaries"];
 /// the touch screen's pad (petition 2084), listed where a touch screen has
 /// been used (`folder_shown`)
 const F_TOUCH: &[&str] = &["Touch Screen"];
@@ -3402,7 +3420,7 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 36] = [
+const ALL_CATEGORIES: [Category; 38] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3439,11 +3457,13 @@ const ALL_CATEGORIES: [Category; 36] = [
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
     Category { name: "Status Windows", items: &[83, BUFF_TIMERS, STAT_WINDOW, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
-    // the pet's buff icons beside the group's: the server turns both off at once
-    Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49, 88], note: Note::None, folder: F_HUD },
+    // the pet's buff icons beside the group's: the server turns both off at
+    // once (Mercs in Raid List on Mercenaries > Visibility since 2026-12-09)
+    Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49], note: Note::None, folder: F_HUD },
     // Debuff Icons in the target box by default (petition 3020)
     Category { name: "Target", items: &[TARGET_OF_TARGET, TARGET_LEVEL, NPC_DEBUFFS], note: Note::None, folder: F_HUD },
-    Category { name: "Name Plates", items: &[27, NAMEPLATE_SCALE, 34, OWN_PLATE, MERC_NAMES], note: Note::None, folder: F_HUD },
+    // (Merc Names on Mercenaries > Visibility since 2026-12-09)
+    Category { name: "Name Plates", items: &[27, NAMEPLATE_SCALE, 34, OWN_PLATE], note: Note::None, folder: F_HUD },
     // Chat: the box and its typing, then where each kind of line goes
     Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
     Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
@@ -3456,13 +3476,22 @@ const ALL_CATEGORIES: [Category; 36] = [
     Category { name: "Casting & Targeting", items: AUTO_CAST_PAGE, note: Note::None, folder: F_COMBAT },
     Category { name: "Attacks & Weapons", items: &[ATTACK_ABILITIES, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP], note: Note::None, folder: F_COMBAT },
     Category { name: "Number Sizes", items: &crate::numsize::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
-    Category { name: "Number Colors", items: &crate::numcolor::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
-    Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
+    // (the merc's two colours, and the meter's two merc rows, on
+    // Mercenaries > Numbers & DPS Meter since 2026-12-09)
+    Category { name: "Number Colors", items: NUMBER_COLORS, note: Note::None, folder: F_DAMAGE_NUMBERS },
+    Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
     // Gameplay
     // First Person Body (Heirloom ticket 4021) under Screen Shake
     Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, COACH_TALK], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
+    // Mercenaries (2026-12-09): which mercs are drawn in the world (others',
+    // the group's, the raid's: "toggle visibility of other peoples, group,
+    // raid mercenary's"), then their names and raid list rows; then their
+    // floating numbers, those numbers' colours and their DPS Meter rows,
+    // every merc row gathered from where it was
+    Category { name: "Visibility", items: &[MERC_OTHERS, MERC_GROUP, MERC_RAID, MERC_NAMES, 88], note: Note::Mercs, folder: F_MERCS },
+    Category { name: "Numbers & DPS Meter", items: &[MERC_NUMBERS, 80, 81, DPS_HIDE_MERCS, DPS_MERC_ROWS], note: Note::Mercs, folder: F_MERCS },
     // Touch Screen (petition 2084): the pad's sizes, then its place
     Category { name: "Size & Opacity", items: &[59, 60, 61, 62], note: Note::Reads, folder: F_TOUCH },
     Category { name: "Touch Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, folder: F_TOUCH },
@@ -3511,10 +3540,32 @@ fn category(i: usize) -> Category {
 }
 
 /// Whether a folder of the first menu is listed: Touch Screen once a touch
-/// screen has been used here (`touch::used`), every other always.
+/// screen has been used here (`touch::used`), Mercenaries where the server
+/// has mercs (`mercs_here`; none on Live, nor before a login), every other
+/// always.
 fn folder_shown(folder: &str) -> bool {
-    folder != F_TOUCH[0] || crate::touch::used()
+    (folder != F_TOUCH[0] || crate::touch::used()) && (folder != F_MERCS[0] || mercs_here())
 }
+
+thread_local! {
+    static MERCS_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the server played on has mercenaries: it sent their list
+/// (go-eqoa-server's 0x7E5B, `Play::agree_number_tags` says so each frame).
+/// Extended lists its Mercenaries folder then.
+pub(crate) fn mercs_here() -> bool {
+    MERCS_HERE.with(|m| m.get())
+}
+
+/// The server's mercenaries heard of, or not (`mercs_here`).
+pub(crate) fn set_mercs_here(on: bool) {
+    MERCS_HERE.with(|m| m.set(on));
+}
+
+/// Number Colors' rows: `numcolor::ITEMS` but the merc's two (Merc Damage,
+/// Merc Heals: Mercenaries > Numbers & DPS Meter since 2026-12-09).
+const NUMBER_COLORS: &[i32] = &[64, 65, 66, 67, 68, 69, crate::numcolor::TAKEN_ITEM];
 
 /// Whether page `i` is listed: it has rows here and its folder is.
 fn page_shown(i: usize) -> bool {
@@ -3658,10 +3709,14 @@ const TEXTURES: &[i32] = &[50, PACK_MEMORY, PACK_PRECACHE, PACK_COMPRESS, 51, PA
 #[cfg(target_arch = "wasm32")]
 const TEXTURES: &[i32] = &[];
 
-/// Texture Pack Memory's value: Auto, or its MB as "512 MB", "1 GB".
+/// Texture Pack Memory's value: Auto, or its MB as "512 MB", "1 GB"; past 4
+/// GB flagged "(Heavy)" (the owner's of 2026-12-09: "make sure to flag it
+/// that its gpu intensive / memory intensive"; its note says why,
+/// `texpack::note`).
 fn pack_memory_text(mb: u16) -> String {
     match mb {
         0 => "Auto".to_string(),
+        mb if mb > 4096 => format!("{} GB (Heavy)", mb / 1024),
         mb if mb % 1024 == 0 => format!("{} GB", mb / 1024),
         mb => format!("{mb} MB"),
     }
@@ -3845,6 +3900,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TARGET_OF_TARGET => on_off(c.target_of_target_bar),
         OWN_PLATE => on_off(c.own_plate),
         MERC_NAMES => wide(c.merc_names.name()),
+        MERC_OTHERS => wide(shown_hidden(c.merc_others)),
+        MERC_GROUP => wide(shown_hidden(c.merc_group)),
+        MERC_RAID => wide(shown_hidden(c.merc_raid)),
+        MERC_NUMBERS => on_off(c.merc_numbers),
         COACH_TALK => on_off(c.coach_talk),
         STRAFE_SPEED => wide(if c.strafe_match { "Match Forward" } else { "Retail" }),
         MASTER_VOLUME => wide(&format!("{}%", c.master_volume.min(100))),
@@ -4113,10 +4172,15 @@ const HIT_ROWS: i32 = 100;
 /// item past every Extended one's.
 const PROFANITY: i32 = 74;
 const PROFANITY_LABEL: &str = "Profanity Filter";
-/// The Game page's client row, Mercenary Numbers (`draw_game`). 360, not the
-/// next free (sibling lanes take the next ones).
+/// Mercenary Numbers' item: the Game page's client row until 2026-12-09, now
+/// on Mercenaries > Numbers & DPS Meter. 360, not the next free (sibling
+/// lanes take the next ones).
 const MERC_NUMBERS: i32 = 360;
-const MERC_NUMBERS_LABEL: &str = "Mercenary Numbers";
+
+/// A Mercenaries > Visibility row's value.
+fn shown_hidden(shown: bool) -> &'static str {
+    if shown { "Shown" } else { "Hidden" }
+}
 const LABEL: i32 = HIT_ROWS;
 
 /// WORDS.TXT's entries `ids`, wide.
@@ -4355,13 +4419,12 @@ mod tests {
         assert!(!w.take_preview());
     }
 
-    /// Where the server has mercenaries, Game's last row is the client's
-    /// Mercenary Numbers: down to it past the game's three, right turns it off
-    /// and left on, Triangle on the menu puts it back. The controls: Damage
-    /// Numbers above it leaves it alone, and with no mercenaries there is no
-    /// such row (down stops at Damage Numbers).
+    /// Game's page is the game's three rows, on a server with mercenaries too
+    /// (Mercenary Numbers, its fourth until 2026-12-09, is on Extended >
+    /// Mercenaries): down stops at Damage Numbers, whose right turns it off
+    /// and leaves Mercenary Numbers alone.
     #[test]
-    fn the_game_page_turns_mercenary_numbers_where_there_are_mercs() {
+    fn the_game_page_is_the_games_three_rows_with_mercs_too() {
         use crate::pointer::key;
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
@@ -4373,39 +4436,114 @@ mod tests {
             w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut ups);
             w.draw(&vui, &mut NullRaster, o, &mut ups);
         };
-        // no mercenaries: the game's three rows
-        w.open(&vui, &NullRaster, &o);
-        press(&mut w, &mut o, key::CROSS);
-        for _ in 0..4 {
-            press(&mut w, &mut o, key::DOWN);
+        for mercs in [false, true] {
+            set_mercs_here(mercs);
+            w.open(&vui, &NullRaster, &o);
+            press(&mut w, &mut o, key::CROSS);
+            for _ in 0..4 {
+                press(&mut w, &mut o, key::DOWN);
+            }
+            assert_eq!((w.page, w.row, w.item, w.window2.rows), (0, 2, 7, 6), "Damage Numbers the last, mercs={mercs}");
+            press(&mut w, &mut o, key::RIGHT);
+            assert_eq!(o.no_damage, 1, "Damage Numbers off");
+            assert!(crate::settings::merc_numbers(), "the control: Mercenary Numbers is not it");
+            press(&mut w, &mut o, key::TRIANGLE);
+            press(&mut w, &mut o, key::TRIANGLE);
+            assert_eq!(o.no_damage, 0, "put back");
         }
-        assert_eq!((w.page, w.row, w.item, w.window2.rows), (0, 2, 7, 6), "Damage Numbers the last");
-        press(&mut w, &mut o, key::TRIANGLE);
-        // mercenaries: a row more
-        w.mercs = true;
-        w.open(&vui, &NullRaster, &o);
-        press(&mut w, &mut o, key::CROSS);
-        for _ in 0..2 {
-            press(&mut w, &mut o, key::DOWN);
-        }
-        press(&mut w, &mut o, key::RIGHT);
-        assert_eq!((w.item, o.no_damage), (7, 1), "Damage Numbers off");
-        assert!(crate::settings::merc_numbers(), "the control: Damage Numbers is not it");
-        for _ in 0..2 {
-            press(&mut w, &mut o, key::DOWN);
-        }
-        assert_eq!((w.row, w.item, w.window2.rows), (3, MERC_NUMBERS, 7), "the last row, and no row past it");
-        press(&mut w, &mut o, key::RIGHT);
-        assert!(!crate::settings::merc_numbers(), "off");
-        press(&mut w, &mut o, key::LEFT);
-        assert!(crate::settings::merc_numbers(), "and on");
-        press(&mut w, &mut o, key::RIGHT);
-        // Triangle to the menu, Triangle there: every setting as it was
-        press(&mut w, &mut o, key::TRIANGLE);
-        press(&mut w, &mut o, key::TRIANGLE);
-        assert!(crate::settings::merc_numbers(), "put back on");
-        assert_eq!(o.no_damage, 0);
+        set_mercs_here(false);
         crate::settings::testing::reset(false);
+    }
+
+    /// Extended's Mercenaries folder (jibrish, 2026-12-09): listed only where
+    /// the server has mercenaries, after Gameplay; its two pages hold every
+    /// merc row, and none is left where it was (Name Plates, Group & Raid,
+    /// Number Colors, DPS Meter, the game's Game page). Others', Group and
+    /// Raid Mercs go Shown, Hidden and back, kept by Save Changes, put back by
+    /// Triangle; Mercenary Numbers turns there as it did on Game's page.
+    #[test]
+    fn the_mercenaries_folder_holds_every_merc_row() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{self, testing};
+        testing::reset(false);
+        set_mercs_here(false);
+        assert!(!top_folders().contains(&"Mercenaries"), "no mercs here: no Mercenaries");
+        assert_eq!(path_of(MERC_NAMES).as_deref(), Some("Extended > Mercenaries > Visibility"), "a row's place is named even unlisted");
+        set_mercs_here(true);
+        let tops = top_folders();
+        let at = tops.iter().position(|&f| f == "Mercenaries").expect("listed with mercs");
+        assert_eq!(tops.get(at - 1), Some(&"Gameplay"), "after Gameplay: {tops:?}");
+        let names: Vec<_> = entries(F_MERCS).iter().map(|e| e.name()).collect();
+        assert_eq!(names, ["Visibility", "Numbers & DPS Meter"]);
+        let page = |name: &str| category(CATEGORIES.iter().position(|c| c.name == name).unwrap()).items.to_vec();
+        assert_eq!(page("Visibility"), [MERC_OTHERS, MERC_GROUP, MERC_RAID, MERC_NAMES, 88]);
+        assert_eq!(page("Numbers & DPS Meter"), [MERC_NUMBERS, 80, 81, DPS_HIDE_MERCS, DPS_MERC_ROWS]);
+        for (name, gone) in [("Name Plates", MERC_NAMES), ("Group & Raid", 88), ("Number Colors", 80), ("Number Colors", 81), ("DPS Meter", DPS_HIDE_MERCS), ("DPS Meter", DPS_MERC_ROWS)] {
+            assert!(!page(name).contains(&gone), "{gone} left on {name}");
+        }
+        assert_eq!(label_of(MERC_OTHERS), "Others' Mercs");
+        assert_eq!((label_of(MERC_GROUP), label_of(MERC_RAID), label_of(MERC_NUMBERS)), ("Group Mercs", "Raid Mercs", "Mercenary Numbers"));
+        // the rows by the keys
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
+            w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
+            w.draw(&vui, &mut r, &o, &mut ups);
+        }
+        go(&mut w, &vui, &mut o, "Visibility");
+        assert_eq!((w.item, value_text(&vui, MERC_OTHERS)), (MERC_OTHERS, Some(wide("Hidden"))), "others' hidden by default, as the server has them");
+        assert_eq!(settings::mercs_shown(), (false, true, true), "the group's and the raid's shown");
+        assert!(w.page_note(w.cat.unwrap()).is_some_and(|n| n.contains("Not in your group")), "the row's note");
+        let mut press = |w: &mut WndOptions, o: &mut GameOptions, k: i32| {
+            w.key(&vui, &mut NullRaster, o, k, 0, &mut cues, &mut ups);
+            w.draw(&vui, &mut NullRaster, o, &mut ups);
+        };
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!((settings::mercs_shown(), value_text(&vui, MERC_OTHERS)), ((true, true, true), Some(wide("Shown"))), "others' shown");
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::LEFT);
+        assert_eq!((w.item, settings::mercs_shown()), (MERC_GROUP, (true, false, true)), "the group's");
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!((w.item, settings::mercs_shown()), (MERC_RAID, (true, false, false)), "the raid's");
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!(settings::mercs_shown(), (true, false, true), "two values: back");
+        press(&mut w, &mut o, key::RIGHT);
+        // kept as `settings` writes them: those not their default only
+        let text = settings::client().to_text();
+        assert!(["merc_others=shown", "merc_group=hidden", "merc_raid=hidden"].iter().all(|l| text.lines().any(|t| t == *l)), "{text}");
+        let back = settings::ClientOptions::from_text(&text);
+        assert_eq!((back.merc_others, back.merc_group, back.merc_raid), (true, false, false), "read back");
+        assert!(!settings::ClientOptions::default().to_text().contains("merc_"), "nothing written while every row is its default");
+        // Mercenary Numbers, on the next page
+        for k in path_to(&w, MERC_NUMBERS) {
+            press(&mut w, &mut o, k);
+        }
+        assert_eq!((w.item, value_text(&vui, MERC_NUMBERS)), (MERC_NUMBERS, Some(wide(vui.words.get(551, vui.language)))), "On by default");
+        press(&mut w, &mut o, key::RIGHT);
+        assert!(!settings::merc_numbers(), "off");
+        // Triangle back to the options menu, and there: every row as it was
+        while w.page != -1 {
+            press(&mut w, &mut o, key::TRIANGLE);
+        }
+        press(&mut w, &mut o, key::TRIANGLE);
+        assert_eq!((settings::mercs_shown(), settings::merc_numbers()), ((false, true, true), true), "put back");
+        // each row's note fits beside Back (the real window cut a longer one
+        // short with "...")
+        for item in page("Visibility").into_iter().chain(page("Numbers & DPS Meter")) {
+            w.item = item;
+            let c = CATEGORIES.iter().position(|c| c.items.contains(&item)).unwrap();
+            if let Some(n) = w.page_note(c) {
+                assert!(n.chars().count() <= 30, "{n}: wider than the page has room for");
+            }
+        }
+        set_mercs_here(false);
+        testing::reset(false);
     }
 
     /// The Interface page's last row is the client's Profanity Filter (petition
@@ -4793,6 +4931,7 @@ mod tests {
         use crate::settings::{self, testing};
         testing::reset(false);
         crate::touch::note_used();
+        set_mercs_here(true);
         let vui = vui();
         let mut r = NullRaster;
         let mut o = GameOptions { auto_attack: 0, ..GameOptions::default() };
@@ -5562,17 +5701,20 @@ mod tests {
         assert!(settings::client().texture_packs);
         assert_eq!((value_text(&vui, 50), cues.last()), (Some(wide(vui.words.get(551, vui.language))), Some(&11)));
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("No folder here"));
-        // Texture Pack Memory, beside it: Auto, then round 512 MB, 1, 2 and
-        // 4 GB and back; beside Back, what the pack's textures take of it
+        // Texture Pack Memory, beside it: Auto, then round 512 MB, 1, 2, 4
+        // and 8 GB (Heavy, its note saying so) and back; beside Back, what
+        // the pack's textures take of it
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!((w.item, value_text(&vui, PACK_MEMORY)), (PACK_MEMORY, Some(wide("Auto"))), "Texture Pack Memory, Auto");
         assert!(w.page_note(w.cat.unwrap()).is_some_and(|n| n.starts_with("Pack textures: 0 of ")), "{:?}", w.page_note(w.cat.unwrap()));
-        for (mb, text) in [(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB"), (0, "Auto")] {
+        for (mb, text) in [(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB"), (8192, "8 GB (Heavy)"), (0, "Auto")] {
             press(&mut w, &mut o, key::RIGHT, &mut cues);
             assert_eq!((settings::client().pack_memory, value_text(&vui, PACK_MEMORY), cues.last()), (mb, Some(wide(text)), Some(&11)));
+            let note = w.page_note(w.cat.unwrap()).unwrap_or_default();
+            assert_eq!(note.starts_with("Heavy: "), mb == 8192, "{mb}: {note}");
         }
         press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(settings::client().pack_memory, 4096, "and the other way");
+        assert_eq!(settings::client().pack_memory, 8192, "and the other way");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::client().pack_memory, 0);
         // Precache Textures under it: On (the default, the owner 2026-11-18),
@@ -5670,13 +5812,13 @@ mod tests {
             assert_eq!(settings::number_colors()[row], 0, "{}: and round to Default", label_of(item));
         }
         press(&mut w, &mut o, key::DOWN, &mut cues);
-        assert_eq!((w.row, cues.last()), (8, Some(&9)), "Number Colors' last row: Damage Taken, after the merc's");
+        assert_eq!((w.row, cues.last()), (6, Some(&9)), "Number Colors' last row: Damage Taken (the merc's two on Mercenaries)");
         // Merc Colors: Merc Damage Light Blue and Merc Heals Purple as they
         // come (the owner, petition 1613: distinct from the player's own
         // without a pick), each drawn in its colour, then round the palette,
         // Default the game's
         goto!(80);
-        assert_eq!(w.item, 80, "Number Colors, Merc Damage");
+        assert_eq!((w.item, w.row), (80, 1), "Mercenaries > Numbers & DPS Meter, Merc Damage under Mercenary Numbers");
         for (k, (item, start, next)) in [(80, "Light Blue", "Cyan"), (81, "Purple", "Blue")].into_iter().enumerate() {
             let row = 6 + k;
             assert_eq!((w.item, label_of(item)), (item, crate::numcolor::LABELS[row]));
@@ -5696,7 +5838,7 @@ mod tests {
             assert_eq!(settings::number_colors()[row], crate::numcolor::DEFAULTS[row], "{}: and back", label_of(item));
             press(&mut w, &mut o, key::DOWN, &mut cues);
         }
-        assert_eq!((w.row, w.item, cues.last()), (8, crate::numcolor::TAKEN_ITEM, Some(&11)), "the merc's rows on Number Colors, Damage Taken after them");
+        assert_eq!((w.row, w.item, cues.last()), (3, DPS_HIDE_MERCS, Some(&11)), "the merc's colours, then Hide in DPS Meter");
         // Combat: the DPS Meter Off then On, what it shows Fight then Overall,
         // and Reset DPS Meter asking the meter's reset either way, as ✕ does
         goto!(70);
@@ -5749,6 +5891,10 @@ mod tests {
             press(&mut w, &mut o, key::DOWN, &mut cues);
         }
         press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!(w.item, DPS_LINES, "DPS Meter Sort, then Lines (the merc's two on Mercenaries since 2026-12-09)");
+        // Hide in DPS Meter and Own DPS Meter Rows, on Mercenaries > Numbers
+        // & DPS Meter, turned as they were on the meter's page
+        goto!(DPS_HIDE_MERCS);
         assert_eq!(w.item, DPS_HIDE_MERCS);
         assert!(!settings::client().dps_hide_mercenary);
         press(&mut w, &mut o, key::CROSS, &mut cues);
@@ -5757,12 +5903,12 @@ mod tests {
         assert!(!settings::client().dps_hide_mercenary);
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!(w.item, DPS_MERC_ROWS);
-        assert!(!settings::client().dps_merc_rows, "Mercs as Own Rows: off by default");
+        assert!(!settings::client().dps_merc_rows, "Own DPS Meter Rows: off by default");
         press(&mut w, &mut o, key::CROSS, &mut cues);
         assert!(settings::client().dps_merc_rows);
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::client().dps_merc_rows);
-        press(&mut w, &mut o, key::DOWN, &mut cues);
+        goto!(DPS_LINES);
         assert_eq!((w.item, value_text(&vui, DPS_LINES), settings::client().dps_lines), (DPS_LINES, Some(wide("All")), 0), "DPS Meter Lines: All by default");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!((settings::client().dps_lines, value_text(&vui, DPS_LINES)), (5, Some(wide("5"))));
@@ -6119,11 +6265,12 @@ mod tests {
         let (mut cues, mut ups) = (Vec::new(), Vec::new());
         assert!(!top_folders().contains(&"Touch Screen"), "no touch screen used: no Touch Screen");
         crate::touch::note_used();
+        set_mercs_here(true);
         w.open(&vui, &r, &o);
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let tops = top_folders();
-        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Touch Screen", "System"], "eight folders, each a thing on screen or a kind of play");
+        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System"], "nine folders, each a thing on screen or a kind of play");
         // the folders' window holds them and, a row clear, the legend
         assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 3, wide(EXTENDED)), "the folders' window");
         let bottom = |w: &Window| w.top_left()[1] + w.size[1];
@@ -6209,6 +6356,7 @@ mod tests {
         assert_eq!(lone(&["Graphics"]), None);
         assert_eq!(lone(&["Combat", "Damage Numbers"]), None);
         crate::touch::note_used();
+        set_mercs_here(true);
         assert!(CATEGORIES.iter().all(|c| entries(c.folder).len() > 1), "every folder a menu of its own");
         assert_eq!(titled(&["Combat"], "DPS Meter"), "Combat > DPS Meter");
         assert_eq!(titled(&[], "Extended"), "Extended");
@@ -6231,6 +6379,7 @@ mod tests {
     fn each_folder_holds_its_kind() {
         crate::settings::testing::reset(false);
         crate::touch::note_used();
+        set_mercs_here(true);
         let of = |path: &[&str]| {
             entries(path)
                 .into_iter()
@@ -6276,9 +6425,9 @@ mod tests {
                     ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
                     ("Action Bars", bars),
                     ("Status Windows", vec!["Buff Window", "Buff Timers", "Stat Window", "Faction Tracker", "Faction Tracker Style"]),
-                    ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List", "Mercs in Raid List"]),
+                    ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
                     ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
-                    ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate", "Merc Names"]),
+                    ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
                 ],
                 "HUD: what is drawn over the world, pc={pc}"
             );
@@ -6308,13 +6457,13 @@ mod tests {
                     ("Casting & Targeting", auto),
                     ("Attacks & Weapons", vec!["Attack With Abilities", "Weapon Swap Back", "Auto Weapon Swap"]),
                     ("Damage Numbers", vec![]),
-                    ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "Hide Mercs", "Mercs as Own Rows", "DPS Meter Lines", "Reset DPS Meter"]),
+                    ("DPS Meter", vec!["DPS Meter", "DPS Meter Shows", "DPS Meter Columns", "DPS Meter Sort", "DPS Meter Lines", "Reset DPS Meter"]),
                 ],
                 "Combat, pc={pc}"
             );
             assert_eq!(
                 of(&["Combat", "Damage Numbers"]),
-                vec![("Number Sizes", crate::numsize::LABELS.to_vec()), ("Number Colors", crate::numcolor::LABELS.to_vec())],
+                vec![("Number Sizes", crate::numsize::LABELS.to_vec()), ("Number Colors", crate::numcolor::LABELS.iter().copied().filter(|l| !l.starts_with("Merc")).collect())],
                 "the floating numbers, as the Game page names them"
             );
             assert_eq!(
@@ -6325,6 +6474,14 @@ mod tests {
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                 ],
                 "Gameplay"
+            );
+            assert_eq!(
+                of(&["Mercenaries"]),
+                vec![
+                    ("Visibility", vec!["Others' Mercs", "Group Mercs", "Raid Mercs", "Merc Names", "Mercs in Raid List"]),
+                    ("Numbers & DPS Meter", vec!["Mercenary Numbers", "Merc Damage", "Merc Heals", "Hide in DPS Meter", "Own DPS Meter Rows"]),
+                ],
+                "Mercenaries: every merc row together (2026-12-09)"
             );
             assert_eq!(
                 of(&["Touch Screen"]),
@@ -6399,6 +6556,7 @@ mod tests {
         // Check the menus the player can actually open in each profile.
         crate::settings::testing::reset(false);
         crate::touch::note_used();
+        set_mercs_here(true);
         let mut available = Vec::new();
         for pc in [false, true] {
             crate::settings::set_ui_mode(pc).unwrap();
@@ -6812,6 +6970,7 @@ mod tests {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);
         crate::touch::note_used();
+        set_mercs_here(true);
         let vui = vui();
         let mut r = NullRaster;
         let mut o = GameOptions::default();
@@ -6831,6 +6990,8 @@ mod tests {
             ("Lighting & Shadows", Note::Lighting),
             ("Effects", Note::Lighting),
             ("DPS Meter", Note::Meter),
+            ("Visibility", Note::Mercs),
+            ("Numbers & DPS Meter", Note::Mercs),
             ("Chat Window", Note::Links),
             ("Chat Tabs", Note::ChatTabs),
             ("HUD Layout", Note::Hud),
@@ -6848,7 +7009,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 17 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 19 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -7119,12 +7280,12 @@ mod tests {
         assert_eq!((reds[0].1, reds[1].1), ([0.0, 0.0, 0.0, 1.0], red), "a black shadow under it, then it in red");
         assert_eq!(reds[0].0, [reds[1].0[0] + 2, reds[1].0[1] + 2], "the shadow 2 down and right");
         let defaults = of("Default");
-        assert_eq!(defaults.len(), 8, "eight rows Default (the merc's, set so here, and Damage Taken's too), no shadows: {defaults:?}");
+        assert_eq!(defaults.len(), 6, "six rows Default (Damage Taken's too; the merc's two are on Mercenaries), no shadows: {defaults:?}");
         assert!(defaults.iter().all(|d| d.1 == UI_COLORS[0]), "Default in the window's black");
         let plain = page([0; crate::numcolor::ROWS]);
-        assert!(plain.iter().filter(|d| d.2 == "Default").all(|d| d.1 == UI_COLORS[0]) && plain.iter().filter(|d| d.2 == "Default").count() == crate::numcolor::ROWS);
+        assert!(plain.iter().filter(|d| d.2 == "Default").all(|d| d.1 == UI_COLORS[0]) && plain.iter().filter(|d| d.2 == "Default").count() == NUMBER_COLORS.len());
         for p in crate::numcolor::LABELS.iter() {
-            assert!(plain.iter().any(|d| d.2 == *p), "{p}'s label on the page");
+            assert_eq!(plain.iter().any(|d| d.2 == *p), !p.starts_with("Merc"), "{p}'s label on the page, but the merc's");
         }
         crate::settings::testing::reset(false);
     }
