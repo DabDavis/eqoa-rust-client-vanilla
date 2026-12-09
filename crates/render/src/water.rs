@@ -75,6 +75,10 @@ pub(crate) struct WaterUniform {
     pub(crate) sky: [f32; 4],
     pub(crate) size: [f32; 4],
     pub(crate) march: [u32; 4],
+    /// Character Reflections (`Renderer::set_character_reflections`): x 1
+    /// when on (`water.wgsl`'s `water_surface`), y 1 when this frame's
+    /// mirrored characters were drawn, w the plane's height less the eye's.
+    pub(crate) mirror: [f32; 4],
 }
 
 /// The reflections' ray: its steps and its halvings (`water.wgsl`).
@@ -89,11 +93,17 @@ const COPY_MOST: (u32, u32) = (2560, 1600);
 const COPY_STEP: u32 = 256;
 
 /// The opaque copy's textures: the scene's colour (the reflections') and its
-/// depth in RGBA8 (the reflections' ray and the shoreline), at least `size`.
+/// depth in RGBA8 (the reflections' ray and the shoreline), at least `size`;
+/// while Character Reflections is on, its mirror target too.
 pub(crate) struct Capture {
     pub(crate) size: (u32, u32),
     scene: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// Character Reflections' target: the characters near the water drawn
+    /// mirrored under its plane (`Renderer::draw_mirror`), its colour and
+    /// its depth (read as the copy pass reads the frame's: by a nearest
+    /// sampler, as every backend can); `None` while it is off.
+    mirror: Option<(wgpu::TextureView, wgpu::TextureView)>,
 }
 
 impl Capture {
@@ -110,7 +120,7 @@ impl Capture {
         (w, h)
     }
 
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> Capture {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32), mirror: bool) -> Capture {
         let size = (size.0.max(1).next_multiple_of(COPY_STEP), size.1.max(1).next_multiple_of(COPY_STEP));
         let texture = |label, format| {
             device
@@ -126,12 +136,17 @@ impl Capture {
                 })
                 .create_view(&Default::default())
         };
-        Capture { size, scene: texture("water's opaque scene", format), depth: texture("water's opaque depth", wgpu::TextureFormat::Rgba8Unorm) }
+        Capture {
+            size,
+            scene: texture("water's opaque scene", format),
+            depth: texture("water's opaque depth", wgpu::TextureFormat::Rgba8Unorm),
+            mirror: mirror.then(|| (texture("character reflections", format), texture("character reflections' depth", crate::DEPTH_FORMAT))),
+        }
     }
 
     /// Bytes on the GPU.
     pub(crate) fn bytes(&self) -> u64 {
-        self.size.0 as u64 * self.size.1 as u64 * 8
+        self.size.0 as u64 * self.size.1 as u64 * if self.mirror.is_some() { 16 } else { 8 }
     }
 }
 
@@ -167,6 +182,11 @@ pub(crate) struct Water {
     copy: wgpu::RenderPipeline,
     /// A texel, bound until the first copy and after `release`.
     blank: wgpu::TextureView,
+    /// A depth texel, the mirrored characters' depth while there is none.
+    blank_depth: wgpu::TextureView,
+    /// Character Reflections: whether the copy is to carry the mirror target
+    /// (`Renderer::set_character_reflections`; the next `prepare` makes it).
+    pub(crate) mirror_wanted: bool,
     pub(crate) capture: Option<Capture>,
     armed: Option<Armed>,
     /// Whether this frame's copy was made (`take`), for `finish`'s count.
@@ -191,6 +211,11 @@ impl Water {
                 texture(2, true),
                 texture(3, false),
                 wgpu::BindGroupLayoutEntry { binding: 4, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                // Character Reflections: the mirrored characters' colour,
+                // their depth, and the nearest sampler that reads it
+                texture(5, true),
+                texture(6, false),
+                wgpu::BindGroupLayoutEntry { binding: 7, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering), count: None },
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -244,7 +269,8 @@ impl Water {
         });
         // until the first copy: a texel each
         let blank = crate::upload_rgba(device, queue, 1, 1, &[0; 4]);
-        let bg = Self::group(device, &layout, frame_buf, &uniform, &blank, &blank, &linear);
+        let blank_depth = crate::depth_view(device, 1, 1);
+        let bg = Self::group(device, &layout, frame_buf, &uniform, [&blank, &blank, &blank, &blank_depth], [&linear, &nearest]);
         Water {
             layout,
             bg,
@@ -260,6 +286,8 @@ impl Water {
             copy_layout,
             copy,
             blank,
+            blank_depth,
+            mirror_wanted: false,
             capture: None,
             armed: None,
             copied: Cell::new(0),
@@ -267,7 +295,11 @@ impl Water {
         }
     }
 
-    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, frame: &wgpu::Buffer, uniform: &wgpu::Buffer, scene: &wgpu::TextureView, depth: &wgpu::TextureView, linear: &wgpu::Sampler) -> wgpu::BindGroup {
+    /// `views`: the copy's scene and depth, the mirrored characters' colour
+    /// and depth; `samplers`: linear, nearest.
+    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, frame: &wgpu::Buffer, uniform: &wgpu::Buffer, views: [&wgpu::TextureView; 4], samplers: [&wgpu::Sampler; 2]) -> wgpu::BindGroup {
+        let [scene, depth, mirror, mirror_depth] = views;
+        let [linear, nearest] = samplers;
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water frame"),
             layout,
@@ -277,6 +309,9 @@ impl Water {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(scene) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(linear) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mirror) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(mirror_depth) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(nearest) },
             ],
         })
     }
@@ -313,10 +348,12 @@ impl Water {
         let frame = (t.width(), t.height());
         let copy = Capture::size_for(frame);
         let mut remade = false;
-        if !self.capture.as_ref().is_some_and(|c| c.size.0 >= copy.0 && c.size.1 >= copy.1) {
+        // made again larger, or with the mirror target come or gone
+        if !self.capture.as_ref().is_some_and(|c| c.size.0 >= copy.0 && c.size.1 >= copy.1 && c.mirror.is_some() == self.mirror_wanted) {
             let grown = self.capture.as_ref().map_or(copy, |c| (c.size.0.max(copy.0), c.size.1.max(copy.1)));
-            let c = Capture::new(device, self.format, grown);
-            self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, &c.scene, &c.depth, &self.linear);
+            let c = Capture::new(device, self.format, grown, self.mirror_wanted);
+            let (mirror, mirror_depth) = c.mirror.as_ref().map_or((&self.blank, &self.blank_depth), |(m, d)| (m, d));
+            self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, [&c.scene, &c.depth, mirror, mirror_depth], [&self.linear, &self.nearest]);
             self.capture = Some(c);
             self.armed = None;
             remade = true;
@@ -343,7 +380,7 @@ impl Water {
     pub(crate) fn release(&mut self, device: &wgpu::Device) {
         self.capture = None;
         self.armed = None;
-        self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, &self.blank, &self.blank, &self.linear);
+        self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, [&self.blank, &self.blank, &self.blank, &self.blank_depth], [&self.linear, &self.nearest]);
     }
 
     /// The frame's and the copy's sizes when a world drawn into `target`
@@ -352,6 +389,14 @@ impl Water {
         let a = self.armed.as_ref().filter(|a| a.target == *target && a.depth == *depth)?;
         self.capture.as_ref()?;
         Some((a.frame, a.copy))
+    }
+
+    /// Character Reflections' target: its colour and depth, and the part of
+    /// them this frame draws (the copy's size), when readied with it.
+    pub(crate) fn mirror_target(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView, (u32, u32))> {
+        let (a, c) = (self.armed.as_ref()?, self.capture.as_ref()?);
+        let (m, d) = c.mirror.as_ref()?;
+        Some((m, d, a.copy))
     }
 
     /// The opaque copy, between the opaque layers and the blended ones.

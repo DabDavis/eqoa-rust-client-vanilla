@@ -1306,6 +1306,9 @@ impl WndOptions {
                     // Improved Water: the water drawn so from the next frame
                     // (`viewer`, `render::water`)
                     IMPROVED_WATER => c.improved_water = !c.improved_water,
+                    // Character Reflections: from the next frame, with
+                    // Improved Water (`viewer`, `render::water`)
+                    CHARACTER_REFLECTIONS => c.character_reflections = !c.character_reflections,
                     // Improved Sky: the sky shaded so from the next frame
                     // (`sky::improved`, `render::skyglow`)
                     IMPROVED_SKY => c.improved_sky = !c.improved_sky,
@@ -2512,6 +2515,7 @@ impl WndOptions {
                 item => transfer_row(item).map(|row| self.transfer.note(row)),
             },
             Note::None => None,
+            Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
         }
     }
 }
@@ -2725,6 +2729,19 @@ fn reflect_note(c: &ClientOptions, t: Tracer) -> String {
     .to_string()
 }
 
+/// And while Character Reflections is chosen: what it needs, or does.
+fn mirror_note(c: &ClientOptions) -> String {
+    // short: the page's foot shows some 24 letters beside Back
+    if cfg!(target_arch = "wasm32") {
+        "Needs the desktop game"
+    } else if c.character_reflections && !c.improved_water {
+        "Needs Improved Water on"
+    } else {
+        "Characters show in water"
+    }
+    .to_string()
+}
+
 /// And while Spell Effects is chosen: what its number means.
 fn spell_effects_note(n: u8) -> String {
     if n <= crate::settings::SPELL_FX_GAME { "The PS2's own spell visuals".to_string() } else { "The PS2 shows 24 at once".to_string() }
@@ -2924,6 +2941,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
+    (CHARACTER_REFLECTIONS, "Character Reflections"),
     (IMPROVED_SKY, "Improved Sky"),
     (PRESET_LOW, "Low"),
     (PRESET_MEDIUM, "Medium"),
@@ -3145,6 +3163,9 @@ pub(crate) const TOWN_MAP: i32 = 342;
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
 /// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
 pub(crate) const IMPROVED_WATER: i32 = 396;
+/// Character Reflections (2026-12-08, Graphics > World, with Improved Water;
+/// `ClientOptions::character_reflections`).
+pub(crate) const CHARACTER_REFLECTIONS: i32 = 409;
 /// Improved Sky (2026-12-08, Graphics > World; `ClientOptions::improved_sky`).
 pub(crate) const IMPROVED_SKY: i32 = 407;
 /// Graphics Preset's rows (jibrish, 2026-12-08: "add to the top of this for
@@ -3300,6 +3321,9 @@ const SLOW_UNFOCUSED: i32 = 82;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
     None,
+    /// what Character Reflections needs, or does, while it is chosen
+    /// (`mirror_note`)
+    World,
     /// what this window reads (`input::reads`); while a touch size or
     /// Touch Edge is chosen and the window has no room for a size asked, the
     /// size drawn (`touch_note`)
@@ -3404,7 +3428,7 @@ const ALL_CATEGORIES: [Category; 36] = [
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
-    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, IMPROVED_SKY, 25], note: Note::None, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25], note: Note::World, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
@@ -3847,6 +3871,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         46 => on_off(c.shadows),
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
         IMPROVED_WATER => on_off(c.improved_water),
+        CHARACTER_REFLECTIONS => on_off(c.character_reflections),
         IMPROVED_SKY => on_off(c.improved_sky),
         // a Graphics Preset row: Current while the rows are its preset's
         item if preset_of_row(item).is_some() => wide(if crate::presets::Preset::of(&c) == preset_of_row(item) { "Current" } else { "Apply" }),
@@ -4977,6 +5002,17 @@ mod tests {
         assert_eq!((settings::client().improved_water, cues.last()), (true, Some(&11)), "on");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert!(!settings::client().improved_water, "and back: two values");
+        // Character Reflections, under it: Off, the water as it was, or On,
+        // with Improved Water (its note says so while it is on without it)
+        goto!(CHARACTER_REFLECTIONS);
+        assert_eq!(w.item, CHARACTER_REFLECTIONS, "Character Reflections");
+        assert!(!settings::client().character_reflections, "off: the water as it was");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!((settings::client().character_reflections, cues.last()), (true, Some(&11)), "on");
+        assert_eq!(mirror_note(&settings::client()), "Needs Improved Water on", "on, Improved Water off");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().character_reflections, "and back: two values");
+        assert_eq!(mirror_note(&settings::client()), "Characters show in water", "off: what it does");
         // Improved Sky, under it: Off, the game's sky, or On
         goto!(IMPROVED_SKY);
         assert_eq!(w.item, IMPROVED_SKY, "Improved Sky");
@@ -6221,7 +6257,7 @@ mod tests {
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
-                    ("World", vec!["Fog", "World Distance", "Improved Water", "Improved Sky", "World Art"]),
+                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
                     ("Texture Packs", textures.clone()),
@@ -6803,6 +6839,7 @@ mod tests {
             ("Texture Packs", Note::Textures),
             ("Saving & Sharing", Note::Shortcuts),
             ("Preset", Note::Preset),
+            ("World", Note::World),
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
         ] {
@@ -6811,7 +6848,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 16 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 17 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

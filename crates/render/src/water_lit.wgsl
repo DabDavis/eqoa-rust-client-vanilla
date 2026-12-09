@@ -24,10 +24,14 @@ fn lit_water_fragment(i: LitOut, baked: bool) -> vec4<f32> {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
     }
     rgb = water_colour(rgb, i.rel, i.nrm, ripples.slope, water_sun_seen(i, normalize(j.nrm + vec3<f32>(0.0, 0.00001, 0.0))), below, i.misc.x);
+    // Character Reflections: the reflection, glints and foam
+    // over the water and what shows through it
+    let lay = water_surface(rgb, alpha);
+    rgb = lay.rgb;
     if (frame.fog_color.w > 0.5) {
         rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.misc.x, i.rel));
     }
-    return vec4<f32>(rgb, alpha);
+    return vec4<f32>(rgb, lay.a);
 }
 
 @fragment

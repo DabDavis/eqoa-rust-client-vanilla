@@ -74,6 +74,7 @@ struct Look {
     // World
     world_distance: u16,
     improved_water: bool,
+    character_reflections: bool,
     improved_sky: bool,
     // Foliage
     flora: u8,
@@ -106,6 +107,7 @@ const LOW: Look = Look {
     weather: 0,
     world_distance: crate::settings::WORLD_DISTANCE_RETAIL,
     improved_water: false,
+    character_reflections: false,
     improved_sky: false,
     flora: 0,
     foliage_density: 1,
@@ -161,6 +163,7 @@ const ULTRA: Look = Look {
     ray_tracing: true,
     traced_light: 2,
     traced_reflections: true,
+    character_reflections: true,
     spell_effects: crate::settings::SPELL_FX_MAX,
     // 3x natively; a page and a phone draw their most, 2x
     // (`settings::world_distance_drawn`)
@@ -242,6 +245,7 @@ impl Preset {
             weather: l.weather,
             world_distance: l.world_distance,
             improved_water: l.improved_water,
+            character_reflections: l.character_reflections,
             improved_sky: l.improved_sky,
             flora: l.flora,
             foliage_density: l.foliage_density,
@@ -461,6 +465,7 @@ mod tests {
         assert_eq!(row(|c| c.weather.to_string()), s(&["0", "100", "100", "100"]), "Weather");
         assert_eq!(row(|c| c.world_distance.to_string()), s(&["100", "100", "150", "300"]), "World Distance");
         assert_eq!(row(|c| c.improved_water.to_string()), s(&["false", "false", "true", "true"]), "Improved Water");
+        assert_eq!(row(|c| c.character_reflections.to_string()), s(&["false", "false", "false", "true"]), "Character Reflections");
         assert_eq!(row(|c| c.improved_sky.to_string()), s(&["false", "true", "true", "true"]), "Improved Sky");
         assert_eq!(row(|c| c.flora.to_string()), s(&["0", "100", "100", "100"]), "Foliage Shown");
         assert_eq!(row(|c| c.foliage_density.to_string()), s(&["1", "1", "2", "3"]), "Foliage Density");

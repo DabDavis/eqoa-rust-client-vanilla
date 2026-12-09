@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Character Reflections: characters reflect in the water
+
+- **New option: Character Reflections** (Extended → Graphics → World, under Improved Water; Off by default, on in the **Ultra** graphics preset, and it needs **Improved Water** on). Characters near the water, you, other players, NPCs and pets, are reflected in it, upside down under the waterline, swaying with the ripples: a foot at the waterline holds still while a head sways.
+- With it on, the water reflects the way real water does, and the way most games draw it: how much it reflects depends only on the angle you look at it. Looking down into it you mostly see into the water (your legs, the sand); looking across it, it turns into a mirror. So someone wading farther out shows a clear reflection, while your own, seen from the camera above and behind you, stays faint, as it would in real life. The open water far out also mirrors the sky and the shore more strongly than before.
+- Everything shows in the one reflection, nearest first, so the shore, a pier and the characters line up as they should. A reflected character is lit as the character is, by the sun, and at night by the lamps around it.
+- It works with or without Ray Tracing. Characters swimming are under the water, so they have no reflection. The desktop game only for now; the browser page draws Improved Water as before. Off, the water is exactly as it was.
+
 ## 2026-12-09 · Ray Tracing on AMD Radeon cards: no more black screen
 
 - **Fixed: on AMD Radeon graphics, Traced Light on Bounce turned the picture black** within a second or two (the Ultra preset turns it on). A rare ray hitting a sliver of a triangle came back with no usable direction on Radeon cards, and that one bad spot spread across the whole screen. Such rays are now skipped, and Bounce on a Radeon looks the same as on other cards. Nothing changes on other cards.
