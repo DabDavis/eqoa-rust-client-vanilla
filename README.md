@@ -208,8 +208,8 @@ or a browser (each described where it lives below):
   Minimap, Map Markers, Quest Helper, Quest Tracker), Number Colors (Your Damage,
   Your Procs, Your Heals, Pet Damage, Pet Procs, Pet Heals) and Combat (DPS Meter, DPS
   Meter Shows, Reset DPS Meter, Auto-Cast, Auto Target, Weapon Swap Back, Auto Weapon Swap), Chat (Item Links, Chat Always
-  Shown, R2 Channel Switch), Settings Transfer (Save to Account, Load from Account, Copy Settings Code, Paste
-  Settings Code), and the rows below.
+  Shown, R2 Channel Switch), Settings Transfer (Save to Account, Load from Account, Copy Settings Code, Copy UI
+  Code, Copy Keybinds Code, Paste Settings Code), and the rows below.
 - **The map and the quest helper** (the user's of 2026-11-09: "also add the map and
   quest helper we had in a former update"; they were taken out on 2026-10-27 with the
   others below that are not the game's, and only these two came back): Extended > Map,
@@ -835,8 +835,13 @@ or a browser (each described where it lives below):
   (go-eqoa-server's 0x7EB8 at every world entry, `net::session::OP_ACCOUNT_SETTINGS`: up to 4 sets of 12,000
   bytes an account, by name) as `pc`, `pad` or `touch` (the device: a touch-first page or Android, else the
   interface played); Load from Account steps round the account's list ("PC - Dec 7") and loads at a second ✕;
-  Copy Settings Code puts it on the clipboard as `EQOA:` and base64url (natively `clipboard`, in a page
-  `window.eqoaCopyText`; Android has none), Paste Settings Code reads one from the game's edit box. Loaded,
+  the three code rows (2026-12-08, `transfer::Kind`) each put one part of it on the clipboard as `EQOA:` and
+  base64url (natively `clipboard`, in a page `window.eqoaCopyText`; Android has none): Copy Settings Code the
+  options (`game`, `client`), no UI and no keys; Copy UI Code the UI alone (`interface`, the interface played as
+  client.opt keeps it, then the HUD layouts, `windows-pc`, `interface-*` and the named layouts); Copy Keybinds
+  Code the keys, buttons and macros alone. Paste Settings Code reads any of them from the game's edit box; a
+  code's `client` keeps the device's interface settings (`ClientOptions::with_interface`), so only a UI code
+  changes the UI. Loaded,
   every entry is read by its own reader first (one that does not read is skipped), kept where its own path
   keeps it (the account's files and the window's), the graphics and the window's own lines staying the
   device's and the named layouts merged by name; everything is read again (the options' generation, the keys,

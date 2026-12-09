@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Three settings codes: options, UI and keybinds
+
+- **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.
+- **New: Copy UI Code** copies your UI alone: HUD layouts, window positions and sizes, HUD and nameplate size, chat box layout, action bars and whether you play the PC or controller interface.
+- **New: Copy Keybinds Code** copies your keys, controller buttons and macros alone.
+- **Paste Settings Code** loads any of the three codes and changes only what that code holds. Find them all in Extended → System → Saving & Sharing.
+- Save to Account still saves all of it (options, UI and keybinds) together.
+
 ## 2026-12-08 · Your own light no longer floods dark places at night
 
 - **Fixed: at night indoors, your own light lit up the whole room** and washed out everything around you (Guk, Klick'Anon, Blackburrow and other dark places). With Traced Light's Dark Places set to **Torches Only**, the torches indoors are made stronger, reach further and the view is brightened, and the light that follows your character at night was getting all of that too. It now shines just as it does outdoors at night. The torches and the daytime look are unchanged.

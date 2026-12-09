@@ -810,10 +810,45 @@ pub mod transfer {
         if entry == "hud-profiles-pc" { "hud-profiles-pc.opt" } else { "hud-profiles.opt" }
     }
 
-    /// This device's set's entries now, `o` the Options window's settings as
-    /// the game holds them.
-    pub fn entries(o: &GameOptions) -> Vec<(&'static str, Vec<u8>)> {
-        let mut out = vec![("game", o.to_card().to_vec()), ("client", without_graphics(&super::kept_client().rows_text()).into_bytes())];
+    /// What a set holds (jibrish, 2026-12-08: "Copy settings code should
+    /// just be default no UI ... and no keybinds", "a second code to copy UI
+    /// specifically, and only UI (No keybinds)", "a third for 'Copy keybinds'
+    /// alone"). Save to Account's holds all of it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// Save to Account's: the options, the UI and the keys
+        Account,
+        /// Copy Settings Code's: the Options window's and the Extended rows,
+        /// no HUD layout, window, interface or key
+        Options,
+        /// Copy UI Code's: the HUD layouts, the PC's windows, both
+        /// interfaces' settings (`ClientOptions::with_interface`) and the
+        /// named HUD layouts, nothing else
+        Ui,
+        /// Copy Keybinds Code's: the keys, buttons and macros alone
+        Keys,
+    }
+
+    /// This device's set's entries now, of `kind`, `o` the Options window's
+    /// settings as the game holds them.
+    pub fn entries(o: &GameOptions, kind: Kind) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        if matches!(kind, Kind::Account | Kind::Options) {
+            out.push(("game", o.to_card().to_vec()));
+            out.push(("client", without_graphics(&super::kept_client().rows_text()).into_bytes()));
+        }
+        if kind == Kind::Keys {
+            // even the defaults' (no text): the code then puts the defaults back
+            out.push(("keys", super::binds().to_text().into_bytes()));
+        }
+        if matches!(kind, Kind::Options | Kind::Keys) {
+            return out;
+        }
+        if kind == Kind::Ui {
+            // the interface played now, as client.opt keeps it (its
+            // interface-* file is the one it had when last left)
+            out.push(("interface", ClientOptions::default().with_interface(super::kept_client()).to_text().into_bytes()));
+        }
         let pc = super::pc_mode();
         for (name, played) in [("hud", !pc), ("hud-pc", pc)] {
             let kept = super::account_read(name).or_else(|| store::read(&own_file(name, place())));
@@ -838,16 +873,18 @@ pub mod transfer {
                 out.push((name, b));
             }
         }
-        let keys = super::binds().to_text();
-        if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
-            out.push(("keys", keys.into_bytes()));
+        if kind == Kind::Account {
+            let keys = super::binds().to_text();
+            if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
+                out.push(("keys", keys.into_bytes()));
+            }
         }
         out
     }
 
-    /// This device's set now, packed (`acctsettings::pack`).
-    pub fn build(o: &GameOptions) -> Vec<u8> {
-        crate::acctsettings::pack(&entries(o))
+    /// This device's set of `kind` now, packed (`acctsettings::pack`).
+    pub fn build(o: &GameOptions, kind: Kind) -> Vec<u8> {
+        crate::acctsettings::pack(&entries(o, kind))
     }
 
     /// What a set loaded put in place, and which of its entries did not read.
@@ -871,8 +908,10 @@ pub mod transfer {
     /// Set `set` put in place of this device's settings: each entry read
     /// first, then kept where its own path keeps it; the graphics and the
     /// window's own lines this device's. Nothing changes when the set does
-    /// not read (what to say), nor when not one of its entries does.
-    pub fn load(set: &[u8]) -> Result<Loaded, &'static str> {
+    /// not read (what to say), nor when not one of its entries does. A
+    /// code's (`code`) Extended rows keep this device's interface settings
+    /// too: only a UI code's `interface` entry changes them.
+    pub fn load(set: &[u8], code: bool) -> Result<Loaded, &'static str> {
         let entries = crate::acctsettings::unpack(set)?;
         let device = super::kept_client();
         let mut loaded = Loaded::default();
@@ -881,7 +920,11 @@ pub mod transfer {
             let text = std::str::from_utf8(b).ok();
             let keep = match (name.as_str(), text) {
                 ("game", _) => GameOptions::from_card(b).map(Keep::Game),
-                ("client", Some(t)) => Some(Keep::Client(ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device))),
+                ("client", Some(t)) => {
+                    let c = ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device);
+                    Some(Keep::Client(if code { c.with_interface(device) } else { c }))
+                }
+                ("interface", Some(t)) => Some(Keep::Client(device.with_interface(ClientOptions::from_text(t)))),
                 ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
@@ -935,7 +978,7 @@ pub mod transfer {
     }
 
     /// The entries a set holds, in a set's order.
-    pub const ENTRIES: [&str; 10] = ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
+    pub const ENTRIES: [&str; 11] = ["game", "client", "interface", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
 }
 
 // ---- game.opt's home shard (`VIGameOptions::m_homeShard`) ---------------------------
@@ -7952,7 +7995,7 @@ mod tests {
     #[test]
     fn a_set_carries_the_settings_and_not_the_devices_own() {
         use crate::multibox::testing::set_place;
-        use transfer::{GRAPHICS_KEYS, build, entries, load};
+        use transfer::{GRAPHICS_KEYS, Kind, build, entries, load};
         testing::reset(false);
         set_place(Some(0));
         // device A: a login and a home shard on the card, an account's files
@@ -7982,7 +8025,7 @@ mod tests {
         testing::put("waypoints.opt", b"3 10 20\n");
         bump_generation();
         crate::hudlayout::testing_reset();
-        let e = entries(&a);
+        let e = entries(&a, Kind::Account);
         let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
         assert!(e[0].1[0x10..0x91].iter().all(|&b| b == 0) && e[0].1[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].iter().all(|&b| b == 0), "never the login or the home shard");
@@ -7991,7 +8034,7 @@ mod tests {
         assert!(client_text.contains("chat_always=on") && client_text.contains("auto_loot=on") && !client_text.contains("capture_controller"), "{client_text}");
         assert!(!client_text.contains("output="), "never the Output Device: {client_text}");
         assert_eq!(e[2].1, b"chat l 1 t 1\n", "the HUD as it is");
-        let set = build(&a);
+        let set = build(&a, Kind::Account);
         // device B: its own login, shard, graphics, window lines and layouts
         testing::reset(false);
         set_place(Some(0));
@@ -8010,10 +8053,10 @@ mod tests {
         testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
         bump_generation();
         let before: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
-        assert_eq!(load(b"not a set"), Err(crate::acctsettings::UNREADABLE), "the control");
+        assert_eq!(load(b"not a set", false), Err(crate::acctsettings::UNREADABLE), "the control");
         let after: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
         assert_eq!(before, after, "nothing changed");
-        let l = load(&set).unwrap();
+        let l = load(&set, false).unwrap();
         assert_eq!((l.kept.len(), l.unread.len()), (8, 0), "{l:?}");
         // the set's settings
         assert_eq!(GameOptions { compact: 0, ..game_options() }, GameOptions { compact: 0, ..a }, "the game's options");
@@ -8038,10 +8081,101 @@ mod tests {
         assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");
         // a later client's entry left, one that does not read skipped
         let odd = crate::acctsettings::pack(&[("later", b"x".to_vec()), ("game", vec![1; 10]), ("client", b"chat_always=off\n".to_vec())]);
-        let l = load(&odd).unwrap();
+        let l = load(&odd, false).unwrap();
         assert_eq!((l.kept, l.unread), (vec!["client".to_string()], vec!["game".to_string()]));
         assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
-        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])])), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])]), false), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        testing::reset(false);
+    }
+
+    /// The three codes (jibrish, 2026-12-08): Copy Settings Code's holds the
+    /// options and no UI or key, and pasted leaves the UI as it was here,
+    /// the interface's own settings (HUD scale, PC or controller) too; Copy
+    /// UI Code's holds the UI alone and pasted changes the UI and nothing
+    /// else; Copy Keybinds Code's holds the keys alone (the defaults' too)
+    /// and pasted changes the keys alone. The control: Save to Account's set
+    /// still holds all three.
+    #[test]
+    fn the_codes_hold_their_part_alone() {
+        use crate::multibox::testing::set_place;
+        use transfer::{Kind, build, entries, load};
+        let names = |kind: Kind, o: &GameOptions| -> Vec<&'static str> { entries(o, kind).iter().map(|(n, _)| *n).collect() };
+        testing::reset(false);
+        set_place(Some(0));
+        set_account("eqoaclassic.com", "dab");
+        // device A: options, a UI and keys of its own
+        let a = GameOptions { battle: 4, ..changed() };
+        let mut c = client();
+        (c.auto_loot, c.hud_scale, c.chat_width) = (true, 80, 60);
+        set_client(c);
+        assert!(save(&a));
+        let mut keys = crate::binds::Binds::default();
+        keys.bind_key(crate::binds::row_named("autorun").unwrap(), "wheelup");
+        set_binds(keys.clone());
+        let acct = |what: &str| account_file("eqoaclassic.com+dab", what);
+        testing::put(&acct("hud"), b"chat l 1 t 1
+");
+        testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3
+");
+        bump_generation();
+        crate::hudlayout::testing_reset();
+        assert_eq!(names(Kind::Options, &a), ["game", "client"], "the options: no UI, no keys");
+        assert_eq!(names(Kind::Ui, &a), ["interface", "hud", "windows-pc"], "the UI alone");
+        assert_eq!(names(Kind::Keys, &a), ["keys"], "the keys alone");
+        assert_eq!(names(Kind::Account, &a), ["game", "client", "hud", "windows-pc", "keys"], "the control: the account's holds all of it");
+        let (options, ui, key_code) = (build(&a, Kind::Options), build(&a, Kind::Ui), build(&a, Kind::Keys));
+        // device B: its own of each
+        let b_device = || {
+            testing::reset(false);
+            set_place(Some(0));
+            set_account("eqoaclassic.com", "jib");
+            let b = GameOptions { battle: 1, ..GameOptions::default() };
+            let mut c = client();
+            (c.auto_loot, c.hud_scale, c.chat_width) = (false, 120, 90);
+            set_client(c);
+            assert!(save(&b));
+            testing::put(&account_file("eqoaclassic.com+jib", "hud"), b"chat r 7 b 7
+");
+            bump_generation();
+            crate::hudlayout::testing_reset();
+        };
+        let jib = |what: &str| testing::kept(&account_file("eqoaclassic.com+jib", what));
+        // the options code
+        b_device();
+        let l = load(&options, true).unwrap();
+        assert_eq!(l.kept, ["game", "client"]);
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot), (4, true), "the options taken");
+        assert_eq!((c.hud_scale, c.chat_width), (120, 90), "the interface's settings stay this device's");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]), "the HUD stays");
+        assert_eq!((jib("windows-pc"), binds()), (None, crate::binds::Binds::default()), "no windows, no keys");
+        // the UI code
+        b_device();
+        let l = load(&ui, true).unwrap();
+        assert_eq!(l.kept, ["interface", "hud", "windows-pc"]);
+        let c = client();
+        assert_eq!((c.hud_scale, c.chat_width), (80, 60), "the interface's settings taken");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat l 1 t 1
+"[..]), "the HUD taken");
+        assert_eq!(jib("windows-pc").as_deref(), Some(&b"3 0.5 0.25 300 200 100 1 3
+"[..]), "the windows taken");
+        assert_eq!((game_options().battle, c.auto_loot, binds()), (1, false, crate::binds::Binds::default()), "the options and keys stay");
+        // the keybinds code
+        b_device();
+        let l = load(&key_code, true).unwrap();
+        assert_eq!(l.kept, ["keys"]);
+        assert_eq!(binds(), keys, "the keys taken");
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot, c.hud_scale), (1, false, 120), "nothing else");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]));
+        // the defaults' keys copied put the defaults back
+        set_binds(crate::binds::Binds::default());
+        let defaults = build(&GameOptions::default(), Kind::Keys);
+        set_binds(keys.clone());
+        load(&defaults, true).unwrap();
+        assert_eq!(binds(), crate::binds::Binds::default(), "the defaults back");
         testing::reset(false);
     }
 
