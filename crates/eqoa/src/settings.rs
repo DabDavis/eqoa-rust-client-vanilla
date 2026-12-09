@@ -1429,7 +1429,8 @@ pub struct ClientOptions {
     /// Frame Rate as chosen; `None` until it is, the platform's
     /// (30 on mobile and WebGL2 by default, otherwise the display's rate)
     pub frame_rate: Option<FrameRate>,
-    /// Show FPS in the browser client's status line.
+    /// Show FPS: a page's frames a second on its status line (`web`), a
+    /// window's in the screen's corner (`fpsmeter`).
     pub show_fps: bool,
     /// Camera Distance: the follow orbit's ceiling, and the Follow camera's
     /// (the game options' 3rd Person Camera: Follow, petition 2909),

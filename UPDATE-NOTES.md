@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Show FPS in every client, under System
+
+- **New on PC, Mac, Linux and Android: Show FPS.** Turn it on in **Options → Extended → System → Performance** and your frames a second show in the top right corner of the screen, on the game's menus and in the world. It's off until you turn it on.
+- In the browser, **Show FPS** has moved to the same place (it was on Graphics → Display) and still shows on the status line under the game.
+
 ## 2026-12-09 · Torches Only: torch light no longer cuts out or pops in
 
 - **Fixed: with Traced Light's Dark Places on Torches Only, a room could go black the moment you turned away from its torch.** Torches Only makes torches reach two and a half times as far, but a torch behind you or just off the edge of the screen was still being dropped by its old, shorter reach, even while it lit the wall in front of you. Turning in place in a cave or dungeon now keeps the room lit.
