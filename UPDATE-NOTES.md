@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Dungeon introductions
+
+- A configured instance can show a camera tour and fight title on your first entry. Your tour starts when your arena is loaded. Use Escape, Start, Triangle or the on-screen Skip control to return to your character. The party can pull once everyone has finished or skipped.
+- For cutscene authors, `/scenemark` captures the current camera position and look point for Cutscene Studio.
+
 ## 2026-12-09 · Lighting holds still: fewer speckles, flicker and dancing shadows
 
 - **Traced Light on Bounce no longer speckles or shimmers.** Walls, floors and dim rooms lit by bounced light used to boil with small blinking specks, worst where light comes in through a gap or off a bright patch. Each spot's light is now smoothed against how noisy it really is, so the specks are gone while the dark edges where a wall meets the floor stay as they were. A still view settles to the same brightness as before; it just stops twinkling (5 to 7 times less frame-to-frame flicker in our test spots).

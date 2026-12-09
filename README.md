@@ -1299,6 +1299,7 @@ or a browser (each described where it lives below):
   the same, the note first).
 - **Hide UI** (H): everything drawn over the world hidden until H again or a
   window opens.
+- **Dungeon introductions** play on first entry to an instance with an authored camera path. The server holds combat for players still loading or watching. Escape, Start, Triangle and the on-screen Skip control end your own tour. Use `/scenemark` to capture a camera position and look point for the server’s Cutscene Studio.
 - **Freecam** (F2, or `/freecam`; the server owner's of 2026-12-08, for videos
   and screenshots; `freecam`): the camera leaves the character and
   flies on its own within 28 of the head in every direction (it clears

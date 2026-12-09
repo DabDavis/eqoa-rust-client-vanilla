@@ -131,6 +131,7 @@ mod dpsmeter;
 mod decorfit;
 mod decorlights;
 mod cinderpool;
+mod cutscene;
 mod ride;
 mod npctint;
 mod petart;
@@ -580,6 +581,14 @@ fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Some("rumble") => input::check_motors(10_000)?,
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        Some("cutscene-preview") => {
+            let [_, file, zone, out] = args else { return Err("usage: cutscene-preview <world file> <zone index> <out.png> (scene from Cutscene Studio on stdin)".into()) };
+            let (mut lib, source) = source(file, &["zone".into(),zone.clone()])?;
+            let font = "ARIALUI.CSF";
+            lib.add(font, esf::Container::open(disc(None)?.read(font)?)?);
+            viewer::cutscene_preview::render(&lib, &source, out)?;
+        }
         Some("view") | Some("shot") => {
             let shot = args[0] == "shot";
             let usage = "usage: eqoa view <file> [model] [tint=RRGGBBAA] [glow=RRGGBBAA] | eqoa view <world> zone <n> | eqoa shot <same> <out.png> [camera...]";

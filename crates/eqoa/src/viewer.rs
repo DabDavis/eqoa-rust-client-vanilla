@@ -6,6 +6,9 @@
 //! Walking: WASD is the left stick, ←/→ orbit and ↑/↓ zoom (the right stick),
 //! drag orbits too. Esc quits.
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod cutscene_preview;
+
 use crate::scene::{self, Scene};
 use crate::stream::{self, Streamer};
 use crate::walker::{Controls, Placing, Spawn, Walker};
@@ -1230,6 +1233,10 @@ pub fn shot_with(
                     streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, None);
                     let settled = p.loading_at().is_some_and(|a| streamer.settled(a, &walker.scene, lib));
                     p.loading_step(&mut walker, settled);
+                }
+                if p.cutscene.loading() && !p.loading() {
+                    let at = Vec3::from(walker.cam.walk.phys.position.to_array());
+                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(frame_ms as u64));
             }
@@ -3791,6 +3798,11 @@ impl App {
     /// pad's and the mouse's drag (`Mouse::look`, which moves an orbiting
     /// camera itself), axis by axis the one further from rest.
     fn sticks(&mut self) -> [f32; 4] {
+        if self.play.as_ref().is_some_and(|p| p.cutscene.active()) {
+            self.mouse.discard();
+            self.touch.take_look();
+            return [0.0; 4];
+        }
         // the map up (`map.rs`): a finger's drag and pinch are its, the walk
         // stands (the pad's sticks go to it in `Play::map_frame`)
         if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
@@ -7688,7 +7700,7 @@ impl App {
                     if let Some(s) = streamer.as_mut() {
                         // One zone a frame, as the game's loader takes them;
                         // under the loading screen all at once.
-                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        let at = if play.as_ref().is_some_and(|p| p.cutscene.active()) { w.eye_position() } else { Vec3::from(w.cam.walk.phys.position.to_array()) };
                         let gpu = stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
                         s.update(at, &mut w.scene, lib, gpu, if loading { None } else { Some(1) });
                         s.animate(&mut w.scene, &g.renderer, &g.queue);
@@ -7707,6 +7719,10 @@ impl App {
                     if loading && let Some(p) = play.as_mut() {
                         let settled = p.loading_at().is_some_and(|a| streamer.as_ref().is_none_or(|s| s.settled(a, &w.scene, lib)));
                         p.loading_step(w, settled);
+                    }
+                    if let Some(p) = play.as_mut().filter(|p| p.cutscene.loading() && !p.loading()) {
+                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)));
                     }
                     mark(perf, 4);
                     let cues: Vec<crate::sound::Cue> = play.as_mut().map(|p| std::mem::take(&mut p.cues)).unwrap_or_default();
