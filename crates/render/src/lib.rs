@@ -2800,6 +2800,8 @@ impl Renderer {
         };
         let planes = frustum(view.view_proj);
         let shown = |r: &&Run| r.bounds.is_some_and(|b| in_view(&planes, b));
+        // a model too, wholly outside the view (`seen`)
+        let seen = |m: &GpuModel| Self::draws_anything(m) && Self::seen(&planes, m);
         // Improved Water: its uniform, and its opaque copy made only in a
         // frame some water is in view, of a whole frame `prepare_water`
         // readied (`water`)
@@ -2864,7 +2866,7 @@ impl Renderer {
         let (mut drawn_models, mut draws) = (0u32, 0u32);
         for item in items {
             match item {
-                Draw::Model(m) => drawn_models += Self::draws_anything(m) as u32,
+                Draw::Model(m) => drawn_models += seen(m) as u32,
                 Draw::Instances(m, r) => drawn_models += (Self::draws_anything(m) && !r.is_empty()) as u32,
                 Draw::Group(g) => drawn_models += g.runs.iter().filter(shown).map(|r| r.drawn.0).sum::<u32>(),
             }
@@ -2925,7 +2927,7 @@ impl Renderer {
             for item in items {
                 match item {
                     Draw::Model(m) => {
-                        if !Self::draws_anything(m) {
+                        if !seen(m) {
                             continue;
                         }
                         if !bound {
@@ -3055,6 +3057,22 @@ impl Renderer {
     /// Whether `draw` draws `m` at all (the sky draws apart).
     fn draws_anything(m: &GpuModel) -> bool {
         m.instance_count > 0 && !m.sky && m.visible
+    }
+
+    /// Whether a model may show through the view's `planes`: its instances'
+    /// box (`GpuModel::world`, a skinned one's padded by its own size) not
+    /// wholly outside one of them, where the rasterizer would clip every
+    /// triangle it draws. Always: one with no box, one whose palette moves a
+    /// body not flagged skinned (`weighted`, its box not padded), one with an
+    /// aura shell or trims (drawn out past its box).
+    fn seen(planes: &[glam::Vec4; 5], m: &GpuModel) -> bool {
+        if m.shell.is_some() || m.trim.is_some() || (m.weighted && !m.skinned) {
+            return true;
+        }
+        // a little wider than the box, as a chunk's (`CHUNK_PAD`): the test
+        // is in world coordinates, the vertices placed about the eye
+        let pad = Vec3::splat(CHUNK_PAD);
+        m.world.get().is_none_or(|(lo, hi)| in_view(planes, (lo - pad, hi + pad)))
     }
 
     /// Character Reflections (Options > Extended > Graphics > World, with
