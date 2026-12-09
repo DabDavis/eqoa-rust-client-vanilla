@@ -299,9 +299,12 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
 // The point lights at the fragment (the game's falloff and cosine, every
 // light: the bake that held the fixed ones is dropped), in linear light;
 // each stopped by what stands before it while Light Shadows are on
-// (`rt_lamp`, a ray to it).
+// (`rt_lamp`, a ray to it). The personal light keeps the game's strength
+// and reach under the torches' boost (`gi_own`), and its outdoor exposure
+// (`gi_own_exposure`).
 fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
     var s = vec3<f32>(0.0);
+    var own = vec3<f32>(0.0);
     let reach = max(gi_boost(sun.zenith.w), 0.01);
     // the screen's tiles hold the lights by their own reach: past it, all
     var mask = tile_mask(i);
@@ -313,9 +316,10 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let p = lights.l[j];
+        let personal = j == 0u && (lights.count.w & 0x80000000u) != 0u;
         let l = p.at.xyz - i.rel;
         let d2 = dot(l, l);
-        let range = p.at.w * reach;
+        let range = p.at.w * select(reach, max(gi_own(sun.zenith.w), 0.01), personal);
         if (d2 >= range * range || d2 <= 1e-6) {
             continue;
         }
@@ -327,9 +331,31 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
         if (c <= 0.0) {
             continue;
         }
-        s += gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+        let v = gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+        if (personal) {
+            own += v;
+        } else {
+            s += v;
+        }
     }
-    return s * gi_boost(sun.scales.y);
+    return s * gi_boost(sun.scales.y) + own * (gi_own(sun.scales.y) * gi_own_exposure());
+}
+
+// The personal light's knob: the lamps' own where the torches boost none,
+// the game's (1) where they do (`lit::PERSONAL_BIT`).
+fn gi_own(v: f32) -> f32 {
+    return select(v, 1.0, sun.balance.w > 0.0);
+}
+
+// What takes the torches' raised exposure (`gi_exposure`, up to 3 or 4
+// indoors, from the bounce light alone) off the personal light: it is seen
+// at the exposure it has outdoors, as bright round the player as anywhere.
+// Lifted with the rest, by night it washed a room out from the player.
+fn gi_own_exposure() -> f32 {
+    if (sun.balance.w <= 0.0) {
+        return 1.0;
+    }
+    return sun.look.z / max(gi_exposure(), 1e-4);
 }
 
 // A lamps' knob (their strength or reach) with the torches (`Gi::indoor`,

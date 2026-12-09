@@ -58,6 +58,15 @@ pub struct PointLight {
 /// first in the frame's list ([`listed`]).
 pub const PERSONAL_KEY: u64 = u64::MAX;
 
+/// In the uniform's `count.w`, past the fixed lights' mask (16 lights, the
+/// low 16 bits): the list's first is the personal light. Traced Light's
+/// Dark Places boost the torches' strength and reach (`gi.wgsl`'s
+/// `gi_boost`, `rtgi.wgsl`'s `lamp_boost`); the personal light keeps the
+/// game's, or by night indoors (Guk's lamps x2, reach x2; elsewhere x3,
+/// x2.5) it lit the whole room from the player outward (jibrish,
+/// 2026-12-08).
+pub const PERSONAL_BIT: u32 = 1 << 31;
+
 /// A frame's point lights, at most [`MAX_LIGHTS`] (the rest dropped), in a
 /// form a view can copy.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -95,7 +104,8 @@ impl Lights {
 pub(crate) struct LightsUniform {
     /// x: lights in use, y and z: the tiles across and down, w: the mask of
     /// the fixed ones the bake holds (a baked instance's fragments take the
-    /// others alone)
+    /// others alone), and [`PERSONAL_BIT`] where the first is the personal
+    /// light
     count: [u32; 4],
     /// each light's (position less the eye, range) and (colour, the range's
     /// inverse, negative for a fixed light)
@@ -130,7 +140,8 @@ impl LightsUniform {
         // the lights a baked instance leaves out: the fixed ones its colour
         // buffers hold
         let fixed = lights.as_slice().iter().enumerate().filter(|(_, p)| p.fixed && !p.over_bake).fold(0u32, |m, (k, _)| m | 1 << k);
-        u.count = [lights.len() as u32, TILES.0 as u32, TILES.1 as u32, fixed];
+        let personal = lights.as_slice().first().is_some_and(|p| p.key == PERSONAL_KEY);
+        u.count = [lights.len() as u32, TILES.0 as u32, TILES.1 as u32, fixed | if personal { PERSONAL_BIT } else { 0 }];
         for (k, p) in lights.as_slice().iter().enumerate() {
             let r = p.range.max(1e-3);
             u.l[k] = [(p.at - eye).extend(p.range.max(0.0)).to_array(), p.color.extend(if p.fixed { -1.0 / r } else { 1.0 / r }).to_array()];
@@ -229,5 +240,25 @@ impl Lit {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
         Lit { pipelines: [make("fs_lit"), make("fs_lit_baked")], buf, bg, layout3: lights_layout }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The personal light is marked past the fixed lights' mask (the shaders
+    /// keep the torches' boost off it), and only where it is the list's first.
+    #[test]
+    fn the_personal_light_marked_past_the_fixed_mask() {
+        let fire = PointLight { at: Vec3::new(4.0, 0.0, 0.0), range: 10.0, color: Vec3::ONE, fixed: true, key: 1, ..Default::default() };
+        let others = Lights::new(&[fire]);
+        let own = LightsUniform::new(Some((Vec3::ZERO, 20.0, Vec3::new(1.0, 0.69, 0.36))), &others, Vec3::ZERO, Mat4::IDENTITY);
+        assert_eq!(own.count[0], 2);
+        assert_eq!(own.count[3], PERSONAL_BIT | 1 << 1, "the fire second and fixed, the first the personal light");
+        let none = LightsUniform::new(None, &others, Vec3::ZERO, Mat4::IDENTITY);
+        assert_eq!(none.count[3], 1, "no personal light: the fire first and fixed, no mark");
+        let night_off = LightsUniform::new(Some((Vec3::ZERO, 0.0, Vec3::ONE)), &others, Vec3::ZERO, Mat4::IDENTITY);
+        assert_eq!(night_off.count[3] & PERSONAL_BIT, 0, "a personal light at range 0 is none");
     }
 }

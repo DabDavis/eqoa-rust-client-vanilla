@@ -336,8 +336,10 @@ impl GiGpu {
             zenith: [zenith.x * l.sky, zenith.y * l.sky, zenith.z * l.sky, l.reach],
             horizon: [horizon.x * l.sky, horizon.y * l.sky, horizon.z * l.sky, l.emissive],
             eye_off: [off[0], off[1], off[2], BOUNCE_REACH],
-            // the torches' lamps follow the eye (`lamp_boost`)
-            dark: [if gi.mode == crate::rt::GiMode::Bounce && gi.indoor > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            // the torches' lamps follow the eye (`lamp_boost`); the exposure
+            // outdoors, at most indoors and the eye's key, as `gi.wgsl`'s
+            // `gi_exposure` (the personal light's taken off: `own_boost`)
+            dark: [if gi.mode == crate::rt::GiMode::Bounce && gi.indoor > 0.0 { 1.0 } else { 0.0 }, l.exposure, gi.indoor.max(0.0), gi.key.max(0.0)],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let t = self.targets.borrow();
