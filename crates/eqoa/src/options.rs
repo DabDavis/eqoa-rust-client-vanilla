@@ -1105,7 +1105,6 @@ impl WndOptions {
                     25 => c.art = crate::era::other(c.art),
                     26 if cfg!(target_arch = "wasm32") => cues.push(9),
                     26 => c.vsync = !c.vsync,
-                    #[cfg(target_arch = "wasm32")]
                     SHOW_FPS => c.show_fps = !c.show_fps,
                     // Update Notices (`update::asks`)
                     29 => c.update_notices = !c.update_notices,
@@ -2760,7 +2759,6 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (12, "Level of Detail"),
     (13, "Brightness"),
     (14, "Frame Rate Limit"),
-    #[cfg(target_arch = "wasm32")]
     (SHOW_FPS, "Show FPS"),
     (15, "Camera Distance"),
     (16, "Controller Focus"),
@@ -3113,7 +3111,6 @@ pub(crate) const DARK_PLACES: i32 = 406;
 /// with the meter.
 pub(crate) const DPS_COLUMNS: i32 = 272;
 pub(crate) const DPS_SORT: i32 = 273;
-#[cfg(target_arch = "wasm32")]
 const SHOW_FPS: i32 = 274;
 /// Own Name Plate's item (Heirloom petition 3081), with Name Plates' rows.
 /// 291, not the next free, as Damage Taken's 290 (`numcolor::TAKEN_ITEM`).
@@ -3380,7 +3377,7 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 35] = [
+const ALL_CATEGORIES: [Category; 36] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3450,6 +3447,8 @@ const ALL_CATEGORIES: [Category; 35] = [
     // the two that were here
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
+    // the frame count (a page's; `PERFORMANCE`)
+    Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
 ];
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 
@@ -3588,13 +3587,19 @@ fn titled(path: &[&str], name: &str) -> String {
 }
 
 /// Display's rows: natively Display Mode first (F3 20261024-201507: full
-/// screen was F11's alone); a page has Show FPS and the browser handles full
-/// screen. Field of View last: a device's, kept with it as the other
-/// Graphics rows are (`acctsettings`'s graphics keys).
+/// screen was F11's alone); a page's browser handles full screen. Field of
+/// View last: a device's, kept with it as the other Graphics rows are
+/// (`acctsettings`'s graphics keys).
 #[cfg(not(target_arch = "wasm32"))]
 const DISPLAY: &[i32] = &[33, 14, 26, 13, FIELD_OF_VIEW];
 #[cfg(target_arch = "wasm32")]
-const DISPLAY: &[i32] = &[SHOW_FPS, 14, 26, 13, FIELD_OF_VIEW];
+const DISPLAY: &[i32] = &[14, 26, 13, FIELD_OF_VIEW];
+
+/// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
+/// show fps or not is under options > extended > system", then "add it to
+/// the other clients as well"): Show FPS, the frame count on a page's status
+/// line (`web`) and in a window's corner (`fpsmeter`).
+const PERFORMANCE: &[i32] = &[SHOW_FPS];
 
 /// The client's rows on the game's Sound page, after its four (2026-12-07:
 /// all the sound in one place, as Profanity Filter is on Interface's): Master
@@ -3776,7 +3781,6 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             esf::Era::Y2002 => "2002",
         }),
         26 => on_off(crate::settings::vsync()),
-        #[cfg(target_arch = "wasm32")]
         SHOW_FPS => on_off(c.show_fps),
         29 => on_off(c.update_notices),
         41 => on_off(c.map),
@@ -4513,6 +4517,22 @@ mod tests {
         assert_eq!(volume_step(f(0.0), 1).0, 0.01);
         assert_eq!(volume_step(f(0.01), -1).0, 0.0);
         assert_eq!(volume_step(f(0.95), 1), F::ONE, "no further than 1");
+    }
+
+    /// Show FPS (jibrish, 2026-12-08: "make sure the option to turn on show
+    /// fps or not is under options > extended > system", then "add it to the
+    /// other clients as well"): on System > Performance in every client, and
+    /// on no Graphics page.
+    #[test]
+    fn show_fps_under_system() {
+        crate::settings::testing::reset(false);
+        let shown = |item: i32| (0..CATEGORIES.len()).any(|c| page_shown(c) && category(c).items.contains(&item));
+        let perf = CATEGORIES.iter().position(|c| c.name == "Performance").expect("System's Performance page");
+        assert_eq!(CATEGORIES[perf].folder, F_SYSTEM, "Performance is System's");
+        assert!(CATEGORIES.iter().filter(|c| c.folder[0] == F_GRAPHICS[0]).all(|c| !c.items.contains(&SHOW_FPS)), "on no Graphics page");
+        assert_eq!(path_of(SHOW_FPS).as_deref(), Some("Extended > System > Performance"));
+        assert!(shown(SHOW_FPS) && page_shown(perf), "listed in a page");
+        crate::settings::testing::reset(false);
     }
 
     /// Where the lighting rows still being built go (jibrish, 2026-12-07:
@@ -6165,8 +6185,8 @@ mod tests {
     }
 
     /// Each folder's pages and their rows, natively, in each interface (a
-    /// page has no Texture Packs, Show FPS in Display Mode's place and
-    /// Multi-boxing a row less): sorted by what the player looks at, no
+    /// page has no Texture Packs nor Display Mode and Multi-boxing a row
+    /// less): sorted by what the player looks at, no
     /// folder lists more than `FOLDER_MOST` and no page more than nine rows
     /// but Chat Tabs' eleven.
     #[cfg(not(target_arch = "wasm32"))]
@@ -6280,6 +6300,7 @@ mod tests {
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
+                    ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
             );
@@ -7073,8 +7094,8 @@ mod tests {
     /// Settings Transfer's graphics (`settings::transfer::GRAPHICS_KEYS`)
     /// are Graphics' rows (the spec's list checked against `CATEGORIES`):
     /// each row of a Graphics category moved left and right changes lines of
-    /// those keys alone, and every key is some row's (but Show FPS, a
-    /// page's). Display (the window's), Texture Folder and Rebuild Pack Cache
+    /// those keys alone, and every key is some row's (but Show FPS, on
+    /// System > Performance: kept with the device's graphics). Display (the window's), Texture Folder and Rebuild Pack Cache
     /// keep nothing. The control: a UI row's line is not a graphics key.
     #[test]
     fn graphics_rows_are_the_transfers_graphics_keys() {
@@ -7110,7 +7131,7 @@ mod tests {
                 seen.extend(keys);
             }
         }
-        let want: BTreeSet<String> = GRAPHICS_KEYS.iter().filter(|&&k| cfg!(target_arch = "wasm32") || k != "show_fps").map(|k| k.to_string()).collect();
+        let want: BTreeSet<String> = GRAPHICS_KEYS.iter().filter(|&&k| k != "show_fps").map(|k| k.to_string()).collect();
         assert_eq!(seen, want, "every graphics key a Graphics row's");
         let ui = changed_keys(89);
         assert!(ui.iter().all(|k| !GRAPHICS_KEYS.contains(&k.as_str())) && !ui.is_empty(), "the control: Chat Always Shown, {ui:?}");

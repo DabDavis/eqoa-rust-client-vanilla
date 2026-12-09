@@ -4709,6 +4709,8 @@ impl App {
             let quiet = host.pre.quiet();
             crate::update::offer_frame(crate::update::Moment { quiet, plain: quiet, world: false, now });
             crate::update::offer_draw(vui, &mut r, now);
+            // and Show FPS's count in the corner (`fpsmeter`)
+            crate::fpsmeter::draw(&mut r);
         }
         g.set_title(title(None));
         let covered = self.covered_script.iter().any(|&(a, b)| (a..b).contains(&now)) || page_hidden() || crate::gpulost::lost();
@@ -7180,6 +7182,9 @@ impl App {
                     crate::display::seen(g.window.fullscreen().is_some());
                 }
                 let frame_start = Instant::now();
+                // Show FPS's count, the game's screens' frames and the world's (`fpsmeter`)
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::fpsmeter::tick(frame_start);
                 if let Some(line) = self.arrival.frame(frame_start) {
                     crate::say(&line);
                 }
@@ -7951,6 +7956,9 @@ impl App {
                             let mut r = assets.raster(u);
                             r.ui.anchor = render::ui::Anchor::Middle;
                             crate::update::offer_draw(vui, &mut r, self.clock.elapsed().as_millis() as i64);
+                            // and Show FPS's count in the corner, Hide UI or
+                            // not (`fpsmeter`)
+                            crate::fpsmeter::draw(&mut r);
                         }
                     }
                     p.draw_rings(&mut g.renderer, &g.device, &g.queue, w, view.view_proj, &self.lib, game_frame);

@@ -108,6 +108,8 @@ mod gram;
 mod mailattach;
 mod hideui;
 mod freecam;
+#[cfg(not(target_arch = "wasm32"))]
+mod fpsmeter;
 mod feet;
 mod jump;
 mod livewords;

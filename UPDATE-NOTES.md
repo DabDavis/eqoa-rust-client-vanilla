@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Show FPS in every client, under System
+
+- **New on PC, Mac, Linux and Android: Show FPS.** Turn it on in **Options → Extended → System → Performance** and your frames a second show in the top right corner of the screen, on the game's menus and in the world. It's off until you turn it on.
+- In the browser, **Show FPS** has moved to the same place (it was on Graphics → Display) and still shows on the status line under the game.
+
 ## 2026-12-09 · No more speckles on characters as they move under Bounce
 
 - **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.
