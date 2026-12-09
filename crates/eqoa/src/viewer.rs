@@ -7419,6 +7419,13 @@ impl App {
                             crate::say(&format!("script: action {a:08X},{arg}"));
                             p.do_action(a, arg);
                         }
+                        // the models' places, poses and lights from here (the
+                        // creatures' and what they wear and hold, two or three
+                        // writes a creature; the zones' animated props) held,
+                        // and sent in one upload as the frame's first commands
+                        // (`Renderer::hold_writes`): until then nothing is
+                        // submitted that draws them
+                        g.renderer.hold_writes();
                         let gpu = crate::play::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
                         // The server named the player's model: dress the walker in it.
                         // Built in its model's art (`era`): the 2002 disc's
@@ -7901,6 +7908,8 @@ impl App {
                 let frame = match g.acquire(covered) {
                     Ok(f) => f,
                     Err(covered) => {
+                        // the writes held, sent on their own: no frame is drawn
+                        g.renderer.send_writes(&g.device, &g.queue);
                         self.hidden_until = hidden_gap();
                         // covered: nothing to draw on, no stall; the surface
                         // failing (timed out after wgpu's second, outdated,
@@ -8009,9 +8018,15 @@ impl App {
                 let target = match (&frame, &g.offscreen) {
                     (Some(f), _) => f.texture.create_view(&Default::default()),
                     (None, Some(t)) => t.create_view(&Default::default()),
-                    (None, None) => return,
+                    (None, None) => {
+                        g.renderer.send_writes(&g.device, &g.queue);
+                        return;
+                    }
                 };
                 let mut enc = g.device.create_command_encoder(&Default::default());
+                // the models' writes held since the play frame, the frame's
+                // first commands (`Renderer::send_writes_in`)
+                g.renderer.send_writes_in(&g.device, &mut enc);
                 // the loading screen in place of the scene: its gears through its own view
                 let loading = self.play.as_ref().and_then(|p| p.loading_scene((g.config.width, g.config.height)));
                 // the options' Brightness: the scene through its curve (none

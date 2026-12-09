@@ -18,6 +18,7 @@ pub mod curve;
 pub mod fans;
 pub mod finish;
 pub mod fog16;
+mod held;
 pub mod lightshadow;
 pub mod lit;
 pub mod map;
@@ -816,6 +817,9 @@ pub struct GpuModel {
     /// skins by the weights whatever `skinned` says; a walking body built
     /// unflagged was traced in its bind pose), so Ray Tracing poses it.
     weighted: bool,
+    /// Set once `destroy` has destroyed its buffers: its writes still held
+    /// (`Renderer::hold_writes`) are let go.
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GpuModel {
@@ -829,6 +833,7 @@ impl GpuModel {
     /// Never for a model still to be drawn: a destroyed buffer in a
     /// submission is a validation error.
     pub fn destroy(&self) {
+        self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
         for b in [&self.vertices, &self.palette, &self.instances, &self.statics] {
             b.destroy();
         }
@@ -1299,6 +1304,8 @@ pub struct Renderer {
     bc: bool,
     /// One frame's allowance shared by ready and deferred replacement copies.
     upload_budget: standin::UploadBudget,
+    /// The models' writes held to be sent together (`hold_writes`).
+    held: std::cell::RefCell<held::Held>,
     model_textures: modeltex::Stream,
     model_pack_refresh: bool,
     /// DictIDs a batch asked for that no loaded file holds.
@@ -1717,6 +1724,7 @@ impl Renderer {
             said_out_of_memory: false,
             bc,
             upload_budget: Default::default(),
+            held: Default::default(),
             model_textures: Default::default(),
             model_pack_refresh: true,
             missing_textures: Default::default(),
@@ -2238,6 +2246,7 @@ impl Renderer {
             weighted: m.weights.iter().any(|w| w.iter().any(|&x| x > 0)),
             cut,
             look,
+            gone: Default::default(),
         }
     }
 
@@ -2506,19 +2515,49 @@ impl Renderer {
     /// (`VIHSprite::SetBlendMatrices`), as column-major arrays.
     pub fn set_palette(&self, queue: &wgpu::Queue, m: &GpuModel, palette: &[[[f32; 4]; 4]]) {
         let n = palette.len().min(MAX_BONES);
-        queue.write_buffer(&m.palette, 0, bytemuck::cast_slice(&palette[..n]));
+        self.held.borrow_mut().write(queue, &m.palette, 0, bytemuck::cast_slice(&palette[..n]), Some(&m.gone));
     }
 
     /// Sets a model's instances' static lights (as many as it has).
     pub fn set_static_lights(&self, queue: &wgpu::Queue, m: &GpuModel, lights: &[[f32; 4]]) {
         let n = lights.len().min(m.instance_count as usize);
-        queue.write_buffer(&m.statics, 0, bytemuck::cast_slice(&lights[..n]));
+        self.held.borrow_mut().write(queue, &m.statics, 0, bytemuck::cast_slice(&lights[..n]), Some(&m.gone));
+    }
+
+    /// From now until they are sent (`send_writes_in`, `send_writes`), the
+    /// models' palettes, instances and static lights set (`set_palette`,
+    /// `set_instances`, `set_static_lights`), and the groups' members'
+    /// instances (`set_group_instances`), are held, then sent together:
+    /// one staging buffer and a copy each, where `Queue::write_buffer` makes
+    /// and frees a staging buffer for every write (`held`). Natively only: in
+    /// a browser they are written at once, as ever. Until then work that
+    /// draws them is submitted only after them (`send_writes_in`).
+    pub fn hold_writes(&self) {
+        self.held.borrow_mut().hold();
+    }
+
+    /// Sends the writes held since `hold_writes` as the first commands of
+    /// `encoder` (the frame's own, or one submitted before it that draws the
+    /// models written), before anything it draws: every one in place, in its
+    /// order, as its work begins. Nothing may write the models' buffers
+    /// another way until `encoder` is submitted. From then on writes are made
+    /// at once again. Returns how many were sent.
+    pub fn send_writes_in(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> usize {
+        self.held.borrow_mut().send_in(device, encoder)
+    }
+
+    /// Sends the writes held since `hold_writes` in a submission of their own,
+    /// now: every one in place, in its order, before any work submitted
+    /// after (a frame that ends before it draws). From then on writes are
+    /// made at once again. Returns how many were sent.
+    pub fn send_writes(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        self.held.borrow_mut().send(device, queue)
     }
 
     /// Moves a model's instances (as many as it was uploaded with).
     pub fn set_instances(&self, queue: &wgpu::Queue, m: &GpuModel, instances: &[[[f32; 4]; 4]]) {
         let n = instances.len().min(m.instance_count as usize);
-        queue.write_buffer(&m.instances, 0, bytemuck::cast_slice(&instances[..n]));
+        self.held.borrow_mut().write(queue, &m.instances, 0, bytemuck::cast_slice(&instances[..n]), Some(&m.gone));
         if self.rt_device {
             let mut mats = m.mats.borrow_mut();
             mats.clear();
@@ -3907,11 +3946,11 @@ impl Renderer {
     }
 
     /// Moves the instances of a group's `member`-th model (as many as it was
-    /// uploaded with).
+    /// uploaded with); held as a model's are (`hold_writes`).
     pub fn set_group_instances(&self, queue: &wgpu::Queue, g: &GpuGroup, member: usize, instances: &[[[f32; 4]; 4]]) {
         let Some(m) = g.members.get(member) else { return };
         let n = instances.len().min(m.instances as usize);
-        queue.write_buffer(&g.instances, m.instance0 as u64 * 64, bytemuck::cast_slice(&instances[..n]));
+        self.held.borrow_mut().write(queue, &g.instances, m.instance0 as u64 * 64, bytemuck::cast_slice(&instances[..n]), None);
         if self.rt_device {
             let mut mats = m.mats.borrow_mut();
             mats.clear();
