@@ -323,18 +323,23 @@ pub fn from_batches(batches: &[Batch], out: &mut Vec<PointLight>) {
 
 /// One emitter's light ([`from_batches`]), and the weight it stands at its
 /// place by. With `steady` (a string's bulbs, [`from_bulbs`]) its place and
-/// reach are its bulbs' by their size alone, not their alpha: a string's
-/// bulbs twinkle, and weighed by alpha the light's middle slid along the
-/// string as each brightened and dimmed, its reach with it, so every shadow it
-/// cast swung back and forth round it while nothing moved (jibrish,
-/// 2026-12-09: "shadows repeatedly moving a lot in a specific spot"). Its
-/// strength still follows the twinkle.
+/// reach are its bulbs', each counted alike, whatever their brightness or
+/// size, and a colour gone dark is kept, dimmed to nothing: a string's bulbs
+/// twinkle (a server's decorations' in their colour and size, a colour's all
+/// at once: `decorlights::batches_of`), and weighed by brightness or size, or
+/// a dark colour dropped, the light's middle slid and jumped along the string
+/// as they brightened and dimmed, its reach with it, so every shadow it cast
+/// whipped back and forth round it while nothing moved (jibrish, 2026-12-09:
+/// "shadows repeatedly moving a lot in a specific spot"; at Freeport's gate
+/// by night one string's light went 58 m back and forth in 23 s). Its
+/// strength still follows the twinkle, which the string's [`Moment`] eases
+/// to about its average ([`BULBS_TAU`]).
 fn batch_light(b: &Batch, steady: bool) -> Option<(PointLight, f32)> {
     if b.blend != 1 || b.quads.is_empty() {
         return None;
     }
     let size = |q: &render::billboard::Quad| 4.0 * q.half[0].abs() * q.half[1].abs();
-    let weigh = |q: &render::billboard::Quad| if steady { size(q) } else { q.color[3].max(0.0) * size(q) };
+    let weigh = |q: &render::billboard::Quad| if steady { 1.0 } else { q.color[3].max(0.0) * size(q) };
     let (mut w, mut ws, mut at, mut rgb) = (0.0, 0.0, Vec3::ZERO, Vec3::ZERO);
     for q in &b.quads {
         let k = q.color[3].max(0.0) * size(q);
@@ -348,12 +353,14 @@ fn batch_light(b: &Batch, steady: bool) -> Option<(PointLight, f32)> {
     }
     let (at, hue) = (at / ws, rgb / w);
     let peak = hue.max_element();
-    if peak < 0.2 {
+    // (steady: a colour gone dark keeps its place in its string's light,
+    // dimmed to nothing, so the string's light does not move)
+    if peak < 0.2 && !steady {
         return None;
     }
     let spread = (b.quads.iter().map(|q| weigh(q) * (Vec3::from(q.center) - at).length_squared()).sum::<f32>() / ws).sqrt();
     let strength = 0.9 * (1.0 - (-(w * peak.min(1.0)) / 2.0).exp());
-    Some((PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak * strength, fixed: false, over_bake: false, key: 0 }, ws))
+    Some((PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak.max(1e-3) * strength, fixed: false, over_bake: false, key: 0 }, ws))
 }
 
 /// With HDR Lighting, how bright the bulbs of a string ([`from_bulbs`]) light
@@ -386,7 +393,7 @@ pub fn from_bulbs(batches: &[Batch], hdr: bool, out: &mut Vec<PointLight>) {
         out.extend(raw.map(|(l, _)| l));
         return;
     }
-    // the colours joined by their bulbs' sizes, the largest first (by
+    // the colours joined by their bulbs' counts, the most first (by
     // brightness, a twinkle reordered them and moved the string's light)
     let mut raw: Vec<(PointLight, f32)> = raw.collect();
     raw.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.at.x.total_cmp(&b.0.at.x)).then(a.0.at.z.total_cmp(&b.0.at.z)));
@@ -457,6 +464,16 @@ pub const MOMENT_MATCH: f32 = 4.0;
 /// is followed 0.2 s behind.
 pub const MOMENT_TAU: f32 = 0.2;
 pub const MOMENT_TAU_AT: f32 = 0.1;
+
+/// The time constant, in seconds, of each of the two stages the strength of
+/// a string's light goes through ([`Moment::frame_as`] steady, in place of
+/// `MOMENT_TAU`): the bulbs twinkle and their light holds at about their
+/// average. Followed at `MOMENT_TAU`, a string whose bulbs dim and brighten
+/// together every second or two (Freeport's gate wall by night) pulsed the
+/// wall and the ground round it by a fifth of their brightness and more
+/// while nothing moved (jibrish, 2026-12-09: "this looks insanely worse").
+/// A string coming on or going off reaches nine tenths of it in about 4 s.
+pub const BULBS_TAU: f32 = 1.0;
 
 /// How far a light of the moment's eased middle may wander before the light
 /// drawn there follows it (`render::lightshadow::MOMENT_HOLD`'s leash, which
@@ -550,13 +567,16 @@ impl Moment {
     /// [`from_bulbs`]) merged by their reach, the widest first, not by their
     /// strength: merged by strength, a cluster's middle and its members went
     /// with the twinkle, its light slid along the strings and their shadows
-    /// swung. Keys `base` and up.
+    /// swung. Their strength is eased over [`BULBS_TAU`], so the light holds
+    /// at about the twinkle's average. Keys `base` and up.
     pub fn frame_as(&mut self, raw: &[PointLight], now: i64, out: &mut Vec<(u64, PointLight)>, steady: bool, base: u64) {
         let dt = self.last.map_or(0.0, |t| ((now - t) as f32 / 1000.0).clamp(0.0, 0.25));
         self.last = Some(now);
         // the frame's clusters, the strongest first (steady: the widest, then
         // by where they are)
-        let mut order: Vec<&PointLight> = raw.iter().filter(|l| l.range > 0.0 && l.color.max_element() > 0.0).collect();
+        // (steady: a colour gone dark still counted where it is, so the
+        // string's light keeps its place; it lights nothing)
+        let mut order: Vec<&PointLight> = raw.iter().filter(|l| l.range > 0.0 && (steady || l.color.max_element() > 0.0)).collect();
         if steady {
             order.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.at.x.total_cmp(&b.at.x)).then(a.at.z.total_cmp(&b.at.z)));
         } else {
@@ -601,7 +621,9 @@ impl Moment {
             }
         }
         // eased toward the frame's
-        let (a, b) = (1.0 - (-dt / MOMENT_TAU).exp(), 1.0 - (-dt / MOMENT_TAU_AT).exp());
+        // (steady: a string's strength held at about its twinkle's average)
+        let tau = if steady { BULBS_TAU } else { MOMENT_TAU };
+        let (a, b) = (1.0 - (-dt / tau).exp(), 1.0 - (-dt / MOMENT_TAU_AT).exp());
         for t in &mut self.tracks {
             let (at, range, color) = t.target.map_or((t.at[0], t.range[1], Vec3::ZERO), |c| (c.at, c.range, c.color));
             t.color[0] += (color - t.color[0]) * a;
@@ -827,7 +849,10 @@ mod tests {
         let (mut plain, mut as_ever) = (Vec::new(), Vec::new());
         from_bulbs(&one, false, &mut plain);
         from_batches(&one, &mut as_ever);
-        assert_eq!(plain, as_ever, "without HDR: from_batches' lights");
+        assert_eq!(plain.len(), as_ever.len(), "without HDR: from_batches' lights");
+        for (a, b) in plain.iter().zip(&as_ever) {
+            assert!((a.at - b.at).length() < 1e-3 && a.range == b.range && (a.color - b.color).length() < 1e-5, "without HDR: from_batches' lights: {a:?} {b:?}");
+        }
         assert_eq!(plain.len(), 6, "a light a colour");
         let summed = plain.iter().fold(Vec3::ZERO, |a, l| a + l.color).max_element();
         assert!(summed > 3.0, "the six on one spot past three times full: {summed}");
@@ -847,7 +872,7 @@ mod tests {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         from_bulbs(&red, true, &mut a);
         from_batches(&red, &mut b);
-        assert_eq!(a, b, "one colour, under the most: as ever");
+        assert!(a.len() == 1 && b.len() == 1 && (a[0].at - b[0].at).length() < 1e-3 && a[0].range == b[0].range && a[0].color == b[0].color, "one colour, under the most: as ever: {a:?} {b:?}");
     }
 
     /// A string's bulbs twinkling (each its own alpha from moment to moment):
@@ -940,6 +965,79 @@ mod tests {
                     assert!(ka == kb && (*a - *b).length() < 1e-3, "hdr {hdr}: a light moved with the twinkle: {a} to {b}");
                 }
             }
+        }
+    }
+
+    /// A string twinkling as a server's decorations do
+    /// (`decorlights::batches_of`): each bulb's colour and size follow its
+    /// twinkle, its alpha stays 1, and a colour's bulbs go dark all at once
+    /// for half of each turn. Its light holds its place and reach from frame
+    /// to frame (by brightness or size it slid, and with a dark colour left
+    /// out it jumped, along the string), as many lights as it had.
+    #[test]
+    fn a_strings_light_holds_its_place_as_its_colours_go_dark() {
+        for hdr in [false, true] {
+            let mut m = Moment::default();
+            let mut seen: Vec<Vec<(u64, Vec3, f32)>> = Vec::new();
+            for f in 0..150i64 {
+                let mut batches = christmas_string(0.0);
+                for (ci, b) in batches.iter_mut().enumerate() {
+                    for (k, q) in b.quads.iter_mut().enumerate() {
+                        let lit = (f as f32 * 0.15 + ci as f32 * 1.1).sin().max(0.0) * (0.9 + 0.1 * (f as f32 * 0.4 + k as f32 * 1.7).sin());
+                        for c in &mut q.color[..3] {
+                            *c *= lit;
+                        }
+                        q.half = [0.55 * (0.85 + 0.15 * lit); 2];
+                    }
+                }
+                let mut raw = Vec::new();
+                from_bulbs(&batches, hdr, &mut raw);
+                let mut out = Vec::new();
+                m.frame_as(&raw, f * 16, &mut out, true, BULB_KEY);
+                let mut v: Vec<(u64, Vec3, f32)> = out.iter().map(|(k, l)| (*k, l.at, l.range)).collect();
+                v.sort_by_key(|a| a.0);
+                seen.push(v);
+            }
+            let settled = &seen[60];
+            assert!(!settled.is_empty(), "hdr {hdr}: lights");
+            for (f, later) in seen.iter().enumerate().skip(61) {
+                assert_eq!(later.len(), settled.len(), "hdr {hdr}, frame {f}: as many lights");
+                for (a, b) in settled.iter().zip(later) {
+                    assert!(a.0 == b.0 && (a.1 - b.1).length() < 0.01 && (a.2 - b.2).abs() < 0.01, "hdr {hdr}, frame {f}: a light moved with the twinkle: {a:?} to {b:?}");
+                }
+            }
+        }
+    }
+
+    /// A string whose bulbs all dim and brighten together, every 1.5 s from a
+    /// tenth to full (the gate wall's by night): its light holds within a
+    /// tenth of its average once settled, where followed at `MOMENT_TAU` it
+    /// pulsed with them; and a string coming on still lights in about 4 s.
+    #[test]
+    fn a_pulsing_strings_light_holds_at_its_average() {
+        for hdr in [false, true] {
+            let strength = |m: &mut Moment, f: i64, alpha: f32| {
+                let mut batches = christmas_string(0.0);
+                for q in batches.iter_mut().flat_map(|b| b.quads.iter_mut()) {
+                    q.color[3] = alpha;
+                }
+                let mut raw = Vec::new();
+                from_bulbs(&batches, hdr, &mut raw);
+                let mut out = Vec::new();
+                m.frame_as(&raw, f * 16, &mut out, true, BULB_KEY);
+                out.iter().map(|(_, l)| l.color.max_element()).sum::<f32>()
+            };
+            let mut m = Moment::default();
+            let seen: Vec<f32> = (0..625i64).map(|f| strength(&mut m, f, 0.55 + 0.45 * (f as f32 * 0.016 * std::f32::consts::TAU / 1.5).sin())).collect();
+            let late = &seen[375..];
+            let (lo, hi) = late.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+            let mean = late.iter().sum::<f32>() / late.len() as f32;
+            assert!(mean > 0.0 && (hi - lo) / mean < 0.1, "hdr {hdr}: the light pulsed {lo} to {hi} round {mean}");
+            let mut on = Moment::default();
+            let rise: Vec<f32> = (0..625i64).map(|f| strength(&mut on, f, 0.55)).collect();
+            let full = rise[624];
+            let at = rise.iter().position(|v| *v >= 0.9 * full).unwrap_or(625) as f32 * 0.016;
+            assert!(full > 0.0 && (3.0..=4.5).contains(&at), "hdr {hdr}: nine tenths after {at} s");
         }
     }
 
