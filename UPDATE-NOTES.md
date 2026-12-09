@@ -5,6 +5,20 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · A Mercenaries menu, and hiding other people's mercs
+
+- **Every mercenary option is now in one place: Options → Extended → Mercenaries.** It has two pages:
+  - **Visibility**: Others' Mercs, Group Mercs, Raid Mercs (see below), then **Merc Names** (was under HUD → Name Plates) and **Mercs in Raid List** (was under HUD → Group & Raid).
+  - **Numbers & DPS Meter**: **Mercenary Numbers** (was on the Game page of Options), the **Merc Damage** and **Merc Heals** number colours (were under Combat → Damage Numbers → Number Colors), and the DPS meter's merc options, renamed for their new page: **Hide in DPS Meter** (was "Hide Mercs") and **Own DPS Meter Rows** (was "Mercs as Own Rows").
+- Your settings carry over: nothing you had set changes, only where you find it.
+- **Others' Mercs, Group Mercs and Raid Mercs**, each Shown or Hidden:
+  - **Others' Mercs** (Hidden to start, as the server already had them): mercenaries hired by players who are not in your group or raid. This is the `/hide mercs` and `/show mercs` commands as an option: changing it sends the command for you when you close Options, and typing either command changes the option to match. **If you had typed `/show mercs`, set Others' Mercs to Shown once.**
+  - **Group Mercs** (new, Shown to start): your group members' mercenaries.
+  - **Raid Mercs** (new, Shown to start): mercenaries in your raid's other groups.
+  - **Your own mercenary is always shown.**
+- A hidden mercenary isn't drawn at all: no body, gear, shadow or name, and its spells, swings and sounds don't play. Your clicks go through it to whatever is behind, and you walk through it. You can still target a hidden group or raid mercenary from the group window or the raid list, to heal or buff it.
+- The Mercenaries menu only appears on servers that have mercenaries.
+
 ## 2026-12-09 · Texture packs: sharper compressed textures, and an 8 GB memory choice
 
 - **Compressed texture packs look much closer to the pack itself.** With Pack Compression on (or on Auto with a pack too large for your graphics card's memory), a pack's textures are now kept as BC7 instead of BC3. They take the same memory, a quarter of the uncompressed size, with far less of BC3's blocky colour and banding: on a 4x test pack, about 7 to 8 dB closer to the original.

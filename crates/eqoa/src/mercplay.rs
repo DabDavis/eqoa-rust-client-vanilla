@@ -32,6 +32,16 @@ pub const ENTRY: &str = "Dismiss Merc";
 pub const ITEMS_MODE: i32 = 61;
 pub const SPELLS_MODE: i32 = 62;
 
+/// Whose a merc in the world is, for Extended > Mercenaries > Visibility's
+/// rows (`Play::merc_kind`): hired by no one in the player's group or raid,
+/// the player's group's, or the raid's other groups'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MercKind {
+    Others,
+    Group,
+    Raid,
+}
+
 /// The start menu's entry as last set, and the merc's windows.
 #[derive(Default)]
 pub struct MercPlay {
@@ -59,6 +69,9 @@ pub struct MercPlay {
     keys: Vec<(i32, bool)>,
     /// an ask on its way (its answer 0x7E75 lets the window ask again)
     pub waiting: bool,
+    /// Others' Mercs as the server was last told it (`agree_hide_mercs`):
+    /// none until the first frame in a world with mercs
+    others_told: Option<bool>,
 }
 
 impl Play {
@@ -109,7 +122,7 @@ impl Play {
         Some(format!("<{owner}'s Mercenary>"))
     }
 
-    /// Whether Mercenary Names (Name Plates) hides the creature's plate: a
+    /// Whether Mercenary Names (Mercenaries > Visibility) hides the creature's plate: a
     /// creature whose name is drawn as a merc's (`Play::name_color`), on Hide
     /// All, or on Hide Others when it is not the player's own (`own_merc`).
     /// Never a merc's pet, an NPC or a player of a merc's name, and nothing
@@ -127,6 +140,108 @@ impl Play {
     /// whose hirer the server names as the player (0x7E5B's layout 2 or 3).
     pub(super) fn own_merc(&self, name: &str) -> bool {
         self.session.mercs.as_ref().and_then(|m| m.owner(name)).is_some_and(|o| !o.is_empty() && o == self.player.name)
+    }
+
+    /// Which of Extended > Mercenaries > Visibility's rows covers a creature
+    /// (`merc_hidden`): none for one not drawn as a merc (`Play::name_color`,
+    /// so nothing on a server that names no mercs) and none for the player's
+    /// own (`own_merc`), always drawn. The group's: a member of the player's
+    /// group (`group_member`), one hired by a member (the server's hirer,
+    /// 0x7E5B's layout 2), or one of the raid's roster under the player's
+    /// group number (0x7E1A: a merc's group is its hirer's). The raid's: any
+    /// other of the raid's roster, or one hired by a raid member. Others':
+    /// every other merc, and every merc whose hirer is not said.
+    pub(super) fn merc_kind(&self, e: &net::entity::Entity) -> Option<MercKind> {
+        let c = e.creature.as_ref()?;
+        if self.name_color(c) != super::MERC_COLOR || self.own_merc(&c.name) {
+            return None;
+        }
+        let owner = self.session.mercs.as_ref().and_then(|m| m.owner(&c.name));
+        let me = self.self_id32();
+        let my_group = self.group.raid.iter().find(|m| Some(m.id) == me).map(|m| m.group).filter(|&g| g != 0);
+        // a raid roster row that is this merc, or its hirer
+        let is_row = |m: &net::session::RaidMember| if m.merc { m.id == e.id } else { owner == Some(m.name.as_str()) };
+        let group = self.group_member(e.id)
+            || owner.is_some_and(|o| self.group.members[..self.group.count()].iter().any(|m| m.name == o))
+            || self.group.raid.iter().any(|m| my_group == Some(m.group) && is_row(m));
+        if group {
+            return Some(MercKind::Group);
+        }
+        Some(if self.group.raid.iter().any(is_row) { MercKind::Raid } else { MercKind::Others })
+    }
+
+    /// Whether Extended > Mercenaries > Visibility hides the creature in the
+    /// world, by the rows as `shown` has them (`settings::mercs_shown`: others',
+    /// the group's, the raid's): its body, gear, cape, shadow and name plate
+    /// not drawn, its casts not played, the mouse and the crosshair passing it
+    /// by, and walked through. Its rows (group, raid list) and L1's cycle still
+    /// reach it, to heal or buff it.
+    pub(super) fn merc_hidden_by(&self, e: &net::entity::Entity, shown: (bool, bool, bool)) -> bool {
+        if shown == (true, true, true) {
+            return false;
+        }
+        match self.merc_kind(e) {
+            Some(MercKind::Others) => !shown.0,
+            Some(MercKind::Group) => !shown.1,
+            Some(MercKind::Raid) => !shown.2,
+            None => false,
+        }
+    }
+
+    /// `merc_hidden_by` the rows as they are now.
+    pub(super) fn merc_hidden(&self, e: &net::entity::Entity) -> bool {
+        self.merc_hidden_by(e, crate::settings::mercs_shown())
+    }
+
+    /// Others' Mercs and go-eqoa-server's `/hide mercs` and `/show mercs`
+    /// (petition 1858, 2026-11-12): the same mercs (others' players', not the
+    /// player's own, its group's nor its raid's), which the server then sends
+    /// no more, their pets with them, kept by character and hidden by default
+    /// (as the row). A change of the row is told as the command once the
+    /// Options window is closed (a change put back by Triangle tells nothing),
+    /// and the server answers it in chat as a typed one. On entering a world
+    /// Shown is told (this character may have them hidden there, as every new
+    /// one has); Hidden is not (the row hides them here whatever the server
+    /// sends, `merc_hidden`). On a server with no mercs, nothing.
+    pub(super) fn agree_hide_mercs(&mut self) {
+        if self.session.mercs.is_none() {
+            self.merc.others_told = None;
+            return;
+        }
+        let hidden = !crate::settings::mercs_shown().0;
+        let tell = match self.merc.others_told {
+            None => !hidden,
+            // (mode 34: the Options window, `VIWndGame`'s)
+            Some(told) => told != hidden && self.mode != 34,
+        };
+        if tell {
+            let line = if hidden { "/hide mercs" } else { "/show mercs" };
+            eprintln!("play: Others' Mercs {} ({line})", if hidden { "Hidden" } else { "Shown" });
+            self.session.say(line, u32::MAX);
+        }
+        if tell || self.merc.others_told.is_none() {
+            self.merc.others_told = Some(hidden);
+        }
+    }
+
+    /// A typed line that is go-eqoa-server's `/hide mercs` or `/show mercs`
+    /// (its spellings: "/hide", "#hide", "/show" or "#show", then "mercs",
+    /// any case): Others' Mercs set to match and kept, as the server is told
+    /// by the line itself (nothing more sent for it, `agree_hide_mercs`).
+    pub(super) fn note_typed_hide_mercs(&mut self, text: &str) {
+        let (word, rest) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+        if !rest.trim().eq_ignore_ascii_case("mercs") {
+            return;
+        }
+        let hide = match word.to_ascii_lowercase().as_str() {
+            "/hide" | "#hide" => true,
+            "/show" | "#show" => false,
+            _ => return,
+        };
+        crate::settings::keep_merc_others(!hide);
+        if self.merc.others_told.is_some() {
+            self.merc.others_told = Some(hide);
+        }
     }
 
     /// Whether `TargetCentre` (the crosshair: the manual camera all the way
@@ -521,7 +636,7 @@ mod tests {
         assert_eq!((p.merc_tag(&pet), p.merc_tag(&npc)), (None, None));
     }
 
-    /// Mercenary Names (Name Plates): Show hides no merc's plate; Hide
+    /// Mercenary Names (Mercenaries > Visibility): Show hides no merc's plate; Hide
     /// Others hides another's merc's and keeps the player's own; Hide All
     /// hides both. The controls: a merc's pet, an NPC of a merc's name and a
     /// player keep theirs throughout, and with no word from the server

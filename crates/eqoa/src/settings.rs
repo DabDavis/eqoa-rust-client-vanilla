@@ -1603,7 +1603,7 @@ pub struct ClientOptions {
     /// invented points; a member whose health is not known shows none. Off by
     /// default; a server that turns Power Bars off turns this off with it.
     pub health_numbers: bool,
-    /// Raid Mercenaries (Extended > UI > Group & Raid; the owner, 2026-11-13:
+    /// Raid Mercenaries (Extended > Mercenaries > Visibility; the owner, 2026-11-13:
     /// "lets hide mercs from raid group display"): false, Hidden (the
     /// default), the raid list draws its players' rows alone; true, Shown, the
     /// raid's mercs' rows too, each with its coin (`raidlist::row_role`), as
@@ -1751,10 +1751,21 @@ pub struct ClientOptions {
     /// the others' plates are (`Play::plates`). Off by default: the game
     /// draws none.
     pub own_plate: bool,
-    /// Mercenary Names (Name Plates): whose mercs' plates are drawn
+    /// Mercenary Names (Mercenaries > Visibility): whose mercs' plates are drawn
     /// (`Play::plates`): every one's (the default), the player's own only, or
     /// none.
     pub merc_names: MercNames,
+    /// Extended > Mercenaries > Visibility (jibrish, 2026-12-09: "toggle
+    /// visibility of other peoples, group, raid mercenary's"): whether the
+    /// mercs of each kind are drawn in the world (`Play::merc_hidden`):
+    /// others' (hired by no one in the player's group or raid), the group's
+    /// and the raid's other groups'; the player's own merc is always drawn.
+    /// Others' is go-eqoa-server's /hide mercs (`Play::agree_hide_mercs`),
+    /// Hidden by default as the server has it (the owner, 2026-11-13: "lets
+    /// make /hidemerc on by default"); the group's and the raid's Shown.
+    pub merc_others: bool,
+    pub merc_group: bool,
+    pub merc_raid: bool,
     /// Coach Talk on Arrival (Heirloom petition 3091): set down by a coach,
     /// the player talks to the coachman there at once, his menu open
     /// (`Play::coach_talk_frame`). Off by default; the server's
@@ -2486,6 +2497,9 @@ impl Default for ClientOptions {
             chat_always: false,
             own_plate: false,
             merc_names: MercNames::Show,
+            merc_others: false,
+            merc_group: true,
+            merc_raid: true,
             coach_talk: false,
             strafe_match: false,
             minimap_colors: crate::minimapcolor::DEFAULTS,
@@ -2833,6 +2847,17 @@ impl ClientOptions {
             MercNames::Show => {}
             MercNames::Others => s.push_str("merc_names=others\n"),
             MercNames::All => s.push_str("merc_names=hide\n"),
+        }
+        // the mercs drawn (Mercenaries > Visibility) only when not their
+        // default: others' when Shown, the group's and the raid's when Hidden
+        if self.merc_others {
+            s.push_str("merc_others=shown\n");
+        }
+        for (shown, key) in [(self.merc_group, "merc_group"), (self.merc_raid, "merc_raid")] {
+            if !shown {
+                s.push_str(key);
+                s.push_str("=hidden\n");
+            }
         }
         if self.coach_talk {
             s.push_str("coach_talk=on\n");
@@ -3304,6 +3329,9 @@ impl ClientOptions {
                 ("merc_names", "show") => c.merc_names = MercNames::Show,
                 ("merc_names", "others") => c.merc_names = MercNames::Others,
                 ("merc_names", "hide") => c.merc_names = MercNames::All,
+                ("merc_others", v @ ("shown" | "hidden")) => c.merc_others = v == "shown",
+                ("merc_group", v @ ("shown" | "hidden")) => c.merc_group = v == "shown",
+                ("merc_raid", v @ ("shown" | "hidden")) => c.merc_raid = v == "shown",
                 ("coach_talk", v) => c.coach_talk = v == "on",
                 ("strafe_speed", v) => c.strafe_match = v == "forward",
                 ("minimap_spells", v) => c.minimap_spells_mine = v == "mine",
@@ -4495,7 +4523,28 @@ pub fn merc_names() -> MercNames {
     client().merc_names
 }
 
-/// Mercenary Names (Name Plates): which mercenaries' name plates (and the
+/// Mercenaries > Visibility now: whether others', the group's and the
+/// raid's mercs are drawn (others' Hidden by default, the others Shown).
+pub fn mercs_shown() -> (bool, bool, bool) {
+    let c = client();
+    (c.merc_others, c.merc_group, c.merc_raid)
+}
+
+/// Others' Mercs set by a typed /hide mercs or /show mercs
+/// (`Play::note_typed_hide_mercs`), kept at once as the HUD Scale is.
+pub fn keep_merc_others(shown: bool) {
+    let c = kept_client();
+    if c.merc_others == shown {
+        return;
+    }
+    let next = ClientOptions { merc_others: shown, ..c };
+    CLIENT.with(|k| k.set(Some((cache_key(), next))));
+    if let Err(e) = write_client(next) {
+        crate::say(&format!("Others' Mercs was not kept: {e}"));
+    }
+}
+
+/// Mercenary Names (Mercenaries > Visibility): which mercenaries' name plates (and the
 /// hirer's tag under them) are drawn. Only mercs the server names as mercs
 /// (0x7E5B); a merc's pet, an NPC or a player keeps its plate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -4667,7 +4716,7 @@ pub fn profanity_filter() -> Profanity {
     client().profanity_filter
 }
 
-/// Mercenary Numbers (Options > Game): mercenaries' floating numbers drawn.
+/// Mercenary Numbers (Extended > Mercenaries > Numbers & DPS Meter): mercenaries' floating numbers drawn.
 pub fn merc_numbers() -> bool {
     client().merc_numbers
 }
@@ -6723,6 +6772,24 @@ mod tests {
         assert!(!ClientOptions::from_text("health_numbers=off").health_numbers);
         assert!(!ClientOptions::from_text("health_numbers=maybe").health_numbers, "the default");
         assert!(!ClientOptions::from_text("power_bars=on").health_numbers, "the control: Power Bars' key is not this");
+    }
+
+    /// Mercenaries > Visibility's three: others' Hidden by default (the
+    /// server's /hide mercs is on by default), the group's and the raid's
+    /// Shown, and then nothing written; each written when not its default,
+    /// read back; anything else the default.
+    #[test]
+    fn merc_visibility_is_kept_only_when_not_its_default() {
+        let d = ClientOptions::default();
+        assert_eq!((d.merc_others, d.merc_group, d.merc_raid), (false, true, true), "others' hidden by default, as the server has them");
+        assert!(!d.to_text().contains("merc_others") && !d.to_text().contains("merc_group") && !d.to_text().contains("merc_raid"), "the default writes nothing");
+        let t = ClientOptions { merc_others: true, merc_group: false, ..Default::default() }.to_text();
+        assert!(t.contains("merc_others=shown\n") && t.contains("merc_group=hidden\n") && !t.contains("merc_raid"), "{t}");
+        let back = ClientOptions::from_text(&t);
+        assert_eq!((back.merc_others, back.merc_group, back.merc_raid), (true, false, true), "read back");
+        assert!(!ClientOptions::from_text("merc_others=shown\nmerc_raid=hidden").merc_raid);
+        assert!(!ClientOptions::from_text("merc_others=shown\nmerc_others=hidden").merc_others, "the last line wins");
+        assert!(ClientOptions::from_text("merc_raid=maybe").merc_raid && !ClientOptions::from_text("merc_others=maybe").merc_others, "anything else: the default");
     }
 
     #[test]
