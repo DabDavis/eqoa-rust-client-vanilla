@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Auto Weapon Swap works with Auto-Cast
+
+- **Auto Weapon Swap now works for abilities that Auto-Cast uses**, not only ones you press yourself. With both on, an auto-cast bow ability takes up your first weapon set with a bow, and an auto-cast blade ability takes your blade set back up, just as pressing them does.
+
 ## 2026-12-09 · Group targeting in a raid skips other groups' mercs
 
 - **In a raid, the group target key (`~` on keyboard, L1 on a controller) no longer steps through every other group's mercenary.** It cycles you, your group (your own merc included), the raid's other players in sight and your pet, so you get back to your own group quickly.

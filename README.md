@@ -814,9 +814,10 @@ or a browser (each described where it lives below):
   sheathes and draws. The server moves rows, never copies them: one sold, banked or traded
   since is left out. An old server reads the set alone.
 - **Auto Weapon Swap** (jibrish, 2026-12-07: "automatically equip a weapon of the type
-  required by the ability, if its on one of their ... equipment hot bars"; `Play::send_0032`):
-  with Extended > Other > Combat > Auto Weapon Swap on (off by default), an ability used sends
-  0x0032 with one more byte after the target, `0x01`, and when the hands do not hold the weapon
+  required by the ability, if its on one of their ... equipment hot bars"; `Play::use_skill_tail`):
+  with Extended > Other > Combat > Auto Weapon Swap on (off by default), an ability used, by a
+  press or by Auto-Cast (2026-12-08: "does not work on autocast", whose 0x0032 sent no byte),
+  sends 0x0032 with one more byte after the target, `0x01`, and when the hands do not hold the weapon
   the ability needs, the server (go-eqoa-server's `gearauto.go`) takes up the first weapon set
   on the bar (set 1 to 4, then bare hands for an ability that wants empty hands) that holds it,
   as pressing that set does, and the ability goes on. Never an item that is in no set; with no

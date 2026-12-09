@@ -114,7 +114,9 @@ impl Play {
         out
     }
 
-    /// The ability `id` used as a press uses it, at `target`.
+    /// The ability `id` used as a press uses it, at `target`: 0x0032 with a
+    /// press's bytes after the target (`use_skill_tail`), so Auto Weapon Swap
+    /// takes up the ability's weapon set for an auto cast too.
     fn auto_send(&mut self, id: i64, target: u32, kind: Kind) {
         let Some(slot) = self.abilities.get(&id).map(|a| a.slot) else { return };
         eprintln!("autocast: {} {:?} slot {slot} at {target:#x}", kind.word(), self.abilities.get(&id).map_or("", |a| a.name.as_str()));
@@ -127,9 +129,7 @@ impl Play {
         self.attack.ability_sent = self.abilities.get(&id).filter(|a| crate::settings::attack_abilities() && !self.auto_attack && target == self.target && (kind == Kind::Attack || super::starts_attack(a)) && self.hostile(target)).map(|_| (id, target, self.session.now())).or(self.attack.ability_sent);
         let mut w = net::stream::Writer::op(0x0032);
         w.u32(self.ability_token).u8(slot as u8).u32(target);
-        if crate::s2::get().use_skill_record {
-            w.bytes(&self.presses.tail());
-        }
+        self.use_skill_tail(&mut w);
         self.session.send(&w.data);
     }
 
@@ -490,6 +490,37 @@ mod tests {
         p.auto_hit(0x300, 0x100);
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!(uses(&mut p, &sent), [(2, 0x300)], "hit: a fight");
+    }
+
+    /// Auto Weapon Swap (jibrish, 2026-12-08: "It works perfectly if manually
+    /// hitting the ability, but does not work on autocast"): an auto cast's
+    /// 0x0032 ends as a press's does, with the byte that asks the server for
+    /// the ability's weapon set when the option is on (`use_skill_tail`). The
+    /// controls: off, the game's bytes alone; on a patch whose 0x0032 carries
+    /// S2's record of the pad, the record alone after the target.
+    #[test]
+    fn an_auto_cast_asks_for_auto_weapon_swap_as_a_press_does() {
+        let cast = |on: bool, rules: crate::s2::Rules| -> Vec<u8> {
+            crate::settings::set_client(crate::settings::ClientOptions { auto_weapon_swap: on, ..Default::default() });
+            let (p, sent) = rig(&[ability(7, 2, "True Shot", 1)]);
+            let mut p = Box::new(p);
+            p.entities.slots[5] = Some(creature(0x300, 0, [5.0, 0.0, 0.0]));
+            p.target = 0x300;
+            p.auto_attack = true;
+            p.autocast.set(7, Some(Kind::Attack));
+            crate::s2::with_rules(rules, || p.auto_frame_at(glam::Vec3::ZERO));
+            p.session.flush();
+            let found = guaranteed(&sent.borrow()).into_iter().find(|m| m.starts_with(&[0x32, 0x00]));
+            found.expect("an auto cast's 0x0032")
+        };
+        let game = [0x32, 0x00, 0x55, 0, 0, 0, 2, 0x00, 0x03, 0, 0];
+        assert_eq!(cast(false, crate::s2::Rules::retail()), game, "the control: off, the game's bytes alone");
+        let on = cast(true, crate::s2::Rules::retail());
+        assert_eq!(on[..11], game[..], "the game's bytes first");
+        assert_eq!(on[11..], [AUTO_WEAPON_SWAP], "then the byte a press sends");
+        let record = cast(true, crate::s2::Rules { use_skill_record: true, ..crate::s2::Rules::retail() });
+        assert_eq!((record.len(), &record[..11]), (22, &game[..]), "the record alone after the target");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
     }
 
     /// 2026-12-07 (True Shot, Manticore Tail): an attack's reach is measured
