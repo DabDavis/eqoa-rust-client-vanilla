@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Less processor work each frame in busy places, same picture
+
+- **The game asks a little less of your computer's processor each frame where characters are around, and the picture is exactly the same, to the pixel.** Every frame, each character's position and pose, and those of what it wears and holds, go to the graphics card, along with the moving parts of the scenery (flags, boats and the like). Before, each went on its own, through a small buffer made and thrown away every time: on Freeport's docks, about 120 a frame. Now a frame's all go together, in one.
+- On Freeport's docks with every option on, each frame takes 2 to 4% less of the processor's time: about 0.4 ms less on an RTX 5070 laptop and 0.2 to 0.3 ms less on a laptop's built-in Radeon graphics. On a gaming graphics card the processor is usually what holds the frame rate back, so that time goes to more frames a second.
+- **Upscaled texture packs are unaffected**: their textures load as before, and the pack keeps everything it kept. With a 4x pack on, the frame time falls by the same 2 to 4%.
+- The downloaded game only (PC, Mac, Linux and Android): the browser page already sends these its own way and is unchanged. Nothing else changes.
+
 ## 2026-12-09 · Character Reflections: characters reflect in the water
 
 - **New option: Character Reflections** (Extended → Graphics → World, under Improved Water; Off by default, on in the **Ultra** graphics preset, and it needs **Improved Water** on). Characters near the water, you, other players, NPCs and pets, are reflected in it, upside down under the waterline, swaying with the ripples: a foot at the waterline holds still while a head sways.

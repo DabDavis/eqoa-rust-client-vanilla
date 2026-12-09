@@ -314,6 +314,10 @@ impl Indoor {
         let h = half * COVER;
         let rect = [p[0] - h, p[2] - h, p[0] + h, p[2] + h];
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("minimap inside") });
+        // the frame's writes held so far first (the zones' animated props
+        // among them: `Renderer::hold_writes`), in place as they would be for
+        // the frame's own draw
+        renderer.send_writes_in(device, &mut enc);
         renderer.draw(queue, &mut enc, &target, depth, &slice_view(rect, cut, p[1]), items);
         queue.submit([enc.finish()]);
         self.drawn = Some(Slice { rect, cut, y: p[1], at: self.clock });
