@@ -1430,9 +1430,11 @@ pub fn shot_with(
         // Dynamic Lighting's, as the window's frame has them
         if renderer.dynamic_lighting() {
             let mut found = Vec::new();
-            parts.fixed.lights(&walker.scene, lib, shot_eye, t, &mut found);
+            // the lamps as far as the frame draws them (Torches Only's reach)
+            let reach = crate::lights::lamp_reach(render::rt::gi());
+            parts.fixed.lights(&walker.scene, lib, shot_eye, t, reach, &mut found);
             found.extend(moment_lights.iter().map(|&(_, l)| l));
-            frame.0.lights = Some(crate::lights::choose(&found, shot_eye, frame.0.view_proj));
+            frame.0.lights = Some(crate::lights::choose(&found, shot_eye, frame.0.view_proj, reach));
             eprintln!("dynamic lighting: {} fixed lights made, {} found, {} drawn", parts.fixed.len(), found.len(), frame.0.lights.map_or(0, |l| l.len()));
             if std::env::var_os("EQOA_LIGHTS_TRACE").is_some() {
                 eprintln!("  eye {shot_eye:?}");
@@ -7752,11 +7754,14 @@ impl App {
                         let eye = w.eye_position();
                         let moment = &batches[world_end.min(bulbs_at)..bulbs_at];
                         let bulbs = &batches[bulbs_at..];
+                        // the lamps as far as the frame draws them (Traced
+                        // Light's Torches Only stretches their reach)
+                        let reach = crate::lights::lamp_reach(render::rt::gi());
                         lights.0.lights = Some(match particles.as_mut() {
                             Some(ps) => {
                                 let mut fixed = Vec::new();
-                                ps.fixed.keyed(&w.scene, lib, eye, now, &mut fixed);
-                                ps.lighting.frame(fixed, moment, bulbs, &bolts, eye, proj * v, now)
+                                ps.fixed.keyed(&w.scene, lib, eye, now, reach, &mut fixed);
+                                ps.lighting.frame(fixed, moment, bulbs, &bolts, eye, proj * v, reach, now)
                             }
                             // (no world's particles: none walks there)
                             None => {
@@ -7764,7 +7769,7 @@ impl App {
                                 crate::lights::from_batches(moment, &mut found);
                                 crate::lights::from_bulbs(bulbs, render::hdr(), &mut found);
                                 crate::lights::from_strips(&bolts, &mut found);
-                                crate::lights::choose(&found, eye, proj * v)
+                                crate::lights::choose(&found, eye, proj * v, reach)
                             }
                         });
                     }
