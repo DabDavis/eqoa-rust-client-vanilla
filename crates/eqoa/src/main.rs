@@ -583,11 +583,19 @@ fn run(args: &[String]) -> Result<()> {
         Some("rumble") => input::check_motors(10_000)?,
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         Some("cutscene-preview") => {
-            let [_, file, zone, out] = args else { return Err("usage: cutscene-preview <world file> <zone index> <out.png> (scene from Cutscene Studio on stdin)".into()) };
-            let (mut lib, source) = source(file, &["zone".into(),zone.clone()])?;
+            let [_, file, zone, out, options @ ..] = args else {
+                return Err("usage: cutscene-preview <world file> <zone index> <out.png> [ultra|current]".into());
+            };
+            let ultra = match options {
+                [] => true,
+                [preset] if preset == "ultra" => true,
+                [preset] if preset == "current" => false,
+                _ => return Err("cutscene preview preset must be ultra or current".into()),
+            };
+            let (mut lib, mut source) = source(file, &["walk".into(), zone.clone()])?;
             let font = "ARIALUI.CSF";
             lib.add(font, esf::Container::open(disc(None)?.read(font)?)?);
-            viewer::cutscene_preview::render(&lib, &source, out)?;
+            viewer::cutscene_preview::render(&mut lib, &mut source, out, ultra)?;
         }
         Some("view") | Some("shot") => {
             let shot = args[0] == "shot";

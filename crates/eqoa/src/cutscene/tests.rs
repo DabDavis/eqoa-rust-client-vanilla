@@ -18,6 +18,15 @@ fn scene_packet() -> Vec<u8> {
     b
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[test]
+fn an_off_grid_cut_warms_the_new_shot_once() {
+    let (player, _) = Player::for_preview(&scene_packet()).unwrap();
+    assert!(!player.cut_between(950, 1033));
+    assert!(player.cut_between(1980, 2013));
+    assert!(!player.cut_between(2000, 2033));
+}
+
 #[test]
 fn independent_loading_and_playback_restore() {
     let ticket = [8, 24];

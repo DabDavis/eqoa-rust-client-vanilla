@@ -118,6 +118,11 @@ impl Player {
         Some((player, duration))
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn cut_between(&self, previous: i64, now: i64) -> bool {
+        self.playing.as_ref().is_some_and(|p| p.scene.marks.iter().any(|m| m.cut && previous < i64::from(m.at) && i64::from(m.at) <= now))
+    }
+
     pub fn active(&self) -> bool {
         self.playing.is_some()
     }

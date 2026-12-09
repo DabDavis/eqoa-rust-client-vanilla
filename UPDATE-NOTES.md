@@ -8,7 +8,7 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-12-09 · Dungeon introductions
 
 - A configured instance can show a camera tour and fight title on your first entry. Your tour starts when your arena is loaded. Use Escape, Start, Triangle or the on-screen Skip control to return to your character. The party can pull once everyone has finished or skipped.
-- For cutscene authors, `/scenemark` captures the current camera position and look point for Cutscene Studio.
+- For cutscene authors, `/scenemark` captures the camera position and look point. Cutscene Studio can render the tour with the native client’s Ultra lighting, effects and game font. During a tour, local lighting and weather follow the camera.
 
 ## 2026-12-09 · Lighting holds still: fewer speckles, flicker and dancing shadows
 
