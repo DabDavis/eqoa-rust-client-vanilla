@@ -1115,7 +1115,8 @@ impl WndOptions {
                     // (`Session::agree_raid_roster`)
                     49 => c.raid_list = !c.raid_list,
                     // Raid Mercenaries: the raid list's mercs' rows drawn or
-                    // not from the next frame (`Play::raid_rows`)
+                    // not from the next frame (`Play::raid_rows`), and the
+                    // other groups' mercs in L1's cycle or not (`cycle_target`)
                     88 => c.raid_mercs = !c.raid_mercs,
                     // Pet Effects: the server told from the next frame
                     // (`Session::agree_pet_effects`), the row under the pet's

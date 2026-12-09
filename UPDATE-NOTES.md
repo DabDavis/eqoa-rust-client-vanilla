@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Group targeting in a raid skips other groups' mercs
+
+- **In a raid, the group target key (`~` on keyboard, L1 on a controller) no longer steps through every other group's mercenary.** It cycles you, your group (your own merc included), the raid's other players in sight and your pet, so you get back to your own group quickly.
+- This follows **Mercs in Raid List** (Options > Extended > UI > Group & Raid). Off, the default, hides the other groups' mercs from the raid list and from this key. On shows them in both again.
+- You can still target any merc by clicking it, or its row in the raid list when shown. Tab and R1 work as before.
+
 ## 2026-12-09 · Show FPS in every client, under System
 
 - **New on PC, Mac, Linux and Android: Show FPS.** Turn it on in **Options → Extended → System → Performance** and your frames a second show in the top right corner of the screen, on the game's menus and in the world. It's off until you turn it on.

@@ -1607,8 +1607,10 @@ pub struct ClientOptions {
     /// "lets hide mercs from raid group display"): false, Hidden (the
     /// default), the raid list draws its players' rows alone; true, Shown, the
     /// raid's mercs' rows too, each with its coin (`raidlist::row_role`), as
-    /// go-eqoa-server's roster sends them (0x7E1A's kind byte). Either way a
-    /// merc is targeted in the world and by L1's group cycle.
+    /// go-eqoa-server's roster sends them (0x7E1A's kind byte). Hidden, L1's
+    /// group cycle passes the other groups' mercs by too (2026-12-08), but
+    /// keeps the player's own group's merc; either way a merc is targeted by
+    /// a click in the world or on its row.
     pub raid_mercs: bool,
     /// Loading Tips (`tips`; a GM's petition 1778): a tip
     /// line on every loading screen. On by default.
