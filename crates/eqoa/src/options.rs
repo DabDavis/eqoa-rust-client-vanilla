@@ -214,7 +214,8 @@
 //!   (`texpack::open_folder`); Precache Textures (On by default; On: every file of a
 //!   pack made ready in memory as the pack is read, within its budget, the
 //!   zones' and what is drawn first, `texcache`), Pack Compression (Auto, a
-//!   pack larger than the card's budget kept as BC3; Off; On) and Rebuild
+//!   pack larger than the card's budget kept as BC7, the budget counted at 4
+//!   GB at most; Off; On) and Rebuild
 //!   Pack Cache (Rebuild: the disk cache's files taken away and the pack
 //!   read anew);
 //! - Map (2026-11-09, the user's "also add the map and quest helper we had in
@@ -1254,7 +1255,7 @@ impl WndOptions {
                     51 => c.dump_textures = !c.dump_textures,
                     // Texture Pack Memory: the pack's budget from the next
                     // texture made (`viewer`, `render::set_pack_memory`),
-                    // round Auto, 512 MB, 1, 2 and 4 GB
+                    // round Auto, 512 MB, 1, 2, 4 and 8 GB (Heavy)
                     PACK_MEMORY => {
                         let all = crate::settings::PACK_MEMORIES;
                         let at = all.iter().position(|&k| k == c.pack_memory).unwrap_or(0);
@@ -3658,10 +3659,14 @@ const TEXTURES: &[i32] = &[50, PACK_MEMORY, PACK_PRECACHE, PACK_COMPRESS, 51, PA
 #[cfg(target_arch = "wasm32")]
 const TEXTURES: &[i32] = &[];
 
-/// Texture Pack Memory's value: Auto, or its MB as "512 MB", "1 GB".
+/// Texture Pack Memory's value: Auto, or its MB as "512 MB", "1 GB"; past 4
+/// GB flagged "(Heavy)" (the owner's of 2026-12-09: "make sure to flag it
+/// that its gpu intensive / memory intensive"; its note says why,
+/// `texpack::note`).
 fn pack_memory_text(mb: u16) -> String {
     match mb {
         0 => "Auto".to_string(),
+        mb if mb > 4096 => format!("{} GB (Heavy)", mb / 1024),
         mb if mb % 1024 == 0 => format!("{} GB", mb / 1024),
         mb => format!("{mb} MB"),
     }
@@ -5562,17 +5567,20 @@ mod tests {
         assert!(settings::client().texture_packs);
         assert_eq!((value_text(&vui, 50), cues.last()), (Some(wide(vui.words.get(551, vui.language))), Some(&11)));
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("No folder here"));
-        // Texture Pack Memory, beside it: Auto, then round 512 MB, 1, 2 and
-        // 4 GB and back; beside Back, what the pack's textures take of it
+        // Texture Pack Memory, beside it: Auto, then round 512 MB, 1, 2, 4
+        // and 8 GB (Heavy, its note saying so) and back; beside Back, what
+        // the pack's textures take of it
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!((w.item, value_text(&vui, PACK_MEMORY)), (PACK_MEMORY, Some(wide("Auto"))), "Texture Pack Memory, Auto");
         assert!(w.page_note(w.cat.unwrap()).is_some_and(|n| n.starts_with("Pack textures: 0 of ")), "{:?}", w.page_note(w.cat.unwrap()));
-        for (mb, text) in [(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB"), (0, "Auto")] {
+        for (mb, text) in [(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB"), (8192, "8 GB (Heavy)"), (0, "Auto")] {
             press(&mut w, &mut o, key::RIGHT, &mut cues);
             assert_eq!((settings::client().pack_memory, value_text(&vui, PACK_MEMORY), cues.last()), (mb, Some(wide(text)), Some(&11)));
+            let note = w.page_note(w.cat.unwrap()).unwrap_or_default();
+            assert_eq!(note.starts_with("Heavy: "), mb == 8192, "{mb}: {note}");
         }
         press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(settings::client().pack_memory, 4096, "and the other way");
+        assert_eq!(settings::client().pack_memory, 8192, "and the other way");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::client().pack_memory, 0);
         // Precache Textures under it: On (the default, the owner 2026-11-18),

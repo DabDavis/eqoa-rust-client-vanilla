@@ -819,7 +819,7 @@ impl Pack {
             let (b, n) = fitted(s, 32 - s.0.max(s.1).leading_zeros() as usize, opts.max_side);
             render::standin::texture_bytes((b.0, b.1, n as u32))
         }).sum();
-        let compress = opts.bc && (opts.compress == 2 || (opts.compress == 0 && total > render::pack_limits().budget));
+        let compress = opts.bc && (opts.compress == 2 || (opts.compress == 0 && auto_compresses(total, render::pack_limits().budget)));
         let want = texcache::Want { max_side: opts.max_side, compress, bc: opts.bc };
         let shared = Arc::new(Shared {
             loads: Default::default(),
@@ -865,7 +865,7 @@ impl Pack {
             }
         }
         if load_log() {
-            crate::say(&format!("textures: pack {} MB at its size, {}", total >> 20, if compress { "compressed to BC3 (Pack Compression)" } else { "uncompressed" }));
+            crate::say(&format!("textures: pack {} MB at its size, {}", total >> 20, if compress { "compressed to BC7 (Pack Compression)" } else { "uncompressed" }));
         }
         Pack { generation: (MADE.fetch_add(1, Ordering::Relaxed) + 1) & 0xFF_FFFF, packs, looked: Mutex::new(HashMap::new()), shared, blocking, precache, total, dumper }
     }
@@ -874,7 +874,7 @@ impl Pack {
     /// when the pack was made (the card's budget changed: another window
     /// opened or closed, `render::set_pack_sharers`).
     fn auto_changed(&self, opts: Opts) -> bool {
-        opts.bc && opts.compress == 0 && self.packs.is_some() && (self.total > render::pack_limits().budget) != self.shared.want.compress
+        opts.bc && opts.compress == 0 && self.packs.is_some() && auto_compresses(self.total, render::pack_limits().budget) != self.shared.want.compress
     }
 
     /// How many replacements the packs hold (for the disc of `era`).
@@ -1420,6 +1420,15 @@ pub fn note(item: i32) -> Option<String> {
         return Some(disk_note());
     }
     if item == crate::options::PACK_MEMORY {
+        // past 4 GB flagged (the owner's of 2026-12-09, "make sure to flag
+        // it that its gpu intensive / memory intensive"): heavy on graphics
+        // memory, for a card of 12 GB or more; what it is held to where this
+        // card has less room (`render::pack_room`). Short: the note beside
+        // Back holds about 28 letters before it is cut ("...")
+        if c.pack_memory > 4096 {
+            let (set, now) = (u64::from(c.pack_memory) << 20, render::pack_limits().budget);
+            return Some(if now < set { format!("Heavy: {} MB on this card", now >> 20) } else { "Heavy: for 12 GB+ cards".to_string() });
+        }
         return c.texture_packs.then(|| memory_note(&render::pack_memory()));
     }
     if item == ROW_DUMPS {
@@ -1444,6 +1453,15 @@ pub fn note(item: i32) -> Option<String> {
         0 => format!("None in {}", place.beside.packs()),
         n => format!("{n} in {}", place.beside.packs()),
     })
+}
+
+/// Whether Pack Compression's Auto compresses a pack of `total` bytes under
+/// a budget of `budget`: where it is larger than the budget, counted at 4 GB
+/// at most, so that Texture Pack Memory's 8 GB holds more of a pack's
+/// compressed textures and never turns their compression off (a 6 GB pack
+/// would go to the card four times as large).
+pub fn auto_compresses(total: u64, budget: u64) -> bool {
+    total > budget.min(4 << 30)
 }
 
 /// What Precache Textures and Pack Compression say of the pack's files: in
@@ -1810,6 +1828,19 @@ pub(crate) fn half(l: &esf::Image) -> esf::Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pack Compression's Auto: a pack larger than its budget compressed,
+    /// the budget counted at 4 GB at most, so 8 GB never turns it off for a
+    /// pack of 5 or 6 GB; the control: under 4 GB as before.
+    #[test]
+    fn auto_compression_counts_4_gb_at_most() {
+        let gb = 1u64 << 30;
+        assert!(auto_compresses(5 * gb, 8 * gb), "8 GB: a 5 GB pack still compressed");
+        assert!(auto_compresses(6 * gb, 6 * gb), "held to 6 GB on an 8 GB card: compressed");
+        assert!(!auto_compresses(3 * gb, 8 * gb), "a 3 GB pack fits as it is");
+        assert!(auto_compresses(3 * gb, 2 * gb), "the control: under 4 GB, larger than the budget");
+        assert!(!auto_compresses(gb, 2 * gb), "and smaller");
+    }
 
     /// Texture Pack Memory's note: what the pack's textures take of the
     /// budget in MB, "(held)" once one was let go or made smaller for room.
@@ -2568,7 +2599,7 @@ mod tests {
                 continue;
             }
             let p = packed.expect("compressed");
-            assert_eq!(p.format, render::packed::Format::Bc3);
+            assert_eq!(p.format, render::packed::Format::Bc7);
             assert_eq!(p.size(), (256, 256, rgba.len() as u32), "the levels `levels` gives");
             assert_eq!(p.alpha_min, 0x80);
             let back = texcache::images(&p);

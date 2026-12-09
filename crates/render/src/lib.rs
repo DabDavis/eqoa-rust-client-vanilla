@@ -559,11 +559,19 @@ pub fn set_pack_limits(l: PackLimits) {
     *PACK_LIMITS.lock().unwrap_or_else(|e| e.into_inner()) = l;
 }
 
-/// The options' Texture Pack Memory: the pack's budget `mb` MB whatever the
-/// device, or with 0 (Auto) the device's. From the next stand-in made.
+/// The options' Texture Pack Memory: the pack's budget `mb` MB (held within
+/// the card's room, `pack_room`), or with 0 (Auto) the device's. From the
+/// next stand-in made.
 pub fn set_pack_memory(mb: u64) {
     PACK_MEMORY_MB.store(mb, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// Held by the tests that set the pack's process-wide limits
+/// (`set_pack_limits`, `set_pack_memory`) and by those whose uploads depend
+/// on its budget, so that one never shrinks the other's budget mid-test (a
+/// 2048 stand-in made at 256 under another test's budget of two small ones).
+#[cfg(test)]
+pub(crate) static PACK_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// How many game windows share the graphics card (`set_pack_sharers`).
 static PACK_SHARERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -573,7 +581,8 @@ static PACK_SHARERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// with): Auto's budget is the device's split between them, so four windows
 /// do not each take a third of the card (the owner's of 2026-11-18, "if
 /// multiple vanilla clients open they should share the same texture cache
-/// so not duplicating vram"). A budget the options set is each window's.
+/// so not duplicating vram"). A budget the options set is each window's,
+/// held within the card's room split between them (`pack_room`).
 pub fn set_pack_sharers(n: u64) {
     PACK_SHARERS.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
 }
@@ -583,17 +592,50 @@ pub fn pack_sharers() -> u64 {
     PACK_SHARERS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The limits now: the options' budget or the device's (split between the
-/// windows open, `set_pack_sharers`), halved for each time the memory ran
-/// out.
+/// A discrete card's own memory where its driver says it (`device_memory`);
+/// 0 where it does not, or the device is not a discrete card (an integrated
+/// chip's memory is the system's). A budget the options set is held within
+/// it (`pack_room`).
+static PACK_CARD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Keeps the card's memory for `pack_room` (`Renderer::new`, beside
+/// `set_pack_limits`): `memory` on a discrete card, else none.
+pub fn set_pack_card(kind: wgpu::DeviceType, memory: Option<u64>) {
+    let discrete = kind == wgpu::DeviceType::DiscreteGpu && cfg!(not(target_arch = "wasm32"));
+    PACK_CARD.store(if discrete { memory.unwrap_or(0) } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The most a Texture Pack Memory set by hand takes on a card of `card`
+/// bytes (its 8 GB, a player's ask of 2026-12-09; the owner: "make sure to
+/// flag it that its gpu intensive / memory intensive"): the card's memory
+/// less a quarter of it, 2 GB at least, for the game's own drawing (its
+/// frames, shadows and own textures), split between the `windows` open; 128
+/// MB at least, and never less than Auto gives there (`limits`: a 2 GB card's
+/// Auto is 1 GB). An 8 GB card holds 8 GB to 6; 12 GB and more give it whole.
+pub fn pack_room(card: u64, windows: u64) -> u64 {
+    (card.saturating_sub((card / 4).max(2 << 30)) / windows.clamp(1, 16)).max(128 << 20)
+}
+
+/// The limits now: the options' budget (held within the card's room,
+/// `pack_room`) or the device's (split between the windows open,
+/// `set_pack_sharers`), halved for each time the memory ran out.
 pub fn pack_limits() -> PackLimits {
+    use std::sync::atomic::Ordering::Relaxed;
     let l = *PACK_LIMITS.lock().unwrap_or_else(|e| e.into_inner());
-    let n = OUT_OF_MEMORY.load(std::sync::atomic::Ordering::Relaxed).min(16);
-    let budget = match PACK_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => (l.budget / PACK_SHARERS.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 16)).max(128 << 20).min(l.budget),
-        mb => mb << 20,
+    limits(l, PACK_MEMORY_MB.load(Relaxed), PACK_CARD.load(Relaxed), PACK_SHARERS.load(Relaxed), OUT_OF_MEMORY.load(Relaxed))
+}
+
+/// `pack_limits` from what it reads: the device's limits `l`, the options'
+/// budget `set_mb` (0 Auto), the card's memory `card` (0 unknown), the
+/// windows open and the times the memory ran out.
+fn limits(l: PackLimits, set_mb: u64, card: u64, windows: u64, out_of_memory: u32) -> PackLimits {
+    let auto = (l.budget / windows.clamp(1, 16)).max(128 << 20).min(l.budget);
+    let budget = match set_mb {
+        0 => auto,
+        mb if card == 0 => mb << 20,
+        mb => (mb << 20).min(pack_room(card, windows).max(auto)),
     };
-    PackLimits { budget: budget >> n, max_side: l.max_side }
+    PackLimits { budget: budget >> out_of_memory.min(16), max_side: l.max_side }
 }
 
 /// The main renderer's pack memory as it last was (`Renderer::publish_pack_memory`),
@@ -1578,7 +1620,9 @@ impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         // the pipelines compiled in an earlier run, before any is made here
         pipecache::open(device);
-        set_pack_limits(PackLimits::for_adapter(device_info(device).device_type, device_memory(device)));
+        let (kind, memory) = (device_info(device).device_type, device_memory(device));
+        set_pack_limits(PackLimits::for_adapter(kind, memory));
+        set_pack_card(kind, memory);
         let bc = packed::bc_supported(device);
         packed::set_compressed_textures(bc);
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -4638,6 +4682,7 @@ mod tests {
     ///   other goes.
     #[test]
     fn a_pack_s_textures_are_kept_within_its_budget_by_what_is_drawn() {
+        let _globals = super::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         struct Src;
         impl super::TextureSource for Src {
             fn image(&self, id: i32) -> Option<esf::Image> {
@@ -4723,6 +4768,33 @@ mod tests {
         assert_eq!(super::pack_limits().budget, 512 << 20);
         super::set_pack_memory(0);
         assert_eq!(super::pack_limits().budget, 2 * one, "Auto: the device's");
+    }
+
+    /// Texture Pack Memory set by hand, held within the card's room
+    /// (`pack_room`: its memory less a quarter, 2 GB at least, split between
+    /// the windows, never under Auto's): its 8 GB held to 6 on an 8 GB card,
+    /// whole on 12 GB; the controls: a card whose memory is not known, Auto,
+    /// sizes within the room, and a small card's pick no lower than its Auto.
+    #[test]
+    fn a_set_budget_held_within_the_card() {
+        let gb = 1u64 << 30;
+        let at = |set_mb: u64, card: u64, windows: u64, oom: u32| {
+            let l = super::PackLimits::for_adapter(wgpu::DeviceType::DiscreteGpu, Some(card.max(1)));
+            super::limits(l, set_mb, card, windows, oom).budget
+        };
+        assert_eq!(at(8192, 8 * gb, 1, 0), 6 * gb, "an 8 GB card: 8 GB held to 6");
+        assert_eq!(at(8192, 12 * gb, 1, 0), 8 * gb, "12 GB: 8 GB whole");
+        assert_eq!(at(8192, 16 * gb, 1, 0), 8 * gb);
+        assert_eq!(at(8192, 24 * gb, 3, 0), 6 * gb, "three windows on 24 GB: 6 each");
+        assert_eq!(at(4096, 4 * gb, 1, 0), 2 * gb, "a 4 GB pick on a 4 GB card, held too");
+        assert_eq!(at(4096, 2 * gb, 1, 0), gb, "a 2 GB card: held to its Auto, 1 GB");
+        assert_eq!(at(8192, 8 * gb, 1, 1), 3 * gb, "out of memory once: halved after");
+        // the controls
+        assert_eq!(at(1024, 2 * gb, 1, 0), gb, "a 2 GB card's 1 GB pick: as set, never under Auto");
+        assert_eq!(at(8192, 0, 1, 0), 8 * gb, "a card whose memory is not known: as set");
+        assert_eq!(at(2048, 8 * gb, 1, 0), 2 * gb, "within the room: as set");
+        assert_eq!(at(0, 8 * gb, 1, 0), 8 * gb / 3, "Auto: a third of the card");
+        assert_eq!(at(0, 8 * gb, 2, 0), 8 * gb / 3 / 2, "Auto split between windows, as before");
     }
 
     /// The card's memory as its Vulkan driver says it (`device_memory`),

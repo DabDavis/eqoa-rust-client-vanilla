@@ -2260,7 +2260,11 @@ pub struct ClientOptions {
     /// are let go and, past what is drawn, made smaller
     /// (`render::packmem`); 0, Auto, the device's (`render::PackLimits`:
     /// 256 MB on an integrated chip, a third of a card's memory from 1 to 4
-    /// GB). One of `PACK_MEMORIES`.
+    /// GB). One of `PACK_MEMORIES`: 8 GB (a player's ask of 2026-12-09, Auto
+    /// kept "for the uncs with old cards"; the owner: "make sure to flag it
+    /// that its gpu intensive / memory intensive") shown as
+    /// Heavy; a size set by hand held within the card's room where its
+    /// memory is known (`render::pack_room`).
     pub pack_memory: u16,
     /// Precache Textures (the owner's of 2026-11-18, "lets look at PCSX2 how
     /// they do texture packs like precaching and we can make a better
@@ -2268,14 +2272,14 @@ pub struct ClientOptions {
     /// read, within its budget (`texcache`), the zones' and what is drawn
     /// first. Off by default, as PCSX2's.
     pub pack_precache: bool,
-    /// Pack Compression: 0 Auto (a pack larger than the card's budget kept
-    /// as BC3), 1 Off, 2 On; only ever on a card that draws BCn
-    /// (`texcache`).
+    /// Pack Compression: 0 Auto (a pack larger than the card's budget, 4 GB
+    /// at most, kept as BC7: `texpack::auto_compresses`), 1 Off, 2 On; only
+    /// ever on a card that draws BCn (`texcache`).
     pub pack_compress: u8,
 }
 
 /// Texture Pack Memory's steps in MB, Auto (0) first.
-pub const PACK_MEMORIES: [u16; 5] = [0, 512, 1024, 2048, 4096];
+pub const PACK_MEMORIES: [u16; 6] = [0, 512, 1024, 2048, 4096, 8192];
 
 /// Touch Stick Size's and Touch Button Size's range (percent of the pad as
 /// it was, `TOUCH_SIZE_WAS`: `touch::layout`) and their step.

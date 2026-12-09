@@ -199,6 +199,8 @@ mod tests {
 
     #[test]
     fn a_model_keeps_its_native_binding_until_the_whole_upload_is_ready() {
+        // the pack's budget its own for the test (another test sets a small one)
+        let _globals = crate::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
             eprintln!("SKIP: no graphics adapter");
