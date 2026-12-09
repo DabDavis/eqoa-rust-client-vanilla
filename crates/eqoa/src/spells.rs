@@ -59,6 +59,9 @@ pub struct Body<'a> {
     pub centre: Matrix44<Ee>,
     pub attack: [i32; 2],
     pub projectile: [Option<u32>; 2],
+    /// A Wisp's wisp (`wisp::Rig`): the actions it owns (`wisp::owns`), the
+    /// triggers and slots of the last of them, are its rather than the body's.
+    pub wisp: Option<&'a mut crate::wisp::Rig>,
 }
 
 /// The attack types a creature's sprite holds for its two hands
@@ -768,6 +771,10 @@ impl SpellScene<Ee> for Scene<'_, '_, '_> {
     /// actor's centre transform, as last posed.
     fn slot_world_transform(&self, actor: i32, node: i32) -> Matrix44<Ee> {
         let Some(b) = self.body(actor) else { return self.actor_transform(actor) };
+        // a Wisp's spell on its wisp: the slot on the wisp (`wisp::Rig::slot`)
+        if let Some(m) = b.wisp.as_ref().filter(|w| w.wisps()).and_then(|w| w.slot(node, &b.centre)) {
+            return m;
+        }
         let Some((cs, _, _)) = &b.sprite else { return b.transform };
         let n = cs.node_ids.get(node as usize).copied().unwrap_or(-1);
         match cs.h.nodes.get(n.max(0) as usize).filter(|_| n >= 0) {
@@ -776,41 +783,77 @@ impl SpellScene<Ee> for Scene<'_, '_, '_> {
         }
     }
 
+    /// A Wisp's action (`wisp::owns`: all but a swing) plays on its wisp
+    /// (`wisp::Rig`), not its body; a swing on its body, its slots the
+    /// body's while it plays (`wisp::Rig::swing`).
     fn set_action(&mut self, actor: i32, id: i32) -> i32 {
-        match self.body_mut(actor).and_then(|b| b.sprite.as_mut()) {
-            Some((cs, anims, rand)) => cs.set_action(id, anims, rand),
-            None => -1,
+        let Some(b) = self.body_mut(actor) else { return -1 };
+        let Some((cs, anims, rand)) = b.sprite.as_mut() else { return -1 };
+        match b.wisp.as_deref_mut() {
+            Some(w) if crate::wisp::owns(id) => {
+                w.swing = None;
+                w.cs.set_action(id, &w.anims, &mut w.rand)
+            }
+            Some(w) => {
+                let h = cs.set_action(id, anims, rand);
+                w.swing = Some(h);
+                h
+            }
+            None => cs.set_action(id, anims, rand),
         }
     }
 
     fn set_attack_action(&mut self, actor: i32, slot: i32, alt: bool) -> i32 {
         let Some(b) = self.body_mut(actor) else { return -1 };
         let Some(id) = vi::spell::attack_action(b.attack, slot, alt) else { return -1 };
-        match b.sprite.as_mut() {
+        let h = match b.sprite.as_mut() {
             Some((cs, anims, rand)) => cs.set_action(id, anims, rand),
-            None => -1,
+            None => return -1,
+        };
+        if let Some(w) = b.wisp.as_deref_mut() {
+            w.swing = Some(h);
         }
+        h
     }
 
     fn set_weapon_trail(&mut self, _actor: i32, _id: i32, _color: Color<Ee>) {}
 
+    /// A Wisp's spell finds its wisp's triggers (from `wisp::RIG_TRIGGERS`),
+    /// as the world's wisps time theirs, but while its body swings.
     fn find_trigger(&self, actor: i32, hash: u32) -> Option<i32> {
-        let (cs, _, _) = self.body(actor)?.sprite.as_ref()?;
+        let b = self.body(actor)?;
+        if let Some(w) = b.wisp.as_ref().filter(|w| w.wisps()) {
+            return w.cs.h.find_trigger(hash as i32).map(|i| i as i32 + crate::wisp::RIG_TRIGGERS);
+        }
+        let (cs, _, _) = b.sprite.as_ref()?;
         cs.h.find_trigger(hash as i32).map(|i| i as i32)
     }
 
     fn reset_trigger(&mut self, actor: i32, i: i32) {
-        if let Some((cs, _, _)) = self.body_mut(actor).and_then(|b| b.sprite.as_mut()) {
+        let Some(b) = self.body_mut(actor) else { return };
+        if i >= crate::wisp::RIG_TRIGGERS {
+            if let Some(w) = b.wisp.as_deref_mut() {
+                w.cs.h.reset_trigger((i - crate::wisp::RIG_TRIGGERS) as usize);
+            }
+        } else if let Some((cs, _, _)) = b.sprite.as_mut() {
             cs.h.reset_trigger(i as usize);
         }
     }
 
     fn has_tripped(&self, actor: i32, i: i32) -> bool {
-        self.body(actor).and_then(|b| b.sprite.as_ref()).is_some_and(|(cs, _, _)| cs.h.triggers.get(i as usize).is_some_and(|t| t.tripped != 0))
+        let Some(b) = self.body(actor) else { return false };
+        if i >= crate::wisp::RIG_TRIGGERS {
+            return b.wisp.as_ref().and_then(|w| w.cs.h.triggers.get((i - crate::wisp::RIG_TRIGGERS) as usize)).is_some_and(|t| t.tripped != 0);
+        }
+        b.sprite.as_ref().is_some_and(|(cs, _, _)| cs.h.triggers.get(i as usize).is_some_and(|t| t.tripped != 0))
     }
 
     fn is_action_complete(&self, actor: i32, action: i32) -> bool {
-        self.body(actor).and_then(|b| b.sprite.as_ref()).is_none_or(|(cs, _, _)| cs.is_action_complete(action))
+        let Some(b) = self.body(actor) else { return true };
+        if action >= crate::wisp::RIG_ACTIONS {
+            return b.wisp.as_ref().is_none_or(|w| w.cs.is_action_complete(action));
+        }
+        b.sprite.as_ref().is_none_or(|(cs, _, _)| cs.is_action_complete(action))
     }
 
     fn item_projectile(&self, actor: i32, slot: usize) -> i32 {
@@ -1085,8 +1128,8 @@ mod tests {
                 cs.h.process(0, &anims);
                 let centre = cs.h.calc_trans_about_center(&actor, &anims);
                 let mut bodies = vec![
-                    Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 7], projectile },
-                    Body { actor: 1, sprite: None, transform: target, centre: target, attack: [11, 11], projectile: [None; 2] },
+                    Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 7], projectile, wisp: None },
+                    Body { actor: 1, sprite: None, transform: target, centre: target, attack: [11, 11], projectile: [None; 2], wisp: None },
                 ];
                 let casts = if t == 0 { vec![(Cast { effect: range1, time: 0, caster: 0, target: 1, targets: Vec::new() }, SELF, 1, Vec::new())] } else { Vec::new() };
                 sp.frame(&mut bodies, &casts, SELF, None, t, &Eye::default(), &lib, None);
@@ -1124,6 +1167,104 @@ mod tests {
         assert!(fly([None, None]).iter().all(Vec::is_empty), "the control must fail");
     }
 
+    /// A Wisp's spell on its wisp (the owner, 2026-12-08: "wisps still cast
+    /// as if they are a human, not a wisp, please use the existing wisp
+    /// animations instead"; SKIPs without the disc). A disc effect whose
+    /// caster plays cast 39, cast by a Wisp: the will o' wisp's sprite
+    /// (`wisp::Rig`) plays it and the human body never does, and a spell's
+    /// slot is the wisp's node (its hands, slots 0 and 1, its node 7) in the
+    /// helm, not the human's hand, from before the cast's action; a swing
+    /// (`SetAttackAction`) is the body's and its slots the body's while it
+    /// plays, the wisp's again after. The controls: the same effect cast by
+    /// a human (no wisp) plays 39 on the body, and the human's hand is far
+    /// from the wisp.
+    #[test]
+    fn a_wisps_spell_plays_on_its_wisp() {
+        let iso_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let Ok(mut disc) = iso::Iso::open(&iso_path) else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let mut lib = Library::new();
+        for f in ["CHAR.ESF", "ITEM.ESF", "SPELLFX.CSF"] {
+            lib.add(f, esf::Container::open(disc.read(f).unwrap()).unwrap());
+        }
+        const HUMAN: u32 = 0x70D8_98C6;
+        const WISP: u32 = 0x8143_DC70;
+        let look = net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] };
+        let effect = Spells::load(&lib, 0).sys.effects.iter().find(|e| e.lists[0].iter().any(|ev| ev.ty == 2 && ev.p04 == 39)).map(|e| e.id).expect("an effect casting 39");
+        // (the body's actions, the wisp's) through a cast of `effect`
+        let run = |wisp: bool| -> (Vec<i32>, Vec<i32>) {
+            let mut sp = Spells::load(&lib, 0);
+            let mut anims = AnimScene::<Ee>::default();
+            let mut rand = Rand(1);
+            let human = lib.lookup(HUMAN as i32).unwrap();
+            let mut cs = vi::character::load_csprite(&lib, human, &mut anims, &mut vi::character::AnimCache::new(), &mut rand).unwrap();
+            let mut rig = crate::wisp::rig(&lib, HUMAN, &cs, Some(&look), 0).filter(|_| wisp);
+            let actor = Matrix44::transform(&Vect3::default(), F::ONE, &Vect3::of(100.0, 20.0, 200.0));
+            let (mut body, mut its) = (Vec::new(), Vec::new());
+            for t in (0..4000i64).step_by(33) {
+                anims.time = t;
+                cs.set_locomotion(0, &anims, &mut rand);
+                cs.h.process(0, &anims);
+                let centre = cs.h.calc_trans_about_center(&actor, &anims);
+                if let Some(r) = rig.as_mut() {
+                    r.pose(&cs, &centre, t).expect("posed in the helm");
+                }
+                let mut bodies = vec![Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 11], projectile: [None; 2], wisp: rig.as_mut() }];
+                let casts = if t == 0 { vec![(Cast { effect, time: 0, caster: 0, target: 0, targets: Vec::new() }, SELF, SELF, Vec::new())] } else { Vec::new() };
+                sp.frame(&mut bodies, &casts, SELF, None, t, &Eye::default(), &lib, None);
+                body.push(cs.cur[0].anim);
+                its.push(rig.as_ref().map_or(-1, |r| r.cs.cur[0].anim));
+            }
+            (body, its)
+        };
+        let (body, its) = run(true);
+        assert!(its.contains(&39), "the wisp casts: {its:?}");
+        assert!(!body.contains(&39), "the human body does not: {body:?}");
+        let (control, _) = run(false);
+        assert!(control.contains(&39), "the control: a human casts on its body: {control:?}");
+        // the slots, through the scene as `frame` makes it
+        let mut anims = AnimScene::<Ee>::default();
+        let mut rand = Rand(1);
+        let mut cs = vi::character::load_csprite(&lib, lib.lookup(HUMAN as i32).unwrap(), &mut anims, &mut vi::character::AnimCache::new(), &mut rand).unwrap();
+        let mut rig = crate::wisp::rig(&lib, HUMAN, &cs, Some(&look), 0).unwrap();
+        let actor = Matrix44::<Ee>::identity();
+        cs.set_locomotion(0, &anims, &mut rand);
+        cs.h.process(0, &anims);
+        let centre = cs.h.calc_trans_about_center(&actor, &anims);
+        rig.pose(&cs, &centre, 0).unwrap();
+        let hand = Matrix44::mul(&cs.h.nodes[cs.node_ids[0] as usize].world, &centre).m[3].xyz();
+        let helm = Matrix44::mul(&cs.h.nodes[crate::wisp::node(&cs) as usize].world, &centre).m[3].xyz();
+        let on_wisp = rig.slot(0, &centre).unwrap().m[3].xyz();
+        assert_eq!(rig.cs.node_ids[0], 7, "the will o' wisp's hand is its node 7");
+        let (mut made, mut next, mut sprites, models, mut rumbles) = (BTreeMap::new(), 0, Vec::new(), HashMap::new(), Vec::new());
+        let mut bodies = vec![Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 11], projectile: [None; 2], wisp: Some(&mut rig) }];
+        let mut sc = Scene { bodies: &mut bodies, made: &mut made, next: &mut next, sprites: &mut sprites, null: 0, models: &models, time: 0, camera: None, rumbles: &mut rumbles };
+        let at = sc.slot_world_transform(SELF, 1).m[3].xyz();
+        assert!(at.distance(&on_wisp).0 < 1e-4, "before the cast's action too, the slots the wisp's: {at:?} {on_wisp:?}");
+        let cast = sc.set_action(SELF, 39);
+        assert!(cast >= crate::wisp::RIG_ACTIONS && !sc.is_action_complete(SELF, cast), "the wisp's action: {cast}");
+        let at = sc.slot_world_transform(SELF, 0).m[3].xyz();
+        assert!(at.distance(&on_wisp).0 < 1e-4, "the hand slot on the wisp: {at:?} {on_wisp:?}");
+        assert!(at.distance(&helm).0 < 0.4, "in the helm: {at:?} {helm:?}");
+        assert!(at.distance(&hand).0 > 0.4, "the control: not at the human's hand {hand:?}");
+        let swing = sc.set_attack_action(SELF, 0, false);
+        assert!((0..crate::wisp::RIG_ACTIONS).contains(&swing), "a swing is the body's: {swing}");
+        let at = sc.slot_world_transform(SELF, 0).m[3].xyz();
+        assert!(at.distance(&hand).0 < 1e-4, "and its slots the body's while it swings: {at:?} {hand:?}");
+        drop(bodies);
+        // the swing over, the slots the wisp's again
+        for t in (0..4000i64).step_by(33) {
+            anims.time = t;
+            cs.set_locomotion(0, &anims, &mut rand);
+            cs.h.process(0, &anims);
+            let c = cs.h.calc_trans_about_center(&actor, &anims);
+            rig.pose(&cs, &c, t).unwrap();
+        }
+        assert!(rig.wisps(), "the swing ended");
+    }
+
     /// The animated sprites two effects make (SKIPs without the disc), cast by
     /// a human at itself: the warrior's Furious Defense (0x1DAEB5B7) makes
     /// HSprite 0xB72087E1, whose mesh 0x09F69042 hangs on its node 1 and
@@ -1156,7 +1297,7 @@ mod tests {
                 anims.time = t;
                 cs.h.process(0, &anims);
                 let centre = cs.h.calc_trans_about_center(&actor, &anims);
-                let mut bodies = vec![Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 11], projectile: [None; 2] }];
+                let mut bodies = vec![Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 11], projectile: [None; 2], wisp: None }];
                 let casts = if t == 0 { vec![(Cast { effect, time: 0, caster: 0, target: 0, targets: Vec::new() }, SELF, SELF, Vec::new())] } else { Vec::new() };
                 sp.frame(&mut bodies, &casts, SELF, None, t, &Eye::default(), &lib, None);
                 frames.push(sp.meshes.clone());

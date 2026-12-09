@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Wisps cast as wisps
+
+- **Wisps now cast with the will o' wisp's own animations**, the ones the world's wisps use, instead of a human's. Before, the spell's glow gathered where a hidden human's hands would be, below the wisp, and the wisp just bobbed along with the human's head. Now the glow gathers on the wisp itself, and the wisp draws back and darts forward as wild wisps do when they cast, then settles back in place. A Wisp that is hit flinches as a wisp too.
+- The wisp also floats gently as wild wisps do while you stand or walk, where before it was still.
+- **Weapon swings are unchanged**: a Wisp's weapons still swing as a human's, and a combat art's glow stays on the blade.
+- You see this on your own Wisp and on other players' Wisps. A Wisp in another form (an illusion) casts as that form, as before.
+
 ## 2026-12-09 · Auto Weapon Swap works with Auto-Cast
 
 - **Auto Weapon Swap now works for abilities that Auto-Cast uses**, not only ones you press yourself. With both on, an auto-cast bow ability takes up your first weapon set with a bow, and an auto-cast blade ability takes your blade set back up, just as pressing them does.

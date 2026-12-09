@@ -148,6 +148,10 @@ struct Puppet {
     /// The worn pieces' auras it was made with (the channel's): others made
     /// it anew.
     pieces: [net::entity::PieceAura; net::entity::AURAS],
+    /// A Wisp's wisp, its own sprite (`wisp::Rig`): the spells' actions on
+    /// it play there, and its model (the last of `attached`, `attach`'s
+    /// `wisp_of`) is drawn posed by it.
+    wisp_rig: Option<Box<crate::wisp::Rig>>,
     /// A Wisp's (`wisp::is`): it casts no shadow, neither its blob shadow
     /// (`shadow_casters`) nor any of its models into the shadow maps
     /// (`set_casts`).
@@ -1797,6 +1801,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                         crate::toys::ice(&mut model, cs);
                     }
                     let wisp = crate::wisp::is(lib, e.drawn_model, race_look.as_deref());
+                    let wisp_rig = sprite.as_ref().filter(|_| wisp).and_then(|cs| crate::wisp::rig(lib, e.drawn_model, cs, race_look.as_deref(), game_ms)).map(Box::new);
                     // its auras (`aura`): an NPC's whole body's (its tint's) and
                     // each worn piece's, their particles' nodes and their shells
                     let pieces = pieces_of(e);
@@ -1844,7 +1849,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default() };
                     p.set_casts();
                     Some(p)
                 })
@@ -2071,11 +2076,18 @@ pub fn circlet_on(lib: &Library, model: u32, cs: &CSprite<Ee>, player: bool, c: 
     Some((node, crate::aura::circlet(&source, &measure, hue, height)?))
 }
 
+/// A Wisp's wisp among a body's attachments (`attach` hangs it last, `wisp_of`):
+/// the skinned one on the wisp's node; none where it was not hung or was
+/// taken off (First Person Body keeps only what the hands hold).
+fn wisp_model<'a>(attached: &'a [(i32, GpuModel)], cs: &CSprite<Ee>) -> Option<&'a GpuModel> {
+    attached.last().filter(|(n, g)| g.skinned && *n == crate::wisp::node(cs)).map(|(_, g)| g)
+}
+
 /// A Wisp's wisp (`wisp`), for a player's character whose race look (by its
 /// name, `raceopts`) is on `model` and has one: its node and mesh.
 fn wisp_of(lib: &Library, cs: &CSprite<Ee>, c: &net::entity::Creature, model: u32, player: bool) -> Option<(i32, esf::Model)> {
     let rl = crate::raceopts::look_of(&c.name).filter(|_| player)?;
-    crate::wisp::attachment(lib, model, cs, Some(&rl))
+    crate::wisp::rigged_attachment(lib, model, cs, Some(&rl))
 }
 
 /// What `Apply` does to a creature's sprite when its entity is applied again.
@@ -4967,15 +4979,22 @@ impl Play {
                 }
                 Event::Action { id, action } => {
                     // Msg 0x0775: the player's own only for action 34.
+                    // A Wisp's action but a swing is its wisp's (`wisp::owns`).
                     if Some(id) == self.self_id32() {
                         if action == 34 {
-                            walker.set_action(34);
+                            match self.self_puppet.as_mut().and_then(|p| p.wisp_rig.as_mut()) {
+                                Some(w) => _ = w.cs.set_action(34, &w.anims, &mut w.rand),
+                                None => _ = walker.set_action(34),
+                            }
                         }
                     } else if let Some(slot) = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == id))
                         && let Some(p) = self.puppets[slot].as_mut()
                         && let Some(cs) = p.sprite.as_mut()
                     {
-                        cs.set_action(action as i32, &p.anims, &mut p.rand);
+                        match p.wisp_rig.as_mut().filter(|_| crate::wisp::owns(action as i32)) {
+                            Some(w) => _ = w.cs.set_action(action as i32, &w.anims, &mut w.rand),
+                            None => _ = cs.set_action(action as i32, &p.anims, &mut p.rand),
+                        }
                     }
                 }
                 Event::PlayerP2C(v) => self.dump.player.p2c = v as i64,
@@ -5579,6 +5598,16 @@ impl Play {
                             g.renderer.set_instances(g.queue, gpu, &[Matrix44::mul(&n.world, &m).to_cols()]);
                         }
                     }
+                    // a Wisp's wisp, posed by its own sprite (`wisp::Rig`) every
+                    // frame, as its attachments are placed (its 10 nodes; it
+                    // follows the body's helm, posed or not this frame)
+                    if let Some(rig) = p.wisp_rig.as_mut()
+                        && let Some((at, palette)) = rig.pose(cs, &m, game_ms)
+                        && let Some(gpu) = wisp_model(&p.attached, cs)
+                    {
+                        g.renderer.set_instances(g.queue, gpu, &[at]);
+                        g.renderer.set_palette(g.queue, gpu, &palette);
+                    }
                     p.name_at = cs.h.nodes.get(cs.node_ids[3].max(0) as usize).filter(|_| cs.node_ids[3] >= 0).map(|n| {
                         let w = Matrix44::mul(&n.world, &m);
                         let a = w.mul_point(&Vect3::of(0.0, 0.6, 0.0));
@@ -5642,6 +5671,10 @@ impl Play {
         let actor = walker.actor();
         if let (Some(p), Some(cs)) = (self.self_puppet.as_mut(), walker.sprite.as_mut()) {
             let centre = cs.h.calc_trans_about_center(&actor, &walker.anims);
+            // its wisp, posed by its own sprite (`wisp::Rig`); drawn by `place_self`
+            if let Some(rig) = p.wisp_rig.as_mut() {
+                rig.pose(cs, &centre, game_ms);
+            }
             crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &centre, game_ms);
             self.self_at = Some((walker.cam.walk.phys.smooth_location().to_array(), slot_point(cs, 4, &centre)));
             // its name node, as another's (Own Name Plate, `plates`)
@@ -5842,10 +5875,10 @@ impl Play {
             let Some(e) = e.as_ref().filter(|e| Some(e.id) != me) else { continue };
             let attack = hands(e, p);
             match p {
-                Some(p) => bodies.push(Body { actor: slot as i32, sprite: p.sprite.as_mut().map(|cs| (cs, &p.anims, &mut p.rand)), transform: p.actor_m, centre: p.centre, attack, projectile: p.projectile }),
+                Some(p) => bodies.push(Body { actor: slot as i32, sprite: p.sprite.as_mut().map(|cs| (cs, &p.anims, &mut p.rand)), transform: p.actor_m, centre: p.centre, attack, projectile: p.projectile, wisp: p.wisp_rig.as_deref_mut() }),
                 None => {
                     let m = Matrix44::transform(&v3(e.hpr), F::ONE, &v3(e.pos));
-                    bodies.push(Body { actor: slot as i32, sprite: None, transform: m, centre: m, attack, projectile: [None; 2] });
+                    bodies.push(Body { actor: slot as i32, sprite: None, transform: m, centre: m, attack, projectile: [None; 2], wisp: None });
                 }
             }
         }
@@ -5882,7 +5915,8 @@ impl Play {
             // projectile is the item's model or a fixed one, which the dump
             // does not carry)
             let projectile = self.self_puppet.as_ref().map_or([None; 2], |p| p.projectile);
-            bodies.push(Body { actor: SELF, sprite, transform: actor, centre, attack, projectile });
+            let wisp = self.self_puppet.as_mut().and_then(|p| p.wisp_rig.as_deref_mut());
+            bodies.push(Body { actor: SELF, sprite, transform: actor, centre, attack, projectile, wisp });
         }
         // a death ends the spells its actor was casting
         for a in std::mem::take(&mut self.dead_casters) {
@@ -14185,6 +14219,11 @@ impl Play {
             if let Some(n) = cs.h.nodes.get(*node as usize) {
                 r.set_instances(queue, gpu, &[Matrix44::mul(&n.world, &centre).to_cols()]);
             }
+        }
+        // a Wisp's wisp as its own sprite was posed this frame (`wisp::Rig`)
+        if let (Some(rig), Some(gpu)) = (p.wisp_rig.as_ref(), wisp_model(&p.attached, cs)) {
+            r.set_instances(queue, gpu, &[rig.centre.to_cols()]);
+            r.set_palette(queue, gpu, &rig.cs.h.blend.iter().map(|m| m.to_cols()).collect::<Vec<_>>());
         }
     }
 
