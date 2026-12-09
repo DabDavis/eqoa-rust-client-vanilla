@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Lighting holds still: fewer speckles, flicker and dancing shadows
+
+- **Traced Light on Bounce no longer speckles or shimmers.** Walls, floors and dim rooms lit by bounced light used to boil with small blinking specks, worst where light comes in through a gap or off a bright patch. Each spot's light is now smoothed against how noisy it really is, so the specks are gone while the dark edges where a wall meets the floor stay as they were. A still view settles to the same brightness as before; it just stops twinkling (5 to 7 times less frame-to-frame flicker in our test spots).
+- **Holiday light strings no longer make shadows dance.** As a string's bulbs twinkled, the light it casts slid back and forth along the string, so every shadow near it swung while nothing moved. The light now stays where the string is, and only its brightness twinkles.
+- **With Ray Tracing, glowing weapons and spell lights no longer make shadows crawl.** A glow swaying in an idle stance moved its light a little every frame, and every shadow it cast crept back and forth. Its light now holds its place until it really moves, as Light Shadows' maps already did.
+- **Your own lantern's shadows no longer crawl as night falls, indoors or in the rain** (Light Shadows without Ray Tracing). Its shadows were redrawn every frame while its light grew.
+- **No more hard line across the ground in sun shadows** where they switch to a coarser level of detail (Sun Shadows without Ray Tracing). The two levels now blend over a short band.
+- **Torches Only's eye adjusts at the same speed at any frame rate.** It adjusted four times slower at 30 frames a second than at 120.
+- Painted Fill and Sky Light keep their look. With these options off, nothing changes.
+
 ## 2026-12-09 · Less processor work each frame in busy places, same picture
 
 - **The game asks a little less of your computer's processor each frame where characters are around, and the picture is exactly the same, to the pixel.** Every frame, each character's position and pose, and those of what it wears and holds, go to the graphics card, along with the moving parts of the scenery (flags, boats and the like). Before, each went on its own, through a small buffer made and thrown away every time: on Freeport's docks, about 120 a frame. Now a frame's all go together, in one.

@@ -12,10 +12,13 @@
 //             texel's surface was then, its depth and normal the same), so a
 //             still view gathers up to `HISTORY` frames (the dark places'
 //             sky up to `SHARES_HISTORY`)
+//             (and its moments, the spread of what one frame's ray brings);
+//             kept as next frame's history
 //   atrous    three passes of an edge-stopping blur (steps 1, 2 and 4 texels:
-//             the depth and the normal must agree), the first's kept as next
-//             frame's history, the last's what the receivers read, with each
-//             texel's depth before this frame's camera in w.
+//             the depth and the normal must agree, the light within its own
+//             noise of the middle's), the last's what the receivers read, with
+//             each texel's depth before this frame's camera in w (the dark
+//             places' shares: the first's kept as their history).
 //
 // Bounce Light's ray also says three things of the dark places (`rt::Dark`):
 // whether it ran `NEAR` clear (the painted fill's corners), whether it went
@@ -56,7 +59,8 @@ struct Gi {
     // strength); w the point lights' reach (times theirs), the glow's
     zenith: vec4<f32>,
     horizon: vec4<f32>,
-    // the eye less the structure's origin; w how far a bounce looks
+    // the eye less the structure's origin; w the seconds since the last run
+    // (`adapt`'s step)
     eye_off: vec4<f32>,
     // x 1 where the lamps' strength and reach (sun.w, zenith.w) are the
     // torches', theirs as far as the eye is indoors (`lamp_boost`); y the
@@ -102,6 +106,11 @@ struct Lights {
 // the dark places' shares coming in (temporal: last frame's history; the
 // blurs: the pass before's)
 @group(1) @binding(7) var shares: texture_2d<f32>;
+// the light's moments (x its key's mean over the frames gathered, y its
+// square's): temporal reads last frame's and writes this frame's, the blurs
+// read this frame's (`noise`)
+@group(1) @binding(8) var moments: texture_2d<f32>;
+@group(1) @binding(9) var moments_out: texture_storage_2d<rgba16float, write>;
 
 const PI: f32 = 3.14159265;
 const RT_MASK: f32 = 64.0;
@@ -116,8 +125,15 @@ const NEAR: f32 = 6.0;
 // the row of the receivers' shares texture whose first texel is the eye's
 // (`rtgi::EYE_ROW`)
 const EYE_ROW: i32 = 1152;
-// the eye's step toward the frame's darkness each frame
+// the eye's step toward the frame's darkness a sixtieth of a second (a frame
+// at 60; `adapt` takes as many as the time since the last run, `u.eye_off.w`)
 const ADAPT: f32 = 0.03;
+// how far a bounce's ray looks for what it meets, in the world's units
+const BOUNCE_REACH: f32 = 600.0;
+// how many of its own noise's spreads (`noise`) a tap's light may be off the
+// middle's for the blurs to take it: the noise blurred away, a change of
+// light (a wall's foot, a lamp's pool) kept
+const LUMA_STOP: f32 = 4.0;
 // the eye's texels (`rtgi::EYE_TEXELS`), copied into the receivers' eye row:
 // 0 the eye; from 1 the light round it by the way a surface faces (+x, −x,
 // +y, −y, +z, −z, then all alike), from 1 + ROUND the shares the same way
@@ -560,7 +576,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
             l = vec3<f32>(open, 1.0, 0.0);
         }
     } else {
-        let hit = closest(x, dir, u.eye_off.w);
+        let hit = closest(x, dir, BOUNCE_REACH);
         if (!hit.hit || hit.t > NEAR) {
             bits |= 1u;
         }
@@ -612,10 +628,12 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     if (g.w <= 0.0) {
         textureStore(out0, h, vec4<f32>(0.0));
         textureStore(out1, h, vec4<f32>(0.0));
+        textureStore(moments_out, h, vec4<f32>(0.0));
         return;
     }
     var hist = vec3<f32>(0.0);
     var ohist = vec3<f32>(0.0);
+    var mhist = vec2<f32>(0.0);
     var len = 0.0;
     if (u.moved.w > 0.5) {
         let c = unproject(pixel_of(h), depth_at(pixel_of(h))).xyz;
@@ -628,6 +646,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             let size = vec2<i32>(u.size.zw);
             var sum = vec4<f32>(0.0);
             var osum = vec3<f32>(0.0);
+            var msum = vec2<f32>(0.0);
             var total = 0.0;
             for (var k = 0; k < 4; k++) {
                 let o = vec2<i32>(k & 1, k >> 1u);
@@ -643,17 +662,26 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 let wt = near.x * near.y;
                 sum += textureLoad(tb, tap, 0) * wt;
                 osum += textureLoad(shares, tap, 0).rgb * wt;
+                msum += textureLoad(moments, tap, 0).xy * wt;
                 total += wt;
             }
             if (total > 1e-3) {
                 hist = sum.rgb / total;
                 ohist = osum / total;
+                mhist = msum / total;
                 len = sum.w / total;
             }
         }
     }
     len = min(len + 1.0, SHARES_HISTORY);
-    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / min(len, HISTORY)), len));
+    // the history is this pass's own, the frames' light as gathered (not the
+    // blur's: blurred again each frame, a wall's foot spread over the floor
+    // frame after frame); with it the moments of its key, the spread of what
+    // one frame's ray brings (`noise`)
+    let a = 1.0 / min(len, HISTORY);
+    let y = key_of(cur);
+    textureStore(moments_out, h, vec4<f32>(mix(mhist, vec2<f32>(y, y * y), a), 0.0, 1.0));
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, a), len));
     // the dark places' shares gathered the same way; the sky seen overhead
     // (g over b) over more frames. A spot's share of the sky is the place's
     // and holds still, but a frame's one ray gives a texel a little of it:
@@ -678,16 +706,60 @@ fn key_of(v: vec3<f32>) -> f32 {
     return dot(v, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// The spread of the middle's light from its noise (one standard deviation):
+// the moments' variance (3 × 3 of them, a steadier count) over the frames
+// the texel gathered (its history's w as the history weighs them: 1/24 of a
+// frame at most, some 47 frames' worth); with fewer than four frames, at
+// least the spread of the light round it (one ray a texel, or a few). The
+// later blurs, of what the first has blurred, take less of it.
+fn noise(h: vec2<i32>, len: f32, step: i32) -> f32 {
+    let size = vec2<i32>(u.size.zw);
+    var v = 0.0;
+    var m1 = 0.0;
+    var m2 = 0.0;
+    var n = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let q = h + vec2<i32>(x, y);
+            if (any(q < vec2<i32>(0)) || any(q >= size) || textureLoad(gnow, q, 0).w <= 0.0) {
+                continue;
+            }
+            let m = textureLoad(moments, q, 0).xy;
+            v += max(m.y - m.x * m.x, 0.0);
+            let l = key_of(textureLoad(ta, q, 0).rgb);
+            m1 += l;
+            m2 += l * l;
+            n += 1.0;
+        }
+    }
+    n = max(n, 1.0);
+    var s2 = v / n / min(max(len, 1.0), 2.0 * HISTORY - 1.0);
+    if (len < 4.0) {
+        s2 = max(s2, max(m2 / n - (m1 / n) * (m1 / n), 0.0));
+    }
+    let later = select(select(0.45, 0.6, step == 2), 1.0, step == 1);
+    return sqrt(s2) * later;
+}
+
 // The edge-stopping blur at `step` texels: a 5 × 5 B-spline, each tap
-// weighed by how near its depth is to the middle's, how near its normal, and
-// how near its light, the more strictly the more frames the middle gathered
-// (one frame's ray is noise to blur away; 24 frames' is the light, and a
-// wall's foot is darker than the open floor a step off: blurred by depth
-// and normal alone, three passes spread it over some nine units of floor,
-// and a box's foot came out 3% hidden for 40%).
+// weighed by how near its depth is to the middle's and how near its normal,
+// and the light's by how near its light is, against `LUMA_STOP` spreads of
+// the middle's own noise (`noise`): one frame's ray is noise to blur away;
+// a texel that has gathered its frames (or whose rays all bring alike) is
+// near its light, and what differs from it by more than its noise (a wall's
+// foot, darker than the open floor a step off) is kept. Before, the stop
+// tightened with the frames gathered and a settled texel kept 85% of its own,
+// so its noise was never blurred: a rare bright hit (a sunlit patch, a lamp,
+// a glow, many times the room) came back as 1/24 of itself, texel by texel,
+// and blinked, the 2 × 2 pixel specks and the flicker of jibrish's pictures
+// of 2026-12-09. The dark places' shares (`shares`) are blurred beside it as
+// they were (weighed by the light's luminance the more strictly the more
+// frames gathered, a settled texel keeping most of its own: their history is
+// the first pass's, and a box's foot and the painted fill's narrow bands
+// hold by it), and Sky Light's open share as it was (its rays down count
+// nothing, so the spread of its key is not noise to blur by).
 // `last`: w the middle's depth (what the receivers read), else its history.
-// The dark places' shares (`shares`) blurred by the same weights into out1;
-// the last pass also copies this frame's eye (`tb`, `adapt`'s: the eye and
+// The last pass also copies this frame's eye (`tb`, `adapt`'s: the eye and
 // the light round it) into its row.
 fn atrous(id: vec3<u32>, step: i32, last: bool) {
     let h = vec2<i32>(id.xy);
@@ -706,11 +778,17 @@ fn atrous(id: vec3<u32>, step: i32, last: bool) {
     }
     let omid = textureLoad(shares, h, 0).rgb;
     var osum = vec3<f32>(0.0);
+    var ototal = 0.0;
     var k = array<f32, 3>(0.375, 0.25, 0.0625);
     let size = vec2<i32>(u.size.zw);
     let tolerance = (0.02 * g.w + 0.05) * f32(step);
     let lp = key_of(mid.rgb);
     let sharp = 3.0 * sqrt(clamp(mid.w, 1.0, HISTORY));
+    let sky = u32(u.params.x) % 10u == 1u;
+    var stop = 0.0;
+    if (!sky) {
+        stop = LUMA_STOP * noise(h, mid.w, step);
+    }
     var sum = vec3<f32>(0.0);
     var total = 0.0;
     for (var y = -2; y <= 2; y++) {
@@ -727,26 +805,35 @@ fn atrous(id: vec3<u32>, step: i32, last: bool) {
             let wn = pow(max(dot(gq.xyz, g.xyz), 0.0), 16.0);
             let v = textureLoad(ta, q, 0).rgb;
             let lq = key_of(v);
-            let wl = exp(-abs(lq - lp) / (max(lp, lq) + 0.05) * sharp);
-            let wt = k[abs(x)] * k[abs(y)] * wz * wn * wl;
+            let base = k[abs(x)] * k[abs(y)] * wz * wn;
+            // the shares by the light's luminance as before, a difference
+            // within half the light's own noise band (`stop`, Bounce's) none:
+            // with the light's history no longer blurred, its texels' noise
+            // mottled the shares' weights, and Painted Fill with them (a box's
+            // foot still its own: the whole band blurred it a little)
+            let wo = base * exp(-max(abs(lq - lp) - 0.5 * stop, 0.0) / (max(lp, lq) + 0.05) * sharp);
+            let wt = select(base * exp(-abs(lq - lp) / (stop + 0.01 * max(lp, lq) + 1e-4)), wo, sky);
             sum += v * wt;
-            osum += textureLoad(shares, q, 0).rgb * wt;
             total += wt;
+            osum += textureLoad(shares, q, 0).rgb * wo;
+            ototal += wo;
         }
     }
     var c = select(mid.rgb, sum / total, total > 1e-6);
-    var oc = select(omid, osum / total, total > 1e-6);
-    // a texel that has gathered many frames keeps most of its own: the blur
-    // is for what has just come into view
+    var oc = select(omid, osum / ototal, ototal > 1e-6);
+    // the shares (and Sky Light's open share): a texel that has gathered many
+    // frames keeps most of its own
     let keep = 0.85 * clamp((mid.w - 4.0) / 12.0, 0.0, 1.0);
-    c = mix(c, mid.rgb, keep);
     oc = mix(oc, omid, keep);
+    if (sky) {
+        c = mix(c, mid.rgb, keep);
+    }
     // the debug view 2: each texel's hits as gathered, not blurred
-    if (u32(u.params.x) / 10u == 2u) {
-        c = mid.rgb;
+    let raw = u32(u.params.x) / 10u == 2u;
+    if (raw) {
         oc = omid;
     }
-    textureStore(out0, h, vec4<f32>(c, select(mid.w, g.w, last)));
+    textureStore(out0, h, vec4<f32>(select(c, mid.rgb, raw), select(mid.w, g.w, last)));
     textureStore(out1, h, vec4<f32>(oc, 1.0));
 }
 
@@ -804,7 +891,10 @@ fn adapt(@builtin(local_invocation_index) li: u32) {
         }
         let dark = select(was.r, now, first);
         let seen = select(was.b, light, first);
-        textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, ADAPT), now, mix(seen, light, ADAPT), 1.0));
+        // `ADAPT` a sixtieth of a second, as many as have passed: a step a
+        // frame went four times as slow at 30 frames as at 120
+        let k = 1.0 - pow(1.0 - ADAPT, clamp(u.eye_off.w, 0.0, 0.25) * 60.0);
+        textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, k), now, mix(seen, light, k), 1.0));
     }
     light_round(li);
 }

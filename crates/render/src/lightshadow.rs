@@ -239,12 +239,21 @@ fn leash(map: Vec3, light: Vec3, hold: f32) -> Vec3 {
     if d <= hold { map } else { light - off * (hold / d) }
 }
 
+/// The personal light's full reach (`vi::tod::PersonalLight`'s most, 20):
+/// its map is drawn at least this far.
+pub const PERSONAL_MAP: f32 = 20.0;
+
 /// How far `l`'s map is drawn: a light of the moment's, the map's own `kept`
-/// while it covers the light's reach ([`ROOM`]); a fixed light's and the
-/// personal light's, exactly its reach.
+/// while it covers the light's reach ([`ROOM`]); a fixed light's exactly its
+/// reach; the personal light's its full reach ([`PERSONAL_MAP`]) or the
+/// map's own past it. Its reach grows 2 a second as night comes, indoors, in
+/// the rain (and shrinks as they go): drawn at its reach, its map was drawn
+/// again every frame of the ten seconds, each at another depth's scale, and
+/// the shadows round the player crawled while the player stood still.
 fn map_range(l: &lit::PointLight, kept: Option<f32>) -> f32 {
     match kept {
-        _ if l.fixed || l.key == lit::PERSONAL_KEY => l.range,
+        _ if l.key == lit::PERSONAL_KEY => kept.map_or(l.range, |r| r.max(l.range)).max(PERSONAL_MAP),
+        _ if l.fixed => l.range,
         Some(r) if l.range <= r && l.range * ROOM * ROOM >= r => r,
         _ => l.range * ROOM,
     }
@@ -1575,7 +1584,12 @@ mod tests {
         assert_eq!(map_range(&moment(8.0), Some(drawn)), 8.0 * ROOM, "well under it: drawn again");
         let fire = lit::PointLight { fixed: true, ..moment(10.0) };
         let personal = lit::PointLight { key: lit::PERSONAL_KEY, ..moment(10.0) };
-        assert_eq!((map_range(&fire, Some(11.0)), map_range(&personal, Some(11.0))), (10.0, 10.0), "a fire's and the lantern's exactly");
+        assert_eq!(map_range(&fire, Some(11.0)), 10.0, "a fire's exactly");
+        assert_eq!(map_range(&personal, None), PERSONAL_MAP, "the lantern's at its full reach");
+        // its reach ramping up and down: the map as drawn
+        for r in [0.5, 6.0, 12.5, 19.9, 20.0, 3.0] {
+            assert_eq!(map_range(&lit::PointLight { range: r, ..personal }, Some(PERSONAL_MAP)), PERSONAL_MAP, "the lantern's reach at {r}");
+        }
         assert_eq!((hold(&fire), hold(&personal), hold(&moment(10.0))), (0.0, PERSONAL_HOLD, MOMENT_HOLD));
     }
 
