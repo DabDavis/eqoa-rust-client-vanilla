@@ -280,10 +280,12 @@
 //!   among the sets the account keeps, "PC - Dec 7"; ✕ once asks, ✕ again
 //!   puts the set in place of the settings here, the graphics staying this
 //!   device's), both "Not on this server" where no server offers it (a PS2's
-//!   server, the title); Copy Settings Code (the same set as text on the
-//!   clipboard, natively the system's, in a page the browser's; Android has
-//!   none, which the page says) and Paste Settings Code (the game's edit box
-//!   for a code, Enter loading it), in the world on any server. What was
+//!   server, the title); Copy Settings Code (the options as text on the
+//!   clipboard, no UI and no keys), Copy UI Code (the UI alone) and Copy
+//!   Keybinds Code (the keys, buttons and macros alone; jibrish, 2026-12-08),
+//!   natively the system's clipboard, in a page the browser's (Android has
+//!   none, which the page says), and Paste Settings Code (the game's edit box
+//!   for any of the codes, Enter loading it), in the world on any server. What was
 //!   loaded is what Triangle on the menu puts back (`WndOptions::loaded`).
 //! - Multi-boxing settings (2026-11-11, petition 1634): natively Slow in
 //!   Background (On by default since 2026-12-08: a window not in front, or
@@ -1003,7 +1005,8 @@ impl WndOptions {
     /// the Number Colors rows (64 to 69) go round Default and
     /// `numcolor::PALETTE`; Settings Transfer's Load from Account (431) goes
     /// round the account's sets, and its Save to Account (430), Copy Settings
-    /// Code (432) and Paste Settings Code (433) do what their ✕ does
+    /// Code (432), Copy UI Code (434), Copy Keybinds Code (435) and Paste
+    /// Settings Code (433) do what their ✕ does
     /// (`transfer_act`). A slider (`slider_at`) makes its own
     /// sound, as a volume does; every other row sound 11.
     fn change(&mut self, o: &mut GameOptions, d: i32, cues: &mut Vec<i32>, ups: &mut Vec<OptionsUp>) {
@@ -2125,8 +2128,8 @@ impl WndOptions {
         let refused = match row {
             Row::Save | Row::Load if !t.offered => Some(NOT_HERE),
             Row::Load if t.picked().is_none() => Some("None saved on this account"),
-            Row::Copy if cfg!(target_os = "android") => Some("Use Save to Account"),
-            Row::Copy | Row::Paste if !t.in_world => Some("Only in the world"),
+            Row::Copy | Row::CopyUi | Row::CopyKeys if cfg!(target_os = "android") => Some("Use Save to Account"),
+            Row::Copy | Row::CopyUi | Row::CopyKeys | Row::Paste if !t.in_world => Some("Only in the world"),
             _ => None,
         };
         if let Some(why) = refused {
@@ -2141,7 +2144,7 @@ impl WndOptions {
         t.said = match row {
             Row::Save => Some((row, "Saving...".to_string())),
             Row::Load => Some((row, "Loading...".to_string())),
-            Row::Copy | Row::Paste => None,
+            Row::Copy | Row::CopyUi | Row::CopyKeys | Row::Paste => None,
         };
         ups.push(OptionsUp::Transfer(row));
         cues.push(8);
@@ -2942,6 +2945,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TRANSFER_SAVE, "Save to Account"),
     (TRANSFER_LOAD, "Load from Account"),
     (TRANSFER_COPY, "Copy Settings Code"),
+    (TRANSFER_COPY_UI, "Copy UI Code"),
+    (TRANSFER_COPY_KEYS, "Copy Keybinds Code"),
     (TRANSFER_PASTE, "Paste Settings Code"),
     (FIRST_PERSON_BODY, "First Person Body"),
 ];
@@ -2989,12 +2994,17 @@ const WEAPON_SWAP_BACK: i32 = 140;
 /// not the next free, as Weapon Swap Back's 140 (402 onward are Picture's).
 const AUTO_WEAPON_SWAP: i32 = 420;
 /// Settings Transfer's rows (jibrish, 2026-12-07, `acctsettings`): Save to
-/// Account, Load from Account, Copy Settings Code and Paste Settings Code,
+/// Account, Load from Account, Copy Settings Code (Copy UI Code and Copy
+/// Keybinds Code after it, below) and Paste Settings Code,
 /// Other's last category. 430 on, not the next free, as Auto Weapon Swap's 420.
 const TRANSFER_SAVE: i32 = 430;
 const TRANSFER_LOAD: i32 = 431;
 const TRANSFER_COPY: i32 = 432;
 const TRANSFER_PASTE: i32 = 433;
+/// Copy UI Code and Copy Keybinds Code (jibrish, 2026-12-08), shown between
+/// Copy Settings Code and Paste Settings Code: 434 and 435, the next free.
+const TRANSFER_COPY_UI: i32 = 434;
+const TRANSFER_COPY_KEYS: i32 = 435;
 
 /// The Settings Transfer row of an item, if it is one.
 fn transfer_row(item: i32) -> Option<crate::acctsettings::Row> {
@@ -3003,6 +3013,8 @@ fn transfer_row(item: i32) -> Option<crate::acctsettings::Row> {
         TRANSFER_SAVE => Row::Save,
         TRANSFER_LOAD => Row::Load,
         TRANSFER_COPY => Row::Copy,
+        TRANSFER_COPY_UI => Row::CopyUi,
+        TRANSFER_COPY_KEYS => Row::CopyKeys,
         TRANSFER_PASTE => Row::Paste,
         _ => return None,
     })
@@ -3437,7 +3449,7 @@ const ALL_CATEGORIES: [Category; 35] = [
     Category { name: "Updates & Loading", items: &[29, 38, 84], note: Note::None, folder: F_SYSTEM },
     // what is kept and shared, Settings Transfer's rows (`acctsettings`) after
     // the two that were here
-    Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
+    Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
 ];
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
@@ -6267,7 +6279,7 @@ mod tests {
                 of(&["System"]),
                 vec![
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
-                    ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Paste Settings Code"]),
+                    ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                 ],
                 "System: the client itself"
@@ -7142,7 +7154,7 @@ mod tests {
         assert_eq!((w.item, CATEGORIES[w.cat.unwrap()].name, CATEGORIES[w.cat.unwrap()].folder), (TRANSFER_SAVE, "Saving & Sharing", F_SYSTEM));
         ups.clear();
         // the title's: refused, said
-        for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
+        for (row, item, why) in [(Row::Save, TRANSFER_SAVE, NOT_HERE), (Row::Load, TRANSFER_LOAD, NOT_HERE), (Row::Copy, TRANSFER_COPY, "Only in the world"), (Row::CopyUi, TRANSFER_COPY_UI, "Only in the world"), (Row::CopyKeys, TRANSFER_COPY_KEYS, "Only in the world"), (Row::Paste, TRANSFER_PASTE, "Only in the world")] {
             assert_eq!(w.item, item);
             if matches!(row, Row::Save | Row::Load) {
                 assert_eq!(w.transfer.value(row), NOT_HERE);
@@ -7195,11 +7207,14 @@ mod tests {
         press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
         assert_eq!((cues.as_slice(), ups.as_slice(), note(&w).as_str()), (&[8][..], &[OptionsUp::Transfer(Row::Load)][..], "Loading..."), "the second loads");
         ups.clear();
-        press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
-        press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        for (row, note_text) in [(Row::Copy, "Copies your options"), (Row::CopyUi, "Copies your UI layout"), (Row::CopyKeys, "Copies keys and macros")] {
+            press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
+            assert_eq!((w.transfer.value(row).as_str(), note(&w).as_str()), ("Copy", note_text), "{row:?}");
+            press(&mut w, &mut o, key::CROSS, &mut cues, &mut ups);
+        }
         press(&mut w, &mut o, key::DOWN, &mut cues, &mut ups);
         press(&mut w, &mut o, key::LEFT, &mut cues, &mut ups);
-        assert_eq!(ups, [OptionsUp::Transfer(Row::Copy), OptionsUp::Transfer(Row::Paste)]);
+        assert_eq!(ups, [OptionsUp::Transfer(Row::Copy), OptionsUp::Transfer(Row::CopyUi), OptionsUp::Transfer(Row::CopyKeys), OptionsUp::Transfer(Row::Paste)]);
         // a set loaded is Triangle's baseline; a change after it is put back
         let mut c = settings::client();
         c.chat_always = true;

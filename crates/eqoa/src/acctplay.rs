@@ -16,7 +16,7 @@ use crate::options::OptionsUp;
 /// its title.
 pub const PASTE_PURPOSE: u32 = 0x7EB8_0001;
 const PASTE_TITLE: &str = "Paste a settings code";
-/// What Copy Settings Code says once the code is on the clipboard.
+/// What a Copy row says once its code is on the clipboard.
 const COPIED: &str = "Copied to the clipboard";
 
 impl Play {
@@ -50,7 +50,7 @@ impl Play {
                 self.session.ask_account_sets();
                 format!("No {} set now", acctsettings::set_label(&name))
             } else {
-                match crate::settings::transfer::load(&set) {
+                match crate::settings::transfer::load(&set, false) {
                     Ok(l) => {
                         self.settings_loaded(&l);
                         format!("Loaded {what}")
@@ -71,7 +71,7 @@ impl Play {
             Row::Save => {
                 let Some(offer) = self.session.account_settings else { return };
                 let device = acctsettings::Device::here();
-                let set = crate::settings::transfer::build(&self.options);
+                let set = crate::settings::transfer::build(&self.options, crate::settings::transfer::Kind::Account);
                 let said = if set.len() > offer.most {
                     format!("Too big to save ({} KB)", set.len().div_ceil(1024))
                 } else if self.session.save_account_set(device.name(), &set) {
@@ -90,11 +90,12 @@ impl Play {
                     self.options_wnd.transfer.said = Some((Row::Load, acctsettings::NOT_HERE.to_string()));
                 }
             }
-            Row::Copy => {
-                let set = crate::settings::transfer::build(&self.options);
+            Row::Copy | Row::CopyUi | Row::CopyKeys => {
+                let Some(kind) = row.code_kind() else { return };
+                let set = crate::settings::transfer::build(&self.options, kind);
                 let said = if set.len() > acctsettings::SET_MOST { "Too big for a code" } else { copy_code(acctsettings::code(&set)) };
-                eprintln!("acctsettings: a code of {} bytes: {said}", set.len());
-                self.options_wnd.transfer.said = Some((Row::Copy, said.to_string()));
+                eprintln!("acctsettings: a {kind:?} code of {} bytes: {said}", set.len());
+                self.options_wnd.transfer.said = Some((row, said.to_string()));
             }
             Row::Paste => {
                 self.options_wnd.transfer.said = None;
@@ -116,7 +117,7 @@ impl Play {
         self.edit.title.clear();
         self.mode = 34;
         if done && !text.trim().is_empty() {
-            let said = match acctsettings::from_code(&text).and_then(|set| crate::settings::transfer::load(&set)) {
+            let said = match acctsettings::from_code(&text).and_then(|set| crate::settings::transfer::load(&set, true)) {
                 Ok(l) => {
                     self.settings_loaded(&l);
                     "Code loaded".to_string()
@@ -286,6 +287,15 @@ mod tests {
         assert!(code.starts_with(acctsettings::CODE_PREFIX));
         assert_eq!(said(&p, Row::Copy).as_deref(), Some(COPIED));
         assert!(sent(&mut p).is_empty(), "nothing sent");
+        // each copy row its own code: the options, the UI, the keys
+        for (row, first) in [(Row::Copy, "game"), (Row::CopyUi, "interface"), (Row::CopyKeys, "keys")] {
+            p.account_settings_up(row);
+            let c = COPIED_CODE.with(|c| c.borrow_mut().take()).expect("a code");
+            let entries = acctsettings::unpack(&acctsettings::from_code(&c).unwrap()).unwrap();
+            assert_eq!(entries[0].0, first, "{row:?}");
+            assert!(row == Row::CopyKeys || entries.iter().all(|(n, _)| n != "keys"), "{row:?}: no keys");
+            assert_eq!(said(&p, row).as_deref(), Some(COPIED));
+        }
         let paste = |p: &mut Play, text: &str, done: bool| {
             p.mode = 34;
             p.account_settings_up(Row::Paste);

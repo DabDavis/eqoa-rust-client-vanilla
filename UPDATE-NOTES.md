@@ -5,11 +5,27 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-08 · Group targeting in a raid skips other groups' mercs
+## 2026-12-09 · Group targeting in a raid skips other groups' mercs
 
 - **In a raid, the group target key (`~` on keyboard, L1 on a controller) no longer steps through every other group's mercenary.** It cycles you, your group (your own merc included), the raid's other players in sight and your pet, so you get back to your own group quickly.
 - This follows **Mercs in Raid List** (Options > Extended > UI > Group & Raid). Off, the default, hides the other groups' mercs from the raid list and from this key. On shows them in both again.
 - You can still target any merc by clicking it, or its row in the raid list when shown. Tab and R1 work as before.
+
+## 2026-12-09 · No more speckles on characters as they move under Bounce
+
+- **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.
+
+## 2026-12-08 · Three settings codes: options, UI and keybinds
+
+- **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.
+- **New: Copy UI Code** copies your UI alone: HUD layouts, window positions and sizes, HUD and nameplate size, chat box layout, action bars and whether you play the PC or controller interface.
+- **New: Copy Keybinds Code** copies your keys, controller buttons and macros alone.
+- **Paste Settings Code** loads any of the three codes and changes only what that code holds. Find them all in Extended → System → Saving & Sharing.
+- Save to Account still saves all of it (options, UI and keybinds) together.
+
+## 2026-12-08 · Your own light no longer floods dark places at night
+
+- **Fixed: at night indoors, your own light lit up the whole room** and washed out everything around you (Guk, Klick'Anon, Blackburrow and other dark places). With Traced Light's Dark Places set to **Torches Only**, the torches indoors are made stronger, reach further and the view is brightened, and the light that follows your character at night was getting all of that too. It now shines just as it does outdoors at night. The torches and the daytime look are unchanged.
 
 ## 2026-12-08 · Painted Fill without the blue sparkles
 

@@ -38,6 +38,16 @@
 // (`rt::Gi::dark`, their strength and reach in the uniform: `gi_boost`) and
 // raises the exposure (`gi_exposure`) as far as the eye is indoors, the
 // look test's A (which boosted them in its dark scenes alone).
+//
+// Bounce Light on a body its bones pose (a character's, `gi_posed`): the
+// frame's light round the eye for the way the fragment faces (`gi_round`),
+// as a game lights a moving character from a probe, not its own texels.
+// Those follow the eye alone: last frame's texel where a walking body's face
+// is now was another spot of it, or what stood behind it, and its own
+// texels kept no history (their depth changes every frame), one ray's light
+// each, so its face and hands came out speckled as it walked (jibrish's
+// video of 2026-12-09). The sun and the lamps on it are its own, traced at
+// each fragment, as ever.
 
 @group(3) @binding(10) var gi_irr: texture_2d<f32>;
 @group(3) @binding(11) var gi_dark: texture_2d<f32>;
@@ -119,14 +129,25 @@ fn gi_stand_in(n: vec3<f32>, both: bool) -> GiTaps {
     return out;
 }
 
+// A fragment of a body its bones pose (`vs_lit`'s misc.w 0; a plant's is
+// its scale's inverse, the rest's 1).
+fn gi_posed(i: LitOut) -> bool {
+    return layer.flags.w < 0.5 && i.misc.w < 0.5;
+}
+
 // `gi_fetch` for a fragment facing `n`, and with `both` the dark places'
-// shares by the same taps (w 1 where found, 0.5 where they stand in).
+// shares by the same taps (w 1 where found, 0.5 where they stand in). A
+// posed body under Bounce Light takes the light round the eye alone (the
+// header's last paragraph).
 fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
     var out: GiTaps;
     out.light = vec4<f32>(0.0);
     out.shares = vec4<f32>(0.0);
     if (sun.gi.w < 0.5) {
         return out;
+    }
+    if (sun.gi.x > 1.5 && gi_posed(i)) {
+        return gi_stand_in(n, both);
     }
     let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
     if (q.w <= 1e-4) {
@@ -299,9 +320,12 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
 // The point lights at the fragment (the game's falloff and cosine, every
 // light: the bake that held the fixed ones is dropped), in linear light;
 // each stopped by what stands before it while Light Shadows are on
-// (`rt_lamp`, a ray to it).
+// (`rt_lamp`, a ray to it). The personal light keeps the game's strength
+// and reach under the torches' boost (`gi_own`), and its outdoor exposure
+// (`gi_own_exposure`).
 fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
     var s = vec3<f32>(0.0);
+    var own = vec3<f32>(0.0);
     let reach = max(gi_boost(sun.zenith.w), 0.01);
     // the screen's tiles hold the lights by their own reach: past it, all
     var mask = tile_mask(i);
@@ -313,9 +337,10 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let p = lights.l[j];
+        let personal = j == 0u && (lights.count.w & 0x80000000u) != 0u;
         let l = p.at.xyz - i.rel;
         let d2 = dot(l, l);
-        let range = p.at.w * reach;
+        let range = p.at.w * select(reach, max(gi_own(sun.zenith.w), 0.01), personal);
         if (d2 >= range * range || d2 <= 1e-6) {
             continue;
         }
@@ -327,9 +352,31 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
         if (c <= 0.0) {
             continue;
         }
-        s += gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+        let v = gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+        if (personal) {
+            own += v;
+        } else {
+            s += v;
+        }
     }
-    return s * gi_boost(sun.scales.y);
+    return s * gi_boost(sun.scales.y) + own * (gi_own(sun.scales.y) * gi_own_exposure());
+}
+
+// The personal light's knob: the lamps' own where the torches boost none,
+// the game's (1) where they do (`lit::PERSONAL_BIT`).
+fn gi_own(v: f32) -> f32 {
+    return select(v, 1.0, sun.balance.w > 0.0);
+}
+
+// What takes the torches' raised exposure (`gi_exposure`, up to 3 or 4
+// indoors, from the bounce light alone) off the personal light: it is seen
+// at the exposure it has outdoors, as bright round the player as anywhere.
+// Lifted with the rest, by night it washed a room out from the player.
+fn gi_own_exposure() -> f32 {
+    if (sun.balance.w <= 0.0) {
+        return 1.0;
+    }
+    return sun.look.z / max(gi_exposure(), 1e-4);
 }
 
 // A lamps' knob (their strength or reach) with the torches (`Gi::indoor`,

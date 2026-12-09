@@ -12,19 +12,22 @@
 //!   ✕, puts it in place of the settings here. A server that makes no offer
 //!   (a PS2's server, the reference server's, an older go-eqoa-server) is
 //!   asked nothing, and the two rows say "Not on this server";
-//! - a settings code: the same set as text (base64url behind [`CODE_PREFIX`],
+//! - a code: a set as text (base64url behind [`CODE_PREFIX`],
 //!   only characters an edit box's paste keeps, `editbox::paste_chars`), put on
-//!   the clipboard by Copy Settings Code (natively the system's, in a page
+//!   the clipboard by Copy Settings Code (the options, no UI, no keys), Copy
+//!   UI Code (the UI alone) or Copy Keybinds Code (the keys alone; jibrish,
+//!   2026-12-08, `settings::transfer::Kind`) (natively the system's, in a page
 //!   `window.eqoaCopyText`, web/main.js; Android has no clipboard of the
-//!   game's, which the row says) and loaded by Paste Settings Code from the
-//!   game's edit box, on any server, in the world.
+//!   game's, which the row says) and loaded, whichever it is, by Paste
+//!   Settings Code from the game's edit box, on any server, in the world.
 //!
 //! A set ([`pack`]): `EQS`, a u8 version (1), then entries (a u8 name length,
 //! the name, a u32 length and that many bytes), the whole raw deflate. What it
-//! holds and how a set is put in place is `settings::transfer`'s: the Options
-//! window's settings, the Extended rows but the device's own graphics, both
-//! interfaces' HUD layouts and windows, the named HUD layouts and the keys,
-//! buttons and macros; never a login, the home shard, a window's place, the
+//! holds and how a set is put in place is `settings::transfer`'s: an
+//! account's holds the Options window's settings, the Extended rows but the
+//! device's own graphics, both interfaces' HUD layouts and windows, the named
+//! HUD layouts and the keys, buttons and macros, a code one of those three
+//! parts; never a login, the home shard, a window's place, the
 //! waypoints, a character's own (quick bars, auto slots, the quest guide) or
 //! a disc's. The rows are Extended > Other > Settings Transfer's (`options`);
 //! play's half is `acctplay`.
@@ -62,8 +65,26 @@ pub const NOT_HERE: &str = "Not on this server";
 pub enum Row {
     Save,
     Load,
+    /// Copy Settings Code: the options, no UI, no keys
     Copy,
+    /// Copy UI Code: the UI alone
+    CopyUi,
+    /// Copy Keybinds Code: the keys, buttons and macros alone
+    CopyKeys,
     Paste,
+}
+
+impl Row {
+    /// A copy row's code: what it holds.
+    pub fn code_kind(self) -> Option<crate::settings::transfer::Kind> {
+        use crate::settings::transfer::Kind;
+        match self {
+            Row::Copy => Some(Kind::Options),
+            Row::CopyUi => Some(Kind::Ui),
+            Row::CopyKeys => Some(Kind::Keys),
+            _ => None,
+        }
+    }
 }
 
 /// The kind of device a set is saved from, its name on the server: a touch
@@ -266,7 +287,7 @@ impl Rows {
             Row::Save | Row::Load if !self.offered => NOT_HERE.to_string(),
             Row::Save => Device::here().label().to_string(),
             Row::Load => self.picked().map_or_else(|| "None saved".to_string(), list_text),
-            Row::Copy => "Copy".to_string(),
+            Row::Copy | Row::CopyUi | Row::CopyKeys => "Copy".to_string(),
             Row::Paste => "Paste".to_string(),
         }
     }
@@ -285,9 +306,11 @@ impl Rows {
             Row::Load if self.armed => "|x again to load it",
             Row::Load if self.list.is_empty() => "Save on a device first",
             Row::Load => "Keeps your graphics",
-            Row::Copy if cfg!(target_os = "android") => "Use Save to Account",
-            Row::Copy => "Copies a settings code",
-            Row::Paste => "Loads a settings code",
+            Row::Copy | Row::CopyUi | Row::CopyKeys if cfg!(target_os = "android") => "Use Save to Account",
+            Row::Copy => "Copies your options",
+            Row::CopyUi => "Copies your UI layout",
+            Row::CopyKeys => "Copies keys and macros",
+            Row::Paste => "Loads any of the codes",
         }
         .to_string()
     }
@@ -469,7 +492,7 @@ mod tests {
         r.disarm();
         assert!(!r.armed, "the row left starts over");
         r.said = Some((Row::Save, "Saved as PC".into()));
-        assert_eq!((r.note(Row::Save), r.note(Row::Copy)), ("Saved as PC".into(), "Copies a settings code".into()), "on its own row");
+        assert_eq!((r.note(Row::Save), r.note(Row::Copy)), ("Saved as PC".into(), "Copies your options".into()), "on its own row");
         crate::settings::testing::reset(false);
     }
 
