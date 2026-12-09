@@ -712,7 +712,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
         // the step's words: the game's own line for the step it names, the
         // guide's for one after it
         let said = if m.step == m.named { line.clone() } else { s.journal.to_string() };
-        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability };
+        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability, later: false };
         let mut goals = Vec::new();
         let u16_of = |v: i64| v.clamp(0, u16::MAX as i64) as u16;
         match s.kind {
@@ -768,7 +768,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
             && (home.is_none_or(|h| h == q.city) || !q.requires.is_empty());
         if open {
             let giver = &NPCS[q.giver as usize];
-            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability });
+            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability, later: false });
         }
     }
     // the steps' first, then the player's world, nearest first

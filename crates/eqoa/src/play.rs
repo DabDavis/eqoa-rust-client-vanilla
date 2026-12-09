@@ -11973,6 +11973,7 @@ impl Play {
             words: self.words.as_ref(),
             vui: self.hud.as_ref().map(|h| &h.0),
             quest_marks: quest_marks_of(&self.session, &self.guide, guide_on),
+            quest_filters: self.session.quest_marks_offer && self.session.quest_marks_filters && !self.guide_forced,
         };
         self.map.frame(&cx);
         // the minimap where the quick menus are, not under Hide UI
@@ -12055,11 +12056,12 @@ impl Play {
     /// The Quest Helper: a server that offers quest marks and the quest
     /// tracker told whether to send them, at once and whenever that changes
     /// (none while a scripted run has the guide make them; the marks only
-    /// with the Map on, which shows them). Off from the start, a server is
-    /// told nothing, as by a client without them.
+    /// with the Map on, which shows them), the marks with the map's quest
+    /// filter (`map::quests::Filter`) for a server that takes one. Off from
+    /// the start, a server is told nothing, as by a client without them.
     fn agree_quests(&mut self) {
         let forced = self.guide_forced;
-        self.session.agree_quest_marks(crate::settings::quest_markers() && crate::settings::map() && !forced);
+        self.session.agree_quest_marks(crate::settings::quest_markers() && crate::settings::map() && !forced, crate::settings::quest_filter().bits());
         self.session.agree_quest_progress(crate::settings::quest_tracker() && !forced);
     }
 

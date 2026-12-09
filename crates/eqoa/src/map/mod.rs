@@ -83,7 +83,9 @@
 //! player may take, a "?" where a step is to be done, each with a card of its
 //! quests that answers the pointer as a marker's does and before it. J (R3 on
 //! a pad, the Quests button) shows or hides them, as Extended's Quest Markers
-//! does.
+//! does; on a server that takes a quest filter it opens the Quests list
+//! instead (`quests::FilterList`): every quest, Spells, Armour, New Places,
+//! Epic & Path, Hunt & Gather, or Hide Quests.
 
 // the names of a world's dark corners (`beyond`: Tunaria's south-west, "Frontiers")
 pub mod beyond;
@@ -223,6 +225,9 @@ pub struct Context<'a> {
     /// Quest Markers off; `None` with neither (the guide's first seconds in
     /// the world)
     pub quest_marks: Option<&'a [net::session::QuestMark]>,
+    /// the server takes a quest filter (`net::session::QUEST_MARKS_FILTERS`):
+    /// the Quests button opens the Quests list (`quests::FilterList`)
+    pub quest_filters: bool,
 }
 
 /// A world's map.
@@ -304,6 +309,11 @@ pub struct Map {
     waypoints_read: bool,
     /// the quest marks the server sent and the one a finger tapped (`quests`)
     pub quests: quests::QuestMarks,
+    /// the Quests list (its filters, `quests::FilterList`), and whether the
+    /// server takes a filter (`Context::quest_filters`): without, the
+    /// Quests button shows or hides the marks as before
+    pub quest_list: quests::FilterList,
+    quest_filters: bool,
     /// the marker whose card a finger tapped up (`click`), and whether the
     /// mouse is over the map (its cursor's card); `hover_world`, a world
     /// point taken as the pointer's (`mapshot`'s `EQOA_MAP_HOVER`)
@@ -383,6 +393,9 @@ pub const KEY_GROUP: i32 = 0x7E31_0001;
 /// row's index past `KEY_PLACE_ROW`.
 pub const KEY_PLACES: i32 = 0x7E31_0002;
 pub const KEY_PLACE_ROW: i32 = 0x7E32_0000;
+/// A row of the Quests list taken (a click on it), the row's index past it
+/// (`quests::rows`).
+pub const KEY_QUEST_ROW: i32 = 0x7E33_0000;
 /// M on a keyboard while the map is up: on the town's map (Town Map First)
 /// the world's view, else the map closed (as △).
 pub const KEY_M: i32 = 0x7E31_0003;
@@ -459,6 +472,7 @@ impl Map {
         self.town = None;
         self.town_back = None;
         self.places.open = false;
+        self.quest_list.open = false;
         // the player's own world's map again (`places`)
         self.unpick();
         self.open = false;
@@ -514,13 +528,18 @@ impl Map {
             return false;
         }
         let hold = |held: &mut [bool; 6], i: usize| held[i] = down;
-        // the list of places takes the keys it moves by while it is up
+        // the list of places takes the keys it moves by while it is up, as
+        // the Quests list does (its own key, R3, closing it)
         if self.places.open && self.places_key(k, down) {
+            return true;
+        }
+        if self.quest_list.open && self.quest_list_key(k, down) {
             return true;
         }
         match k {
             KEY_PLACES | key::START if down => self.toggle_places(),
             k if down && (KEY_PLACE_ROW..KEY_PLACE_ROW + 0x1_0000).contains(&k) => self.take_place((k - KEY_PLACE_ROW) as usize),
+            k if down && (KEY_QUEST_ROW..KEY_QUEST_ROW + 0x1_0000).contains(&k) => self.take_quest_row((k - KEY_QUEST_ROW) as usize),
             key::TRIANGLE if down => self.close(),
             // M: from the town's map the world's view, else closed
             KEY_M if down => {
@@ -539,7 +558,13 @@ impl Map {
             KEY_GROUP if down => self.group_square(),
             KEY_LEVEL if down => self.level_ask = true,
             key::CIRCLE if down => self.toggle_markers(),
-            key::R3 if down => self.toggle_quests(),
+            key::R3 if down => {
+                if self.quest_filters && crate::settings::quest_helper() {
+                    self.toggle_quest_list();
+                } else {
+                    self.toggle_quests();
+                }
+            }
             key::SELECT if down => self.toggle_towns(),
             key::L3 if down => self.suggest(),
             key::R1 if down => self.steps -= 1,
@@ -922,6 +947,65 @@ impl Map {
         }
         self.quests.pinned = None;
         crate::say(&format!("map: quest marks {}", if on { "shown" } else { "hidden" }));
+    }
+
+    /// R3 (J on a keyboard, the Quests button) on a server that takes a
+    /// quest filter: the Quests list opened on what is shown (the list of
+    /// places closed), or closed.
+    fn toggle_quest_list(&mut self) {
+        if self.quest_list.open {
+            self.quest_list.open = false;
+            return;
+        }
+        self.places.open = false;
+        self.quest_list.show(crate::settings::quest_markers(), crate::settings::quest_filter());
+        self.held = [false; 6];
+    }
+
+    /// A key while the Quests list is up: up and down move it, ✕ takes the
+    /// row, △ and R3 close it. Whether it took the key.
+    fn quest_list_key(&mut self, k: i32, down: bool) -> bool {
+        match k {
+            key::UP | key::DOWN => {
+                if down {
+                    self.quest_list.step(if k == key::UP { -1 } else { 1 });
+                }
+                true
+            }
+            key::CROSS => {
+                if down {
+                    self.take_quest_row(self.quest_list.sel);
+                }
+                true
+            }
+            key::TRIANGLE | key::R3 => {
+                if down {
+                    self.quest_list.open = false;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Quests list's row `i` taken: a filter shows the marks with it (the
+    /// server told by Play's `agree_quests`), Hide Quests hides them; kept
+    /// either way, and the list closed.
+    fn take_quest_row(&mut self, i: usize) {
+        let Some(&row) = quests::rows().get(i) else { return };
+        self.quest_list.open = false;
+        self.quests.pinned = None;
+        let (kept, said) = match row {
+            quests::Row::Show(f) => (crate::settings::set_quest_filter(f), format!("map: quests: {}", f.label())),
+            quests::Row::Hide => {
+                self.quests.set(&[]);
+                (crate::settings::set_quest_markers(false), "map: quest marks hidden".to_string())
+            }
+        };
+        match kept {
+            Ok(()) => crate::say(&said),
+            Err(e) => crate::say(&format!("{said}, not kept: {e}")),
+        }
     }
 
     /// The towns' names shown or hidden (T, Select), and kept.
@@ -1359,6 +1443,7 @@ impl Map {
             self.places.open = false;
             return;
         }
+        self.quest_list.open = false;
         let rows = self.place_rows();
         let at = match &self.shown {
             Some(s) => places::Row::World(s.index),
@@ -1569,6 +1654,10 @@ impl Map {
             self.hold(cx.dt);
         }
         self.quests.set(cx.quest_marks.unwrap_or_default());
+        self.quest_filters = cx.quest_filters;
+        if !self.quest_filters {
+            self.quest_list.open = false;
+        }
         self.community.frame(self.open);
         self.read_waypoints();
         self.arrive(cx.player, cx.world);
@@ -1966,6 +2055,12 @@ impl Map {
             keyboard: cx.keyboard,
             progress: (built < of).then_some((built, of)),
             quests: cx.quest_marks.map(|_| crate::settings::quest_markers()),
+            quest_filter: Some(crate::settings::quest_filter()).filter(|f| self.quest_filters && *f != quests::Filter::All).map(quests::Filter::label),
+            quest_list: self.quest_list.open.then(|| {
+                let (shown, filter) = (crate::settings::quest_markers(), crate::settings::quest_filter());
+                let rows = quests::rows().into_iter().map(|r| (quests::row_label(r).to_string(), r == if shown { quests::Row::Show(filter) } else { quests::Row::Hide })).collect();
+                chrome::Places { rows, sel: self.quest_list.sel, top: 0 }
+            }),
             pointer,
             notice: opening.or_else(|| self.community.notice_now().map(str::to_string)),
             group: cx.in_group,
@@ -2126,14 +2221,15 @@ impl Map {
         // under the group and the player; the quests to take first, so a step
         // of the player's own ("?") is drawn over a "!" beside it
         let (lo, hi) = ([-40.0, -40.0], [size.0 as f32 + 40.0, size.1 as f32 + 40.0]);
-        let mut marks: Vec<(u8, bool, [f32; 2])> = self
+        let mut marks: Vec<quests::Shown> = self
             .quests
             .of_world(w.index)
-            .map(|(_, m)| (m.kind, m.ability(), v.to_window(size, [m.x, m.z])))
-            .filter(|(_, _, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
-            .map(|(kind, ability, p)| (kind, ability, f(p)))
+            .map(|(_, m)| (m.kind, m.ability(), m.later(), v.to_window(size, [m.x, m.z])))
+            .filter(|(_, _, _, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
+            .map(|(kind, ability, later, p)| (kind, ability, later, f(p)))
             .collect();
-        marks.sort_by_key(|&(kind, _, _)| kind != 1);
+        // the quests to take first, those for later under them
+        marks.sort_by_key(|&(kind, _, later, _)| (kind != 1, !later));
         let (r, o) = view::quest_radius(size);
         quests::draw_marks(ui, &l.assets, vui, white, &marks, r * k, o * k);
         // the group's members, their compass colours (1 green, 2 blue, 3 cyan, the rest yellow)
