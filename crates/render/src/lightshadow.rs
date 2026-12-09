@@ -992,6 +992,8 @@ impl Points {
                 let seen = match m {
                     // an animated prop by any of its instances (`posed_each`)
                     Mover::Prop(_, p) if !p.posed_each.borrow().is_empty() => p.posed_each.borrow().iter().any(|&b| in_face(face, Some(b))),
+                    // a body by its box as it stands too (`GpuModel::posed_box`)
+                    Mover::Model(body) => in_face(face, mover_box(m)) && in_face(face, body.posed_box()),
                     _ => in_face(face, mover_box(m)),
                 };
                 seen && (face == DOWN || !(personal && matches!(m, Mover::Model(m) if under_personal(m, at))))

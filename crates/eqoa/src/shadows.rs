@@ -49,7 +49,11 @@ use vi::world::World;
 pub struct Caster {
     pub transform: Matrix44<Ee>,
     pub location: Vect3<Ee>,
-    pub slots: [Option<Matrix44<Ee>>; 9],
+    /// Each slot's node's world transform (None where the sprite lacks the
+    /// slot), and the centre transform the slot's world transform is taken
+    /// under (`slot`).
+    pub nodes: [Option<Matrix44<Ee>>; 9],
+    pub centre: Matrix44<Ee>,
     pub bound: Option<Sphere<Ee>>,
     /// Its actor in the walker's world (`raster_actors` finds it in the
     /// rooms), and its sprite's off distance (`lod::off_dist`).
@@ -64,12 +68,11 @@ impl Caster {
     /// A posed CSprite's caster: `transform` its actor's, `centre` the
     /// centre transform it was drawn with (`CalcTransAboutCenter`).
     pub fn of(transform: Matrix44<Ee>, cs: &CSprite<Ee>, centre: &Matrix44<Ee>, bound: Option<Sphere<Ee>>) -> Self {
-        let mut slots = [None; 9];
-        for (k, s) in slots.iter_mut().enumerate() {
-            let node = usize::try_from(cs.node_ids[k]).ok().and_then(|n| cs.h.nodes.get(n));
-            *s = node.map(|n| Matrix44::mul(&n.world, centre));
+        let mut nodes = [None; 9];
+        for (k, s) in nodes.iter_mut().enumerate() {
+            *s = usize::try_from(cs.node_ids[k]).ok().and_then(|n| cs.h.nodes.get(n)).map(|n| n.world);
         }
-        Caster { transform, location: transform.m[3].xyz(), slots, bound, actor: None, off: crate::lod::OFF_DIST, casts: true }
+        Caster { transform, location: transform.m[3].xyz(), nodes, centre: *centre, bound, actor: None, off: crate::lod::OFF_DIST, casts: true }
     }
 
     /// The caster as its actor `actor` in the walker's world, its body's off
@@ -87,10 +90,23 @@ impl Caster {
         self
     }
 
-    /// `CalcSlotWorldTransform(slot)`: the slot's world transform, or the
-    /// actor's own where the sprite lacks the slot.
+    /// `CalcSlotWorldTransform(slot)`: the slot's world transform (its
+    /// node's under the centre transform), or the actor's own where the
+    /// sprite lacks the slot.
     pub fn slot(&self, slot: i32) -> Matrix44<Ee> {
-        self.slots.get(slot as usize).copied().flatten().unwrap_or(self.transform)
+        match self.nodes.get(slot as usize).copied().flatten() {
+            Some(n) => Matrix44::mul(&n, &self.centre),
+            None => self.transform,
+        }
+    }
+
+    /// The translation of `slot`'s world transform, its last row alone
+    /// (`Matrix44::mul_row`: the same row as `slot`'s).
+    pub fn slot_location(&self, slot: i32) -> Vect3<Ee> {
+        match self.nodes.get(slot as usize).copied().flatten() {
+            Some(n) => Matrix44::mul_row(&n.m[3], &self.centre).xyz(),
+            None => self.transform.m[3].xyz(),
+        }
     }
 }
 
@@ -128,6 +144,9 @@ impl ShadowScene<Ee> for Scene<'_> {
     fn slot_world_transform(&self, actor: i32, slot: i32) -> Matrix44<Ee> {
         self.casters[actor as usize].slot(slot)
     }
+    fn slot_world_location(&self, actor: i32, slot: i32) -> Vect3<Ee> {
+        self.casters[actor as usize].slot_location(slot)
+    }
     fn query(&mut self, b: &BBox<Ee>, l: &mut QueryTriList<Ee>) {
         self.world.query_intersection_actors(b, l);
     }
@@ -140,20 +159,27 @@ impl ShadowScene<Ee> for Scene<'_> {
 /// 128.
 pub fn queue(world: &mut World<Ee>, casters: &[Caster], cam: &Camera<Ee>, eye: &Vect3<Ee>, planes: &[Vec4; 6]) -> Vec<usize> {
     let by_actor = actors_of(casters);
-    let off = |a: usize| by_actor.get(&a).map(|&k| F::new(casters[k].off));
+    let off = |a: usize| by_actor.get(a).copied().flatten().map(|k| F::new(casters[k].off));
     let order = world.raster_actors(cam, eye, &off);
-    queue_of(casters, &order, eye, planes)
+    queue_of(casters, &by_actor, &order, eye, planes)
 }
 
-/// Each caster's actor, to the caster.
-fn actors_of(casters: &[Caster]) -> std::collections::HashMap<usize, usize> {
-    casters.iter().enumerate().filter_map(|(k, c)| c.actor.map(|a| (a, k))).collect()
+/// Each actor (by its index) to its caster, if it has one: the last caster
+/// on it, as a map from actor to caster made in the casters' order keeps.
+fn actors_of(casters: &[Caster]) -> Vec<Option<usize>> {
+    let mut by_actor = vec![None; casters.iter().filter_map(|c| c.actor).max().map_or(0, |a| a + 1)];
+    for (k, c) in casters.iter().enumerate() {
+        if let Some(a) = c.actor {
+            by_actor[a] = Some(k);
+        }
+    }
+    by_actor
 }
 
-/// The queue from the actors the walk rastered (`order`, in its order).
-fn queue_of(casters: &[Caster], order: &[usize], eye: &Vect3<Ee>, planes: &[Vec4; 6]) -> Vec<usize> {
-    let by_actor = actors_of(casters);
-    let mut q: Vec<usize> = order.iter().filter_map(|a| by_actor.get(a).copied()).filter(|&k| within(&casters[k].location, eye)).collect();
+/// The queue from the actors the walk rastered (`order`, in its order), each
+/// actor's caster by `by_actor` (`actors_of`).
+fn queue_of(casters: &[Caster], by_actor: &[Option<usize>], order: &[usize], eye: &Vect3<Ee>, planes: &[Vec4; 6]) -> Vec<usize> {
+    let mut q: Vec<usize> = order.iter().filter_map(|&a| by_actor.get(a).copied().flatten()).filter(|&k| within(&casters[k].location, eye)).collect();
     let in_view = |b: &Option<Sphere<Ee>>| {
         b.as_ref().is_none_or(|b| {
             let c = Vec3::new(b.c.x.0, b.c.y.0, b.c.z.0);
@@ -275,7 +301,7 @@ mod tests {
 
     fn caster(at: [f32; 3], r: f32) -> Caster {
         let m = Matrix44::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &Vect3::of(at[0], at[1], at[2]));
-        Caster { transform: m, location: m.m[3].xyz(), slots: [None; 9], bound: Some(Sphere { c: Vect3::of(at[0], at[1] + 1.0, at[2]), r: F::new(r) }), actor: None, off: crate::lod::OFF_DIST, casts: true }
+        Caster { transform: m, location: m.m[3].xyz(), nodes: [None; 9], centre: Matrix44::identity(), bound: Some(Sphere { c: Vect3::of(at[0], at[1] + 1.0, at[2]), r: F::new(r) }), actor: None, off: crate::lod::OFF_DIST, casts: true }
     }
 
     /// `RasterActor`'s queue: within 50 of the eye (the distance squared
@@ -297,11 +323,11 @@ mod tests {
         ];
         // 40, 50.01, 51, sqrt(2025 + 900) = 54.1, behind (z 130), and the
         // last sqrt(900 + 400 + 900) = 46.9
-        assert_eq!(queue_of(&cs, &[], &eye, &planes), vec![0, 5]);
+        assert_eq!(queue_of(&cs, &actors_of(&cs), &[], &eye, &planes), vec![0, 5]);
         let all = [Vec4::new(0.0, 0.0, 0.0, 1.0); 6];
-        assert_eq!(queue_of(&cs, &[], &eye, &all), vec![0, 4, 5], "the control: no view, the one behind is queued");
+        assert_eq!(queue_of(&cs, &actors_of(&cs), &[], &eye, &all), vec![0, 4, 5], "the control: no view, the one behind is queued");
         let many: Vec<Caster> = (0..200).map(|k| caster([100.0, 10.0, 99.0 - k as f32 * 0.2], 1.0)).collect();
-        let q = queue_of(&many, &[], &eye, &planes);
+        let q = queue_of(&many, &actors_of(&many), &[], &eye, &planes);
         assert_eq!((q.len(), q[0], q[127]), (128, 0, 127), "the first 128 in order");
     }
 
@@ -323,9 +349,9 @@ mod tests {
         ];
         // the walk rastered 9 (behind a wall the frustum would have taken 7)
         // then 3 then 5 (51 away)
-        assert_eq!(queue_of(&cs, &[9, 3, 5], &eye, &planes), vec![2, 1, 4]);
+        assert_eq!(queue_of(&cs, &actors_of(&cs), &[9, 3, 5], &eye, &planes), vec![2, 1, 4]);
         let none: Vec<Caster> = cs.iter().cloned().map(|c| c.on(None, 100.0)).collect();
-        assert_eq!(queue_of(&none, &[9, 3, 5], &eye, &planes), vec![0, 1, 2, 4], "the control: the frustum alone");
+        assert_eq!(queue_of(&none, &actors_of(&none), &[9, 3, 5], &eye, &planes), vec![0, 1, 2, 4], "the control: the frustum alone");
     }
 
     /// On the disc's Freeport, from inside the building by the docks (zone 84
@@ -362,7 +388,7 @@ mod tests {
                 let at = |a: usize| {
                     let l = w.actors[a].location;
                     let m = Matrix44::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &l);
-                    Caster { transform: m, location: l, slots: [None; 9], bound: Some(w.actors[a].bound), actor: Some(a), off: 500.0, casts: true }
+                    Caster { transform: m, location: l, nodes: [None; 9], centre: Matrix44::identity(), bound: Some(w.actors[a].bound), actor: Some(a), off: 500.0, casts: true }
                 };
                 (vec![at(hidden), at(seen)], vec![at(hidden).on(None, 500.0)])
             };
@@ -407,13 +433,40 @@ mod tests {
     }
 
     /// A slot the sprite lacks is the actor's own transform
-    /// (`CalcSlotWorldTransform`'s else); one it has, its node's.
+    /// (`CalcSlotWorldTransform`'s else); one it has, its node's under the
+    /// centre transform.
     #[test]
     fn a_missing_slot_is_the_actors_transform() {
         let mut c = caster([5.0, 6.0, 7.0], 1.0);
-        c.slots[4] = Some(Matrix44::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &Vect3::of(5.0, 7.3, 7.0)));
+        c.nodes[4] = Some(Matrix44::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &Vect3::of(5.0, 7.3, 7.0)));
         assert_eq!(c.slot(5).m[3].y.0, 6.0);
         assert_eq!(c.slot(4).m[3].y.0, 7.3);
         assert_eq!(c.slot(9).m[3].y.0, 6.0, "past the table: the actor's");
+        assert_eq!((c.slot_location(5).y.0, c.slot_location(4).y.0, c.slot_location(9).y.0), (6.0, 7.3, 6.0), "and their places");
+    }
+
+    /// A slot's place (`slot_location`, all `RenderShadow` reads of it) is
+    /// its world transform's translation bit for bit, for nodes and centre
+    /// transforms as a posed sprite has them (turned, scaled, far out in
+    /// the world); a slot the sprite lacks, the actor's place.
+    #[test]
+    fn a_slots_place_is_its_transforms_translation() {
+        let mut seed = 5u64;
+        let mut r = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        for _ in 0..2000 {
+            let at = Vect3::of(25_000.0 + 300.0 * r(), 50.0 * r(), 15_000.0 + 300.0 * r());
+            let centre = Matrix44::transform(&Vect3::of(3.2 * r(), 0.4 * r(), 0.2 * r()), F::new(0.9 + 0.3 * r()), &at);
+            let mut c = Caster { centre, ..caster([at.x.0, at.y.0, at.z.0], 1.0) };
+            for (k, n) in c.nodes.iter_mut().enumerate() {
+                *n = (k != 3).then(|| Matrix44::transform(&Vect3::of(3.0 * r(), 3.0 * r(), 3.0 * r()), F::ONE, &Vect3::of(0.6 * r(), 1.8 * (r() + 1.0), 0.6 * r())));
+            }
+            for slot in 0..10 {
+                let (place, whole) = (c.slot_location(slot), c.slot(slot).m[3]);
+                assert_eq!([place.x.0, place.y.0, place.z.0].map(f32::to_bits), [whole.x.0, whole.y.0, whole.z.0].map(f32::to_bits), "slot {slot}");
+            }
+        }
     }
 }
