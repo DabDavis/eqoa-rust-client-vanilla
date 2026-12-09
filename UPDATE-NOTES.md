@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Ray Tracing on AMD Radeon cards: no more black screen
+
+- **Fixed: on AMD Radeon graphics, Traced Light on Bounce turned the picture black** within a second or two (the Ultra preset turns it on). A rare ray hitting a sliver of a triangle came back with no usable direction on Radeon cards, and that one bad spot spread across the whole screen. Such rays are now skipped, and Bounce on a Radeon looks the same as on other cards. Nothing changes on other cards.
+- **Fixed: a crash entering the world with Ray Tracing on** when the graphics driver had just reset. The game now recovers and carries on, as it already did elsewhere.
+- **Fixed: on a card that can ray trace but doesn't support Traced Light, having Traced Light or Traced Reflections saved in your options** (from the Ultra preset, say) **stopped the game as you entered the world.** Ray Tracing now runs on its own there.
+
 ## 2026-12-09 · Wisps cast as wisps
 
 - **Wisps now cast with the will o' wisp's own animations**, the ones the world's wisps use, instead of a human's. Before, the spell's glow gathered where a hidden human's hands would be, below the wisp, and the wisp just bobbed along with the human's head. Now the glow gathers on the wisp itself, and the wisp draws back and darts forward as wild wisps do when they cast, then settles back in place. A Wisp that is hit flinches as a wisp too.

@@ -116,8 +116,12 @@ fn lk_closest(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> LookHit {
         h.glow = lk_glow(g.emissive);
     }
     var n = -d;
-    if (dot(local, local) > 1e-20) {
-        n = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+    // its length checked once placed too: a sliver's unit is no number on
+    // an AMD Radeon (`rtgi.wgsl`'s `placed_normal`)
+    let placed = c.object_to_world * vec4<f32>(local, 0.0);
+    let len2 = dot(placed, placed);
+    if (dot(local, local) > 1e-20 && len2 > 1e-20 && len2 < 1e30) {
+        n = placed * inverseSqrt(len2);
         if (dot(n, d) > 0.0) {
             n = -n;
         }

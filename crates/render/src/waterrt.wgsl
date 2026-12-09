@@ -134,8 +134,12 @@ fn water_traced_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32)
     let p = getCommittedHitVertexPositions(&rq);
     let local = cross(p[1] - p[0], p[2] - p[0]);
     var hn = -dir;
-    if (dot(local, local) > 1e-20) {
-        hn = normalize(c.object_to_world * vec4<f32>(local, 0.0));
+    // its length checked once placed too: a sliver's unit is no number on
+    // an AMD Radeon (`rtgi.wgsl`'s `placed_normal`)
+    let placed = c.object_to_world * vec4<f32>(local, 0.0);
+    let len2 = dot(placed, placed);
+    if (dot(local, local) > 1e-20 && len2 > 1e-20 && len2 < 1e30) {
+        hn = placed * inverseSqrt(len2);
         if (dot(hn, dir) > 0.0) {
             hn = -hn;
         }
