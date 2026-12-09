@@ -1259,7 +1259,7 @@ pub fn shot_with(
                     None => (None, actor),
                 };
                 let (attack, projectile) = ranged.map_or(([0, 0], [None; 2]), |(ty, id)| ([11, ty], [None, Some(crate::spells::second_model(ty, id))]));
-                let mut bodies = vec![Body { actor: SELF, sprite, transform: actor, centre, attack, projectile }, Body { actor: 1, sprite: None, transform: target, centre: target, attack: [0, 0], projectile: [None; 2] }];
+                let mut bodies = vec![Body { actor: SELF, sprite, transform: actor, centre, attack, projectile, wisp: None }, Body { actor: 1, sprite: None, transform: target, centre: target, attack: [0, 0], projectile: [None; 2], wisp: None }];
                 let mut casts = Vec::new();
                 if t == at && let Some(effect) = sp.nth(*n) {
                     eprintln!("spell effect {n} ({effect:#010x}) cast");

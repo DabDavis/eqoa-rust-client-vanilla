@@ -209,7 +209,7 @@ impl Actor {
     }
 
     fn body(&mut self, actor: i32) -> SpellBody<'_> {
-        SpellBody { actor, sprite: self.sprite.as_mut().map(|cs| (cs, &self.anims, &mut self.rand)), transform: self.transform, centre: self.centre, attack: [11, 11], projectile: [None; 2] }
+        SpellBody { actor, sprite: self.sprite.as_mut().map(|cs| (cs, &self.anims, &mut self.rand)), transform: self.transform, centre: self.centre, attack: [11, 11], projectile: [None; 2], wisp: None }
     }
 
     /// The animations its sprite's two layers play now (`cur[i].anim`), for

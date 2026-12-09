@@ -38,6 +38,8 @@ use esf::Library;
 use net::raceopts::{Kind, Look};
 use vi::csprite::{CSprite, SoundSink};
 use vi::fpu::Ee;
+use vi::geom::Matrix44;
+use vi::vect::Vect3;
 
 /// The wisp's size, across its widest: inside a human's head (HumanMale's skull is
 /// about 0.3 from ear to ear in its bind pose), so a helm closes round it.
@@ -187,16 +189,177 @@ pub fn attachment(lib: &Library, body: u32, cs: &CSprite<Ee>, race_look: Option<
         crate::raceopts::colour_all(lib, &mut m, c);
     }
     // from the helm's node down toward the head's, in the helm node's own space
-    let at = |i: i32| usize::try_from(i).ok().and_then(|i| cs.h.nodes.get(i)).map(|n| glam::Mat4::from_cols_array_2d(&n.inv_bind_world.to_cols()));
-    if n == cs.node_ids[8]
-        && let (Some(helm), Some(head)) = (at(cs.node_ids[8]), at(cs.node_ids[7]))
-    {
-        let off = helm.transform_point3(head.inverse().w_axis.truncate()) * DOWN;
-        for p in &mut m.pos {
-            *p = (glam::Vec3::from(*p) + off).to_array();
-        }
+    let off = toward_head(cs);
+    for p in &mut m.pos {
+        *p = (glam::Vec3::from(*p) + off).to_array();
     }
     Some((n, m))
+}
+
+/// The handles of a [`Rig`]'s actions start here (`CSprite::action_seq`), so
+/// the spell scene tells them from the body's (`spells`' `is_action_complete`):
+/// the body's count one a frame from 0 and would take months to reach it.
+pub const RIG_ACTIONS: i32 = 1 << 30;
+
+/// A [`Rig`]'s triggers are handed to the spell scene from here (`spells`'
+/// `find_trigger`), the body's below.
+pub const RIG_TRIGGERS: i32 = 1 << 20;
+
+/// Whether an action a spell plays on a Wisp is its wisp's ([`Rig`]): every
+/// action but a weapon's swing (the slots `SetAttackAction` gives,
+/// `vi::spell::attack_action`), which a Wisp's hands swing as a human's (the
+/// owner, 2026-11-09: "the weapons swing like humans"). Its casts (37 to 39,
+/// the most of the disc's), a hit taken (34) and the rest are the wisp's,
+/// which plays its own: the will o' wisp's cast is its clip 5 for every cast
+/// slot, its flinch clip 6, the rest its idle.
+pub fn owns(action: i32) -> bool {
+    !matches!(action, 22..=33 | 35 | 36 | 40..=42)
+}
+
+/// The will o' wisp's own sprite, a Wisp's (the owner, 2026-12-08: "wisps
+/// still cast as if they are a human, not a wisp, please use the existing
+/// wisp animations instead"). A Wisp's body is a human's, so the casts a spell
+/// played on it were the human's, the wisp in its helm carried through them and
+/// the spell's particles at the human's hands. Now the wisp is the will o'
+/// wisp's body as the world's wisps are drawn: its sprite (CHAR.ESF 0x8143DC70,
+/// its 10 nodes and 7 clips) idles, walks and runs as the body does, a spell's
+/// actions but a swing ([`owns`]) play on it rather than on the body, its
+/// triggers time the spell, and the spell's particles hang on its nodes (its
+/// hands, slots 0 and 1, are its node 7, the rest its root) from the spell's
+/// start, but while the body swings a weapon ([`Rig::swing`]: a combat art's
+/// glow on the blade). Its model is drawn skinned to it, where [`attachment`]
+/// hung it, in the helm.
+pub struct Rig {
+    pub cs: CSprite<Ee>,
+    pub anims: vi::hsprite::AnimScene<Ee>,
+    pub rand: vi::csprite::Rand,
+    /// The wisp's model's place in the helm node's space: its sprite's own
+    /// scale undone, its middle moved to the origin, sized to [`HEAD`], and
+    /// moved toward the head ([`attachment`]'s place for it).
+    place: Matrix44<Ee>,
+    /// Its centre transform as last posed ([`Rig::pose`]), in the world:
+    /// what its nodes are under.
+    pub centre: Matrix44<Ee>,
+    /// The body's swing the spell scene played last (its action's handle),
+    /// while it plays: the triggers and the slots a spell reads are the
+    /// body's then, else the wisp's ([`Rig::wisps`]).
+    pub swing: Option<i32>,
+}
+
+/// A Wisp's [`Rig`], when `race_look` (on `body`, `cs` its sprite) has a wisp
+/// the disc has: the will o' wisp's sprite loaded and idling at `time`.
+pub fn rig(lib: &Library, body: u32, cs: &CSprite<Ee>, race_look: Option<&Look>, time: i64) -> Option<Rig> {
+    let w = wisp_on(lib, body, race_look)?;
+    let r = lib.lookup(w as i32)?;
+    let mut anims = vi::hsprite::AnimScene { time, ..Default::default() };
+    let mut rand = vi::csprite::Rand(1);
+    let mut wcs = vi::character::load_csprite(lib, r, &mut anims, &mut vi::character::AnimCache::new(), &mut rand)?;
+    wcs.action_seq = RIG_ACTIONS;
+    wcs.set_locomotion(0, &anims, &mut rand);
+    let (lo, hi) = bounds(&lib.build_model(r)?)?;
+    let mid: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5);
+    let s = HEAD / (0..3).map(|k| hi[k] - lo[k]).fold(0f32, f32::max).max(1e-3);
+    let off = toward_head(cs);
+    let f = vi::fpu::F::<Ee>::new;
+    let ds = wcs.h.default_scale.0;
+    let place = [
+        Matrix44::scale(f(1.0 / if ds.abs() > 1e-6 { ds } else { 1.0 })),
+        Matrix44::translate(&Vect3::new(f(-mid[0]), f(-mid[1]), f(-mid[2]))),
+        Matrix44::scale(f(s)),
+        Matrix44::translate(&Vect3::new(f(off.x), f(off.y), f(off.z))),
+    ]
+    .iter()
+    .fold(Matrix44::identity(), |a, m| Matrix44::mul(&a, m));
+    Some(Rig { cs: wcs, anims, rand, place, centre: Matrix44::identity(), swing: None })
+}
+
+/// The wisp's model for its [`Rig`]: as built (its bind pose, skinned to the
+/// rig's nodes), in its colour ([`colour_of`]); its place is the rig's, given
+/// as the instance ([`Rig::pose`]). On the node [`attachment`] hangs it on.
+pub fn rigged_attachment(lib: &Library, body: u32, cs: &CSprite<Ee>, race_look: Option<&Look>) -> Option<(i32, esf::Model)> {
+    let w = wisp_on(lib, body, race_look)?;
+    let n = node(cs);
+    if n < 0 {
+        return None;
+    }
+    let mut m = lib.build_model(lib.lookup(w as i32)?)?;
+    bounds(&m)?;
+    m.lod_dists.clear();
+    for b in &mut m.batches {
+        b.lod = None;
+    }
+    if let Some(c) = race_look.and_then(|l| colour_of(lib, l)) {
+        crate::raceopts::colour_all(lib, &mut m, c);
+    }
+    Some((n, m))
+}
+
+impl Rig {
+    /// A frame: the wisp moves as the body does (its idle, walk, run, fall,
+    /// death, as the body's lower layer plays; an action of the body's, a
+    /// swing, leaves it idling), an action of its own playing on over that
+    /// ([`CSprite::set_locomotion`]'s ranks); posed at `time` in the body's
+    /// helm (`centre` the body's centre transform this frame, its nodes
+    /// posed). Its instance matrix and palette to draw its model with; none
+    /// for a body with no helm or head node.
+    pub fn pose(&mut self, body: &CSprite<Ee>, centre: &Matrix44<Ee>, time: i64) -> Option<([[f32; 4]; 4], Vec<[[f32; 4]; 4]>)> {
+        let n = usize::try_from(node(body)).ok()?;
+        let helm = Matrix44::mul(&body.h.nodes.get(n)?.world, centre);
+        self.anims.time = time;
+        if self.swing.is_some_and(|h| body.is_action_complete(h)) {
+            self.swing = None;
+        }
+        let moving = body.cur[0].anim;
+        let loco = if body.dead { 14 } else if (0..=18).contains(&moving) && moving != 15 { moving } else { 0 };
+        self.cs.set_locomotion(loco, &self.anims, &mut self.rand);
+        self.cs.h.process(0, &self.anims);
+        self.centre = self.cs.h.calc_trans_about_center(&Matrix44::mul(&self.place, &helm), &self.anims);
+        self.cs.h.set_blend_matrices();
+        Some((self.centre.to_cols(), self.cs.h.blend.iter().map(|m| m.to_cols()).collect()))
+    }
+
+    /// Whether a spell's slots and triggers are the wisp's: but while the
+    /// body swings ([`Rig::swing`]).
+    pub fn wisps(&self) -> bool {
+        self.swing.is_none()
+    }
+
+    /// Where a spell's slot is on the wisp (`CalcSlotWorldTransform` on its
+    /// sprite): `under` (the body's centre transform: the spell's scale and
+    /// way, as on the body) moved to the slot's node on the wisp as last
+    /// posed; none for a slot the wisp has no node for.
+    pub fn slot(&self, slot: i32, under: &Matrix44<Ee>) -> Option<Matrix44<Ee>> {
+        let n = usize::try_from(*self.cs.node_ids.get(usize::try_from(slot).ok()?)?).ok()?;
+        let at = Matrix44::mul(&self.cs.h.nodes.get(n)?.world, &self.centre).m[3];
+        let mut m = *under;
+        m.m[3] = at;
+        Some(m)
+    }
+}
+
+/// A model's bounds in its own space; none for an empty one.
+fn bounds(m: &esf::Model) -> Option<([f32; 3], [f32; 3])> {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in &m.pos {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (!m.pos.is_empty() && lo[0] <= hi[0]).then_some((lo, hi))
+}
+
+/// From the helm's node toward the head's ([`DOWN`] of the way), in the helm
+/// node's own space; nothing on a body whose wisp hangs on its head's node.
+fn toward_head(cs: &CSprite<Ee>) -> glam::Vec3 {
+    let at = |i: i32| usize::try_from(i).ok().and_then(|i| cs.h.nodes.get(i)).map(|n| glam::Mat4::from_cols_array_2d(&n.inv_bind_world.to_cols()));
+    if node(cs) == cs.node_ids[8]
+        && let (Some(helm), Some(head)) = (at(cs.node_ids[8]), at(cs.node_ids[7]))
+    {
+        helm.transform_point3(head.inverse().w_axis.truncate()) * DOWN
+    } else {
+        glam::Vec3::ZERO
+    }
 }
 
 /// The CPlayList slots of a body's moving (`anim-slot-semantics`): 1 walk, 2 walk
@@ -332,6 +495,66 @@ mod tests {
         assert!(!dress(&lib, HUMAN, &mut plain, &cs, &plate, Some(&look(0x1234, WISP)), &t), "a look on another body");
         assert!(attachment(&lib, HUMAN, &cs, Some(&look(0x1234, WISP))).is_none(), "a look on another body");
         assert_eq!(format!("{:?}", plain.batches), format!("{:?}", built.batches));
+    }
+
+    /// On the disc (the owner, 2026-12-08: "use the existing wisp animations
+    /// instead"): a Wisp's [`Rig`] is the will o' wisp's sprite, every cast
+    /// slot its cast (clip 5), its hands one node; a cast on it plays that
+    /// clip and moves the wisp, which stays in the helm of the body idling
+    /// under it. What a spell plays on a Wisp is its wisp's but a swing
+    /// ([`owns`]). The controls: the same frames uncast leave the wisp as it
+    /// idles, and a look with no wisp has no rig.
+    #[test]
+    fn a_wisp_casts_with_the_will_o_wisps_own_cast() {
+        let Some(lib) = disc_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        assert!([34, 37, 38, 39, 50, 56].into_iter().all(owns), "a hit, the casts, the rest");
+        assert!([22, 23, 25, 26, 29, 33, 35, 36, 41, 42].into_iter().all(|a| !owns(a)), "the swings");
+        let wl = look(HUMAN, WISP);
+        let run = |cast: bool| -> Vec<Vec<[[f32; 4]; 4]>> {
+            let mut anims = vi::hsprite::AnimScene::<Ee>::default();
+            let mut rand = Rand(1);
+            let mut body = load_csprite(&lib, lib.lookup(HUMAN as i32).unwrap(), &mut anims, &mut AnimCache::new(), &mut rand).unwrap();
+            let mut rig = rig(&lib, HUMAN, &body, Some(&wl), 0).expect("a rig");
+            assert!((22..=44).chain(50..=53).filter(|&i| i != 34).all(|i| rig.cs.entries[i].animation[0] == 5), "the wisp's cast for every cast slot");
+            assert_eq!(rig.cs.node_ids[0], rig.cs.node_ids[1], "its hands one node");
+            let (mut frames, mut lunge, mut rest) = (Vec::new(), 0f32, None);
+            for t in (0..3000i64).step_by(33) {
+                anims.time = t;
+                body.set_locomotion(0, &anims, &mut rand);
+                body.h.process(0, &anims);
+                let c = body.h.calc_trans_about_center(&Matrix44::identity(), &anims);
+                if cast && t == 495 {
+                    rig.cs.set_action(39, &rig.anims, &mut rig.rand);
+                }
+                let (_, palette) = rig.pose(&body, &c, t).expect("posed");
+                let helm = Matrix44::mul(&body.h.nodes[node(&body) as usize].world, &c).m[3].xyz();
+                let at = rig.slot(3, &c).unwrap().m[3].xyz();
+                // in the helm, but for its cast's lunge: the will o' wisp's
+                // cast draws back, darts ahead about four wisps' width (about
+                // 1 at a head's size) and comes back; its idle bobs a tenth
+                let off = glam::Vec3::new((at.x - helm.x).0, (at.y - helm.y).0, (at.z - helm.z).0);
+                let rest = *rest.get_or_insert(off);
+                assert!(rest.length() < 0.2, "the wisp in the helm: {rest}");
+                let away = (off - rest).length();
+                assert!(away < 0.1 || (cast && (495..2500).contains(&t) && away < 1.2), "{t}: the wisp in the helm: {away} {at:?} {helm:?}");
+                lunge = lunge.max(away);
+                assert!(t < 495 || !cast || t > 1500 || rig.cs.cur[0].anim == 39, "{t}: casting");
+                assert!(body.cur[0].anim == 0 || body.cur[0].anim == 17, "{t}: the body idles: {}", body.cur[0].anim);
+                frames.push(palette);
+            }
+            assert!(!cast || lunge > 0.2, "the cast's lunge: {lunge}");
+            eprintln!("cast {cast}: the wisp's farthest from its rest {lunge}");
+            frames
+        };
+        let (cast, idle) = (run(true), run(false));
+        let moved = |i: usize| cast[i].iter().zip(&idle[i]).flat_map(|(a, b)| a.iter().flatten().zip(b.iter().flatten())).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!((0..15).all(|i| moved(i) < 1e-6), "the same before the cast");
+        assert!((16..45).any(|i| moved(i) > 0.05), "the cast moves the wisp: {:?}", (16..45).map(moved).collect::<Vec<_>>());
+        let (_, cs) = human(&lib);
+        assert!(rig(&lib, HUMAN, &cs, Some(&look(HUMAN, 0x98F8_6489)), 0).is_none(), "the control: no wisp, no rig");
     }
 
     /// On the disc (petition 3277): a female Wisp in a robe shows nothing of its
