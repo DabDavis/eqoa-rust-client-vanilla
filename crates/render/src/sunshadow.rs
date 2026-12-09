@@ -1046,6 +1046,12 @@ impl Sun {
                         if !m.casts || m.world.get().is_some_and(|b| !cascade.reaches(b) || !cascade.sampled(b)) {
                             continue;
                         }
+                        // and as it stands (`GpuModel::posed_box`): a vertex
+                        // turned from the sun put back as far as BACK_PUSH
+                        // toward the cascade, as a terrain chunk's
+                        if m.posed_box().is_some_and(|b| !cascade.reaches_chunk(b) || !cascade.sampled(b)) {
+                            continue;
+                        }
                         if !bound {
                             pass.set_bind_group(0, &r.frame_bg, &[]);
                             pass.set_bind_group(3, &self.cascades[c], &[]);

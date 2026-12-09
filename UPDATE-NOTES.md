@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · Light Shadows, Sun Shadows and Round Shadows cost less, same picture
+
+- **Light Shadows cost about a third of what they did where characters are around, and the picture is exactly the same, to the pixel.** Each light's shadow is drawn as six views around it, and every character near a light was drawn into nearly all six, because the game only knew a rough box round each character, padded on every side so it would cover any pose. The game now works out where each character's body can actually be in its current pose, and draws it only into the views it can really appear in. On Freeport's docks with every lighting option on, the lights' shadow drawing went from about 2,300 drawing commands a frame to about 750.
+- **Sun Shadows and the main picture use the same tighter boxes**, so a character just off the edge of the screen, or of a sun-shadow layer, is no longer drawn there.
+- **Round Shadows** (the soft round shadows under characters) do less arithmetic for each character: the game now works out only the few body points the round shadow actually reads, and only for characters close enough to get one.
+- Together, on Freeport's docks with every lighting option on, the processor's work per frame fell by about 15% (14.3 ms to 12.2 ms on an RTX 5070 laptop, the same on a laptop's built-in graphics, by day and walking at night), about 69 to 82 frames a second where the processor is the limit. With an upscaled texture pack the gain is the same and the pack's memory and uploads don't change.
+- Nothing else changes. Every shadow, character and light looks exactly as before.
+
 ## 2026-12-09 · Lighting holds still: fewer speckles, flicker and dancing shadows
 
 - **Traced Light on Bounce no longer speckles or shimmers.** Walls, floors and dim rooms lit by bounced light used to boil with small blinking specks, worst where light comes in through a gap or off a bright patch. Each spot's light is now smoothed against how noisy it really is, so the specks are gone while the dark edges where a wall meets the floor stay as they were. A still view settles to the same brightness as before; it just stops twinkling (5 to 7 times less frame-to-frame flicker in our test spots).
