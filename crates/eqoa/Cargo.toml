@@ -50,11 +50,17 @@ gilrs = "0.11.2"
 # names.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 sha2 = "0.10.9"
-# Texture packs' cache (`texcache`): a PNG's levels compressed to BC3 for a
-# card that draws BCn (texpresso, pure Rust, libsquish's range fit), and the
-# cache's files mapped read-only so that every client open shares one copy.
-texpresso = "2.0.2"
+# Texture packs' cache (`texcache`): the cache's files mapped read-only so
+# that every client open shares one copy.
 memmap2 = "0.9.11"
+
+# Texture packs' cache (`texcache`, `bc7`): a PNG's levels compressed to BC7
+# for a card that draws BCn, by Intel's ISPC Texture Compressor (its prebuilt
+# SIMD kernels: Windows, Linux and macOS here; no x86_64 Android one, and a
+# phone draws no BCn, so not on Android). Its C++ standard library is linked
+# by `build.rs`.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+intel_tex_2 = "0.5.0"
 
 # The disc image's picker (`discs::settle`): the desktop's own file dialog,
 # Windows' common dialog, a Mac's open panel, on Linux the XDG desktop portal
