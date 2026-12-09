@@ -59,7 +59,8 @@ struct Gi {
     // the eye less the structure's origin; w how far a bounce looks
     eye_off: vec4<f32>,
     // x 1 where the lamps' strength and reach (sun.w, zenith.w) are the
-    // torches', theirs as far as the eye is indoors (`lamp_boost`)
+    // torches', theirs as far as the eye is indoors (`lamp_boost`); y the
+    // exposure outdoors, z the most indoors, w the eye's key (`own_boost`)
     dark: vec4<f32>,
 };
 
@@ -77,6 +78,8 @@ struct Light {
 };
 
 struct Lights {
+    // `lit.wgsl`'s: w the fixed ones' mask, bit 31 the first is the
+    // personal light
     count: vec4<u32>,
     l: array<Light, 16>,
     tiles: array<vec4<u32>, 96>,
@@ -364,11 +367,36 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// The personal light's strength and reach: the lamps' own where the
+// torches boost none, the game's (1) where they do (`lit::PERSONAL_BIT`; by
+// night indoors, boosted, it lit the whole room from the player outward),
+// its strength less the torches' raised exposure (`gi.wgsl`'s
+// `gi_exposure`, from the eye's texel as `lamp_boost` reads it), as
+// `gi_own_exposure` takes it off its direct light.
+fn own_boost() -> vec2<f32> {
+    if (u.dark.x <= 0.0) {
+        return vec2<f32>(u.sun.w, u.zenith.w);
+    }
+    let e = textureLoad(tb, vec2<i32>(0, EYE_ROW), 0);
+    let base = u.dark.y;
+    var inside = max(u.dark.z, base);
+    if (e.b > 0.0) {
+        inside = clamp(u.dark.w / e.b, base, inside);
+    }
+    let exposure = mix(base, inside, clamp(e.r, 0.0, 1.0));
+    return vec2<f32>(base / max(exposure, 1e-4), 1.0);
+}
+
 // What point light `j` gives at `x` (the structure's space) facing `n`,
 // nothing in its way: its colour by the game's falloff and cosine, its
-// strength and reach `boost` (x, y: `lamp_boost`'s, read once a ray).
-fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>, boost: vec2<f32>) -> vec3<f32> {
+// strength and reach `boost` (x, y: `lamp_boost`'s, read once a ray), the
+// personal light's `own_boost`.
+fn lamp_at(j: u32, x: vec3<f32>, n: vec3<f32>, lamps: vec2<f32>) -> vec3<f32> {
     let p = lights.l[j];
+    var boost = lamps;
+    if (j == 0u && (lights.count.w & 0x80000000u) != 0u) {
+        boost = own_boost();
+    }
     let l = (p.at.xyz + u.eye_off.xyz) - x;
     let d2 = dot(l, l);
     let range = p.at.w * max(boost.y, 0.01);

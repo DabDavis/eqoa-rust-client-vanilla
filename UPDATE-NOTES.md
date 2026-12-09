@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-08 · Your own light no longer floods dark places at night
+
+- **Fixed: at night indoors, your own light lit up the whole room** and washed out everything around you (Guk, Klick'Anon, Blackburrow and other dark places). With Traced Light's Dark Places set to **Torches Only**, the torches indoors are made stronger, reach further and the view is brightened, and the light that follows your character at night was getting all of that too. It now shines just as it does outdoors at night. The torches and the daytime look are unchanged.
+
 ## 2026-12-08 · Painted Fill without the blue sparkles
 
 - **Fixed: with Traced Light on Bounce and Dark Places on Painted Fill, the wall under an awning or canopy sparkled** (Freeport's gate by its violet braziers: blue specks that came and went, plain from across the square). Painted Fill adds the game's own painted light where a spot can't see the sky overhead, and how much of the sky a spot sees is now gathered over more frames, so the fill there is even and holds still. Under an awning that still lets some sky in, the fill is a little softer than before; caves and rooms are as they were.

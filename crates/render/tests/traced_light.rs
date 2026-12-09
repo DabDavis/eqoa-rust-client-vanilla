@@ -405,6 +405,39 @@ fn torches_only_take_the_lamp_further_and_leave_the_day() {
     assert!(worst <= 3, "the open day unchanged, off by {worst}");
 }
 
+/// By night indoors the personal light took Torches Only's boost (Guk's
+/// lamps x2, reach x2) and lit the whole room from the player outward
+/// (jibrish, 2026-12-08): the same light as a lamp and as the personal light, in a
+/// roofed room under Torches Only. The lamp reaches past its own range; the
+/// personal light keeps the game's strength, reach and exposure, as without
+/// Dark Places.
+#[test]
+fn torches_only_leave_the_personal_light_the_games() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, range, color) = (Vec3::new(0.0, 3.0, 0.0), 8.0, Vec3::splat(0.6));
+    let lamp = render::PointLight { at, range, color, fixed: false, over_bake: false, key: 7 };
+    let base = view(Vec3::ZERO, 0.05);
+    let as_lamp = View { lights: Some(Lights::new(&[lamp])), ..base };
+    let as_own = View { point: Some((at, range, color)), ..base };
+    let all = [roof(-400.0, 400.0, HALF + 1.0)];
+    let torches = Gi::with(GiMode::Bounce).dark(Dark::Torches);
+    let Some(lamp_lit) = scene(torches, &as_lamp, &all, 32) else { return };
+    let Some(own) = scene(torches, &as_own, &all, 32) else { return };
+    let Some(dark) = scene(torches, &base, &all, 32) else { return };
+    let Some(own_plain) = scene(Gi::with(GiMode::Bounce), &as_own, &all, 32) else { return };
+    let (near, far) = (pixel(4.0, 0.0), pixel(12.0, 0.0));
+    eprintln!(
+        "torches: lamp near {} far {}; personal near {} far {}; none near {} far {}; personal without Dark Places near {} far {}",
+        lamp_lit[near], lamp_lit[far], own[near], own[far], dark[near], dark[far], own_plain[near], own_plain[far]
+    );
+    assert!(own[near] as f32 > dark[near] as f32 + 10.0, "the personal light still lights round it: {} against {}", own[near], dark[near]);
+    assert!(lamp_lit[far] as f32 > own[far] as f32 + 20.0, "a lamp boosted past its reach, the personal light not: {} against {}", lamp_lit[far], own[far]);
+    assert!(own[far].abs_diff(dark[far]) <= 4, "nothing of the personal light past its own reach: {} against {}", own[far], dark[far]);
+    // nor the torches' raised exposure: as bright round the player as without
+    // Dark Places (before, 176 against 103: the room washed out)
+    assert!(own[near].abs_diff(own_plain[near]) <= 4, "the personal light as without Dark Places: {} against {}", own[near], own_plain[near]);
+}
+
 #[test]
 fn dark_places_shares_see_a_roof_and_a_boxs_foot_and_the_eye_goes_indoors() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

@@ -33,7 +33,8 @@ struct Light {
 
 struct Lights {
     // x: how many of `l` are in use; y, z: the screen's tiles across and
-    // down; w: the mask of the fixed ones
+    // down; w: the mask of the fixed ones (the low 16 bits), and bit 31
+    // where the first is the personal light (`lit::PERSONAL_BIT`)
     count: vec4<u32>,
     l: array<Light, 16>,
     // each tile's mask of the lights that reach it (`lit::tile_masks`),
@@ -131,7 +132,7 @@ fn shade(i: LitOut, baked: bool) -> vec3<f32> {
     // a baked instance's colour buffers carry the fixed lights: the others
     var mask = tile_mask(i);
     if (baked) {
-        mask = mask & ~lights.count.w;
+        mask = mask & ~(lights.count.w & 0xFFFFu);
     }
     if (layer.flags.w > 0.5) {
         // VIRStrip6: the falloff alone, times 0.15, in the plant's space
