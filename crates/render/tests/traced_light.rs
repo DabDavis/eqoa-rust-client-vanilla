@@ -21,6 +21,11 @@
 //!   nothing in the open by day; the shares see a roof, a box's foot, and
 //!   the eye goes indoors under the roof; Painted Fill under an awning by
 //!   day, where a wall sees some of the sky, even and still.
+//! - Light Shadows traced with it: a lamp's shadow edge cast by a wall's end
+//!   beside it fades over the width its flame's ball gives it (a point's
+//!   was a knife's edge across the floor, Guk's lanterns' "blue squares"),
+//!   holds still, and keeps its dark side; a light of the moment's stays
+//!   sharp (its own ray).
 //!
 //! Traced Light is set for the process (`rt::set_gi`) before its device is
 //! made, so it has a test binary of its own. Needs an adapter that traces
@@ -740,4 +745,55 @@ fn bounce_light_lights_what_a_quick_turn_brings_into_view_in_a_closed_room() {
     let (w1, w2) = (worst(&first, &settled), worst(&next, &settled));
     assert!(w1 < 0.2, "the turned frame against the settled: off by {:.0}% in a band\nturned  {}\nsettled {}", w1 * 100.0, show(&first), show(&settled));
     assert!(w2 < 0.2, "the frame after the turn against the settled: off by {:.0}% in a band\nnext    {}\nsettled {}", w2 * 100.0, show(&next), show(&settled));
+}
+
+/// A wall standing on the floor from z 0 on (x 1, 10 high) and a lamp just
+/// off its end, 1 to its side and 0.5 before it: the end's shadow on the
+/// floor runs out along z = 0.5 x - 0.5, lit before it, dark behind the wall.
+/// A point light's edge is a pixel or two wide all the way out; a flame's
+/// ball (`rtgi.wgsl`'s `LAMP_SIZE`) widens it the farther from the wall's
+/// end (Guk's lanterns hung by edges and openings cast their straight lines
+/// across whole rooms, 2026-12-09).
+fn edge_scene(lamp_fixed: bool, n: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (d, q, mut r) = setup(Some(Gi::with(GiMode::Bounce)))?;
+    r.set_light_shadows(&d, true);
+    let none = |_: i32| None;
+    let wall = quad([Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 10.0, 0.0), Vec3::new(1.0, 10.0, 400.0), Vec3::new(1.0, 0.0, 400.0)], Vec3::NEG_X, layer([255; 4]));
+    let models = [r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none), r.upload(&d, &q, &wall, &[Mat4::IDENTITY.to_cols_array_2d()], &none)];
+    let draws: Vec<Draw> = models.iter().map(Draw::Model).collect();
+    let lamp = render::PointLight { at: Vec3::new(0.0, 1.0, -0.5), range: 30.0, color: Vec3::splat(0.9), fixed: lamp_fixed, over_bake: false, key: 3 };
+    let night = View { lights: Some(Lights::new(&[lamp])), ..view(Vec3::ZERO, 0.0) };
+    let a = frames(&d, &q, &mut r, &night, &draws, n);
+    assert!(r.lamps_traced(), "Light Shadows traced");
+    let b = frames(&d, &q, &mut r, &night, &draws, 1);
+    Some((a, b))
+}
+
+/// The pixels across the shadow's edge at `x` (z from 0 to 10) that are
+/// between a fifth and four fifths of the way from the dark side to the lit
+/// one; and the lit and dark sides' red.
+fn edge_width(px: &[u8], x: f32) -> (usize, f32, f32) {
+    let row: Vec<f32> = (0..=64).map(|k| px[pixel(x, k as f32 * 10.0 / 64.0)] as f32).collect();
+    let lit = row[..8].iter().cloned().fold(0.0, f32::max);
+    let dark = row[row.len() - 8..].iter().cloned().fold(255.0, f32::min);
+    let (lo, hi) = (dark + 0.2 * (lit - dark), dark + 0.8 * (lit - dark));
+    let between: Vec<usize> = (0..=64).filter(|&k| row[k] > lo && row[k] < hi).map(|k| pixel(x, k as f32 * 10.0 / 64.0)).collect();
+    let mut cols: Vec<usize> = between.iter().map(|p| p / 4 / SIZE as usize).collect();
+    cols.dedup();
+    (cols.len(), lit, dark)
+}
+
+#[test]
+fn a_lamps_shadow_edge_fades_by_its_flames_size_and_holds_still() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((soft, next)) = edge_scene(true, 48) else { return };
+    let Some((sharp, _)) = edge_scene(false, 48) else { return };
+    let (w_soft, lit, dark) = edge_width(&soft, 9.0);
+    let (w_sharp, lit_s, dark_s) = edge_width(&sharp, 9.0);
+    let (moved, _) = change(&soft, &next, 8);
+    eprintln!("edge at x 9: fixed lamp {w_soft} px (lit {lit} dark {dark}); light of the moment {w_sharp} px (lit {lit_s} dark {dark_s}); next frame {moved} px moved by more than 8");
+    assert!(lit > dark + 60.0, "the wall still shadows the floor: lit {lit} dark {dark}");
+    assert!(w_sharp <= 3, "a light of the moment's own ray: a sharp edge, {w_sharp} px");
+    assert!(w_soft >= 6, "the fixed lamp's edge fades over its flame's width: {w_soft} px");
+    assert!(moved == 0, "the edge holds still: {moved} px moved by more than 8");
 }

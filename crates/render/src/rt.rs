@@ -603,9 +603,10 @@ pub(crate) fn group3_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     };
     let mut out = vec![crate::uniform_entry(3, fs), storage(7), storage(8), storage(9)];
-    // Traced Light's: last frame's light and its dark places' shares (`rtgi`)
+    // Traced Light's: last frame's light, its dark places' shares and the
+    // fixed lamps' shadows (`rtgi`)
     if gi().is_some() && look().is_none() {
-        for binding in [10, 11] {
+        for binding in [10, 11, 12] {
             out.push(wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: fs,
@@ -652,7 +653,9 @@ pub(crate) struct Uniform {
     /// Light Shadows traced (`sunrt.wgsl`'s `rt_lamp`, `Sun::draw` sets
     /// it): x 1 while they are, y the lights (a bit each, in the order the
     /// receivers take them: `lit::listed`) inside a model's box, whose rays
-    /// only the zones' groups stop ([`STILL`])
+    /// only the zones' groups stop ([`STILL`]); z Traced Reflections' debug
+    /// view; w 1 where Traced Light made the fixed lamps' shadows last frame
+    /// (`rtgi`, `gi.wgsl`'s `gi_lamps_at`)
     pub lamps: [u32; 4],
 }
 
@@ -998,6 +1001,10 @@ pub(crate) struct Rt {
     pub(crate) traced: Cell<Traced>,
     /// Traced Light's passes and textures (`rtgi`), while set
     pub(crate) gi: Option<crate::rtgi::GiGpu>,
+    /// Light Shadows this frame (`Sun::draw`): whether traced, and the
+    /// lights inside a model's box (`Uniform::lamps`' y), for Traced Light's
+    /// lamps' shadows (`rtgi`)
+    pub(crate) lamps: Cell<(bool, u32)>,
 }
 
 impl Rt {
@@ -1079,6 +1086,7 @@ impl Rt {
             kept: Default::default(),
             traced: Default::default(),
             gi: (gi().is_some() && look().is_none()).then(|| crate::rtgi::GiGpu::new(device)),
+            lamps: Default::default(),
         })
     }
 
@@ -1104,6 +1112,7 @@ impl Rt {
         if let Some(g) = &self.gi {
             out.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&g.irr_view) });
             out.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&g.open_view) });
+            out.push(wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&g.lamps_view) });
         }
         out
     }

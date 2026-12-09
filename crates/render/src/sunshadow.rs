@@ -973,8 +973,12 @@ impl Sun {
         if let Some(rt) = &self.rt {
             let off = rt.update(r, queue, encoder, view, items);
             let mut u = rt.uniform(view, k, off);
+            let inside = if lamps { lamps_inside(view, items) } else { 0 };
+            rt.lamps.set((lamps, inside));
             if lamps {
-                u.lamps = [1, lamps_inside(view, items), 0, 0];
+                // the fixed lamps' shadows Traced Light made last frame (`rtgi`)
+                let made = rt.gi.as_ref().is_some_and(|g| g.lamps_made());
+                u.lamps = [1, inside, 0, made as u32];
             }
             // Traced Reflections' debug view (`rt::reflect_debug`)
             u.lamps[2] = rt::reflect_debug();

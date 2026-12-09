@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Soft lamp shadows: no more hard squares of light in Guk
+
+- **Torches and lanterns cast soft-edged shadows** with Ray Tracing, Light Shadows and Traced Light on. Each lamp's shadow used to be cut by a single ray to one exact point, so its edges were as sharp as a knife. A lantern hung beside an opening or a wall's corner painted straight-edged rectangles and wedges of light across the room, and where many lanterns overlap (Guk's blue lanterns) the walls were cut into flat steps of blue with straight edges. A lamp's flame is now a small glowing ball: a shadow's edge fades out over a width that grows the farther it falls from what casts it, the way a real flame's does. Every shadow is still there, a lantern's own frame and bracket included; the hard lines are gone.
+- **Faster too.** Torches and lanterns no longer send a ray from every pixel on screen: Traced Light traces their shadows at its own half size, gathers them over a few frames and smooths them without crossing an edge. In Guk with every lighting option on, a frame went from about 17 ms to 14.5 ms in the lantern room and from 22 ms to 16.5 ms in the next (an RTX 5070 laptop); outdoors, with fewer lamps, about the same.
+- Your own light, spell lights and glowing weapons keep their sharp shadows (they move, so they keep a ray of their own at every pixel), and characters' bodies take every lamp's shadow as before. A wall or floor just turned into view takes a moment to soften.
+- Without Traced Light, or with Light Shadows off, nothing changes.
+
 ## 2026-12-10 · Auto-cast: Corrupt is a buff
 
 - **Auto-cast no longer fires the necromancer's Corrupt at your enemy.** Its description ("your strikes drain the enemy's health and power to you") read as an attack's, so an auto Corrupt was cast at the foe. A proc that works through your own hits is now kept up on you as a buff, as the server treats it.

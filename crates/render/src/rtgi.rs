@@ -71,10 +71,16 @@ struct Uniform {
     horizon: [f32; 4],
     eye_off: [f32; 4],
     dark: [f32; 4],
+    lamps: [f32; 4],
 }
 
 /// The eye's pass among `Passes::pipelines` (one group a frame).
 const ADAPT: usize = 4;
+
+/// The passes among `Passes::pipelines` from which on the lamps' shadows'
+/// own (`lamp_temporal`, `lamp_blur1`, `lamp_blur2`): run only while Light
+/// Shadows are traced.
+const LAMPS: usize = 6;
 
 /// The receivers' module for Traced Light: `gi.wgsl`'s `gi_colour` in
 /// place of the fragment's colour line, Sky Light's `gi_base` for the
@@ -102,11 +108,12 @@ struct Targets {
     depth: wgpu::TextureView,
     _textures: Vec<wgpu::Texture>,
     /// by the frame's parity: trace, temporal, the first two blurs, the
-    /// eye, the last blur; Bounce Light's (its history temporal's own)
-    groups: [[wgpu::BindGroup; 6]; 2],
+    /// eye, the last blur, the lamps' three; Bounce Light's (its history
+    /// temporal's own)
+    groups: [[wgpu::BindGroup; 9]; 2],
     /// the same for Sky Light, its history the first blur's as it was (its
     /// open share blurred as before, so Sky Light is as it was)
-    sky_groups: [[wgpu::BindGroup; 6]; 2],
+    sky_groups: [[wgpu::BindGroup; 9]; 2],
 }
 
 /// Traced Light's passes and textures (`rt::Rt::gi`).
@@ -120,6 +127,14 @@ pub(crate) struct GiGpu {
     /// `gi_dark`): the same size, and a row more for the eye (`EYE_ROW`)
     _open: wgpu::Texture,
     pub(crate) open_view: wgpu::TextureView,
+    /// the fixed lamps' shadows the receivers read (`gi.wgsl`'s `gi_lamps`):
+    /// of their light at each spot, the share that comes past what stands in
+    /// the way, each colour's, gathered and blurred (`rtgi.wgsl`'s
+    /// `soft_lamps`); `MAX` large, w each texel's depth
+    _lamps: wgpu::Texture,
+    pub(crate) lamps_view: wgpu::TextureView,
+    /// whether the last run made them (Light Shadows traced then)
+    lamps_made: Cell<bool>,
     /// how far the eye is indoors and the light round it, this frame's
     /// (`EYE_TEXELS`), copied into `open`'s eye row by the last blur
     _eye: wgpu::Texture,
@@ -152,8 +167,9 @@ pub(crate) struct GiGpu {
 struct Passes {
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
-    /// trace, temporal, atrous1, atrous2, adapt (one group), atrous4
-    pipelines: [wgpu::ComputePipeline; 6],
+    /// trace, temporal, atrous1, atrous2, adapt (one group), atrous4; the
+    /// lamps' shadows' (`LAMPS` on): lamp_temporal, lamp_blur1, lamp_blur2
+    pipelines: [wgpu::ComputePipeline; 9],
     /// group 0, made at the first run (the lights' buffer is the Dynamic
     /// Lighting's, named then)
     group0: RefCell<Option<(wgpu::Buffer, wgpu::BindGroup)>>,
@@ -194,6 +210,8 @@ impl GiGpu {
         let irr_view = irr.create_view(&Default::default());
         let open = texture(device, "traced light dark places", (MAX.0, EYE_ROW + 1), true);
         let open_view = open.create_view(&Default::default());
+        let lamps = texture(device, "traced light lamps", MAX, true);
+        let lamps_view = lamps.create_view(&Default::default());
         let eye = texture(device, "traced light eye", (EYE_TEXELS, 1), true);
         let eye_view = eye.create_view(&Default::default());
         let none = texture(device, "traced light none", (1, 1), false).create_view(&Default::default());
@@ -212,6 +230,9 @@ impl GiGpu {
             irr_view,
             _open: open,
             open_view,
+            _lamps: lamps,
+            lamps_view,
+            lamps_made: Default::default(),
             _eye: eye,
             eye_view,
             passes,
@@ -263,6 +284,12 @@ impl GiGpu {
         u.moved = [moved.x, moved.y, moved.z, 0.0];
     }
 
+    /// Whether the receivers' lamps' shadows were made by the last run
+    /// (`sunrt.wgsl`'s `lamps.w`, with `gi.w`: there to read).
+    pub(crate) fn lamps_made(&self) -> bool {
+        self.lamps_made.get()
+    }
+
     /// Whether the device runs the passes (it gives the hit's vertices).
     pub(crate) fn runs(&self) -> bool {
         self.passes.is_some()
@@ -279,10 +306,13 @@ impl GiGpu {
     /// frame's view-projection relative to the eye, `lights` the Dynamic
     /// Lighting's buffer, `gi` the settings, `time` the renderer's (seconds:
     /// the eye moves by the time passed, a sixtieth where none is told, as a
-    /// shot's frames all at one time).
+    /// shot's frames all at one time). With Light Shadows traced (`rt`'s
+    /// `lamps`, Sun Shadows' this frame) the fixed lamps' shadows are made
+    /// too.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi, time: f32) {
         let Some(p) = &self.passes else { return };
+        let lamps = rt.lamps.get();
         let Some((w, h, k)) = self.frame.get() else { return };
         let inverse = rel.inverse();
         if !inverse.is_finite() {
@@ -350,6 +380,10 @@ impl GiGpu {
             // outdoors, at most indoors and the eye's key, as `gi.wgsl`'s
             // `gi_exposure` (the personal light's taken off: `own_boost`)
             dark: [if gi.mode == crate::rt::GiMode::Bounce && gi.indoor > 0.0 { 1.0 } else { 0.0 }, l.exposure, gi.indoor.max(0.0), gi.key.max(0.0)],
+            // Light Shadows traced: the lamps' shadows made here (`soft_lamps`),
+            // the lights inside a model's box (a bit each, whole in a float),
+            // and whether the last run made them (their history there)
+            lamps: [if lamps.0 { 1.0 } else { 0.0 }, (lamps.1 & 0xFFFF) as f32, if self.lamps_made.get() { 1.0 } else { 0.0 }, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let t = self.targets.borrow();
@@ -362,6 +396,9 @@ impl GiGpu {
         let groups = (small.0.div_ceil(8), small.1.div_ceil(8), 1);
         let set = if gi.mode == crate::rt::GiMode::Sky { &t.sky_groups } else { &t.groups };
         for (k, (pipeline, group)) in p.pipelines.iter().zip(&set[parity]).enumerate() {
+            if k >= LAMPS && !lamps.0 {
+                break;
+            }
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, group, &[]);
             // the eye's pass (`adapt`) one group, reading the frame at a few
@@ -370,6 +407,7 @@ impl GiGpu {
             pass.dispatch_workgroups(x, y, z);
         }
         drop(pass);
+        self.lamps_made.set(lamps.0);
         self.last.set(Some((rel, view.eye.as_dvec3(), small, s)));
         self.runs.set(runs.wrapping_add(1));
     }
@@ -426,7 +464,17 @@ impl Passes {
             })
         };
         Passes {
-            pipelines: [pipeline("trace"), pipeline("temporal"), pipeline("atrous1"), pipeline("atrous2"), pipeline("adapt"), pipeline("atrous4")],
+            pipelines: [
+                pipeline("trace"),
+                pipeline("temporal"),
+                pipeline("atrous1"),
+                pipeline("atrous2"),
+                pipeline("adapt"),
+                pipeline("atrous4"),
+                pipeline("lamp_temporal"),
+                pipeline("lamp_blur1"),
+                pipeline("lamp_blur2"),
+            ],
             layout0,
             layout1,
             group0: Default::default(),
@@ -441,8 +489,9 @@ impl Targets {
     fn new(device: &wgpu::Device, p: &Passes, g: &GiGpu, depth: &wgpu::TextureView, size: (u32, u32), shift: u32, small: (u32, u32), keep: Option<Vec<wgpu::Texture>>) -> Targets {
         // noisy, blurred once, blurred twice, history ×2, depth and normal
         // ×2; the dark places' shares accumulated, blurred, history ×2; the
-        // light's moments ×2
-        let textures = keep.filter(|k| k.len() == 13).unwrap_or_else(|| {
+        // light's moments ×2; the lamps' shadows noisy, history ×2, blurred
+        // once
+        let textures = keep.filter(|k| k.len() == 17).unwrap_or_else(|| {
             [
                 "traced light noisy",
                 "traced light gathered",
@@ -457,6 +506,10 @@ impl Targets {
                 "traced light shares history b",
                 "traced light moments a",
                 "traced light moments b",
+                "traced light lamps noisy",
+                "traced light lamps history a",
+                "traced light lamps history b",
+                "traced light lamps blurred",
             ]
             .iter()
             .map(|l| texture(device, l, small, true))
@@ -467,6 +520,7 @@ impl Targets {
         let (hist, gbuf) = ([&v[3], &v[4]], [&v[5], &v[6]]);
         let (oacc, otmp, ohist) = (&v[7], &v[8], [&v[9], &v[10]]);
         let mom = [&v[11], &v[12]];
+        let (lnoisy, lhist, ltmp) = (&v[13], [&v[14], &v[15]], &v[16]);
         // `reads` 1 to 4, the shares coming in (7), the two written (5, 6),
         // the moments coming in (8) and going out (9)
         let group = |reads: [&wgpu::TextureView; 4], shares: &wgpu::TextureView, out0: &wgpu::TextureView, out1: &wgpu::TextureView, moments: (&wgpu::TextureView, &wgpu::TextureView)| {
@@ -485,7 +539,7 @@ impl Targets {
             [
                 // the trace: the noisy light, its shares in its w; the eye
                 // (the torches' lamps follow it)
-                group([&g.irr_view, &g.open_view, none, none], none, noisy, gbuf[c], no_moments),
+                group([&g.irr_view, &g.open_view, none, none], none, noisy, gbuf[c], (none, lnoisy)),
                 // the light gathered into its history (the frames' own, not
                 // blurred), with its moments
                 group([noisy, hist[q], gbuf[c], gbuf[q]], ohist[q], hist[c], oacc, (mom[q], mom[c])),
@@ -498,6 +552,11 @@ impl Targets {
                 group([otmp, &g.open_view, tmp, gbuf[c]], none, &g.eye_view, &g.sink, no_moments),
                 // the last blur, and this frame's eye into its row
                 group([tmp, &g.eye_view, gbuf[c], none], otmp, &g.irr_view, &g.open_view, read_moments),
+                // the lamps' shadows: gathered into their history, blurred
+                // twice into the receivers'
+                group([lnoisy, lhist[q], gbuf[c], gbuf[q]], none, lhist[c], &g.sink, no_moments),
+                group([lhist[c], none, gbuf[c], none], none, ltmp, &g.sink, no_moments),
+                group([ltmp, none, gbuf[c], none], none, &g.lamps_view, &g.sink, no_moments),
             ]
         });
         // Sky Light: temporal into `acc`, the first blur's the history
@@ -505,12 +564,17 @@ impl Targets {
             let q = 1 - c;
             let read_moments = (mom[c], &g.sink2);
             [
-                group([&g.irr_view, &g.open_view, none, none], none, noisy, gbuf[c], no_moments),
+                group([&g.irr_view, &g.open_view, none, none], none, noisy, gbuf[c], (none, lnoisy)),
                 group([noisy, hist[q], gbuf[c], gbuf[q]], ohist[q], acc, oacc, (mom[q], mom[c])),
                 group([acc, none, gbuf[c], none], oacc, hist[c], ohist[c], read_moments),
                 group([hist[c], none, gbuf[c], none], ohist[c], tmp, otmp, read_moments),
                 group([otmp, &g.open_view, tmp, gbuf[c]], none, &g.eye_view, &g.sink, no_moments),
                 group([tmp, &g.eye_view, gbuf[c], none], otmp, &g.irr_view, &g.open_view, read_moments),
+                // the lamps' shadows: gathered into their history, blurred
+                // twice into the receivers'
+                group([lnoisy, lhist[q], gbuf[c], gbuf[q]], none, lhist[c], &g.sink, no_moments),
+                group([lhist[c], none, gbuf[c], none], none, ltmp, &g.sink, no_moments),
+                group([ltmp, none, gbuf[c], none], none, &g.lamps_view, &g.sink, no_moments),
             ]
         });
         Targets { size, shift, depth: depth.clone(), _textures: textures, groups, sky_groups }
@@ -521,11 +585,11 @@ impl Targets {
 mod tests {
     use super::*;
 
-    /// The uniform as rtgi.wgsl declares it: two matrices and nine vectors.
+    /// The uniform as rtgi.wgsl declares it: two matrices and ten vectors.
     #[test]
     fn the_uniform_is_the_shaders() {
-        assert_eq!(size_of::<Uniform>(), 2 * 64 + 9 * 16);
-        assert!(include_str!("rtgi.wgsl").contains("    dark: vec4<f32>,\n};"));
+        assert_eq!(size_of::<Uniform>(), 2 * 64 + 10 * 16);
+        assert!(include_str!("rtgi.wgsl").contains("    dark: vec4<f32>,\n    // Light Shadows traced") && include_str!("rtgi.wgsl").contains("    lamps: vec4<f32>,\n};"));
     }
 
     /// The eye's row is the shader's, past every half size the passes run

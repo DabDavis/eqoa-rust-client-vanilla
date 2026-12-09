@@ -66,6 +66,11 @@ struct Gi {
     // torches', theirs as far as the eye is indoors (`lamp_boost`); y the
     // exposure outdoors, z the most indoors, w the eye's key (`own_boost`)
     dark: vec4<f32>,
+    // Light Shadows traced (`soft_lamps`): x 1 while they are, y the lights
+    // inside a model's box (a bit each, `lights`' order: the zones alone stop
+    // their rays, as `sunrt.wgsl`'s `rt_lamp`), z 1 where the last run made
+    // them (their history is there to read)
+    lamps: vec4<f32>,
 };
 
 struct RtGeo {
@@ -139,6 +144,28 @@ const LUMA_STOP: f32 = 4.0;
 // +y, −y, +z, −z, then all alike), from 1 + ROUND the shares the same way
 const ROUND: i32 = 7;
 const EYE_TEXELS: i32 = 15;
+// A lamp's flame as the lamps' shadows take it (`soft_lamps`): a ball this
+// wide across (its radius), not a point. A point's shadow has an edge as
+// sharp as a knife: a lantern hung beside an opening or a wall's corner cast
+// its edges across a room as straight lines, bright on one side, dark on the
+// other, and fifteen of Guk's blue lanterns laid their shapes over one
+// another in flat steps of blue (jibrish's video of 2026-12-09). A small
+// flame, picked by jibrish in play against 0.5 and 0.25 (2026-12-09): the
+// larger washed out the shadows of what stands a step from a lamp (its own
+// frame and bracket, a spear or moss hung beside it); at 0.1 they stay,
+// their edges soft.
+const LAMP_SIZE: f32 = 0.1;
+// how far short of the point of the flame its ray stops (`sunrt.wgsl`'s
+// `RT_LAMP_NEAR`: a torch's stick, a lantern's glass), so a lamp's frame and
+// bracket past it cast as they did
+const LAMP_NEAR: f32 = 0.5;
+// how near a hit may be and still not count alone (`sunrt.wgsl`'s
+// `RT_NEAR`: a thin thing's underside does not shadow its own top)
+const RT_NEAR: f32 = 0.5;
+// the frames a texel's lamps' share gathers at most (`lamp_temporal`): fewer
+// than the light's, so a body walking past a torch leaves little of its
+// shadow behind it
+const LAMP_HISTORY: f32 = 16.0;
 // the grid of the frame's places `adapt` reads the light round the eye at
 const ROUND_W: u32 = 32u;
 const ROUND_H: u32 = 18u;
@@ -514,6 +541,116 @@ fn sun_at(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return u.sun.rgb * c;
 }
 
+// How far along a ray from `o` toward `d` (as far as `tmax`) the first thing
+// through `mask` stops it, -1 for nothing; as `sunrt.wgsl`'s `rt_lamp`, a hit
+// within `RT_NEAR` (a thin thing's underside) counting only if something
+// past it stops the ray too.
+fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
+    var t = -1.0;
+    var start = 0.01;
+    for (var k = 0; k < 2; k++) {
+        var rq: ray_query<vertex_return>;
+        rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, tmax, o, d));
+        while (rayQueryProceed(&rq)) {
+            let c = rayQueryGetCandidateIntersection(&rq);
+            if (solid(c)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        let c = rayQueryGetCommittedIntersection(&rq);
+        t = select(c.t, -1.0, c.kind == RAY_QUERY_INTERSECTION_NONE);
+        if (t < 0.0 || t >= RT_NEAR || tmax <= RT_NEAR) {
+            break;
+        }
+        start = RT_NEAR;
+    }
+    return t;
+}
+
+// The fixed lamps' shadows at `x` (the structure's space) facing `n`, two
+// rays' worth (`trace`): of the light they give there unshadowed (each by
+// the game's falloff, its strength and reach `lamp_boost`'s), the share of
+// each colour that comes past what stands in the way. A ray goes to a point
+// of one lamp's flame (a ball, `LAMP_SIZE`: the disc it shows `x`), the lamp
+// picked by how much of each colour it gives there (its share of the red,
+// the green and the blue the lamps give, summed): a torch that alone gives a
+// spot its red is picked a third of the time at least among a room of blue
+// lanterns, and what one ray brings is at most 3 for a colour (picked by its
+// brightness alone, it was picked rarely and came back many times over,
+// in red specks where a turn brought the floor into view). Gathered over
+// frames and blurred (`lamp_temporal`, `lamp_blur`) it is each spot's share
+// of the flames it sees, so a shadow's edge fades over the width a ball's
+// flame gives it, wide where what casts it stands near the lamp, narrow at a
+// body's foot. The receivers take their lamps' light whole at each fragment
+// and times this (`gi.wgsl`'s `gi_points`): a pool's falloff as sharp as
+// ever. The personal light and the lights of the moment (a spell's, a
+// glowing weapon's: they move) keep their own ray at each fragment. rgb the
+// shares (1 where no fixed lamp reaches), w 1 where one does.
+fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let k = min(lights.count.x, 16u);
+    if (u.lamps.x < 0.5 || k == 0u || u.sun.w <= 0.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let boost = vec2<f32>(lamp_boost(u.sun.w), lamp_boost(u.zenith.w));
+    let personal = (lights.count.w & 0x80000000u) != 0u;
+    var light: array<vec3<f32>, 16>;
+    var whole = vec3<f32>(0.0);
+    for (var j = 0u; j < k; j++) {
+        light[j] = vec3<f32>(0.0);
+        // a fixed light's colour w is its range's inverse, negative
+        // (`lit::LightsUniform`); the personal light is none
+        if (lights.l[j].color.w < 0.0 && !(j == 0u && personal)) {
+            light[j] = lamp_at(j, x, n, boost);
+            whole += light[j];
+        }
+    }
+    // the colours some lamp gives here; the rest take the rays' answer alone
+    let some = whole > vec3<f32>(1e-5);
+    let colours = dot(select(vec3<f32>(0.0), vec3<f32>(1.0), some), vec3<f32>(1.0));
+    if (colours <= 0.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    var share: array<f32, 16>;
+    var total = 0.0;
+    for (var j = 0u; j < k; j++) {
+        share[j] = dot(select(vec3<f32>(0.0), light[j] / max(whole, vec3<f32>(1e-6)), some), vec3<f32>(1.0));
+        total += share[j];
+    }
+    var sum = vec3<f32>(0.0);
+    for (var ray = 0; ray < 2; ray++) {
+        var left = rand() * total;
+        var pick = 0u;
+        for (var j = 0u; j < k; j++) {
+            if (share[j] > 0.0) {
+                pick = j;
+                if (left < share[j]) {
+                    break;
+                }
+                left -= share[j];
+            }
+        }
+        let to = (lights.l[pick].at.xyz + u.eye_off.xyz) - x;
+        let len = length(to);
+        // a point of the flame's disc facing `x`, evenly over it
+        let size = min(LAMP_SIZE, 0.5 * len);
+        let b = basis(to / max(len, 1e-6));
+        let r = size * sqrt(rand());
+        let phi = 2.0 * PI * rand();
+        let v = to + b[0] * (r * cos(phi)) + b[1] * (r * sin(phi));
+        let dist = length(v);
+        let mask = select(0xFFu, 1u, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
+        var seen = 1.0;
+        let reach = dist - LAMP_NEAR;
+        if (reach > 0.02 && lamp_hit(x, v / dist, reach, mask) >= 0.0) {
+            seen = 0.0;
+        }
+        // the picked lamp's share of each colour over its chance of the pick
+        let c = light[pick] / max(whole, vec3<f32>(1e-6)) * (total / share[pick]);
+        sum += select(vec3<f32>(seen), seen * c, some);
+    }
+    return vec4<f32>(sum * 0.5, 1.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let h = vec2<i32>(id.xy);
@@ -525,6 +662,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if (d >= 1.0) {
         textureStore(out0, h, vec4<f32>(0.0));
         textureStore(out1, h, vec4<f32>(0.0));
+        textureStore(moments_out, h, vec4<f32>(0.0));
         return;
     }
     let cw = unproject(p, d);
@@ -607,6 +745,9 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // w the bits, one more (a whole number half floats hold exactly)
     textureStore(out0, h, vec4<f32>(l, f32(bits + 1u)));
     textureStore(out1, h, vec4<f32>(n, w));
+    // the lamps' shadows here (after the bounce's numbers: its rays as they
+    // were), from a little off the surface as the receivers' rays leave it
+    textureStore(moments_out, h, soft_lamps(c + u.eye_off.xyz + n * (0.03 + w * 0.0012), n));
 }
 
 // The trace's bits (its w) as shares: r ran NEAR clear, g up and met
@@ -986,4 +1127,115 @@ fn atrous2(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn atrous4(@builtin(global_invocation_id) id: vec3<u32>) {
     atrous(id, 4, true);
+}
+
+// The lamps' shares (`soft_lamps`, the trace's, `ta`) added to the texel's
+// history (`tb`, last frame's, at where its surface was then, its depth and
+// normal the same: `temporal`'s way), up to `LAMP_HISTORY` frames; w the
+// frames gathered.
+@compute @workgroup_size(8, 8)
+fn lamp_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
+    let h = vec2<i32>(id.xy);
+    if (any(vec2<f32>(id.xy) >= u.size.zw)) {
+        return;
+    }
+    let g = textureLoad(gnow, h, 0);
+    if (g.w <= 0.0) {
+        textureStore(out0, h, vec4<f32>(0.0));
+        return;
+    }
+    let now = textureLoad(ta, h, 0);
+    // no fixed lamp reaches it: nothing stands in a lamp's way
+    let cur = select(vec3<f32>(1.0), now.rgb, now.w > 0.0);
+    var hist = cur;
+    var len = 0.0;
+    if (u.moved.w > 0.5 && u.lamps.z > 0.5) {
+        let c = unproject(pixel_of(h), depth_at(pixel_of(h))).xyz;
+        let q = u.prev * vec4<f32>(c + u.moved.xyz, 1.0);
+        if (q.w > 1e-4) {
+            let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+            let f = texel_at(uv);
+            let b = floor(f);
+            let t = f - b;
+            let size = vec2<i32>(u.size.zw);
+            var sum = vec4<f32>(0.0);
+            var total = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let o = vec2<i32>(k & 1, k >> 1u);
+                let tap = vec2<i32>(b) + o;
+                if (any(tap < vec2<i32>(0)) || any(tap >= size)) {
+                    continue;
+                }
+                let gp = textureLoad(gprev, tap, 0);
+                if (gp.w <= 0.0 || abs(gp.w - q.w) > 0.02 * q.w + 0.05 || dot(gp.xyz, g.xyz) < 0.8) {
+                    continue;
+                }
+                let near = select(1.0 - t, t, o == vec2<i32>(1));
+                let wt = near.x * near.y;
+                sum += textureLoad(tb, tap, 0) * wt;
+                total += wt;
+            }
+            if (total > 1e-3) {
+                hist = sum.rgb / total;
+                len = sum.w / total;
+            }
+        }
+    }
+    len = min(len + 1.0, LAMP_HISTORY);
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
+}
+
+// The lamps' shares blurred at `step` texels (twice that for a texel of
+// fewer than four frames): a 5 x 5 B-spline, each tap
+// weighed by how near its depth and its normal are to the middle's (as
+// `atrous`, not across an edge). `last`: w the middle's depth, for the
+// receivers (`gi.wgsl`'s `gi_lamps_at`); else the frames gathered.
+fn lamp_blur(id: vec3<u32>, step: i32, last: bool) {
+    let h = vec2<i32>(id.xy);
+    if (any(vec2<f32>(id.xy) >= u.size.zw)) {
+        return;
+    }
+    let g = textureLoad(gnow, h, 0);
+    let mid = textureLoad(ta, h, 0);
+    if (g.w <= 0.0) {
+        textureStore(out0, h, vec4<f32>(0.0));
+        return;
+    }
+    var k = array<f32, 3>(0.375, 0.25, 0.0625);
+    let size = vec2<i32>(u.size.zw);
+    // a texel that has gathered few frames (just come into view) is blurred
+    // twice as wide: its rays are still few
+    let wide = step * select(1, 2, mid.w < 4.0);
+    let tolerance = (0.02 * g.w + 0.05) * f32(wide);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = h + vec2<i32>(x, y) * wide;
+            if (any(q < vec2<i32>(0)) || any(q >= size)) {
+                continue;
+            }
+            let gq = textureLoad(gnow, q, 0);
+            if (gq.w <= 0.0) {
+                continue;
+            }
+            let wz = max(1.0 - abs(gq.w - g.w) / tolerance, 0.0);
+            let wn = pow(max(dot(gq.xyz, g.xyz), 0.0), 16.0);
+            let wt = k[abs(x)] * k[abs(y)] * wz * wn;
+            sum += textureLoad(ta, q, 0).rgb * wt;
+            total += wt;
+        }
+    }
+    let c = select(mid.rgb, sum / total, total > 1e-6);
+    textureStore(out0, h, vec4<f32>(c, select(mid.w, g.w, last)));
+}
+
+@compute @workgroup_size(8, 8)
+fn lamp_blur1(@builtin(global_invocation_id) id: vec3<u32>) {
+    lamp_blur(id, 1, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn lamp_blur2(@builtin(global_invocation_id) id: vec3<u32>) {
+    lamp_blur(id, 2, true);
 }

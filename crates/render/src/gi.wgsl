@@ -51,6 +51,10 @@
 
 @group(3) @binding(10) var gi_irr: texture_2d<f32>;
 @group(3) @binding(11) var gi_dark: texture_2d<f32>;
+// the fixed lamps' shadows (`rtgi.wgsl`'s `soft_lamps`): of their light at
+// each spot, the share that comes past what stands in the way, per colour;
+// w the texel's depth
+@group(3) @binding(12) var gi_lamps: texture_2d<f32>;
 
 fn gi_lin(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
@@ -319,13 +323,17 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // The point lights at the fragment (the game's falloff and cosine, every
 // light: the bake that held the fixed ones is dropped), in linear light;
-// each stopped by what stands before it while Light Shadows are on
-// (`rt_lamp`, a ray to it). The personal light keeps the game's strength
+// each stopped by what stands before it while Light Shadows are on: a
+// fixed lamp (a torch's, a lantern's) by the share Traced Light gathered of
+// its flame's ball (`gi_lamps_at`), the rest by a ray to it (`rt_lamp`). The
+// personal light keeps the game's strength
 // and reach under the torches' boost (`gi_own`), and its outdoor exposure
 // (`gi_own_exposure`).
 fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
     var s = vec3<f32>(0.0);
     var own = vec3<f32>(0.0);
+    var lamps = vec3<f32>(0.0);
+    let soft = gi_lamps_at(i);
     let reach = max(gi_boost(sun.zenith.w), 0.01);
     // the screen's tiles hold the lights by their own reach: past it, all
     var mask = tile_mask(i);
@@ -352,14 +360,72 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
         if (c <= 0.0) {
             continue;
         }
-        let v = gi_lin(p.color.rgb) * ((1.0 - d / range) * c * rt_lamp(j, i, n));
+        // a fixed lamp's shadow as Traced Light gathered it (`gi_lamps_at`),
+        // its flame a ball; the personal light's and a light of the
+        // moment's (they move) by their own ray, as where none was gathered
+        // (a branch, not `select`: that would trace the ray all the same)
+        let fixed = soft.w > 0.0 && p.color.w < 0.0 && !personal;
+        var seen = 1.0;
+        if (!fixed) {
+            seen = rt_lamp(j, i, n);
+        }
+        let v = gi_lin(p.color.rgb) * ((1.0 - d / range) * c * seen);
         if (personal) {
             own += v;
+        } else if (fixed) {
+            lamps += v;
         } else {
             s += v;
         }
     }
+    s += lamps * soft.rgb;
     return s * gi_boost(sun.scales.y) + own * (gi_own(sun.scales.y) * gi_own_exposure());
+}
+
+// Last frame's fixed lamps' shadows at the fragment (`gi_lamps`): rgb the
+// share of their light that comes past what stands in the way, w 1 where a
+// texel of its own surface holds it. 0 where there is none to read (Light
+// Shadows not traced last frame, a spot outside last frame's view or just
+// come out from behind something, a body its bones pose, a plant, past where
+// the lamps' shadows end): the lamps' own rays then (`rt_lamp`).
+fn gi_lamps_at(i: LitOut) -> vec4<f32> {
+    if (sun.gi.w < 0.5 || sun.lamps.x == 0u || sun.lamps.w == 0u || gi_posed(i) || layer.flags.w > 0.5 || i.misc.y >= sun.params.z) {
+        return vec4<f32>(0.0);
+    }
+    let q = sun.prev * vec4<f32>(i.rel + sun.moved.xyz, 1.0);
+    if (q.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let uv = (q.xy / q.w) * vec2<f32>(0.5, -0.5) + 0.5;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    // as `gi_taps`: the four nearest texels, each by how near its depth is
+    let s = sun.gi_size.z;
+    let size = ceil(sun.gi_size.xy / s);
+    let f = (uv * sun.gi_size.xy - 0.5 * s - 0.5) / s;
+    let b = floor(f);
+    let t = f - b;
+    let last = vec2<i32>(size) - vec2<i32>(1);
+    let tolerance = 0.03 * q.w + 0.1;
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let at = clamp(vec2<i32>(b) + o, vec2<i32>(0), last);
+        let v = textureLoad(gi_lamps, at, 0);
+        if (v.w <= 0.0) {
+            continue;
+        }
+        let near = select(1.0 - t, t, o == vec2<i32>(1));
+        let w = (near.x * near.y + 1e-4) * max(1.0 - abs(v.w - q.w) / tolerance, 0.0);
+        sum += v.rgb * w;
+        total += w;
+    }
+    if (total <= 1e-5) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / total, 1.0);
 }
 
 // The personal light's knob: the lamps' own where the torches boost none,
