@@ -8,6 +8,8 @@
 //!   the floor far from it.
 //! - Bounce Light by night: a torch among sixteen lights bounces its light
 //!   steadily, with no pixel sparkling from one frame to the next.
+//! - Bounce Light on a body its bones pose (a character's) as it moves: even
+//!   across it, not speckled, as a still box beside it is.
 //! - Bounce Light on a plant (the radial flora, no normal): the sun on it
 //!   alike above the eye's height and below it.
 //! - Bounce Light as the camera turns: what a quick turn brings into view
@@ -260,6 +262,74 @@ fn bounce_light_by_lamps_holds_still_from_frame_to_frame() {
     assert!(after[near] > 8, "the torch's light bounced onto the floor round it: {:?}", &after[near..near + 3]);
     assert!(most <= 32, "a pixel sparkled from one frame to the next: moved by {most}");
     assert!(moved * 1000 < (SIZE * SIZE) as usize, "{moved} pixels moved by more than 12 from one frame to the next");
+}
+
+/// The lightest less the darkest of the pixels within `r` of the picture's
+/// point over (`x`, `z`) at height `y` (the eye overhead at `HALF`), and
+/// their mean, by the mean of their channels.
+fn spread(px: &[u8], x: f32, y: f32, z: f32, r: i32) -> (u8, f32) {
+    let k = HALF / (HALF - y);
+    let (cx, cz) = ((((x * k / HALF) * 0.5 + 0.5) * SIZE as f32) as i32, (((z * k / HALF) * 0.5 + 0.5) * SIZE as f32) as i32);
+    let mut v = Vec::new();
+    for dz in -r..=r {
+        for dx in -r..=r {
+            let i = (((cz + dz) * SIZE as i32 + cx + dx) * 4) as usize;
+            v.push(((px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32) / 3) as u8);
+        }
+    }
+    let mean = v.iter().map(|&a| a as f32).sum::<f32>() / v.len() as f32;
+    (v.iter().max().unwrap() - v.iter().min().unwrap(), mean)
+}
+
+/// A body its bones pose (a character walking: each frame its palette moves
+/// it) under Bounce Light, its light alone (debug view 1): even across a
+/// side half turned to the sky and half to the sunlit floor (its rays meet
+/// either, as a face's do) as it bobs, as the same side of a still box
+/// beside it. Read from last frame's texels, which follow the eye alone, the
+/// side took another spot's light and its own texels' one ray each (their
+/// depth changed every frame, so none kept a history): speckled, as
+/// jibrish's video of 2026-12-09 showed a face and hands as he walked.
+#[test]
+fn bounce_light_on_a_moving_posed_body_is_even() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let mut body = cube(Vec3::ZERO, 2.0);
+    body.bones = vec![[0, 255, 255, 255]; body.pos.len()];
+    body.weights = vec![[255, 0, 0, 0]; body.pos.len()];
+    body.skinned = true;
+    // each box turned 45 degrees about z: its +x side faces up and +x
+    let turn = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let still_at = Vec3::new(-9.0, 2.0, 0.0);
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let b = r.upload(&d, &q, &body, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let still = r.upload(&d, &q, &cube(Vec3::ZERO, 2.0), &[(Mat4::from_translation(still_at) * turn).to_cols_array_2d()], &none);
+    let v = view(Vec3::splat(0.9), 0.2);
+    let draws = [Draw::Model(&f), Draw::Model(&b), Draw::Model(&still)];
+    // the side's middle: its centre's offset turned
+    let side = turn.transform_vector3(Vec3::new(2.0, 0.0, 0.0));
+    // up and down a unit and a half each frame
+    let mut px = Vec::new();
+    let mut worst = 0u8;
+    for k in 0..48 {
+        let up = if k % 2 == 0 { 1.5 } else { 0.0 };
+        let at = Vec3::new(4.0, 2.0 + up, 0.0);
+        r.set_palette(&q, &b, &[(Mat4::from_translation(at) * turn).to_cols_array_2d()]);
+        px = render::capture(&d, &q, &mut r, SIZE, SIZE, &v, &draws, None);
+        if k >= 24 {
+            let s = at + side;
+            worst = worst.max(spread(&px, s.x, s.y, s.z, 2).0);
+        }
+    }
+    let s = Vec3::new(4.0, 2.0, 0.0) + side;
+    let (moving, lit) = spread(&px, s.x, s.y, s.z, 2);
+    let c = still_at + side;
+    let (calm, calm_lit) = spread(&px, c.x, c.y, c.z, 2);
+    eprintln!("the moving body's side: spread {moving} (worst of the last 24 frames {worst}), mean {lit:.1}; the still box's: spread {calm}, mean {calm_lit:.1}");
+    assert!(lit > 8.0, "the bounce light reaches the moving body's side: mean {lit:.1}");
+    assert!(worst <= calm.max(4) + 8, "the moving body's side speckled: {worst} from darkest to lightest, the still box's {calm}");
 }
 
 /// A roof over the floor from x `x0` to `x1` at height `y`, just over the

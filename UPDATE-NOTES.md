@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · No more speckles on characters as they move under Bounce
+
+- **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.
+
 ## 2026-12-08 · Three settings codes: options, UI and keybinds
 
 - **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.

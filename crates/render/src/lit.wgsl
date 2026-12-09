@@ -52,7 +52,8 @@ struct LitOut {
     @location(1) base: vec4<f32>,
     // x: 1 none, 0 all fog; y: the depth before the camera, the level's
     // (1/Q); z: the vertex alpha a flora plant's fade is (1 for the rest);
-    // w: a plant's 1/scale (its own space's distances)
+    // w: a plant's 1/scale (its own space's distances); for the rest 1, or
+    // 0 where its bones pose it (a character's body: `gi.wgsl`'s `gi_posed`)
     @location(2) misc: vec4<f32>,
     // the position relative to the eye, and the normal in the world
     @location(3) rel: vec3<f32>,
@@ -98,7 +99,7 @@ fn vs_lit(v: VsIn) -> LitOut {
     o.nrm = (model * nrm).xyz;
     let ambient = frame.ambient.rgb + layer.emissive.rgb;
     o.base = vec4<f32>(v.color.rgb + ambient + v.static_light.rgb, v.color.a * v.static_light.a);
-    o.misc = vec4<f32>(fog, o.clip.w, 1.0, 1.0);
+    o.misc = vec4<f32>(fog, o.clip.w, 1.0, select(1.0, 0.0, wsum > 0.0));
     if (layer.flags.w > 0.5) {
         o.base = vec4<f32>(ambient + frame.sun.rgb * 0.15, 0.0);
         o.misc.z = v.static_light.a;
