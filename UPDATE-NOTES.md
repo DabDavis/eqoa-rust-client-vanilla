@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Auto Target Swap leaves you targeting yourself
+
+- **Fixed: with Auto Target Swap on, targeting yourself to heal or buff yourself in a fight was swapped straight back to the creature or duel opponent hitting you,** so a heal meant for you went to them instead (a cleric's heal landed on her duel opponent). Auto Target Swap now never takes your target off yourself; a friend you target (a merc, a group member) is still swapped for your attacker as before.
+
 ## 2026-12-10 · Your spells, abilities and quick chat are back
 
 - **Fixed: after today's earlier update, a login came in with an empty spell book and ability bars, and the L2 quick-chat menu showed four "?" instead of your lines.** Nothing was lost: your spells, abilities, quest list and quick-chat lines were all still on the server, but the game stopped reading them when you entered the world. Update (or reload the page) and log in again, and they are all there as before.
