@@ -54,6 +54,39 @@ pub fn worn_by_a_race(model: u32, races: Option<&Creation>) -> bool {
     model != 0 && (races.is_some_and(|c| c.races.iter().any(|r| r.body.contains(&model))) || crate::raceopts::offered_body(model))
 }
 
+/// The were forms' bodies: the illusions go-eqoa-server's were spells put on
+/// (Werewolf Form and Wolfwere, Ratwere, Lionwere and Lionesswere, Bearwere,
+/// Gatorwere, and the feral, dire, sabretooth and primordial forms), the same
+/// sixteen on Heirloom and Live (2026-12-10; their records name each body
+/// byte for byte the other way round).
+pub const WERE_BODIES: [u32; 16] = [
+    0xDBED_A323, 0xAE64_AA62, 0xAE64_AA63, 0x82A6_9570, 0x1138_0781, 0xDA72_BCD5, 0x485A_D952, 0x485A_D953,
+    0x0614_BF03, 0x0614_BF04, 0xD91A_A17D, 0x1517_DBC3, 0x1517_DBC4, 0x2C1D_8724, 0x3E0E_BFE1, 0x9112_20E2,
+];
+
+/// Whether the player's character `name`, drawn in `model`, is in a were form
+/// (Live petition 5988: "On live wereforms had no armor"): one of the were
+/// bodies (`WERE_BODIES`) that is not its own race's. The primordial gator's
+/// body is the lizardman's own, and the gatorwere's another lizardman's, so a
+/// lizardman (by the race words the server sends for the name, `racelabel`,
+/// and its races' bodies, or the body its options chose, `raceopts`) in its
+/// own body is no were.
+pub fn were_form(model: u32, name: &str, races: Option<&Creation>) -> bool {
+    if !WERE_BODIES.contains(&model) {
+        return false;
+    }
+    let own = crate::racelabel::long(name).is_some_and(|race| {
+        races.is_some_and(|c| c.races.iter().any(|r| r.name == race && r.body.contains(&model))) || crate::raceopts::look_of(name).is_some_and(|l| l.body == model)
+    });
+    !own
+}
+
+/// A look with nothing worn: no armour in any slot nor its colours, no robe,
+/// no trims; the hair and the face kept. What a were form is dressed in.
+pub fn unarmoured(look: vi::cust::Look) -> vi::cust::Look {
+    vi::cust::Look { armor: [0; 6], armor_color: None, robe: -1, robe_color: None, trim_color: None, ..look }
+}
+
 /// Keeps `cs`'s item nodes posed by its animations at every distance (petition
 /// 2310, the owner, 2026-11-18: "Fix it in vanilla", a departure from the
 /// game, which drew it so too). `ProcessPlayList` gives a node at or past the
@@ -347,6 +380,33 @@ mod tests {
 
     const GARGOYLE: u32 = 0xB4D2_D132;
     const MOUSE_FORM: u32 = 0x8150_E6AF;
+
+    /// Live petition 5988: a player in a were form wears no armour. Every
+    /// were body is a were form for a race of the game's, or one of the
+    /// server's of another body; the lizardman's own body (the primordial
+    /// gator's) is its own, and so is a body its options chose (here none);
+    /// a body no were spell puts on is none.
+    #[test]
+    fn a_were_form_is_a_were_body_not_its_own_races() {
+        let lizard = 0x9112_20E2;
+        let mut c = races(&[[lizard, lizard]]);
+        c.races[0].name = "Lizardman".into();
+        crate::racelabel::set([("Sslith".to_string(), std::rc::Rc::new(crate::racelabel::Label { long: "Lizardman".into(), short: "Liz".into() }))].into_iter().collect());
+        for &w in &WERE_BODIES {
+            assert!(were_form(w, "Bob", Some(&c)), "{w:#010X}: a human's were form");
+            assert!(were_form(w, "Bob", None), "{w:#010X}: no races listed");
+        }
+        assert!(!were_form(lizard, "Sslith", Some(&c)), "the lizardman's own body");
+        assert!(were_form(0xDBED_A323, "Sslith", Some(&c)), "a lizardman as a werewolf");
+        assert!(were_form(0x2C1D_8724, "Sslith", Some(&c)), "the gatorwere's: not the lizardman's chosen body");
+        assert!(!were_form(0x70D8_98C6, "Bob", Some(&c)), "a human's own body");
+        assert!(!were_form(GARGOYLE, "Bob", Some(&c)), "no were spell's");
+        crate::racelabel::clear();
+        let worn = vi::cust::Look { armor: [3; 6], armor_tint: [2; 6], hair: [1, 2, 3], face: 4, robe: 5, robe_tint: 6, armor_color: Some([[9; 4]; 6]), robe_color: Some([9; 4]), item_color: Some([[8; 4]; 3]), trim_color: Some([[7; 4]; 6]) };
+        let bare = unarmoured(worn);
+        assert_eq!((bare.armor, bare.robe, bare.armor_color, bare.robe_color, bare.trim_color), ([0; 6], -1, None, None, None));
+        assert_eq!((bare.hair, bare.face, bare.item_color), (worn.hair, worn.face, worn.item_color), "the rest kept");
+    }
 
     fn races(bodies: &[[u32; 2]]) -> Creation {
         let race = |(k, &body): (usize, &[u32; 2])| Race { id: 11 + k as i32, like: 9, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body, name: format!("R{k}"), short: "R".into(), desc: String::new() };
