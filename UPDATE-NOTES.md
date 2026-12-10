@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Hold R2 and press Square to change chat tabs
+
+- **With a controller, hold R2 and press Square to go to the next chat tab.** Each press moves on to the next tab you have set up (Extended > UI > Chat Tabs), or the next chat window you have pulled out on its own, and after the last it goes back round to Main. It is the same as holding C and pressing Tab on a keyboard. Let go of R2 and the chat closes as before.
+- If an item link's window is open, Square while holding R2 still turns its description's page, as before.
+- Without chat tabs nothing changes.
+
 ## 2026-12-10 · Soft lamp shadows: no more hard squares of light in Guk
 
 - **Torches and lanterns cast soft-edged shadows** with Ray Tracing, Light Shadows and Traced Light on. Each lamp's shadow used to be cut by a single ray to one exact point, so its edges were as sharp as a knife. A lantern hung beside an opening or a wall's corner painted straight-edged rectangles and wedges of light across the room, and where many lanterns overlap (Guk's blue lanterns) the walls were cut into flat steps of blue with straight edges. A lamp's flame is now a small glowing ball: a shadow's edge fades out over a width that grows the farther it falls from what casts it, the way a real flame's does. Every shadow is still there, a lantern's own frame and bracket included; the hard lines are gone.

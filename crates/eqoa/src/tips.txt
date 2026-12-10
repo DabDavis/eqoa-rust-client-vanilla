@@ -86,6 +86,7 @@ all: You can press X, or L3, to run without holding the stick.
 all: You can press F to assist: target whatever your target is fighting.
 all: You can press 1 to 6 to target yourself, your group and your pet.
 all: You can hold R2, or C, to scroll back through the chat.
+all: With chat tabs set up, you can hold R2 and press Square to go to the next tab (or hold C and press Tab).
 all: You can select chat lines with the mouse and copy them.
 all: You can Shift+click an item to link it in chat for others to see.
 all: You can hold a quick bar's ability, or right-click it, to have it cast by itself.
