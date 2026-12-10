@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Weres & Vampires quest filter
+
+- **The map's Quests list has a new filter, Weres & Vampires**: the quests of the wolf, bear, rat, lion and gator were lines, the werehunters' and the vampires', and the quests that lead to them.
+- On a quest's card, a quest of one of those lines now says so, for example *Starts the ratwere line* on its first quest and *Part of the ratwere line* on the rest, whichever filter is on. (This needs the server's update too; until then the filter shows every quest.)
+
 ## 2026-12-10 · The Icetomb arena has its own music
 
 - **The Icetomb raid arena plays its own song: "Carol of the Bells (The Black Crown)".** It starts when your arena introduction ends (at once if you have already seen it) and plays while you are in the arena, in a fight and out of one, in place of the battle music. It stops when the Named King falls or when you leave.

@@ -516,11 +516,11 @@ mod tests {
             let c = Chrome { quests: Some(true), quest_filter: Some(Filter::Spells.label()), quest_list: Some(list.clone()), ..chrome(keyboard) };
             let hits = draw(&mut NullRaster, &vui(), &c);
             let rows_hit: Vec<i32> = hits.iter().map(|h| h.1).filter(|k| (super::super::KEY_QUEST_ROW..super::super::KEY_QUEST_ROW + 100).contains(k)).collect();
-            assert_eq!(rows_hit, (0..7).map(|i| super::super::KEY_QUEST_ROW + i).collect::<Vec<_>>());
+            assert_eq!(rows_hit, (0..8).map(|i| super::super::KEY_QUEST_ROW + i).collect::<Vec<_>>());
             let mut w = Words::default();
             draw(&mut w, &vui(), &c);
             let line = if keyboard { "Quests: Spells (J or Quests to change)" } else { "Quests: Spells (Quests to change)" };
-            assert!(w.0.iter().any(|s| s == line) && w.0.iter().any(|s| s == "Quests") && w.0.iter().any(|s| s == "Hunt & Gather") && w.0.iter().any(|s| s == "Hide Quests"), "{:?}", w.0);
+            assert!(w.0.iter().any(|s| s == line) && w.0.iter().any(|s| s == "Quests") && w.0.iter().any(|s| s == "Hunt & Gather") && w.0.iter().any(|s| s == "Weres & Vampires") && w.0.iter().any(|s| s == "Hide Quests"), "{:?}", w.0);
             let legend = if keyboard { KEY_LEGEND_QUESTS[2] } else { PAD_LEGEND_QUESTS[2].1 };
             assert!(w.0.iter().any(|s| s == legend), "its legend: {:?}", w.0);
             // the control: down

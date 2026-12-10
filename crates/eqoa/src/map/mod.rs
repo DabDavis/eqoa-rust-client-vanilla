@@ -85,7 +85,7 @@
 //! a pad, the Quests button) shows or hides them, as Extended's Quest Markers
 //! does; on a server that takes a quest filter it opens the Quests list
 //! instead (`quests::FilterList`): every quest, Spells, Armour, New Places,
-//! Epic & Path, Hunt & Gather, or Hide Quests.
+//! Epic & Path, Hunt & Gather, Weres & Vampires, or Hide Quests.
 
 // the names of a world's dark corners (`beyond`: Tunaria's south-west, "Frontiers")
 pub mod beyond;

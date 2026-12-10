@@ -31,7 +31,11 @@
 //! whose set is then the filter's quests and the quests that lead to them, and
 //! the next of each chain the player's level keeps from it, flagged for later
 //! (`net::session::QUEST_FLAG_LATER`): such a mark is faded ([`LATER`]) and
-//! its card says the level ("For level 40").
+//! its card says the level ("For level 40"). Weres & Vampires (the owner,
+//! 2026-12-10; Live petition 5996: a player did a quest not knowing it opens
+//! the ratwere line) is the were lines', the werehunters' and the vampires'
+//! quests; a server that takes it says on such a card "Starts the ratwere
+//! line", and one before it shows every quest for it.
 
 use super::view::View;
 use net::session::QuestMark;
@@ -67,11 +71,12 @@ pub enum Filter {
     Places,
     Epic,
     Hunt,
+    Weres,
 }
 
 impl Filter {
     /// The list's filters, in its order.
-    pub const LIST: [Filter; 6] = [Filter::All, Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt];
+    pub const LIST: [Filter; 7] = [Filter::All, Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt, Filter::Weres];
 
     /// Its row in the list and on the Quests button.
     pub fn label(self) -> &'static str {
@@ -82,6 +87,7 @@ impl Filter {
             Filter::Places => "New Places",
             Filter::Epic => "Epic & Path",
             Filter::Hunt => "Hunt & Gather",
+            Filter::Weres => "Weres & Vampires",
         }
     }
 
@@ -94,6 +100,7 @@ impl Filter {
             Filter::Places => "places",
             Filter::Epic => "epic",
             Filter::Hunt => "hunt",
+            Filter::Weres => "weres",
         }
     }
 
@@ -111,6 +118,7 @@ impl Filter {
             Filter::Places => 4,
             Filter::Epic => 8,
             Filter::Hunt => 16,
+            Filter::Weres => 32,
         }
     }
 }
@@ -393,16 +401,19 @@ mod tests {
     #[test]
     fn the_quests_list_and_its_filters() {
         let r = rows();
-        assert_eq!(r.len(), 7);
-        assert_eq!((r[0], r[6]), (Row::Show(Filter::All), Row::Hide));
-        assert_eq!(r.iter().map(|&x| row_label(x)).collect::<Vec<_>>(), ["All Quests", "Spells", "Armor", "New Places", "Epic & Path", "Hunt & Gather", "Hide Quests"]);
+        assert_eq!(r.len(), 8);
+        assert_eq!((r[0], r[7]), (Row::Show(Filter::All), Row::Hide));
+        assert_eq!(
+            r.iter().map(|&x| row_label(x)).collect::<Vec<_>>(),
+            ["All Quests", "Spells", "Armor", "New Places", "Epic & Path", "Hunt & Gather", "Weres & Vampires", "Hide Quests"]
+        );
         let mut l = FilterList::default();
         l.show(true, Filter::Epic);
         assert_eq!((l.open, r[l.sel]), (true, Row::Show(Filter::Epic)));
         l.show(false, Filter::Epic);
         assert_eq!(r[l.sel], Row::Hide, "hidden: on Hide Quests");
         l.step(1);
-        assert_eq!(l.sel, 6, "stops at the end");
+        assert_eq!(l.sel, 7, "stops at the end");
         l.sel = 0;
         l.step(-1);
         assert_eq!(l.sel, 0, "and the start");
@@ -410,6 +421,6 @@ mod tests {
             assert_eq!(Filter::from_key(f.key()), f);
         }
         assert_eq!(Filter::from_key("nonsense"), Filter::All);
-        assert_eq!(Filter::LIST.map(Filter::bits), [0, 1, 2, 4, 8, 16]);
+        assert_eq!(Filter::LIST.map(Filter::bits), [0, 1, 2, 4, 8, 16, 32]);
     }
 }

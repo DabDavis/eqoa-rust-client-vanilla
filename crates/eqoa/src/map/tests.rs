@@ -976,13 +976,18 @@ fn the_quests_list_takes_a_filter() {
     // Hide Quests by a click on its row (the chrome's hit), and shown again
     // by a filter's
     m.key(key::R3, true);
-    assert!(m.key(KEY_QUEST_ROW + 6, true));
+    assert!(m.key(KEY_QUEST_ROW + 7, true));
     assert!(!crate::settings::quest_markers() && !m.quest_list.open, "hidden");
     m.key(key::R3, true);
-    assert_eq!(m.quest_list.sel, 6, "opened on Hide Quests");
+    assert_eq!(m.quest_list.sel, 7, "opened on Hide Quests");
     m.key(KEY_QUEST_ROW + 5, true);
     assert!(crate::settings::quest_markers(), "a filter shows them again");
     assert_eq!(crate::settings::quest_filter(), Filter::Hunt);
+    // Weres & Vampires, the row before Hide Quests
+    m.key(key::R3, true);
+    m.key(KEY_QUEST_ROW + 6, true);
+    assert_eq!(crate::settings::quest_filter(), Filter::Weres);
+    assert_eq!(Filter::Weres.bits(), 32, "the server's bit");
     // the lists close each other
     m.key(key::R3, true);
     m.key(KEY_PLACES, true);
