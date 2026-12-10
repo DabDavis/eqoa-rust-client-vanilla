@@ -383,6 +383,10 @@ pub struct Play {
     /// Each carried slot's last updates (`CarrySample`), drawn `CARRY_DELAY`
     /// behind the newest along a curve through them (`carry_at`).
     carry_buf: Vec<std::collections::VecDeque<CarrySample>>,
+    /// Each slot's last update as the server sent it, before a floor stood
+    /// it (`ServerAt`): where a decoration's art taken as a creature goes
+    /// back to once it is known for art (`art_put_back`).
+    server_at: Vec<Option<ServerAt>>,
     /// Each entity's actor in the walker's collision world (`m_actor`), by
     /// slot (`place_actors`), and the player's own (`place_self_actor`): what
     /// a walk stops at. The scene they are in (`World::serial`), and the
@@ -1131,6 +1135,33 @@ struct CarrySample {
     heading: f32,
 }
 
+/// An entity's last update as the server sent it, before a floor of the scene
+/// stood it: the entity, when (the game's ms), where, its heading and pitch,
+/// its velocity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ServerAt {
+    id: u32,
+    ms: i64,
+    pos: [f32; 3],
+    hpr: [f32; 3],
+    vel: [f32; 3],
+}
+
+/// A decoration's art (`decorlights::is_art`) whose last update was taken
+/// before its art was known (`carried` false: the decorations' set still on
+/// its way behind it, at a login among a busy town's messages) was taken as a
+/// creature and stood on a floor of the scene, and a decoration standing still
+/// is sent nothing more to put it right (the owner, 2026-12-07: "the sleigh is
+/// on santas head on my screen": stood on its own deck, a step higher each
+/// frame, until `jump::ground` passed over a creature's own actor). Where it
+/// goes back to, the update `at` the server sent for entity `id`, and the
+/// sample it is carried from (`carry_at`); None when it was taken as art, or
+/// `at` is another's.
+fn art_put_back(carried: bool, at: Option<ServerAt>, id: u32) -> Option<(ServerAt, CarrySample)> {
+    let at = at.filter(|s| !carried && s.id == id)?;
+    Some((at, CarrySample { ms: at.ms, pos: at.pos, vel: at.vel, heading: at.hpr[0] }))
+}
+
 /// Where `buf`'s creature is at `t`: between two updates on the cubic through
 /// both with their velocities (Hermite: no corner at an update), the heading
 /// turned the short way between theirs; past the newest, carried on along its
@@ -1205,6 +1236,22 @@ mod carried {
         let h = carry_at(&buf, 1250).unwrap().1;
         let want = 6.4 + (0.1 - 6.4 + std::f32::consts::TAU) / 2.0;
         assert!((h - want).abs() < 1e-4, "the short way: {h} against {want}");
+    }
+
+    /// The sleigh's update taken as a creature's (its art not yet known) goes
+    /// back to where the server sent it, wherever a floor stood it since; one
+    /// taken as art, or another entity's update, is left alone.
+    #[test]
+    fn the_sleigh_goes_back_where_the_server_put_it() {
+        // Heirloom's sleigh by the Freeport tree, facing pi
+        let at = ServerAt { id: 7, ms: 4000, pos: [25285.1, 54.1, 15768.9], hpr: [std::f32::consts::PI, 0.0, 0.0], vel: [0.0; 3] };
+        let (back, sample) = art_put_back(false, Some(at), 7).expect("taken as a creature: put back");
+        assert_eq!(back.pos, [25285.1, 54.1, 15768.9], "the server's height, not its deck's");
+        assert_eq!(sample, CarrySample { ms: 4000, pos: [25285.1, 54.1, 15768.9], vel: [0.0; 3], heading: std::f32::consts::PI });
+        assert_eq!(carry_at(&std::collections::VecDeque::from([sample]), 60_000).map(|c| c.0), Some([25285.1, 54.1, 15768.9]), "and stays there");
+        assert_eq!(art_put_back(true, Some(at), 7), None, "taken as art: carried already");
+        assert_eq!(art_put_back(false, Some(at), 8), None, "another entity's update");
+        assert_eq!(art_put_back(false, None, 7), None, "no update heard");
     }
 }
 
@@ -4384,8 +4431,7 @@ impl Play {
         // Msg000D reads `m_speed` out of the dump
         let speed = dump.speed;
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
-        p.take_abilities();
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
         let now = p.session.now() as i64;
@@ -5073,7 +5119,12 @@ impl Play {
                     // the sleigh on its tour), for `carried_by`
                     let movers = flying_vehicles(&self.entities.slots);
                     let mut carry = false;
+                    let heard = &mut self.server_at[slot];
                     self.entities.channel(slot, &data, self_id, now, UPDATE_RATE, |e| {
+                        // as the server sent it, before a floor stands it
+                        // (`art_put_back`)
+                        let vel = e.creature.as_ref().map_or([0.0; 3], |c| c.velocity);
+                        *heard = Some(ServerAt { id: e.id, ms: game_ms, pos: e.pos, hpr: e.hpr, vel });
                         // the vehicle itself, or one flying with it: where the
                         // server puts it, never dropped onto a floor (the
                         // owner, 2026-11-17: "santa is clipping through the
@@ -5117,7 +5168,9 @@ impl Play {
                             // height (`jump`), the rest on the ground
                             let aloft = e.creature.as_ref().is_some_and(|c| crate::jump::aloft(jumps, c));
                             *vy = e.creature.as_ref().filter(|_| aloft).map(|c| F::new(c.velocity[1]));
-                            let stood = crate::jump::ground(scene, skel, aloft, &mut pos, &mut hpr);
+                            // never on its own actor (`jump::ground`)
+                            let own = had.filter(|a| a.id == e.id).map_or(-1, |a| a.actor as i32);
+                            let stood = crate::jump::ground(scene, own, skel, aloft, &mut pos, &mut hpr);
                             // its jump as drawn: up from the update in the air,
                             // down at one on a floor's gait or stood on one
                             if let Some(c) = e.creature.as_ref() {
@@ -5421,6 +5474,19 @@ impl Play {
             if Some(e.id) == me {
                 continue;
             }
+            // a decoration's art taken as a creature before its art was known:
+            // back where the server put it, and carried from there
+            // (`art_put_back`)
+            if crate::decorlights::is_art(e.model)
+                && let Some((at, sample)) = art_put_back(self.carried[slot], self.server_at[slot], e.id)
+            {
+                (e.pos, e.hpr, e.extrapolated) = (at.pos, at.hpr, at.ms);
+                (e.vel, e.rot) = ([0.0; 3], [0.0; 3]);
+                self.carried[slot] = true;
+                let buf = &mut self.carry_buf[slot];
+                buf.clear();
+                buf.push_back(sample);
+            }
             // `if (m_p2BD48) c->Walk()`: TEST's Extrapolate (`adminplay`)
             if !walks {
                 continue;
@@ -5452,7 +5518,9 @@ impl Play {
             let dt = F::<Ee>::new((game_ms - e.extrapolated) as i32 as f32) * F::new(0.001);
             let (mut pos, mut hpr) = (v3(e.pos), v3(e.hpr));
             let vy = self.aloft_vy[slot].as_mut().filter(|_| crate::jump::aloft(self.session.jumps, c));
-            let stood = crate::jump::extrapolate_move(&mut walker.scene, skel, vy, &v3(c.velocity), dt, &mut pos, &mut hpr);
+            // never on its own actor (`jump::ground`)
+            let own = self.actors[slot].filter(|a| a.id == e.id).map_or(-1, |a| a.actor as i32);
+            let stood = crate::jump::extrapolate_move(&mut walker.scene, own, skel, vy, &v3(c.velocity), dt, &mut pos, &mut hpr);
             // a jumper drawn down to a floor (`jump::Air`)
             if let Some(vy) = self.aloft_vy[slot].filter(|_| crate::jump::aloft(self.session.jumps, c)) {
                 self.airs[slot] = self.airs[slot].drawn(stood, vy);

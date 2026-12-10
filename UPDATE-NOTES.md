@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Santa's sleigh stays on the sand
+
+- **Fixed: Santa's sleigh sometimes floated over Santa's head** by Freeport's Christmas tree, with Santa standing on the sand under it instead of at the reins. It could happen when you logged in, or came back from character select, near the tree: if the sleigh reached you a moment before the list of decorations did, the game treated it as a creature for that moment and stood it on top of itself, a step higher each frame. It then stayed up there until you walked away from it or closed the game.
+- The sleigh now stays where the server puts it, and Santa stays at the reins.
+
 ## 2026-12-10 · No flash of light when the camera comes back through a ceiling
 
 - **With Dark Places on Torches Only (Traced Light on Bounce), a room no longer flashes too bright when your camera comes back through its ceiling.** A far camera can pass through a few ceilings it doesn't bump into, such as the icy ceiling over Icetomb's altar room. While the camera was on the other side, the lighting adjusted itself to the dark cave or the sky it saw there, so when it came back the room was lit for that other place and took most of a second to settle: 85% too bright in Icetomb's altar room, and a flash every time the camera bobbed through.
