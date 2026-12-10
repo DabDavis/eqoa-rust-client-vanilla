@@ -13,13 +13,21 @@
 //! Edge Smoothing and Glow (`finish`) put the scene in the texture too, and
 //! run over it there (`finish_scene`) before the name plates; with Glow on,
 //! `apply` adds its light as the scene goes through the table.
+//!
+//! Saturation (`set_saturation`, the client's own, Heirloom ticket 4338)
+//! rides with the table: the table texture's second row holds it (its first
+//! texel, the percent as a byte), and each pixel is moved from its grey by
+//! it before its levels are looked up (curve.wgsl, finish.wgsl's composite).
+//! At 100 it changes nothing, and with no table it makes no pass.
 
 /// The table, and the GPU's half once it is first wanted.
 pub struct Curve {
     format: wgpu::TextureFormat,
     table: Option<[u8; 256]>,
-    /// the table the GPU holds
-    uploaded: Option<[u8; 256]>,
+    /// Saturation in percent (100: the colours as drawn)
+    saturation: u8,
+    /// the table and saturation the GPU holds (`table_now`)
+    uploaded: Option<[u8; 512]>,
     gpu: Option<Gpu>,
     /// `scene_target` gave its texture for this frame: `apply` draws it
     pending: bool,
@@ -44,7 +52,7 @@ struct Gpu {
 
 impl Curve {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Curve { format, table: None, uploaded: None, gpu: None, pending: false, through: false, finish: crate::finish::Finish::new(), finished: false }
+        Curve { format, table: None, saturation: 100, uploaded: None, gpu: None, pending: false, through: false, finish: crate::finish::Finish::new(), finished: false }
     }
 
     /// The table a level goes through (`None`: none, the picture as drawn).
@@ -56,6 +64,12 @@ impl Curve {
         self.table.as_ref()
     }
 
+    /// Saturation, in percent: 0 grey, 100 the colours as drawn (no pass for
+    /// it), 200 twice as far from grey; 255 at most (a byte).
+    pub fn set_saturation(&mut self, percent: u8) {
+        self.saturation = percent;
+    }
+
     /// For this frame: the scene drawn into the texture even without a table,
     /// and copied into the target unchanged (the table of no change), for a
     /// pass that reads the frame where the target cannot be copied
@@ -65,10 +79,15 @@ impl Curve {
         self.through = on;
     }
 
-    /// The table the frame goes through: the one set, or with `set_through`
-    /// or Edge Smoothing or Glow on the one of no change.
-    fn table_now(&self) -> Option<[u8; 256]> {
-        self.table.or_else(|| (self.through || self.finish.on()).then(|| std::array::from_fn(|k| k as u8)))
+    /// The table the frame goes through: the one set, or with Saturation,
+    /// `set_through` or Edge Smoothing or Glow on the one of no change; its
+    /// second row Saturation's (the texture's, `Gpu::new`).
+    fn table_now(&self) -> Option<[u8; 512]> {
+        let levels = self.table.or_else(|| (self.saturation != 100 || self.through || self.finish.on()).then(|| std::array::from_fn(|k| k as u8)))?;
+        let mut t = [0u8; 512];
+        t[..256].copy_from_slice(&levels);
+        t[256] = self.saturation;
+        Some(t)
     }
 
     /// Where this frame's scene is drawn: with a table, the curve's texture
@@ -151,8 +170,8 @@ impl Curve {
             queue.write_texture(
                 g.table.as_image_copy(),
                 &table,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1) },
-                wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(2) },
+                wgpu::Extent3d { width: 256, height: 2, depth_or_array_layers: 1 },
             );
             self.uploaded = Some(table);
         }
@@ -208,7 +227,8 @@ impl Gpu {
         });
         let table = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("curve table"),
-            size: wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
+            // the levels, then Saturation (`table_now`)
+            size: wgpu::Extent3d { width: 256, height: 2, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,

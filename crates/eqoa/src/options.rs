@@ -1588,6 +1588,10 @@ impl WndOptions {
                         c.ability_bars = lo + (c.ability_bars.saturating_sub(lo).min(n - 1) + if d < 0 { n - 1 } else { 1 }) % n;
                     }
                     13 => slide(&mut c.brightness, 0, BRIGHTNESS_STEPS, 1),
+                    // Max Brightness and Saturation: the world's levels from
+                    // the next frame (`viewer`, `settings::levels`)
+                    MAX_BRIGHTNESS => slide(&mut c.max_brightness, crate::settings::MAX_BRIGHTNESS_MIN, crate::settings::MAX_BRIGHTNESS_MAX, crate::settings::MAX_BRIGHTNESS_STEP),
+                    SATURATION => slide(&mut c.saturation, crate::settings::SATURATION_MIN, crate::settings::SATURATION_MAX, crate::settings::SATURATION_STEP),
                     23 => {
                         // on to the next of 24, 32 .. 200, 204 (a number
                         // between them, one client.opt held, to the one past it)
@@ -2932,6 +2936,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TOWN_MAP, "Town Map First"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
+    (MAX_BRIGHTNESS, "Max Brightness"),
+    (SATURATION, "Saturation"),
     (MERC_NAMES, "Merc Names"),
     (MERC_OTHERS, "Others' Mercs"),
     (MERC_GROUP, "Group Mercs"),
@@ -3267,6 +3273,12 @@ pub(crate) fn foliage_distance_name(v: u16) -> &'static str {
 /// (`settings::ClientOptions::fov`, `walker::Walker::view`), on Graphics'
 /// Video page. 350, not the next free.
 pub(crate) const FIELD_OF_VIEW: i32 = 350;
+/// Max Brightness and Saturation (Heirloom ticket 4338, a player: "max nits
+/// brightness and varying color saturation levels", jibrish's yes of
+/// 2026-12-10), under Brightness on Graphics' Display page
+/// (`settings::ClientOptions::max_brightness`, `saturation`).
+pub(crate) const MAX_BRIGHTNESS: i32 = 480;
+pub(crate) const SATURATION: i32 = 481;
 /// The Faction Tracker's rows (Heirloom petition 3216, 2026-11-26): Faction
 /// Tracker (Off, On: `factiontrack`) and Faction Tracker Shows (Number, Bar,
 /// Both), on UI's Faction Tracker page.
@@ -3665,11 +3677,12 @@ fn titled(path: &[&str], name: &str) -> String {
 /// Display's rows: natively Display Mode first (F3 20261024-201507: full
 /// screen was F11's alone); a page's browser handles full screen. Field of
 /// View last: a device's, kept with it as the other Graphics rows are
-/// (`acctsettings`'s graphics keys).
+/// (`acctsettings`'s graphics keys). Max Brightness and Saturation under
+/// Brightness, the picture's other levels.
 #[cfg(not(target_arch = "wasm32"))]
-const DISPLAY: &[i32] = &[33, 14, 26, 13, FIELD_OF_VIEW];
+const DISPLAY: &[i32] = &[33, 14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 #[cfg(target_arch = "wasm32")]
-const DISPLAY: &[i32] = &[14, 26, 13, FIELD_OF_VIEW];
+const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 
 /// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
 /// show fps or not is under options > extended > system", then "add it to
@@ -4082,7 +4095,7 @@ fn volume_step(v: F<Ee>, d: i32) -> F<Ee> {
 /// count or a distance.
 fn slider_unit(item: i32) -> &'static str {
     match item {
-        HUD_SCALE | NAMEPLATE_SCALE | CHAT_WIDTH | CHAT_OPACITY | SPELL_BAR_SIZE | SPELL_BAR_OPACITY | HOTKEY_LABEL | 370..=373 | 36 | 37 | WEATHER => "%",
+        HUD_SCALE | NAMEPLATE_SCALE | CHAT_WIDTH | CHAT_OPACITY | SPELL_BAR_SIZE | SPELL_BAR_OPACITY | HOTKEY_LABEL | 370..=373 | 36 | 37 | WEATHER | MAX_BRIGHTNESS | SATURATION => "%",
         _ => "",
     }
 }
@@ -4104,6 +4117,8 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
         62 => (c.touch_edge as f32 / TOUCH_EDGE_MAX as f32, Some(c.touch_edge as u16)),
         57 => (at(c.shadow_distance as f32, SHADOW_DISTANCE_GAME as f32, SHADOW_DISTANCE_MAX as f32), Some(c.shadow_distance)),
         FIELD_OF_VIEW => (at(c.fov as f32, crate::settings::FOV_MIN as f32, crate::settings::FOV_MAX as f32), Some(c.fov as u16)),
+        MAX_BRIGHTNESS => (at(c.max_brightness as f32, crate::settings::MAX_BRIGHTNESS_MIN as f32, crate::settings::MAX_BRIGHTNESS_MAX as f32), Some(c.max_brightness as u16)),
+        SATURATION => (at(c.saturation as f32, crate::settings::SATURATION_MIN as f32, crate::settings::SATURATION_MAX as f32), Some(c.saturation as u16)),
         SPELL_EFFECTS => (at(c.spell_effects as f32, crate::settings::SPELL_FX_GAME as f32, crate::settings::SPELL_FX_MAX as f32), Some(c.spell_effects as u16)),
         SPELL_BAR_OPACITY => (c.spell_bar_opacity as f32 / 100.0, Some(c.spell_bar_opacity as u16)),
         SPELL_BAR_SIZE => {
@@ -5084,6 +5099,33 @@ mod tests {
             press(&mut w, &mut o, key::LEFT, &mut cues);
         }
         assert_eq!(settings::fov(), 55, "and back to the game's");
+        // Max Brightness (Heirloom ticket 4338): a slider in percent, 100
+        // at the right by default, a point a press down to 50
+        goto!(MAX_BRIGHTNESS);
+        assert_eq!(w.item, MAX_BRIGHTNESS, "Max Brightness");
+        assert_eq!((settings::client().max_brightness, slider_at(MAX_BRIGHTNESS), slider_unit(MAX_BRIGHTNESS)), (100, Some((1.0, Some(100))), "%"));
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert_eq!(cues.last(), Some(&9), "nothing past 100");
+        for want in [99u8, 98, 97] {
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!((settings::client().max_brightness, cues.last()), (want, Some(&11)));
+        }
+        for _ in 0..60 {
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+        }
+        assert_eq!((settings::client().max_brightness, slider_at(MAX_BRIGHTNESS), cues.last()), (50, Some((0.0, Some(50))), Some(&9)), "50 the least");
+        // Saturation: 100 mid-bar, a point a press, 0 to 200
+        goto!(SATURATION);
+        assert_eq!(w.item, SATURATION, "Saturation, under Max Brightness");
+        assert_eq!((settings::client().saturation, slider_at(SATURATION)), (100, Some((0.5, Some(100)))));
+        for want in [101u8, 102] {
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            assert_eq!((settings::client().saturation, cues.last()), (want, Some(&11)));
+        }
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().saturation, 101, "a point back");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().saturation, 100, "and back to the colours as drawn");
         goto!(38);
         assert_eq!(w.item, 38, "Loading Screens");
         assert!(settings::loading_longer(), "Longer, the default: a long trip's screen held");
@@ -6402,7 +6444,7 @@ mod tests {
                 of(&["Graphics"]).into_iter().filter(|p| p.0 != "Ray Tracing").collect::<Vec<_>>(),
                 vec![
                     ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
-                    ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Field of View"]),
+                    ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
@@ -6861,9 +6903,14 @@ mod tests {
         assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "VSync's value");
         assert_eq!(w.point([slider + 10.0, y(&w, 3)]), down(3, key::LEFT), "Brightness down");
         assert_eq!(w.point([slider + 130.0, y(&w, 3)]), down(3, key::RIGHT), "Brightness up");
+        // Max Brightness at its 100, the right end: anywhere left of it down
+        assert_eq!(w.point([slider + 2.0, y(&w, 4)]), down(4, key::LEFT), "Max Brightness down");
+        // Saturation at 100 of 0..200 (its knob mid-bar)
+        assert_eq!(w.point([slider + 10.0, y(&w, 5)]), down(5, key::LEFT), "Saturation down");
+        assert_eq!(w.point([slider + 130.0, y(&w, 5)]), down(5, key::RIGHT), "Saturation up");
         // Field of View at the game's 55 of 45..95: its knob a fifth of the way
-        assert_eq!(w.point([slider + 2.0, y(&w, 4)]), down(4, key::LEFT));
-        assert_eq!(w.point([slider + 110.0, y(&w, 4)]), down(4, key::RIGHT));
+        assert_eq!(w.point([slider + 2.0, y(&w, 6)]), down(6, key::LEFT));
+        assert_eq!(w.point([slider + 110.0, y(&w, 6)]), down(6, key::RIGHT));
         assert!(w.point([frame + 110.0, y(&w, DISPLAY.len() as i32)]).is_empty(), "the row under the last: nothing");
         // World: Fog at 5 of 10 (its knob mid-bar)
         go(&mut w, &vui, &mut o, "World");

@@ -147,6 +147,16 @@ fn level(c: f32) -> f32 {
     return textureLoad(table, vec2<i32>(i, 0), 0).r;
 }
 
+// Saturation, as curve.wgsl's: the table's second row's first texel.
+fn saturated(c: vec3<f32>) -> vec3<f32> {
+    let s = round(textureLoad(table, vec2<i32>(0, 1), 0).r * 255.0);
+    if (s == 100.0) {
+        return c;
+    }
+    let grey = vec3<f32>(dot(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return clamp(mix(grey, c, s / 100.0), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // The scene with its glow added, through the Brightness table. Halo: a pixel
 // takes the glow times what its brightest channel lacks of full, the dark
 // round a bright thing all of it, the bright thing itself next to none, so it
@@ -158,6 +168,6 @@ fn fs_composite(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let peak = max(s.r, max(s.g, s.b));
     let keep = select(1.0, 1.0 - clamp(peak, 0.0, 1.0), p.glow.z > 0.5);
     let g = (half_at(at.xy) + quarter_at(at.xy)) * p.glow.x * keep;
-    let c = s.rgb + g;
+    let c = saturated(s.rgb + g);
     return vec4<f32>(level(c.r), level(c.g), level(c.b), s.a);
 }

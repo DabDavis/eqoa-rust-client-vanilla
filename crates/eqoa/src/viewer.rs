@@ -1589,7 +1589,9 @@ pub fn shot_with(
     let sky = sky_billboards.as_ref().filter(|_| loading.is_none()).map(|(v, p, b)| (*v, *p, b.as_slice(), &textures as &render::Textures));
     // the options' Brightness, Text, HUD and Mipmaps (kept only
     // under `$EQOA_CONFIG` for a shot)
-    renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
+    let picture = crate::settings::client();
+    renderer.curve.set(crate::settings::levels(picture.brightness, picture.max_brightness));
+    renderer.curve.set_saturation(picture.saturation);
     render::ui::set_text_filter(crate::settings::client().text);
     render::ui::set_hud_filter(crate::settings::client().hud);
     render::set_mipmaps(crate::settings::client().mipmaps);
@@ -8091,7 +8093,10 @@ impl App {
                 // at the default), the labels and the HUD after it as drawn;
                 // its Text and HUD, every texture of the 2D layer drawn this
                 // frame; and its Mipmaps, the world's
-                g.renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
+                // Brightness, Max Brightness and Saturation (`settings::levels`)
+                let picture = crate::settings::client();
+                g.renderer.curve.set(crate::settings::levels(picture.brightness, picture.max_brightness));
+                g.renderer.curve.set_saturation(picture.saturation);
                 render::ui::set_text_filter(crate::settings::client().text);
                 render::ui::set_hud_filter(crate::settings::client().hud);
                 render::set_mipmaps(crate::settings::client().mipmaps);

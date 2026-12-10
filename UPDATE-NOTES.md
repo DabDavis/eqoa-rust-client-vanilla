@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Max Brightness and Saturation
+
+- **Two new picture settings under Options > Extended > Graphics > Display, below Brightness.**
+  - **Max Brightness** (50 to 100%, a point at a time) sets how bright the world's white gets, as a share of your display's own white. Turn it down if bright skies, snow or sand are too glaring, on an HDR monitor especially. The game draws a standard (non-HDR) picture, so it can't name a brightness in nits: on an HDR display, Windows' "SDR content brightness" is the 100%, and this dims from there.
+  - **Saturation** (0 to 200%, a point at a time) makes the world's colours stronger or softer: 100% is the game's colours, 0% is black and white, 200% twice as vivid.
+- Both work with Brightness, Edge Smoothing and Glow, and change only the world: the HUD, windows and names keep their colours. At 100% each changes nothing, and costs nothing.
+
 ## 2026-12-10 · Were forms are drawn without armour, as on live
 
 - **A player in a were form no longer has their armour stretched over the animal's body.** On live, were forms showed no armour; here pieces of chest, legs, robes and helms were pulled over the werewolf, the lion, the bear and the others, and looked awkward. Every were form (Werewolf Form and Wolfwere, Ratwere, Lionwere and Lionesswere, Bearwere, Gatorwere, and the feral, dire, sabretooth and primordial forms) is now drawn in its own hide: no armour, robe, helm, cape or armour glow. What you hold is unchanged, and your armour comes back the moment the form ends.
