@@ -752,8 +752,8 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 45] = [
-        "lod", "brightness", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
+    pub const GRAPHICS_KEYS: [&str; 47] = [
+        "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
@@ -784,7 +784,7 @@ pub mod transfer {
         /// `GRAPHICS_KEYS` line is written from, `device`'s.
         pub(crate) fn with_graphics(self, d: ClientOptions) -> ClientOptions {
             ClientOptions {
-                lod: d.lod, brightness: d.brightness, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
+                lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
@@ -2188,6 +2188,19 @@ pub struct ClientOptions {
     /// Wider windows keep it up the height and see more at the sides (Hor+),
     /// narrower ones keep its width (`walker::projection_at`).
     pub fov: u8,
+    /// Max Brightness (Extended > Graphics > Display, Heirloom ticket 4338,
+    /// a player: "max nits brightness"): the world's white at this percent of
+    /// the display's, `MAX_BRIGHTNESS_MIN` to `MAX_BRIGHTNESS_MAX`, every
+    /// level scaled with it after Brightness's curve (`levels`). The client
+    /// draws a standard (SDR) picture, so it cannot name nits: on an HDR
+    /// display the display's SDR white (Windows' "SDR content brightness")
+    /// is the 100, and this dims from there.
+    pub max_brightness: u8,
+    /// Saturation (Extended > Graphics > Display, Heirloom ticket 4338): the
+    /// world's colours moved from their grey by this percent,
+    /// `SATURATION_MIN` to `SATURATION_MAX` a point at a time
+    /// (`render::curve::Curve::set_saturation`); 100 none.
+    pub saturation: u8,
     /// Dynamic Lighting (the user's of 2026-11-08, phase 1): off, the
     /// PS2's, the strip programs' light per vertex with the personal light
     /// the one point light; on, the light per fragment and the scene's fires,
@@ -2337,6 +2350,20 @@ pub const FOV_GAME: u8 = 55;
 pub const FOV_MIN: u8 = 45;
 pub const FOV_MAX: u8 = 95;
 pub const FOV_STEP: u8 = 5;
+
+/// Max Brightness' ends and step (`ClientOptions::max_brightness`), in
+/// percent of the display's own white: 100, the picture as drawn, by default.
+pub const MAX_BRIGHTNESS_MIN: u8 = 50;
+pub const MAX_BRIGHTNESS_MAX: u8 = 100;
+pub const MAX_BRIGHTNESS_STEP: u8 = 1;
+
+/// Saturation's ends and step (`ClientOptions::saturation`), in percent: 0
+/// grey, 100 the colours as drawn (the default), 200 twice as far from grey,
+/// a point at a time (the request's "reasonably minute options").
+pub const SATURATION_MIN: u8 = 0;
+pub const SATURATION_MAX: u8 = 200;
+pub const SATURATION_DEFAULT: u8 = 100;
+pub const SATURATION_STEP: u8 = 1;
 
 /// Field of View now, in degrees up a 4:3 picture's height (`walker::Walker::view`).
 pub fn fov() -> u8 {
@@ -2583,6 +2610,8 @@ impl Default for ClientOptions {
             traced_reflections: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
+            max_brightness: MAX_BRIGHTNESS_MAX,
+            saturation: SATURATION_DEFAULT,
             dynamic_lighting: false,
             personal_light: true,
             loading_longer: true,
@@ -3110,6 +3139,13 @@ impl ClientOptions {
         if self.fov != FOV_GAME {
             s.push_str(&format!("fov={}\n", self.fov));
         }
+        // Max Brightness and Saturation only when they change the picture
+        if self.max_brightness != MAX_BRIGHTNESS_MAX {
+            s.push_str(&format!("max_brightness={}\n", self.max_brightness));
+        }
+        if self.saturation != SATURATION_DEFAULT {
+            s.push_str(&format!("saturation={}\n", self.saturation));
+        }
         // Dynamic Lighting only when on
         if self.dynamic_lighting {
             s.push_str("dynamic_lighting=on\n");
@@ -3549,6 +3585,16 @@ impl ClientOptions {
                 ("fov", v) => {
                     if let Some(f) = v.parse::<u8>().ok().filter(|f| (FOV_MIN..=FOV_MAX).contains(f)) {
                         c.fov = f;
+                    }
+                }
+                ("max_brightness", v) => {
+                    if let Some(b) = v.parse::<u8>().ok().filter(|b| (MAX_BRIGHTNESS_MIN..=MAX_BRIGHTNESS_MAX).contains(b)) {
+                        c.max_brightness = b;
+                    }
+                }
+                ("saturation", v) => {
+                    if let Some(s) = v.parse::<u8>().ok().filter(|s| (SATURATION_MIN..=SATURATION_MAX).contains(s)) {
+                        c.saturation = s;
                     }
                 }
                 ("dynamic_lighting", "on") => c.dynamic_lighting = true,
@@ -5021,6 +5067,18 @@ pub fn set_focus(f: Focus) {
     let mut c = client();
     c.controller[place()] = f;
     set_client(c);
+}
+
+/// The world's levels through Brightness's curve (`curve`) and then Max
+/// Brightness (`ClientOptions::max_brightness`, percent of white): `None`
+/// where both leave the picture as drawn (no pass at all).
+pub fn levels(step: u8, max_brightness: u8) -> Option<[u8; 256]> {
+    let peak = max_brightness.clamp(MAX_BRIGHTNESS_MIN, MAX_BRIGHTNESS_MAX);
+    if peak == MAX_BRIGHTNESS_MAX {
+        return curve(step);
+    }
+    let base = curve(step).unwrap_or(std::array::from_fn(|k| k as u8));
+    Some(base.map(|v| (v as u32 * peak as u32 + 50) as u32 / 100).map(|v| v as u8))
 }
 
 /// The Frame Rate in effect: the player's, else the platform's.
@@ -7693,6 +7751,34 @@ mod tests {
         assert!(curve(6).unwrap()[64] < curve(7).unwrap()[64]);
     }
 
+    /// Max Brightness scales the levels after Brightness's curve: none at
+    /// 100 with Brightness as drawn; at 80 white is 204 and black stays
+    /// black, with Brightness's curve under it. Both written only when not
+    /// the default, read back, and a value outside their ends ignored;
+    /// Saturation a point at a time from 0 to 200.
+    #[test]
+    fn max_brightness_and_saturation() {
+        assert_eq!(levels(BRIGHTNESS_AS_DRAWN, 100), None);
+        assert_eq!(levels(8, 100), curve(8));
+        let t = levels(BRIGHTNESS_AS_DRAWN, 80).unwrap();
+        assert_eq!((t[0], t[128], t[255]), (0, 102, 204));
+        assert_eq!(levels(10, 50).unwrap()[64], 64, "half of the square root's 128");
+        let d = ClientOptions::default();
+        assert_eq!((d.max_brightness, d.saturation), (100, 100));
+        assert!(!d.to_text().contains("max_brightness"), "the defaults not written");
+        assert!(!d.to_text().contains("saturation"));
+        let c = ClientOptions { max_brightness: 73, saturation: 137, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("max_brightness=73\n") && t.contains("saturation=137\n"), "{t}");
+        let back = ClientOptions::from_text(&t);
+        assert_eq!((back.max_brightness, back.saturation), (73, 137));
+        for bad in ["max_brightness=49", "max_brightness=101", "max_brightness=", "saturation=201", "saturation=-1", "saturation=lots"] {
+            let b = ClientOptions::from_text(bad);
+            assert_eq!((b.max_brightness, b.saturation), (100, 100), "{bad}");
+        }
+        assert_eq!(ClientOptions::from_text("saturation=0").saturation, 0, "grey");
+    }
+
     /// Under the 30 cap every frame drawn is one of the game's (`frames.rs`), so
     /// what the game counts in frames (the HUD's windows, a list's pulsing
     /// pointer) steps once a frame drawn, at even times (F3 20261026-030902: the
@@ -8116,7 +8202,7 @@ mod tests {
         use transfer::{GRAPHICS_KEYS, without_graphics};
         let d = ClientOptions::default();
         let g = ClientOptions {
-            lod: !d.lod, brightness: 2, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
+            lod: !d.lod, brightness: 2, max_brightness: 80, saturation: 120, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,

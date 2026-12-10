@@ -103,3 +103,68 @@ fn a_shot_through_the_table() {
     r.curve.set(None);
     assert_eq!(shot(&mut r), plain, "no table: as drawn");
 }
+
+/// Saturation (Heirloom ticket 4338): at 100 with no table there is no pass;
+/// any other makes one through levels of no change. At 0 every pixel is its
+/// grey (Rec. 709's weights on the stored levels), at 200 twice as far from
+/// it (kept within 0 and 255), and with a table the levels' lookup follows.
+#[test]
+fn saturation_moves_each_pixel_from_its_grey() {
+    let Some((device, queue)) = gpu() else { return };
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    r.curve.set_saturation(100);
+    assert!(r.curve.scene_target(&device, (16, 16)).is_none(), "100: no pass");
+    let px: Vec<u8> = (0..256u32).flat_map(|i| [i as u8, (255 - i) as u8, (i * 7 % 256) as u8, 255]).collect();
+    let run = |r: &mut Renderer| {
+        drop(r.curve.scene_target(&device, (16, 16)).expect("a pass"));
+        queue.write_texture(
+            r.curve.scene_texture().unwrap().as_image_copy(),
+            &px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16 * 4), rows_per_image: Some(16) },
+            wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+        );
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render::TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        r.curve.apply(&queue, &mut enc, &target.create_view(&Default::default()));
+        queue.submit([enc.finish()]);
+        read(&device, &queue, &target, (16, 16))
+    };
+    let want = |sat: f32, t: &dyn Fn(u8) -> u8| -> Vec<u8> {
+        px.chunks(4)
+            .flat_map(|p| {
+                let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+                let grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                let s = c.map(|v| t((grey + (v - grey) * sat).clamp(0.0, 255.0).round() as u8));
+                [s[0], s[1], s[2], p[3]]
+            })
+            .collect()
+    };
+    let near = |out: &[u8], want: &[u8], what: &str| {
+        let worst = out.iter().zip(want).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        assert!(worst <= 1, "{what}: off by {worst}");
+    };
+    r.curve.set_saturation(0);
+    let grey = run(&mut r);
+    assert!(grey.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]), "0: grey");
+    near(&grey, &want(0.0, &|v| v), "0");
+    r.curve.set_saturation(200);
+    near(&run(&mut r), &want(2.0, &|v| v), "200");
+    r.curve.set_saturation(137);
+    near(&run(&mut r), &want(1.37, &|v| v), "137");
+    // with a table: the colour moved, then its levels looked up
+    r.curve.set(Some(table()));
+    near(&run(&mut r), &want(1.37, &|v| 255 - v), "137 through the table");
+    r.curve.set_saturation(100);
+    let t = table();
+    let plain: Vec<u8> = px.chunks(4).flat_map(|p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]]).collect();
+    assert_eq!(run(&mut r), plain, "100: the table's bytes exactly");
+}
