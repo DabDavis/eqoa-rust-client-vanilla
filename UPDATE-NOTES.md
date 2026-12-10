@@ -22,10 +22,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **The bestiary's pages now turn with the keyboard's left and right arrows**, and Escape or Backspace closes it. Before, the arrows went to walking, so only a controller's d-pad or a click on the "<" and ">" of the page line could turn a page.
 
-## 2026-12-09 · Dungeon introductions
+## 2026-12-10 · Dungeon introductions
 
 - A configured instance can show a camera tour and fight title on your first entry. Your tour starts when your arena is loaded. Use Escape, Start, Triangle or the on-screen Skip control to return to your character. The party can pull once everyone has finished or skipped.
-- For cutscene authors, `/scenemark` captures the camera position and look point. Cutscene Studio can render the tour with the native client’s Ultra lighting, effects and game font. During a tour, local lighting and weather follow the camera. Icetomb’s tour reveals Tunare in the lower chamber, then The Named King and his glowing ice axe on the upper dais. Ice fog stays visible as the camera moves.
+- For cutscene authors, /scenemark captures the camera position and look point. Cutscene Studio can render the tour with the native client’s Ultra lighting, effects and game font. During a tour, local lighting and weather follow the camera. Icetomb’s tour reveals Tunare in the lower chamber, then The Named King and his glowing ice axe on the upper dais. Ice fog stays visible as the camera moves.
 
 ## 2026-12-10 · Auto-cast: Corrupt is a buff
 
