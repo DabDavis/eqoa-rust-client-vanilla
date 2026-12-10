@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Helms fit a gnoll's neck
+
+- **A helm on a gnoll now sits over its neck instead of sinking into it.** The gnoll's thick neck and mane came out through the back and sides of every helm, and a chain helm's mail hung inside the neck. Helms on gnolls are now a little wider and deeper and sit slightly higher and further back, so the neck is inside each helm and the chain helm's mail lies on it. Other races' helms are unchanged.
+
 ## 2026-12-10 · No more yellow lines along edges under the torches
 
 - **Fixed: since today's soft lamp shadows, thin yellow or orange lines could show along the edges of steps, ledges, slabs and pillars,** often as a dashed line across a dark floor (Icetomb's raid arena, with its fires below the floor, showed them everywhere). This only happened with Traced Light on and Light Shadows traced. Where a surface no torch could reach met a surface facing a torch, the pixels along the edge took the torch's full light, straight through the rock.
@@ -412,6 +416,7 @@ Every option is still there and keeps what you set; many are in a new place, sor
 
 - **Fixed: auto-cast recast a long buff every minute** (for example Panther's Alacrity, 30 minutes). If the buff had once dropped early, for example at a zone change, auto-cast took that short time as the buff's length. Every early recast then stopped it from ever seeing the full length, so it kept recasting every minute.
 - With the Buff Window on, auto-cast now goes by the time left that the server reports, and recasts a buff only in its last 6 seconds. With it off, auto-cast works as before.
+
 ## 2026-12-07 · Auto Weapon Swap
 
 - **New option: Auto Weapon Swap** (Extended → Other → Combat, under Weapon Swap Back). Off by default.
@@ -1370,6 +1375,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   you can turn them on in Extended. What you choose there is kept for that server and does not change your
   choice anywhere else.
 - **Your own choices are kept**: on any other server everything is back exactly as you set it.
+
 ## 2026-11-18 · Texture packs: precache, compression, a cache that makes later starts fast
 - **Texture packs load ahead of you**: when a zone comes into range its pack textures are loaded before you
   reach it, so walking into a town shows the pack's textures at once far more often instead of the game's
@@ -1426,6 +1432,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **R2 Channel Switch** (Extended > UI > Chat, off unless you turn it on): hold R2 and press left or right on
   the d-pad to switch the chat channel (Say, Group, Shout, Guild); the new channel is shown in the chat box.
   On a keyboard, hold C and press the arrows.
+
 ## 2026-11-18 · Christmas lights on the cape, a tidier Gingerbread Man, golems emote
 - **The String of Lights looks like a string of lights**: the bulbs now run all the way round the cape's edge
   (both sides, across the shoulders and along the hem), straight down its middle and in a zigzag across it, and
@@ -1455,15 +1462,18 @@ All four are off unless you turn them on, and with them off the game looks exact
   keyboard), or click or tap the item's text, to see everything about the selected item, its stat bonuses and
   its description too; it works from the sell form as well (click its Item row). △ closes it, and your prices
   stay as you typed them.
+
 ## 2026-11-17 · Ability quests in green
 - **Ability quests stand out on the map**: a quest that teaches your class a new ability now has a **green** "!"
   or "?" on the map and the minimap, its name green with "- Ability" after it on the mark's card, and green in the
   quest tracker, so you can tell it from the other quests at a glance (thanks to a player). Needs the Heirloom Test
   Server's update; elsewhere the client's own quest guide marks its class quests the same way.
+
 ## 2026-11-17 · A pet in a siege catapult
 - **Pets in a prop's body**: a server can dress a pet as a piece of scenery, such as Tunaria's siege catapult. It
   rams forward at each of its swings and, at its strikes, hurls a boulder from its arm in an arc onto its target.
   It keeps its name, can be targeted, and never blocks your way.
+
 ## 2026-11-17 · Rudolph's nose, moved
 - **Rudolph's nose glows where the GMs put it**: moving the glow now shows at once, without restarting the game.
 
@@ -1479,6 +1489,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   his nose would be standing still.
 - **A steadier sleigh ride**: each correction from the server now eases in over a third of a second, so the
   sleigh, its team and its riders no longer shake, and the view from the deck is smooth.
+
 ## 2026-11-17 · Robes on treants
 - **A robe fits a treant**: in a treant's form (the druid's Spirit Form), a robe is now worn as a long gown: the
   robe's chest and sash over the upper trunk and its skirt down to the roots, which keep their bark. Before, the
@@ -1499,6 +1510,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **No more sky where the walls should be**: in a storm, distant walls and cliffs fade into the storm itself, not
   into a starry sky. Low down, the sky is always the storm's colour.
 - **Heavy snow fills the sky too**: a heavy snowstorm's sky now turns the colour of the storm, as a sandstorm's does.
+
 ## 2026-11-17 · Weapon Swap Back
 - **Press a weapon set again to swap back**: with Extended > Other > Combat > Weapon Swap Back on, using a weapon set
   from the HUD switches to it as before, and using the same set again puts back exactly what you had in your hands.
@@ -1541,6 +1553,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   or a slider), a controller (up and down a row, left and right its value, L1 and R1 by ten, Start or OK to dye,
   Triangle to cancel), the keyboard (arrows, Tab, Enter, Escape, and typing a hex colour such as 3FA7D6) and a
   touch screen.
+
 ## 2026-11-17 · Toymaker Tinsel's new toys
 - **The String of Lights**: a cape with a string of tiny twinkling lights in many colours along its edges, over your
   shoulders and down its sides, on a thin green cord. The lights move with you, and glow at night.
@@ -1548,6 +1561,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **The Gingerbread Man**: become a gingerbread man with white icing eyes, a smile, three buttons and wavy icing at the
   wrists and ankles.
 - **The Santa Hat's white ball no longer glows at night**: it is lit like the rest of the hat.
+
 ## 2026-11-17 · Bushy tinsel
 - **The Christmas tree's gold tinsel is real tinsel now**: short twisted pieces along the garland, bushy from every side,
   where it was a flat strip.
@@ -1558,11 +1572,13 @@ All four are off unless you turn them on, and with them off the game looks exact
   harbor, gates and quarters, with Santa saying a word at each. You ride on the sleigh's deck the whole way and are
   set down beside the tree at the end.
 - **You can run onto the sleigh** without jumping, and walk through Santa's team.
+
 ## 2026-11-17 · Volumes stay where you set them
 - **Fx Volume and Music Volume are kept the moment you change them**: before, a volume turned down or off was only
   kept with Save Changes, so backing out of Options with Triangle put the old volume back, and a window closed any
   other way lost it at the next zone into a new world, login or start. The volumes are now kept as you move the
   slider, at 0 silent.
+
 ## 2026-11-17 · No more "Out of Memory" crashes with texture packs
 - **The game no longer crashes with "wgpu error: Out of Memory"** on graphics chips with little memory of their own
   (laptops' Intel Iris Xe and other integrated graphics), most of all with a texture pack on in a busy place like
@@ -1578,11 +1594,13 @@ All four are off unless you turn them on, and with them off the game looks exact
 ## 2026-11-17 · Hats have an inside
 - **Looking up under a hat** (the Santa Hat, the kappa's straw hat, the turban) now shows its inside, a shade darker,
   instead of seeing straight through it. The Santa Hat's white bobble is now round from every side.
+
 ## 2026-11-17 · The froglok's jump
 - **Frogloks jump like frogs**: a froglok player now springs off with its legs thrown out straight below it, reaches
   down with them coming back, and lands in a deep crouch, from the froglok's own leap. Before, it borrowed the
   human's knee bend, which stood it stiff through the jump and stretched it tall as it landed. Every froglok body
   (the robed and spiked ones too), as its own player sees it and as other players on this client see it.
+
 ## 2026-11-17 · A robe's hem takes its trim
 - **The dark robe's skirt now has a trimmed hem**: a trim dye on the legs colours the robe's lower band too, so Santa's
   robe has a white hem like a Santa suit.
@@ -1590,6 +1608,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 ## 2026-11-17 · Santa wears his hat
 - **Santa Claus now wears his Santa Hat** by the tree: the hat a creature is given by its name was dropped because
   it changes none of its colours, so he showed his own red cloth cap.
+
 ## 2026-11-17 · Brighter Christmas globes, a steady ribbon
 - **The Christmas tree's glass globes are brighter**: each shows its colour clearly by day and glows at night.
 - **The tree's red ribbon no longer flickers** against the boughs, near or far.
@@ -1616,6 +1635,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   when the illusion starts and ends; before, the turban could float over a troll's or a gnome's head or sit forward
   on an ogre's.
 - A were's beast form, which wears no helm, now shows the hat too.
+
 ## 2026-11-17 · Globe bulbs, tinsel and wrapped presents
 - **New Christmas decorations**: strings of glass globes in many colours, garlands of gold and silver tinsel and of red
   rope, and presents wrapped in patterned cloth, where a server puts them (Freeport's tree and its square). Their art
@@ -1634,6 +1654,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **Presents under Freeport's Christmas tree**: wrapped boxes in red, green, blue, gold, silver and purple, some
   stacked, with ribbons and bows, round the foot of the tree.
 - The tree's lights now follow its boughs.
+
 ## 2026-11-16 · Sandstorms blow fine dust, not discs
 - **A sandstorm now looks like blowing sand**: thousands of fine, faint grains streaking past on the wind, sand
   skimming low over the ground, and soft sheets of dust drifting across, all in the storm's colour. The round flakes
@@ -1651,6 +1672,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   back into a cloth cap: the glow, sparkles or trim wrap the hat.
 - **Hats can be dyed**: the Equipment Dyer's helm colour (or a GM's dye) colours the hat; undyed, it keeps its own
   colours.
+
 ## 2026-11-16 · Helms on goblins, brownies, kerrans and orcs
 - **Hair, caps and manes now go under a helm** on the new races' bodies, as a Dryad's do: the goblins' topknots,
   tufts, the ice goblin chieftain's mohawk and braid, the brownie's spikes and the brownie elder's red cap, the
@@ -1658,12 +1680,14 @@ All four are off unless you turn them on, and with them off the game looks exact
   hair no longer stick out through the top or back of the helm.
 - **Helms sit a little higher on goblins, brownies, the white tiger, the maned lion and the Deathfist slayer**, so
   the top of the head no longer shows through. Ears and horns still come out, as a gnoll's ears do.
+
 ## 2026-11-16 · Sandstorms in third person, and no hills through the storm
 - **A sandstorm's blowing sand now shows in third person too**, not only in first person, filling the air round you
   and your character whichever camera you use, and it reads better against the dunes.
 - **In a sandstorm or a whiteout the distant hills now disappear into the storm** (Freeport's mountains stood dark
   against a sand-coloured sky). The far horizon is the storm's colour, as everything nearer already was.
 - **/weatherpreview whiteout** now brings the heavy snow with it, as a real whiteout does.
+
 ## 2026-11-16 · Pet dyes: clothing and body
 - **The Pet Groomer now dyes a pet's clothing one colour and its body another**, as the Equipment Dyer two-tones
   armour: a djinn's vest and trousers, an efreet's kilt and bracers, a construct's plating, a zombie's rags, the
@@ -1676,6 +1700,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   instead of pulling it back into the game.
 - Buttons and keys you were holding are let go as the window loses the focus. Coming back, the mouse look starts
   again only when you press and drag.
+
 ## 2026-11-16 · Sandstorms, whiteouts and fog in storms
 - **Weather: the server's sandstorms and whiteouts, and fog in storms (Options -> Weather turns it down or off).**
   On eqoaclassic.com the weather now follows the ground: sandstorms blow over the deserts, snow and whiteouts on the
@@ -1688,10 +1713,12 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **With Light Shadows on, a hill giant's lantern now throws his own shape on the ground round his feet**, as
   everyone else's does. His lantern rides inside him (he is taller than it), and his shadow was a dark square at his
   feet instead. A troll's or an ogre's head is no longer missing from its shadow either.
+
 ## 2026-11-16 · Hats worn from other bodies
 - **A character can now wear a hat another body has built in**, given by a GM on eqoaclassic.com: the first is the
   kappa's wide-brimmed straw hat with its steel spike, sized to your head and worn in place of your helm (the hair
   is dressed as under a helm). Others see it on you; a PS2 shows your helm as before.
+
 ## 2026-11-16 · Dyed pets
 - **Pets can be dyed** on eqoaclassic.com: a **Pet Groomer** now stands beside every Equipment Dyer. With your pet out,
   talk to the groomer and pick a colour, free, from the dyers' palette. A pet body can have **two colour areas** (the
@@ -1699,6 +1726,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - Each form of a pet keeps its own colours. Everyone playing this client sees your pet's dyes; a PS2 sees its own colours.
 - **An item can be such a hat too**: the first is the **Turban of Twisted Virtue**, the efreeti lord's turban, drawn
   on your head while you wear it in your helm's place.
+
 ## 2026-11-16 · Dryad helms
 - **A Dryad's helm now sits right**: her locks, and the long tail down her back, no longer stick out of the top, the
   sides and the back of every helm. Under a helm her hair is tucked away, as a human's is, and the helm sits on her head
@@ -1825,6 +1853,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   it always did.
 - **The same at a merchant**: when an item's text or description is cut off (a spell scroll's, say), □ or a click on
   the description shows all of it, its stats and description together.
+
 ## 2026-11-15 · Six choices to a page
 - **A box of choices (a coachman's destinations, a waysender's, a merchant-like list, a quest's answers) now shows
   up to six at once**, one under another, instead of three and "More…": a coach's five stops are all on one page.
@@ -2039,6 +2068,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   it. Each side of the mane now carries its own layer of the aura, so the glow wraps the mane as evenly as the rest
   of him.
 - Creatures without an aura look exactly as before.
+
 ## 2026-11-13 · The minimap on a scroll
 - **The minimap now hangs on a scroll, like the spell bar's**: the same parchment round the map, with a wooden roller
   and its brass knobs across the top and another across the bottom. The map inside is the same size and nothing of
@@ -2066,6 +2096,7 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **A Froglok's helm sits closer to its head again**, as it did on the PS2 with our old patch: lower and snugger
   over the crown, following the head as it moves, instead of riding high and loose. The sides of the head and the
   snout may show past the helm's edges, as they did there. Every helm, on frogloks robed and spiked, and on ghouls.
+
 ## 2026-11-13 · Stacked spell bars, a chat box that stays open, glowing NPCs, group loot rules and instances
 - **Stacked Spell Bars** (Options > Extended > UI > HUD, off by default): on a computer your first two ability bars
   are drawn as two rows of five, one above the other, just above the chat box, a little smaller (95%) and with no
@@ -2083,6 +2114,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   **Free for All** or **Need Before Greed** (the rule in use is marked with *). The same as typing /grouploot.
 - **Add to Instance** and **Remove from Instance** under Community > Group > Raid (in a group or a raid): they act
   on your target, as /addinstance and /removeinstance do. The server says who may.
+
 ## 2026-11-13 · Froglok helms, Mermaid robes and armour
 - **A Froglok's helm now fits its head**: wider and deeper, it sits down over the whole head above the mouth,
   instead of perching on top with the sides and back of the head poking out through it. Every helm, on frogloks
@@ -2119,6 +2151,7 @@ All four are off unless you turn them on, and with them off the game looks exact
   its own dye. The plain plate (set 4) and the ornate plate (set 9) have trim; other armor has none to dye.
 - Armor with no trim dye looks exactly as before. Needs the Heirloom Test Server's update; on any other server
   armor is drawn as before.
+
 ## 2026-11-13 · The browser page survives a graphics driver reset
 - In the browser, when the graphics card's driver resets (on Windows: the screen flickers black, and the game
   stopped with "the browser gave no new graphics device"), the game now **waits for the graphics card for about
@@ -3296,6 +3329,7 @@ Every loading tip is now a plain sentence ("You can type /stuck to return to you
   has to be held down to keep fighting: a tap swings once and stops, which made a first fight
   look like a laggy server. If you already saved your options, your own choice stays; you
   can turn it either way there as before.
+
 ## 2026-11-07 · The licence
 - The client's source goes under the GNU Affero General Public License (version 3 or later) in place of
   MIT, from the next build on. Nothing changes in playing it. If you hand out a changed copy or host a
