@@ -742,7 +742,7 @@ mod tests {
         inv.items.push(item(10, 0, 0));
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares: inv.clone(), greeting: wide("Hello"), pending: false };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let drawn = |side: i32| {
@@ -799,7 +799,7 @@ mod tests {
         assert!(crate::infotext::is_misc(&inv.items[0]) && !crate::infotext::is_misc(&inv.items[1]) && !crate::infotext::is_misc(&inv.items[2]));
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares: ItemList::default(), greeting: wide("Hello"), pending: false };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let mut cues = Vec::new();
@@ -835,7 +835,7 @@ mod tests {
         let wares = ItemList { p04: 0, items: (0..60).map(|k| item(10, 0, k)).collect() };
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares, greeting: wide("Hello"), pending: false };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let rows = |mode: i32| {
@@ -869,7 +869,7 @@ mod tests {
         let wares = ItemList { p04: 0, items: vec![long, short] };
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares, greeting: wide("Hello"), pending: false };
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
@@ -931,7 +931,7 @@ mod tests {
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares: ItemList { p04: 0, items: vec![gear("Iron Helm", -1, 9)] }, greeting: wide("Hello"), pending: false };
         let inv = ItemList { p04: 0, items: vec![gear("Old Cap", 0, 4), gear("Spare Cap", -1, 2)] };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let compare = |it: &NetItem| Inspection::new(&inv, it, 0, 0, 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &compare };
@@ -990,7 +990,7 @@ mod tests {
         }
         let shop = Shop { id: Some(7), sell_rate: 100, buy_rate: 100, wares: inv.clone(), greeting: wide("Hello"), pending: false };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (can_use, icon) = (|_: &NetItem| true, |_: &NetItem| 1);
         let view = View { info: &info, shop: &shop, coin: 0, can_use: &can_use, inv_icon: &icon, compare: &|_| None };
         let (mut cues, mut out) = (Vec::new(), Vec::new());

@@ -47,6 +47,10 @@ pub struct Info<'a> {
     pub hp: [i32; 4],
     /// `m_player.m_baseStat`
     pub base: &'a [i32; 29],
+    /// `m_player.m_stat`, where the describers have the player's own: the
+    /// resists' figures are worked out from it as the character sheet's
+    /// (`resist_with`); `None` (a merc's, a test's) keeps the game's sum.
+    pub cur: Option<&'a [i32; 29]>,
     pub class: i64,
     pub level: i64,
     /// `gAttackWords` (CLIENT's data): (word, attack type)
@@ -176,6 +180,9 @@ impl Info<'_> {
             let slot = equip_slot_for(&list, &list.items[index], self.class, self.level);
             inventory::equip(&mut list, index, slot);
         }
+        if let Some(v) = self.resist_with(&list, stat) {
+            return v;
+        }
         let mut total = self.base.get(stat as usize).copied().unwrap_or(0) as i64;
         for it in &list.items {
             for s in &it.item.stats {
@@ -185,6 +192,26 @@ impl Info<'_> {
             }
         }
         total
+    }
+
+    /// A resist as the character sheet would show it with the items worn in
+    /// `worn` (Live petition 5993): the sheet's own figure now
+    /// (`trainer::Data::derived`: 40, a seventh of WIS and the resist word,
+    /// 315 at most) with the resist and the WIS the worn items change. The
+    /// game's own sum (the base stat and the worn items') went negative once
+    /// the server sent the resist words for the sheet's sum (go-eqoa-server
+    /// #132: a base of -40), a +10 helm's "-> -30". `None` for any other stat,
+    /// or where `cur` is not the player's.
+    fn resist_with(&self, worn: &ItemList, stat: i64) -> Option<i64> {
+        let cur = self.cur?;
+        if !(16..=27).contains(&stat) {
+            return None;
+        }
+        let change = |s: i64| stat_total(&[0; 29], worn, s) - stat_total(&[0; 29], self.inv, s);
+        let mut v = *cur;
+        v[stat as usize] += change(stat) as i32;
+        v[WIS] += change(WIS as i64) as i32;
+        Some(crate::trainer::Data::derived(&v, stat as i32) as i64)
     }
 
     /// `DescribeInvUsable`: an item with charges.
@@ -764,9 +791,10 @@ impl Info<'_> {
         d
     }
 
-    /// `GetStatTotal`: the base stat plus every worn item's.
+    /// `GetStatTotal`: the base stat plus every worn item's; a resist the
+    /// sheet's figure (`resist_with`).
     pub fn stat_total(&self, stat: i64) -> i64 {
-        stat_total(self.base, self.inv, stat)
+        self.resist_with(self.inv, stat).unwrap_or_else(|| stat_total(self.base, self.inv, stat))
     }
 
     /// `StatWithItem(index, stat, 1)`: the stat with a merchant's item worn,
@@ -791,6 +819,9 @@ impl Info<'_> {
         let Some(slot) = inventory::find(&list, key) else { return (self.stat_total(stat), true) };
         let at = equip_slot_for(&list, src, self.class, self.level);
         inventory::equip(&mut list, slot, at);
+        if let Some(v) = self.resist_with(&list, stat) {
+            return (v, true);
+        }
         let mut total = self.base.get(stat as usize).copied().unwrap_or(0) as i64;
         for it in list.items.iter().filter(|it| it.equip_slot != -1) {
             total += it.item.stats.iter().filter(|s| s.id == stat).map(|s| s.value).sum::<i64>();
@@ -808,6 +839,9 @@ pub fn stat_total(base: &[i32; 29], inv: &ItemList, stat: i64) -> i64 {
     }
     total
 }
+
+/// WIS's place in the stat arrays.
+const WIS: usize = 4;
 
 /// `FindStatWord`.
 pub fn stat_word(stat: i64) -> Option<i32> {
@@ -981,7 +1015,7 @@ mod tests {
     fn an_auction_lot_is_described_by_its_kind() {
         let words = numbered();
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: &[(500, 1)] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[(500, 1)] };
         let stats = vec![ItemStat { id: 0, value: 5 }, ItemStat { id: 99, value: 7 }];
         let sword = Item { name: "Sword".into(), damage: 12, attack_type: 1, wear_slot: 14, max_hp: 80, durability: 5, race_mask: 0x3FF, class_mask: 0b101, level_req: 30, no_trade: 1, rent: 1, lore: 1, stats, desc: "A blade.".into(), ..Default::default() };
         assert_eq!(info.auction_item(&lot(sword)), "Sword\n\nw493: 12 w497: w500\nw490: w340\nw233: 40/80\nw495: 5\nw297: 2\nw289: w301\nw288: w303 w305 \nw503: 30\nw553 w555\nw226: 5\n99: 7\n \nA blade.");
@@ -1017,7 +1051,7 @@ mod tests {
     fn a_record_is_inspected_with_its_stats() {
         let words = numbered();
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: &[(500, 1)] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[(500, 1)] };
         let stats = vec![ItemStat { id: 0, value: 5 }, ItemStat { id: 99, value: 7 }];
         let sword = Item { name: "Sword".into(), damage: 12, wear_slot: 14, race_mask: 0x3FF, class_mask: 0b101, level_req: 30, no_trade: 1, rent: 1, stats, desc: "A blade.".into(), ..Default::default() };
         let it = NetItem { quantity: 1, item: sword.clone(), ..Default::default() };
@@ -1034,7 +1068,7 @@ mod tests {
     fn a_links_window_is_the_record_two_stats_a_row() {
         let words = numbered();
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: &[(500, 1)] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[(500, 1)] };
         let stats = vec![ItemStat { id: 0, value: 5 }, ItemStat { id: 1, value: 3 }, ItemStat { id: 14, value: 20 }];
         let sword = Item { name: "Sword".into(), damage: 12, wear_slot: 14, race_mask: 0x3FF, class_mask: 0b101, level_req: 30, no_trade: 1, rent: 1, stats, desc: "A blade.".into(), ..Default::default() };
         let it = NetItem { quantity: 1, cur_hp: 0, item: sword, ..Default::default() };
@@ -1057,7 +1091,7 @@ mod tests {
     fn the_sell_window_shows_the_stats_beside_the_list() {
         let words = numbered();
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: &[(500, 1)] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[(500, 1)] };
         let stats = vec![ItemStat { id: 0, value: 5 }, ItemStat { id: 1, value: 3 }, ItemStat { id: 14, value: 20 }];
         let sword = Item { name: "Sword".into(), damage: 12, wear_slot: 14, race_mask: 0x3FF, class_mask: 0b101, level_req: 30, stats, desc: "A blade.".into(), ..Default::default() };
         let it = NetItem { quantity: 1, cur_hp: 0, item: sword, ..Default::default() };
@@ -1079,7 +1113,7 @@ mod tests {
     fn ogre_and_alchemist_by_the_feature_word() {
         let words = numbered();
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[] };
         let masks = |race: i64, class: i64| {
             let mut d = String::new();
             info.mask(&mut d, 289, race, &RACE_SHORT);
@@ -1126,7 +1160,7 @@ mod tests {
         assert_eq!(equip_slot_for(&inv, &inv.items[1], 0, 1), 10, "the second ring slot");
         let words = StringTable::default();
         let base = [10; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         assert_eq!(info.stat_with_item(1, 0), 17);
         assert_eq!(info.stat_with_item(1, 1), 10);
         // a second primary needs level 20 and a dual-wielding class
@@ -1138,6 +1172,34 @@ mod tests {
         assert_eq!(equip_slot_for(&inv, &inv.items[1], 0, 19), 14);
     }
 
+    /// Live petition 5993: a level 34 bard of WIS 55 (fire resist 7 on the
+    /// sheet) looking at a +10 fire resist ring sees 17, the sheet's figure
+    /// with it worn, not the game's sum over the server's resist words (base
+    /// -40 since go-eqoa-server #132), -30; WIS the item adds counts a
+    /// seventh. The merchant's "now -> then" says the same. The control: with
+    /// no `cur` (a merc's) the game's sum as before.
+    #[test]
+    fn a_resist_with_the_item_worn_is_the_sheets() {
+        const FIRE: i64 = 24;
+        let mut ring = it(8, 0, 0);
+        ring.item.stats = vec![ItemStat { id: FIRE, value: 10 }];
+        let mut wise = it(8, 0, 0);
+        wise.item.stats = vec![ItemStat { id: FIRE, value: 10 }, ItemStat { id: 4, value: 14 }];
+        let inv = ItemList { p04: 0, items: vec![ring.clone(), wise] };
+        let words = StringTable::default();
+        // the server's words: WIS 55, fire 7 - 55/7 - 40 now, a base of -40
+        let (mut cur, mut base) = ([0; 29], [0; 29]);
+        (cur[4], cur[FIRE as usize], base[4], base[FIRE as usize]) = (55, -40, 55, -40);
+        assert_eq!(crate::trainer::Data::derived(&cur, FIRE as i32), 7, "the sheet's 7");
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: Some(&cur), class: 0, level: 34, attack_words: &[] };
+        assert_eq!((info.stat_total(FIRE), info.stat_with_item(0, FIRE)), (7, 17));
+        assert_eq!(info.stat_with_item(1, FIRE), 19, "WIS 69: a seventh is 9");
+        assert_eq!(info.stat_with_merchant_item(&ring, FIRE), (17, true));
+        assert_eq!(info.stat_with_item(0, 0), 0, "another stat: the game's sum");
+        let game = Info { cur: None, ..info };
+        assert_eq!(game.stat_with_item(0, FIRE), -30, "the game's sum");
+    }
+
     /// A cape (wear 28, go-eqoa-server's own) is worn in the cape's slot and
     /// its description names its slot where capes are offered (`cape`); the
     /// controls: with no offer it is worn nowhere and its slot reads as a
@@ -1147,7 +1209,7 @@ mod tests {
         let words = numbered();
         let inv = ItemList { p04: 0, items: vec![it(28, 0, 0)] };
         let base = [10; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let slot = |info: &Info| {
             let mut d = String::new();
             info.equip_slot(&mut d, 28);

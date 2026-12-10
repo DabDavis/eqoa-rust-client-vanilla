@@ -285,7 +285,7 @@ mod tests {
         let (vui, mut r) = (vui(), NullRaster);
         let inv = net::dump::ItemList { p04: 0, items: vec![item(100, 10, 50, 1), item(100, 20, 50, 2), item(5, 1, 1, -1)] };
         let words = Default::default();
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &Default::default(), class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &Default::default(), cur: None, class: 0, level: 1, attack_words: &[] };
         let icon = |_: &NetItem| -1;
         let view = View { info: &info, coin: 7, inv_icon: &icon };
         let mut b = Blacksmith::default();

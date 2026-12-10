@@ -425,7 +425,7 @@ impl SearchWnd {
         self.lot = lot;
         let Some(l) = self.sel_lot(auction, v) else { return };
         let (inv, base) = (ItemList::default(), [0; 29]);
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 0, attack_words: v.attack_words };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: v.attack_words };
         let text = info.auction_item(l);
         self.inspect.set(1, -1, &text);
         self.inspect.set_comparison(v.compare.and_then(|compare| compare(&as_net_item(l))));

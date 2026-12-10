@@ -833,7 +833,7 @@ mod tests {
         let part = Part::default();
         let inv = net::dump::ItemList::default();
         let base = [0; 29];
-        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut w = DuelWnd::default();
         let mut cues = Vec::new();
         w.show_invite(rec(1), 1000, &mut cues);
@@ -916,7 +916,7 @@ mod tests {
         let part = Part { inv: vec![it(100, 3, 1, 1), it(200, 4, 1, 1)], ..Default::default() };
         let inv = net::dump::ItemList::default();
         let base = [0; 29];
-        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (icon, can_use) = (|_: &NetItem| 1, |_: &NetItem| true);
         let mut cues = Vec::new();
         let mut w = DuelWnd::default();

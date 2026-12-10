@@ -1546,7 +1546,7 @@ mod tests {
         };
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let menu = || {
             let mut m = ItemMenu::default();
             m.set_built(build(&inv, [30, 30, 30, 40], &|_| -1, &|_| true));
@@ -1616,7 +1616,7 @@ mod tests {
         let mut vui = crate::pointer::testing::vui();
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut m = ItemMenu::default();
         m.set_built(build(&inv, [30, 30, 30, 40], &|_| -1, &|_| true));
         vui.time = 1_000;
@@ -1645,7 +1645,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![it(-1, 2, 0, 1), it(-1, 2, 0, 1)] };
         let words = crate::pointer::testing::vui().words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let menu = |side: i32| {
             let mut vui = posts::vui();
             vui.time = 1_000;
@@ -1752,7 +1752,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![it(12, 0, 0, 1), worn, it(5, 0, 0, 1)] };
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut r = crate::pointer::testing::NullRaster;
         let menu = |gear: Option<crate::gear::View>| {
             let mut m = ItemMenu::default();
@@ -1822,7 +1822,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![it(-1, 7, 0, 1), it(-1, 2, 0, 1)] };
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut r = crate::pointer::testing::NullRaster;
         for live in [false, true] {
             let mut m = ItemMenu::default();
@@ -1858,7 +1858,7 @@ mod tests {
     fn prepare_can_choose_the_second_item_bar_with_the_pointer_or_controller() {
         let vui = gear_vui();
         let inv = ItemList { p04: 0, items: vec![it(-1, 2, 0, 1)] };
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &[0; 29], class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &[0; 29], cur: None, class: 0, level: 1, attack_words: &[] };
         let mut r = crate::pointer::testing::NullRaster;
         let mut menu = ItemMenu::default();
         menu.set_built(build(&inv, [30, 30, 30, 40], &|_| -1, &|_| true));
@@ -1925,7 +1925,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![worn] };
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut m = ItemMenu::default();
         m.set_built(build(&inv, [30, 30, 30, 40], &|_| -1, &|_| true));
         m.set_gear(gear_view([false; 4]));
@@ -1976,7 +1976,7 @@ mod tests {
         }
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut m = ItemMenu::default();
         m.set_built(build_linked(&inv, [30, 30, 30, 40], &|_| -1, &|_| true, true));
         let (mut out, mut cues) = (Vec::new(), Vec::new());
@@ -2018,7 +2018,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![it(-1, 2, 0, 1), helm, it(-1, 0, 0, 5)] };
         let words = vui.words.clone();
         let base = [0; 29];
-        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let fresh = || {
             let mut m = ItemMenu::default();
             m.set_built(build(&inv, [40, 40, 40, 40], &|_| -1, &|_| true));

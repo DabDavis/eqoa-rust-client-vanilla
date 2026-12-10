@@ -1411,7 +1411,7 @@ mod tests {
             bank.items.push(it);
         }
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &bank, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &bank, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut s = SellWnd::default();
         s.focus(&vui, &r);
@@ -1462,7 +1462,7 @@ mod tests {
         bank.items.push(NetItem { quantity: 1, equip_slot: -1, quick_slot: -1, item, ..Default::default() });
         let base = [0; 29];
         let inv = ItemList::default();
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut s = SellWnd::default();
         let mut r = Rec::default();

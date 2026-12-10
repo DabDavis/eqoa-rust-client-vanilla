@@ -1253,7 +1253,7 @@ mod tests {
         let (vui, mut r) = (vui(), NullRaster);
         let (inv, bank) = (list(&[1, 1, 3]), list(&[2, 1]));
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let v = View { carried: 50, banked: 900, inv: &inv, bank: &bank, idle: true };
         let (icon, can_use) = (|_: &NetItem| 1, |_: &NetItem| true);
         let (mut cues, mut out) = (Vec::new(), Vec::new());
@@ -1315,7 +1315,7 @@ mod tests {
         bank.items[1].item.wear_slot = 1;
         bank.items[1].item.name = "Iron Helm".into();
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
         let (icon, can_use) = (|it: &NetItem| it.inv_index as i32, |_: &NetItem| true);
         let (mut cues, mut out) = (Vec::new(), Vec::new());
@@ -1421,7 +1421,7 @@ mod tests {
         bank.items[0].item = Item { name: "Iron Helm".into(), wear_slot: 1, class_mask: -1, race_mask: -1, stats: vec![net::dump::ItemStat { id: 1, value: 7 }], ..Default::default() };
         bank.items[1].item = Item { name: "Elf Robe".into(), wear_slot: 3, class_mask: 0, race_mask: -1, ..Default::default() };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
         let icon = |it: &NetItem| it.inv_index as i32;
         let can_use = |it: &NetItem| crate::inventory::can_use(it, 0, 0, 1);
@@ -1483,7 +1483,7 @@ mod tests {
         let (vui, mut r) = (vui(), NullRaster);
         let (inv, bank) = (list(&[1, 4]), list(&[1; 30]));
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
         let (icon, can_use) = (|it: &NetItem| it.inv_index as i32, |_: &NetItem| true);
         let (mut cues, mut out) = (Vec::new(), Vec::new());
@@ -1610,7 +1610,7 @@ mod tests {
         let inv = ItemList { p04: 0, items: vec![named("Zinc", -1), named("Ale", -1)] };
         let bank = ItemList { p04: 0, items: vec![named("Leather Boots", 11), named("ruby", -1), named("Iron Helm", 1), named("Apple Pie", -1)] };
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let v = View { carried: 0, banked: 0, inv: &inv, bank: &bank, idle: true };
         let (icon, can_use) = (|it: &NetItem| it.inv_index as i32, |_: &NetItem| true);
         let (mut cues, mut out) = (Vec::new(), Vec::new());
