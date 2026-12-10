@@ -1501,15 +1501,7 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                 }
                 // a server's patch's own art (`s2`: the reference server's ss-art.csf,
                 // robes 4 and 5), out of the server's folder, as natively
-                let rules = crate::s2::get();
-                if let Some(b) = rules.folder_bytes(&rules.art_file) {
-                    match esf::Container::open(b) {
-                        Ok(c) => {
-                            lib.add(rules.art_file.to_uppercase(), c);
-                        }
-                        Err(e) => log(&format!("s2: {}: {e:?}", rules.art_file)),
-                    }
-                }
+                crate::s2::get().load_patch_art(&mut lib, |message| log(&message));
                 // the disc's art that draws everywhere (`discart`), as natively
                 let art = d.disc_art(&lib).await;
                 crate::discart::add(&mut lib, &art);

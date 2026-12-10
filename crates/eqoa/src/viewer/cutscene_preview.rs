@@ -8,7 +8,13 @@ const SIZE: (u32, u32) = (1280, 720);
 const FPS: i64 = 30;
 const SETTLE_FRAMES: usize = 64;
 
-pub fn render(lib: &mut Library, source: &mut Source, out: &str, ultra: bool) -> Result<(), Error> {
+pub fn render(
+    lib: &mut Library,
+    source: &mut Source,
+    out: &str,
+    ultra: bool,
+    placement: Option<&std::path::Path>,
+) -> Result<(), Error> {
     let mut data = Vec::new();
     std::io::stdin().lock().take(1025).read_to_end(&mut data)?;
     let (mut player, duration) =
@@ -18,9 +24,24 @@ pub fn render(lib: &mut Library, source: &mut Source, out: &str, ultra: bool) ->
         return Err("a cutscene needs a world".into());
     };
     *spawn = Some(Spawn::ground(first.x.0, first.z.0, 0.0));
-    let world = darkzones::world_of_file(lib.file_name(*file));
+    let arena_file = lib.file_name(*file).to_owned();
+    let world = darkzones::world_of_file(&arena_file);
 
     let (device, queue, mut renderer) = world_renderer(ultra)?;
+    let mut actor = placement
+        .map(|path| {
+            crate::play::preview_actor::Actor::load(
+                path,
+                lib,
+                &mut crate::play::Gpu {
+                    renderer: &mut renderer,
+                    device: &device,
+                    queue: &queue,
+                },
+                &arena_file,
+            )
+        })
+        .transpose()?;
     let c = settings::client();
     let gi = render::rt::gi();
 
@@ -115,29 +136,39 @@ pub fn render(lib: &mut Library, source: &mut Source, out: &str, ultra: bool) ->
                 Some(&mut weather),
             );
             let mut batches = particles.frame(&walker.scene, lib, at, vp, now);
+            let world_particles = batches.len();
+            if let Some(actor) = actor.as_mut() {
+                batches.extend(actor.frame(lib, &renderer, &queue, &walker.eye.position, now));
+            }
             if renderer.dynamic_lighting() {
                 let reach = crate::lights::lamp_reach(render::rt::gi());
                 let mut lamps = Vec::new();
                 particles
                     .fixed
                     .keyed(&walker.scene, lib, at, now, reach, &mut lamps);
-                frame.lights =
-                    Some(
-                        particles
-                            .lighting
-                            .frame(lamps, &[], &[], &[], at, vp, reach, now),
-                    );
+                frame.lights = Some(particles.lighting.frame(
+                    lamps,
+                    &batches[world_particles..],
+                    &[],
+                    &[],
+                    at,
+                    vp,
+                    reach,
+                    now,
+                ));
                 peak_lights = peak_lights.max(frame.lights.map_or(0, |l| l.len()));
             }
             if let Some(fx) = effects.as_mut() {
                 fx.stream(at, &walker.scene, lib);
                 fx.lod_eye = Some(walker.eye.position);
+                // Fans are relative to the exact eye of their draw pass. Recovering that eye
+                // from the view matrix can round differently from the authored camera position.
                 fx.frame(
                     &walker.scene,
                     lib,
                     &crate::fx::camera(walker.eye.position, walker.eye.direction),
-                    vp,
-                    at,
+                    frame.view_proj,
+                    frame.eye,
                     now,
                     hour,
                 );
@@ -166,6 +197,12 @@ pub fn render(lib: &mut Library, source: &mut Source, out: &str, ultra: bool) ->
                 .iter()
                 .map(render::Draw::Model)
                 .chain(streamer.draws())
+                .chain(
+                    actor
+                        .iter()
+                        .flat_map(|actor| actor.models())
+                        .map(render::Draw::Model),
+                )
                 .chain(flora.iter().flat_map(|f| f.draws()))
                 .chain(
                     effects

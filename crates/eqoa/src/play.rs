@@ -16,6 +16,9 @@ mod bankplay;
 mod mail;
 #[path = "support.rs"]
 mod support;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[path = "preview_actor.rs"]
+pub(crate) mod preview_actor;
 #[path = "fishplay.rs"]
 mod fishplay;
 #[path = "adminplay.rs"]
@@ -167,6 +170,38 @@ struct Puppet {
 }
 
 impl Puppet {
+    fn collect_emitters(&self, lib: &Library, holder: i32, cs: &CSprite<Ee>, centre: &Matrix44<Ee>, shown: Option<bool>, out: &mut Vec<crate::particles::InHand>) {
+        use crate::particles::{How, InHand, OWN};
+        for (hand, h) in self.held.iter().enumerate() {
+            let Some((item, node)) = *h else { continue };
+            let Some(n) = cs.h.nodes.get(node as usize) else { continue };
+            let drawn = shown.unwrap_or_else(|| self.attached.iter().any(|a| a.0 == node && a.1.visible));
+            let at = Matrix44::mul(&n.world, centre);
+            let tint = self.look.as_ref().and_then(|l| crate::aura::hand(l, hand));
+            for (k, e) in lib.with_view(self.era, || crate::particles::item_emitters(lib, item)).into_iter().enumerate() {
+                out.push(InHand { key: (holder, hand, item, k), world: Matrix44::mul(&e.member, &at), def: e.def, how: How::Sprite(e.flags), drawn, tint });
+            }
+            // its hand's aura's particles (`aura::hand_emitters`): an epic's, lent
+            // (and its second's: `aura::hand_auras`)
+            for (a, off) in crate::aura::hand_auras(&self.pieces, hand) {
+                out.extend(lib.with_view(self.era, || crate::aura::hand_emitters_at(lib, holder, hand, item, &at, &a, drawn, off)));
+            }
+        }
+        let player = holder == crate::spells::SELF;
+        for (k, e) in lib.with_view(self.era, || crate::particles::part_emitters(lib, self.model)).into_iter().enumerate() {
+            let Some(n) = cs.h.nodes.get(e.node.max(0) as usize).filter(|_| e.node >= 0) else { continue };
+            if e.player_only && !player {
+                continue;
+            }
+            let how = How::Part { use_location: e.use_location, once: e.once };
+            out.push(InHand { key: (holder, OWN, self.model, k), world: Matrix44::mul(&n.world, centre), def: e.def, how, drawn: shown.unwrap_or(self.shown), tint: self.pet_particles });
+        }
+        // its auras' particles: sources looked up only for a body that wears some
+        if !self.aura.is_empty() {
+            out.extend(crate::aura::worn_emitters(lib, holder, cs, &self.aura, centre, shown.unwrap_or(self.shown)));
+        }
+    }
+
     /// Every model of it casts into Sun Shadows' and Light Shadows' maps
     /// (`render::GpuModel::casts`) but a Wisp's (`wisp`): its body (the armour
     /// alone), what it holds, its helm, the wisp and its cape. Set as each is
@@ -14020,47 +14055,16 @@ impl Play {
     /// emitter on its nodes, the Sword of Virtue's by default, in its glow's
     /// hue), run while it is rastered.
     pub fn in_hand(&self, lib: &Library, walker: &Walker, matrix: [[f32; 4]; 4]) -> Vec<crate::particles::InHand> {
-        use crate::particles::{How, InHand, OWN};
         let mut out = Vec::new();
-        let mut add = |holder: i32, p: &Puppet, cs: &CSprite<Ee>, centre: &Matrix44<Ee>, shown: Option<bool>| {
-            for (hand, h) in p.held.iter().enumerate() {
-                let Some((item, node)) = *h else { continue };
-                let Some(n) = cs.h.nodes.get(node as usize) else { continue };
-                let drawn = shown.unwrap_or_else(|| p.attached.iter().any(|a| a.0 == node && a.1.visible));
-                let at = Matrix44::mul(&n.world, centre);
-                let tint = p.look.as_ref().and_then(|l| crate::aura::hand(l, hand));
-                for (k, e) in lib.with_view(p.era, || crate::particles::item_emitters(lib, item)).into_iter().enumerate() {
-                    out.push(InHand { key: (holder, hand, item, k), world: Matrix44::mul(&e.member, &at), def: e.def, how: How::Sprite(e.flags), drawn, tint });
-                }
-                // its hand's aura's particles (`aura::hand_emitters`): an epic's, lent
-                // (and its second's: `aura::hand_auras`)
-                for (a, off) in crate::aura::hand_auras(&p.pieces, hand) {
-                    out.extend(lib.with_view(p.era, || crate::aura::hand_emitters_at(lib, holder, hand, item, &at, &a, drawn, off)));
-                }
-            }
-            let player = holder == crate::spells::SELF;
-            for (k, e) in lib.with_view(p.era, || crate::particles::part_emitters(lib, p.model)).into_iter().enumerate() {
-                let Some(n) = cs.h.nodes.get(e.node.max(0) as usize).filter(|_| e.node >= 0) else { continue };
-                if e.player_only && !player {
-                    continue;
-                }
-                let how = How::Part { use_location: e.use_location, once: e.once };
-                out.push(InHand { key: (holder, OWN, p.model, k), world: Matrix44::mul(&n.world, centre), def: e.def, how, drawn: shown.unwrap_or(p.shown), tint: p.pet_particles });
-            }
-            // its auras' particles: sources looked up only for a body that wears some
-            if !p.aura.is_empty() {
-                out.extend(crate::aura::worn_emitters(lib, holder, cs, &p.aura, centre, shown.unwrap_or(p.shown)));
-            }
-        };
         for (slot, p) in self.puppets.iter().enumerate() {
             if let Some(p) = p
                 && let Some(cs) = &p.sprite
             {
-                add(slot as i32, p, cs, &p.centre, None);
+                p.collect_emitters(lib, slot as i32, cs, &p.centre, None, &mut out);
             }
         }
         if let (Some(p), Some(cs)) = (&self.self_puppet, walker.sprite.as_ref()) {
-            add(crate::spells::SELF, p, cs, &glam_to_matrix(matrix), Some(self.self_shown));
+            p.collect_emitters(lib, crate::spells::SELF, cs, &glam_to_matrix(matrix), Some(self.self_shown), &mut out);
         }
         out
     }
