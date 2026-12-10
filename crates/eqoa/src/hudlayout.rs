@@ -706,8 +706,10 @@ fn anchor(piece: Piece, b: Beyond) -> ([f32; 2], [f32; 2]) {
 /// The HUD Scale (Interface Size, either interface; the Controller's since
 /// petition 2912) times the piece's own size (the PC's), about the piece's
 /// own corner. The Controller interface draws the raid prompts and the target
-/// info as windows, outside `begin` (`Play`'s frame), so they are not scaled
-/// there and their hit tests (`local_point`) must not be either.
+/// info as windows (the raid prompts outside `begin`, `Play`'s frame; the
+/// target info inside it since Heirloom ticket 3949, moved but not sized), so
+/// they are not scaled there and their hit tests (`local_point`) must not be
+/// either.
 pub fn scale(piece: Piece, b: Beyond) -> HudScale {
     let (corner, offset) = anchor(piece, b);
     let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo) && !crate::settings::pc_mode();
@@ -1500,6 +1502,37 @@ mod tests {
         reset();
         testing_reset();
         assert_eq!(layout(), Layout::default());
+    }
+
+    /// Heirloom ticket 3949: the Controller interface's Target Details card
+    /// (drawn through `begin` there too, `Play`'s frame) is picked up and
+    /// moved by Move HUD as the PC's is, and kept moved, at its native size
+    /// whatever the Controller's HUD Scale (a window there, `scale`).
+    #[test]
+    fn controller_target_details_card_moves() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { pc_mode: false, controller_hud_scale: 50, ..crate::settings::client() });
+        set_unlocked(true);
+        let piece = Piece::TargetInfo;
+        let local = [520.0, 250.0];
+        for b in [FOUR, WIDE, TALL] {
+            let rect = [frame_point(piece, [500.0, 235.0], b), frame_point(piece, [695.0, 320.0], b)];
+            frame_begin();
+            note(piece, [rect[0][0], rect[0][1], rect[1][0], rect[1][1]], shift(piece, b));
+            frame_end();
+            let before = frame_point(piece, local, b);
+            assert_eq!(press(before, b), Press::Piece(piece), "{b:?}");
+            drag_to([before[0] - 120.0, before[1] + 40.0], b);
+            assert!(release());
+            let after = frame_point(piece, local, b);
+            assert!((after[0] - (before[0] - 120.0)).abs() <= 0.51 && (after[1] - (before[1] + 40.0)).abs() <= 0.51, "{b:?}: {before:?} -> {after:?}");
+            assert_eq!(scale(piece, b).factor, 1.0, "the Controller's card keeps its size");
+            reset();
+        }
+        crate::settings::testing::reset(false);
+        testing_reset();
     }
 
     /// Heirloom petition 3065: the Controller interface's minimap is resized

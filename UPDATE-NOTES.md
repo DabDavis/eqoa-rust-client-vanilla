@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Move the Target Details card in the Controller interface
+
+- **Move HUD now moves the Target Details card in the Controller interface too** (the card that opens when you target yourself or a player and press Square). Turn on Move HUD (Extended > HUD Layout), target someone, and drag the card where you want it; it stays there. The card shows while Move HUD is on, so you don't have to hold Square while you drag it. It keeps its size, as before. The PC interface already worked this way.
+
 ## 2026-12-10 · The inventory's resist preview matches your character sheet
 
 - **An item's resists now preview the figure your character sheet will show once you wear it.** Since the server began sending resists the way the sheet adds them up, the inventory's "now -> worn" line added the item to a raw base and showed nonsense such as a +10 fire resist helm reading -30. It now starts from the sheet's own figure and adds what the item changes, including the share of resist an item's Wisdom gives (a seventh of it), so the same helm reads 7 -> 17. Merchants' and the blacksmith's previews say the same. Other stats are unchanged.

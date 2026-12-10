@@ -12499,7 +12499,9 @@ impl Play {
         let under_liquid = walker.cam.walk.is_under_liquid();
         let (start_stats, start_loc) = self.start_view(walker);
         let pc = crate::settings::pc_mode();
-        let show_info = self.info_wanted() || (pc && self.hud_moving());
+        // the target's details also up while the HUD moves, in either
+        // interface, so the card can be picked up (Heirloom ticket 3949)
+        let show_info = self.info_wanted() || self.hud_moving();
         let info_text = if show_info || self.info_window.open > 0.0 { self.target_info_text() } else { None };
         let me = self.self_id32();
         let find = |id: Option<u32>| self.entities.slots.iter().flatten().find(|e| Some(e.id) == id);
@@ -12906,7 +12908,10 @@ impl Play {
                 match info_text {
                     None => w.close(true),
                     Some(text) => {
-                        let mark = pc.then(|| crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::TargetInfo));
+                        // a HUD piece in either interface: Move HUD moves it
+                        // (the Controller's too since Heirloom ticket 3949;
+                        // `hudlayout::scale` leaves the Controller's unscaled)
+                        let mark = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::TargetInfo);
                         let text = crate::ui::wide(&text);
                         let lines = w.count_lines(vui, &mut r, &text, 155);
                         w.init(vui, &r, [500, 235], 195, lines, 1);
@@ -12916,7 +12921,7 @@ impl Play {
                         w.draw(vui, &mut r);
                         let c = [1.0, 1.0, 1.0, w.open];
                         w.text_box(vui, &mut r, &text, 20, 0, w.size[0] - 40, lines, c, 3);
-                        if let Some(m) = mark { crate::hudlayout::end(r.ui, m); }
+                        crate::hudlayout::end(r.ui, mark);
                     }
                 }
             }
