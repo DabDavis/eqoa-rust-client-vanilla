@@ -5419,6 +5419,12 @@ impl Play {
         }
         if let Some(s) = sound.as_deref_mut() {
             s.battle_option = self.options.battle as i32;
+            // the arena's own music once the intro is over (`arenamusic`)
+            let arena = self.cutscene.music(self.player.world).filter(|_| !self.loading() && !self.cutscene.active()).and_then(crate::arenamusic::want);
+            if arena != s.arena {
+                crate::say(&format!("arena music: {}", arena.as_deref().unwrap_or("off")));
+                s.arena = arena;
+            }
         }
         // the options saved: ToggleCameraStyle when the follow option and the
         // style disagree

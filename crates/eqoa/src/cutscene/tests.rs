@@ -6,6 +6,21 @@ fn packet(kind: u8, ticket: Ticket, rest: &[u8]) -> Vec<u8> {
     b
 }
 
+/// The arena's music (kind 6): a start names the world and track, a stop
+/// (length 0) ends it, and a malformed one changes nothing; it is no viewer's.
+#[test]
+fn the_arena_music_starts_and_stops() {
+    let mut p = Player::default();
+    assert_eq!(p.message(&packet(6, [7, 1], &[20, 8, b'x', b'm', b'a', b's', b'b', b'o', b's', b's']), 0), None);
+    assert_eq!((p.music(20), p.music(0), p.active()), (Some("xmasboss"), None, false));
+    p.message(&packet(6, [7, 2], &[20, 9, b'x']), 0);
+    p.message(&packet(6, [7, 3], &[20, 1, b'X']), 0);
+    p.message(&packet(6, [0, 4], &[20, 0]), 0);
+    assert_eq!(p.music(20), Some("xmasboss"));
+    p.message(&packet(6, [7, 5], &[20, 0]), 0);
+    assert_eq!(p.music(20), None);
+}
+
 fn scene_packet() -> Vec<u8> {
     let mut b = vec![0xf4, 1, 4, b'T', b'e', b's', b't', 3];
     for (time, x, cut) in [(0u16, 0.0f32, 0u8), (1000, 10.0, 0), (2000, 15.0, 1)] {
