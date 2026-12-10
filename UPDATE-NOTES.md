@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Create User Name asks only a user name, a password and an e-mail
+
+- **Create User Name no longer asks for your name, address, birthday or gender.** When the game could not get the server's own account pages (a phone or a browser whose update did not come through, for example with the server set to an address instead of eqoaclassic.com), it showed the disc's old form, with first and last name, country, postal code, birth date and gender, and wouldn't go on until they were filled in. Those fields are now greyed out: the cursor and taps skip them, nothing is checked or sent from them, and the help beside the form says they are not needed.
+- **The e-mail address is needed to make the account.** It becomes your account's address, and the server sends a link to it to verify your account. Create Account with the e-mail left empty now says so instead of making an account without one.
+- With the server's own account pages (the usual case), the form is as before; only an empty e-mail is now caught. Accounts that already exist are not asked anything.
+
 ## 2026-12-10 · Your spells, abilities and quick chat are back
 
 - **Fixed: after today's earlier update, a login came in with an empty spell book and ability bars, and the L2 quick-chat menu showed four "?" instead of your lines.** Nothing was lost: your spells, abilities, quest list and quick-chat lines were all still on the server, but the game stopped reading them when you entered the world. Update (or reload the page) and log in again, and they are all there as before.
