@@ -6,6 +6,9 @@
 //! Walking: WASD is the left stick, ←/→ orbit and ↑/↓ zoom (the right stick),
 //! drag orbits too. Esc quits.
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod cutscene_preview;
+
 use crate::scene::{self, Scene};
 use crate::stream::{self, Streamer};
 use crate::walker::{Controls, Placing, Spawn, Walker};
@@ -448,17 +451,7 @@ pub fn shot_with(
     render::rt::set_reflect(traced_reflect());
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter)))?;
     let mut renderer = Renderer::new(&device, &queue, render::TARGET_FORMAT);
-    // Dynamic Lighting (kept only under `$EQOA_CONFIG` for a shot), before
-    // a zone is uploaded
-    renderer.set_dynamic_lighting(&device, crate::settings::client().dynamic_lighting);
-    renderer.set_sun_shadows(&device, crate::settings::client().sun_shadows);
-    renderer.set_ray_tracing(&device, crate::settings::client().ray_tracing);
-    renderer.set_light_shadows(&device, crate::settings::client().light_shadows);
-    renderer.set_shadow_distance(crate::settings::shadow_scale());
-    renderer.set_ps2_sums(render::fog16::supported(&adapter));
-    renderer.set_ps2_sequential(fog_sequential());
-    // the particles' blend (kept only under `$EQOA_CONFIG` for a shot)
-    renderer.set_ps2_particles(crate::settings::client().ps2_particles);
+    configure_world_renderer(&mut renderer, &device, &adapter);
     renderer.scroll_time = Some(script.as_ref().map_or(0, |s| s.ms) as f32 / 1000.0);
     // the options' Texture Packs and Dump Textures (kept only under
     // `$EQOA_CONFIG` for a shot), before a texture is made, every stand-in
@@ -1230,6 +1223,10 @@ pub fn shot_with(
                     streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, None);
                     let settled = p.loading_at().is_some_and(|a| streamer.settled(a, &walker.scene, lib));
                     p.loading_step(&mut walker, settled);
+                }
+                if p.cutscene.loading() && !p.loading() {
+                    let at = Vec3::from(walker.cam.walk.phys.position.to_array());
+                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(frame_ms as u64));
             }
@@ -2099,6 +2096,19 @@ fn mark(perf: &mut Option<Perf>, phase: usize) {
 
 /// Frames drawn so far (the browser page's rate readout).
 pub static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Apply the world lighting options before an offscreen capture uploads its zones.
+fn configure_world_renderer(renderer: &mut Renderer, device: &wgpu::Device, adapter: &wgpu::Adapter) {
+    let c = crate::settings::client();
+    renderer.set_dynamic_lighting(device, c.dynamic_lighting);
+    renderer.set_sun_shadows(device, c.sun_shadows);
+    renderer.set_ray_tracing(device, c.ray_tracing);
+    renderer.set_light_shadows(device, c.light_shadows);
+    renderer.set_shadow_distance(crate::settings::shadow_scale());
+    renderer.set_ps2_sums(render::fog16::supported(adapter));
+    renderer.set_ps2_sequential(fog_sequential());
+    renderer.set_ps2_particles(c.ps2_particles);
+}
 
 /// `EQOA_FOG16=sequential` (natively): the ground fog a PS2 frame keeps drawn
 /// a fan at a time, the GS's arithmetic exactly (`render::fog16`'s reference,
@@ -3803,6 +3813,11 @@ impl App {
     /// pad's and the mouse's drag (`Mouse::look`, which moves an orbiting
     /// camera itself), axis by axis the one further from rest.
     fn sticks(&mut self) -> [f32; 4] {
+        if self.play.as_ref().is_some_and(|p| p.cutscene.active()) {
+            self.mouse.discard();
+            self.touch.take_look();
+            return [0.0; 4];
+        }
         // the map up (`map.rs`): a finger's drag and pinch are its, the walk
         // stands (the pad's sticks go to it in `Play::map_frame`)
         if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
@@ -7374,10 +7389,6 @@ impl App {
                 // where the player stands, for Dark Places' zones
                 // (`darkzones`): the server's world, else the walk's file's
                 let dark_world = self.play.as_ref().map(|p| p.world_id()).or_else(|| self.lib.files.first().and_then(|f| crate::darkzones::world_of_file(&f.0)));
-                let dark_at = self.walker.as_ref().zip(dark_world).map(|(w, world)| {
-                    let p = w.cam.walk.committed.position;
-                    (world, p.x.0, p.z.0)
-                });
                 let Some(g) = &mut self.gfx else { return };
                 let dark_ease = &mut self.dark_ease;
                 let body_at = self.body_at;
@@ -7550,6 +7561,13 @@ impl App {
                     }
                     mark(perf, 3);
                     let loading = play.as_ref().is_some_and(|p| p.loading());
+                    // During a tour the body stays at the entrance. Local visual effects follow the camera.
+                    let touring = play.as_ref().is_some_and(|p| p.cutscene.active());
+                    let world_at = if touring { w.eye.position } else { w.cam.walk.phys.position };
+                    let dark_at = dark_world.map(|world| {
+                        let p = if touring { w.eye.position } else { w.cam.walk.committed.position };
+                        (world, p.x.0, p.z.0)
+                    });
                     // Dynamic Lighting as the options have it: its pipelines,
                     // and the zones in recorded for it (`render::lit`)
                     let dynamic = crate::settings::client().dynamic_lighting;
@@ -7718,7 +7736,7 @@ impl App {
                     if let Some(s) = streamer.as_mut() {
                         // One zone a frame, as the game's loader takes them;
                         // under the loading screen all at once.
-                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        let at = Vec3::from(world_at.to_array());
                         let gpu = stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
                         s.update(at, &mut w.scene, lib, gpu, if loading { None } else { Some(1) });
                         s.animate(&mut w.scene, &g.renderer, &g.queue);
@@ -7730,13 +7748,17 @@ impl App {
                     // mirrored under
                     g.renderer.set_character_reflections(crate::settings::client().character_reflections);
                     if g.renderer.character_reflections() {
-                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        let at = Vec3::from(world_at.to_array());
                         g.renderer.set_mirror_plane(if loading { None } else { crate::water_surfaces::surface_near(&w.scene, at) });
                     }
                     // the loading screen down once the zones round the arrival are in and drawn
                     if loading && let Some(p) = play.as_mut() {
                         let settled = p.loading_at().is_some_and(|a| streamer.as_ref().is_none_or(|s| s.settled(a, &w.scene, lib)));
                         p.loading_step(w, settled);
+                    }
+                    if let Some(p) = play.as_mut().filter(|p| p.cutscene.loading() && !p.loading()) {
+                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)));
                     }
                     mark(perf, 4);
                     let cues: Vec<crate::sound::Cue> = play.as_mut().map(|p| std::mem::take(&mut p.cues)).unwrap_or_default();
@@ -7758,10 +7780,8 @@ impl App {
                     g.set_title(title(play.as_ref().map(|p| p.player.name.as_str())));
                     mark(perf, 5);
                     if let Some(wx) = weather.as_mut() {
-                        // the server's regional weather where the character stands
-                        // (`weather_zones`), as the server sends its byte: not at the
-                        // camera, which a turn swings across a square's edge
-                        let e = w.cam.walk.phys.position;
+                        // Sample the server's regional weather at the body during play and at the eye during a tour.
+                        let e = world_at;
                         wx.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), now);
                         if let Some(p) = play.as_mut() {
                             p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
@@ -7895,9 +7915,9 @@ impl App {
                     // none with the options' Environment off
                     if let Some(fx) = fx.as_mut().filter(|_| !unseen) {
                         if crate::settings::client().environment > 0 {
-                            fx.stream(Vec3::from(w.cam.walk.phys.position.to_array()), &w.scene, lib);
+                            fx.stream(Vec3::from(world_at.to_array()), &w.scene, lib);
                             let cam = crate::fx::camera(w.eye.position, w.eye.direction);
-                            fx.lod_eye = Some(crate::lod::eye(&w.cam, &w.eye.position));
+                            fx.lod_eye = Some(if touring { w.eye.position } else { crate::lod::eye(&w.cam, &w.eye.position) });
                             fx.frame(&w.scene, lib, &cam, proj * v, lights.0.eye, now, hour_now);
                             fx.upload(&mut g.renderer, &g.device, &g.queue, lib);
                         } else {

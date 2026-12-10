@@ -1,0 +1,98 @@
+use super::*;
+
+fn packet(kind: u8, ticket: Ticket, rest: &[u8]) -> Vec<u8> {
+    let mut b = reply(kind, ticket)[2..].to_vec();
+    b.extend_from_slice(rest);
+    b
+}
+
+fn scene_packet() -> Vec<u8> {
+    let mut b = vec![0xf4, 1, 4, b'T', b'e', b's', b't', 3];
+    for (time, x, cut) in [(0u16, 0.0f32, 0u8), (1000, 10.0, 0), (2000, 15.0, 1)] {
+        b.extend_from_slice(&time.to_le_bytes());
+        b.push(cut);
+        for v in [x, 2.0, 0.0, x, 2.0, 1.0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    b
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[test]
+fn an_off_grid_cut_warms_the_new_shot_once() {
+    let (player, _) = Player::for_preview(&scene_packet()).unwrap();
+    assert!(!player.cut_between(950, 1033));
+    assert!(player.cut_between(1980, 2013));
+    assert!(!player.cut_between(2000, 2033));
+}
+
+#[test]
+fn independent_loading_and_playback_restore() {
+    let ticket = [8, 24];
+    let mut p = Player::default();
+    assert_eq!(p.message(&[0, 1], 0), Some(vec![0xc5, 0x7e, 0, 1]));
+    let arm = packet(1, ticket, &[20]);
+    let play = packet(3, ticket, &scene_packet());
+    assert_eq!(p.message(&arm, 0), None);
+    assert_eq!(p.ready(14, true), None);
+    assert_eq!(p.ready(20, false), None);
+    p.message(&play, 15);
+    assert!(!p.active());
+    assert_eq!(p.ready(20, true), Some(reply(2, ticket)));
+    assert_eq!(p.ready(20, true), None);
+    p.message(&packet(3, [8, 25], &scene_packet()), 20);
+    assert!(!p.active());
+    p.message(&play, 7000);
+    p.message(&arm, 7100);
+    p.message(&play, 7200);
+    assert_eq!(p.frame(7500).0.unwrap().position.to_array(), [5.0, 2.0, 0.0]);
+    assert_eq!(p.frame(8700).0.unwrap().position.to_array(), [10.0, 2.0, 0.0]);
+    assert_eq!(p.frame(9000).1, Some(reply(4, ticket)));
+    assert!(!p.active());
+    assert!(p.frame(9001).0.is_none());
+    p.message(&play, 9100);
+    assert!(!p.active());
+}
+
+#[test]
+fn skips_cancels_and_bad_packets_release_the_right_viewer() {
+    let mut p = Player::default();
+    let ticket = [30, 1];
+    for invalid in [vec![], vec![255; 20], scene_packet()[..25].to_vec()] {
+        p.message(&packet(1, ticket, &[20]), 0);
+        p.ready(20, true);
+        assert_eq!(p.message(&packet(3, ticket, &invalid), 1), Some(reply(4, ticket)));
+        assert!(!p.active());
+    }
+    p.message(&packet(1, ticket, &[20]), 0);
+    p.ready(20, true);
+    p.message(&packet(3, ticket, &scene_packet()), 1);
+    p.message(&packet(5, [30, 9], &[]), 10);
+    assert!(p.active());
+    assert_eq!(p.finish(), Some(reply(4, ticket)));
+    assert_eq!(p.finish(), None);
+    p.message(&packet(1, [30, 2], &[20]), 0);
+    p.ready(20, true);
+    p.message(&packet(5, [30, 2], &[]), 3);
+    p.message(&packet(3, [30, 2], &scene_packet()), 4);
+    assert!(!p.active());
+}
+
+#[test]
+fn the_look_is_finite_through_a_reversal_and_marks_do_not_overshoot() {
+    let scene = Scene {
+        title: "Turn".into(),
+        title_at: 0,
+        marks: vec![
+            Mark { at: 0, cut: false, eye: Vec3::ZERO, look: Vec3::Z },
+            Mark { at: 1000, cut: false, eye: Vec3::X, look: Vec3::X - Vec3::Z },
+        ],
+    };
+    for ms in 0..=1000 {
+        let eye = scene.sample(ms);
+        let dir = Vec3::from(eye.direction.to_array());
+        assert!(dir.is_normalized() && dir.cross(Vec3::Y).length() > 0.0);
+        assert!((0.0..=1.0).contains(&eye.position.x.0));
+    }
+}

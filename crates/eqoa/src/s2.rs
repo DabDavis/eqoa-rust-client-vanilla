@@ -1342,10 +1342,20 @@ impl Rules {
         table.or_else(|| crate::serverworlds::file_of(world))
     }
 
-    /// The patch's art file in its server folder, when it is there (robes 4
-    /// and 5 come out of it).
-    pub fn art_path(&self) -> Option<PathBuf> {
-        self.folder_file(&self.art_file)
+    /// Load the selected server's patch art in disc order. Servers may also
+    /// supply an encounter library for native and browser dungeon clients.
+    pub fn load_patch_art(&self, lib: &mut esf::Library, mut warn: impl FnMut(String)) {
+        let encounter = "dungeon-art.csf";
+        let names = std::iter::once(self.art_file.as_str())
+            .chain((!self.art_file.eq_ignore_ascii_case(encounter)).then_some(encounter));
+        for name in names {
+            if let Some(bytes) = self.folder_bytes(name) {
+                match esf::Container::open(bytes) {
+                    Ok(art) => { lib.add(name.to_ascii_uppercase(), art); }
+                    Err(e) => warn(format!("s2: {name}: {e:?}")),
+                }
+            }
+        }
     }
 
     /// The game's words as the patcher left them in the server's folder
@@ -1709,8 +1719,26 @@ mod tests {
         std::fs::remove_file(dir.join("SS-ART.CSF")).unwrap();
         let rules = Rules::from_dir(&dir);
         assert_eq!(rules.art_file, "addart.csf");
-        assert!(rules.art_path().is_none());
+        assert!(rules.folder_file(&rules.art_file).is_none());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Exercise the client entry path against a freshly built operator asset.
+    #[test]
+    #[ignore = "requires the reviewed two-character dungeon-art.csf built from a Frontiers disc"]
+    fn icetomb_patch_art_registers_the_cast_and_the_axe() {
+        let dir = PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
+        let mut lib = esf::Library::new();
+        let ids = [0xE7FA3401u32 as i32, 0xE7FA3491u32 as i32, 0xE7FA3501u32 as i32];
+        for id in ids { assert!(lib.lookup(id).is_none()); }
+        Rules::from_dir(&dir).load_patch_art(&mut lib, |message| panic!("{message}"));
+        for id in ids {
+            let record = lib.lookup(id).expect("expected authored model in patch art");
+            assert_eq!(lib.file_name(record.file), "DUNGEON-ART.CSF");
+        }
+        let emitters = crate::particles::part_emitters(&lib, 0xE7FA3501);
+        assert_eq!(emitters.len(), 12);
+        assert!(emitters.iter().all(|e| (40..52).contains(&e.node)));
     }
 
     /// A world the disc does not carry comes whole out of the server's

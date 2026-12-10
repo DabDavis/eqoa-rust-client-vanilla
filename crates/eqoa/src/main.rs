@@ -131,6 +131,7 @@ mod dpsmeter;
 mod decorfit;
 mod decorlights;
 mod cinderpool;
+mod cutscene;
 mod ride;
 mod npctint;
 mod petart;
@@ -580,6 +581,33 @@ fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Some("rumble") => input::check_motors(10_000)?,
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        Some("cutscene-preview") => {
+            let [_, file, zone, out, options @ ..] = args else {
+                return Err("usage: cutscene-preview <world file> <zone index> <out.png> [ultra|current] [actor placement.json]".into());
+            };
+            let (preset, actor) = match options {
+                [] => ("ultra", None),
+                [preset] => (preset.as_str(), None),
+                [preset, actor] => (preset.as_str(), Some(std::path::Path::new(actor))),
+                _ => return Err("expected a graphics preset and optional actor placement".into()),
+            };
+            let ultra = match preset {
+                "ultra" => true,
+                "current" => false,
+                _ => return Err("cutscene preview preset must be ultra or current".into()),
+            };
+            let (mut lib, mut source) = source(file, &["walk".into(), zone.clone()])?;
+            let font = "ARIALUI.CSF";
+            lib.add(font, esf::Container::open(disc(None)?.read(font)?)?);
+            if actor.is_some() {
+                let mut iso = disc(None)?;
+                for name in ["ITEM.ESF", "SPELLFX.CSF"] {
+                    lib.add(name, esf::Container::open(iso.read(name)?)?);
+                }
+            }
+            viewer::cutscene_preview::render(&mut lib, &mut source, out, ultra, actor)?;
+        }
         Some("view") | Some("shot") => {
             let shot = args[0] == "shot";
             let usage = "usage: eqoa view <file> [model] [tint=RRGGBBAA] [glow=RRGGBBAA] | eqoa view <world> zone <n> | eqoa shot <same> <out.png> [camera...]";
@@ -904,14 +932,7 @@ pub fn world_library(player: &net::session::Player) -> Result<(esf::Library, vie
     // A server's patch's own art (`s2`: where CLIENT reads the card's added
     // art, the reference server's S2 reads its ss-art.csf, robes 4 and 5), out of the
     // server's folder.
-    if let Some(path) = s2::get().art_path() {
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| esf::Container::open(b).map_err(|e| format!("{e:?}"))) {
-            Ok(c) => {
-                lib.add(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_uppercase()), c);
-            }
-            Err(e) => eprintln!("s2: {}: {e}", path.display()),
-        }
-    }
+    s2::get().load_patch_art(&mut lib, |message| eprintln!("{message}"));
     // the disc's art that draws everywhere (`discart`: Highpass's papered
     // board), after every file the game reads: it fills only what they lack
     // (a page reads it in its own world loader, `web::disc`)
