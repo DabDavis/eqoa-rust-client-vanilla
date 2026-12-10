@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Auto Target Swap leaves you targeting yourself
+
+- **Fixed: with Auto Target Swap on, targeting yourself to heal or buff yourself in a fight was swapped straight back to the creature or duel opponent hitting you,** so a heal meant for you went to them instead (a cleric's heal landed on her duel opponent). Auto Target Swap now never takes your target off yourself; a friend you target (a merc, a group member) is still swapped for your attacker as before.
+
 ## 2026-12-10 · Create User Name asks only a user name, a password and an e-mail
 
 - **Create User Name no longer asks for your name, address, birthday or gender.** When the game could not get the server's own account pages (a phone or a browser whose update did not come through, for example with the server set to an address instead of eqoaclassic.com), it showed the disc's old form, with first and last name, country, postal code, birth date and gender, and wouldn't go on until they were filled in. Those fields are now greyed out: the cursor and taps skip them, nothing is checked or sent from them, and the help beside the form says they are not needed.

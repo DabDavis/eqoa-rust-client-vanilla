@@ -171,10 +171,12 @@ impl Play {
         let invisible = self_e.and_then(|e| e.creature.as_ref()).is_some_and(|c| c.flags262 & 1 != 0);
         // auto targeting: none, or a dead one, and a creature fighting the side;
         // with Auto Target Swap (petition 3921) a friendly one too, for a
-        // creature fighting the player itself
+        // creature fighting the player itself; never the player's own self
+        // (Heirloom petition 4357: a cleric targeting herself to heal was
+        // swapped back to her duel opponent, who got the heal)
         if crate::settings::auto_target() && !dead && !self.window_up() {
             let gone = self.target == u32::MAX || !self.auto_alive(self.target);
-            let friend = !gone && crate::settings::auto_target_swap() && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
+            let friend = !gone && crate::settings::auto_target_swap() && Some(self.target) != me && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
             let seen: Vec<Seen> = self
                 .entities
                 .slots
@@ -709,6 +711,23 @@ mod tests {
         p.auto_hit(0x300, 0x100);
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "the merc left for the attacker");
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    /// Heirloom petition 4357: Auto Target Swap never leaves the player's own
+    /// self-target (a heal on herself) for the creature hitting her; the
+    /// control: a merc targeted is left, as before.
+    #[test]
+    fn auto_target_swap_keeps_the_player_targeting_herself() {
+        let (mut p, sent) = swap_rig(true);
+        p.entities.slots[0] = Some(creature(0x100, 2, [0.0; 3]));
+        p.auto_hit(0x300, 0x100);
+        p.target = 0x100;
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert!(targets(&mut p, &sent).is_empty() && p.target == 0x100, "herself kept");
+        p.target = 0x400;
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!((targets(&mut p, &sent), p.target), (vec![0x300], 0x300), "control: the merc left for the attacker");
         crate::settings::set_client(crate::settings::ClientOptions::default());
     }
 
