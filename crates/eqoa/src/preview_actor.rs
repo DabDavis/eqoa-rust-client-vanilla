@@ -21,7 +21,28 @@ fn field<'a>(object: &'a Value, key: &str) -> Result<&'a str, Error> {
 }
 
 impl Actor {
-    pub fn load(path: &Path, lib: &mut Library, gpu: &mut Gpu, arena: &str) -> Result<Self, Error> {
+    /// A single placement or a cast of placements relative to this file.
+    pub fn cast(
+        path: &Path,
+        lib: &mut Library,
+        gpu: &mut Gpu,
+        arena: &str,
+    ) -> Result<Vec<Self>, Error> {
+        let manifest: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        if let Some(entries) = manifest.get("actors") {
+            let paths: Vec<String> = serde_json::from_value(entries.clone())?;
+            if paths.is_empty() {
+                return Err("an actor list must contain a placement".into());
+            }
+            return paths
+                .iter()
+                .map(|entry| Self::load(&path.with_file_name(entry), lib, gpu, arena))
+                .collect();
+        }
+        Ok(vec![Self::load(path, lib, gpu, arena)?])
+    }
+
+    fn load(path: &Path, lib: &mut Library, gpu: &mut Gpu, arena: &str) -> Result<Self, Error> {
         let placement: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         if !field(&placement, "world_file")?.eq_ignore_ascii_case(arena) {
             return Err(format!("actor placement is for another world than {arena}").into());

@@ -1725,17 +1725,20 @@ mod tests {
 
     /// Exercise the client entry path against a freshly built operator asset.
     #[test]
-    #[ignore = "requires the Ice Trim dungeon-art.csf built from a Frontiers disc"]
-    fn named_king_patch_art_registers_body_and_weapon() {
+    #[ignore = "requires the reviewed two-character dungeon-art.csf built from a Frontiers disc"]
+    fn icetomb_patch_art_registers_the_cast_and_the_axe() {
         let dir = PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
         let mut lib = esf::Library::new();
-        let ids = [0xE7FA3401u32 as i32, 0xE7FA3481u32 as i32];
+        let ids = [0xE7FA3401u32 as i32, 0xE7FA3491u32 as i32, 0xE7FA3501u32 as i32];
         for id in ids { assert!(lib.lookup(id).is_none()); }
         Rules::from_dir(&dir).load_patch_art(&mut lib, |message| panic!("{message}"));
         for id in ids {
             let record = lib.lookup(id).expect("expected authored model in patch art");
             assert_eq!(lib.file_name(record.file), "DUNGEON-ART.CSF");
         }
+        let emitters = crate::particles::part_emitters(&lib, 0xE7FA3501);
+        assert_eq!(emitters.len(), 12);
+        assert!(emitters.iter().all(|e| (40..52).contains(&e.node)));
     }
 
     /// A world the disc does not carry comes whole out of the server's

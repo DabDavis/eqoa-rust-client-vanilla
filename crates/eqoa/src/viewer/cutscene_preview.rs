@@ -28,9 +28,9 @@ pub fn render(
     let world = darkzones::world_of_file(&arena_file);
 
     let (device, queue, mut renderer) = world_renderer(ultra)?;
-    let mut actor = placement
+    let mut actors = placement
         .map(|path| {
-            crate::play::preview_actor::Actor::load(
+            crate::play::preview_actor::Actor::cast(
                 path,
                 lib,
                 &mut crate::play::Gpu {
@@ -41,7 +41,7 @@ pub fn render(
                 &arena_file,
             )
         })
-        .transpose()?;
+        .transpose()?.unwrap_or_default();
     let c = settings::client();
     let gi = render::rt::gi();
 
@@ -137,7 +137,7 @@ pub fn render(
             );
             let mut batches = particles.frame(&walker.scene, lib, at, vp, now);
             let world_particles = batches.len();
-            if let Some(actor) = actor.as_mut() {
+            for actor in &mut actors {
                 batches.extend(actor.frame(lib, &renderer, &queue, &walker.eye.position, now));
             }
             if renderer.dynamic_lighting() {
@@ -198,7 +198,7 @@ pub fn render(
                 .map(render::Draw::Model)
                 .chain(streamer.draws())
                 .chain(
-                    actor
+                    actors
                         .iter()
                         .flat_map(|actor| actor.models())
                         .map(render::Draw::Model),
