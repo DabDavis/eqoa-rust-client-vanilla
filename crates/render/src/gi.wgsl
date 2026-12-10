@@ -387,7 +387,8 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
 // texel of its own surface holds it. 0 where there is none to read (Light
 // Shadows not traced last frame, a spot outside last frame's view or just
 // come out from behind something, a body its bones pose, a plant, past where
-// the lamps' shadows end): the lamps' own rays then (`rt_lamp`).
+// the lamps' shadows end, a surface no fixed lamp reaches: `lamps_reach`):
+// the lamps' own rays then (`rt_lamp`).
 fn gi_lamps_at(i: LitOut) -> vec4<f32> {
     if (sun.gi.w < 0.5 || sun.lamps.x == 0u || sun.lamps.w == 0u || gi_posed(i) || layer.flags.w > 0.5 || i.misc.y >= sun.params.z) {
         return vec4<f32>(0.0);

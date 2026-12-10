@@ -1272,7 +1272,37 @@ fn lamp_blur(id: vec3<u32>, step: i32, last: bool) {
         }
     }
     let c = select(mid.rgb, sum / total, total > 1e-6);
-    textureStore(out0, h, vec4<f32>(c, select(mid.w, g.w, last)));
+    // for the receivers, w 0 where no fixed lamp reaches the texel's surface:
+    // its 1 says nothing of what stands in a lamp's way (`soft_lamps`), and a
+    // fragment at its edge that faces a lamp (a wall's foot beside a floor
+    // the lamps are under) took it whole, a lamp's light through the rock in
+    // a line along the edge (jibrish 2026-12-10, Icetomb's arena); there the
+    // fragment's own ray (`gi.wgsl`'s `gi_lamps_at`)
+    var w = mid.w;
+    if (last) {
+        w = select(0.0, g.w, lamps_reach(h, g));
+    }
+    textureStore(out0, h, vec4<f32>(c, w));
+}
+
+// Whether some fixed lamp gives light to texel `h`'s surface (`g`: its
+// normal, w its depth), at the point `trace` takes the lamps' shadows from:
+// as `soft_lamps` finds it, which answers 1 where none does.
+fn lamps_reach(h: vec2<i32>, g: vec4<f32>) -> bool {
+    let k = min(lights.count.x, 16u);
+    if (u.lamps.x < 0.5 || k == 0u || u.sun.w <= 0.0) {
+        return false;
+    }
+    let p = pixel_of(h);
+    let x = unproject(p, depth_at(p)).xyz + u.eye_off.xyz + g.xyz * (0.03 + g.w * 0.0012);
+    let boost = vec2<f32>(lamp_boost(u.sun.w), lamp_boost(u.zenith.w));
+    let personal = (lights.count.w & 0x80000000u) != 0u;
+    for (var j = 0u; j < k; j++) {
+        if (lights.l[j].color.w < 0.0 && !(j == 0u && personal) && any(lamp_at(j, x, g.xyz, boost) > vec3<f32>(1e-5))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 @compute @workgroup_size(8, 8)
