@@ -111,3 +111,22 @@ fn the_look_is_finite_through_a_reversal_and_marks_do_not_overshoot() {
         assert!((0.0..=1.0).contains(&eye.position.x.0));
     }
 }
+
+#[test]
+fn announcement_expires_and_never_starts_or_locks_the_camera() {
+    let mut p = Player::default();
+    let mut line = vec![ANNOUNCEMENT_LINE, 20, 42, 0, 0, 0];
+    line.extend_from_slice(&3000u16.to_le_bytes());
+    line.extend_from_slice(b"The Red Queen needs healing!");
+    p.message(&line, 1000);
+    assert_eq!(p.announcement(20, 1000), Some("The Red Queen needs healing!"));
+    assert_eq!(p.announcement(20, 3999), Some("The Red Queen needs healing!"));
+    assert_eq!(p.announcement(20, 4000), None);
+    assert_eq!(p.announcement(18, 1200), None);
+    assert!(!p.active() && !p.loading());
+    p.message(&line[..8], 5000);
+    assert_eq!(p.announcement(20, 5000), None);
+    p.message(&line, 7000);
+    p.clear_announcement();
+    assert_eq!(p.announcement(20, 7001), None);
+}
