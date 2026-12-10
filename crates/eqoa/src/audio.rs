@@ -1482,6 +1482,11 @@ mod tests {
 
     /// While no device takes the frames the driver keeps to the wall clock,
     /// from where it was; the control: with the wall clock off it waits.
+    /// A `sleep` is a minimum and a busy machine wakes it late, so the frames
+    /// are held to the time that really passed since the clock was started,
+    /// read from the same `Instant`, not to the 200 ms asked for: never ahead
+    /// of it, and at least half of the 200 ms behind it (the thread runs
+    /// every 10 ms).
     #[test]
     fn with_no_output_the_driver_keeps_the_wall_clock() {
         let a = Audio::offline(Box::new(snd::NoDisc));
@@ -1490,10 +1495,17 @@ mod tests {
         wall_clock(a.shared.clone());
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(now(&a), 480, "off: the driver waits");
-        a.shared.lock().unwrap().wall_from(Instant::now());
+        let from = Instant::now();
+        a.shared.lock().unwrap().wall_from(from);
         std::thread::sleep(Duration::from_millis(200));
         let n = now(&a);
-        assert!((480 + 4800..480 + 14400).contains(&n), "about 200 ms of 48 kHz frames on the wall clock ({n})");
+        let passed = from.elapsed();
+        let most = (passed.as_secs_f64() * 48000.0) as u64;
+        assert!(
+            (480 + 4800..=480 + most).contains(&n),
+            "frames of 48 kHz on the wall clock: {} in {passed:?} (between 4800 and {most})",
+            n - 480
+        );
         assert!(a.shared.lock().unwrap().pcm.is_empty(), "dropped, not kept");
     }
 }
