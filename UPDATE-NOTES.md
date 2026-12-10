@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · No flash of light when the camera comes back through a ceiling
+
+- **With Dark Places on Torches Only (Traced Light on Bounce), a room no longer flashes too bright when your camera comes back through its ceiling.** A far camera can pass through a few ceilings it doesn't bump into, such as the icy ceiling over Icetomb's altar room. While the camera was on the other side, the lighting adjusted itself to the dark cave or the sky it saw there, so when it came back the room was lit for that other place and took most of a second to settle: 85% too bright in Icetomb's altar room, and a flash every time the camera bobbed through.
+- The game now checks each frame whether something solid stands between your character and the camera. While it does, the lighting keeps the room's own brightness, so the room comes back exactly as it was.
+- While the camera is in the same place as your character, nothing changes, to the pixel. Freecam is left as it was, and what the camera shows while it is outside the room is unchanged.
+
 ## 2026-12-10 · Hold R2 and press Square to change chat tabs
 
 - **With a controller, hold R2 and press Square to go to the next chat tab.** Each press moves on to the next tab you have set up (Extended > UI > Chat Tabs), or the next chat window you have pulled out on its own, and after the last it goes back round to Main. It is the same as holding C and pressing Tab on a keyboard. Let go of R2 and the chat closes as before.

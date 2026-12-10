@@ -1510,6 +1510,8 @@ pub struct Renderer {
     /// Whether the last whole frame had water in view: only then is the
     /// scene drawn where the copy can read it (`read_frame_through`).
     water_seen: std::cell::Cell<bool>,
+    /// Where the camera looks from this frame (`set_camera_focus`).
+    camera_focus: std::cell::Cell<Option<Vec3>>,
 }
 
 /// What to draw this frame. The lights are the VU1 strip programs' uniforms:
@@ -1886,6 +1888,7 @@ impl Renderer {
             water_on: false,
             water_gen: 0,
             water_seen: Default::default(),
+            camera_focus: Default::default(),
         }
     }
 
@@ -3032,7 +3035,7 @@ impl Renderer {
                 drop(pass);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
                 if let Some((r, x, l, g)) = gi {
-                    x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time);
+                    x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time, self.camera_focus.get());
                 }
                 if ao {
                     self.ao.run(queue, encoder, target, rel, view.fog);
@@ -3218,6 +3221,17 @@ impl Renderer {
         // and a skinned model by the box its pose can reach too, a narrower
         // test than its own box's room to move (`GpuModel::posed_box`)
         m.world.get().is_none_or(|(lo, hi)| in_view(planes, (lo - pad, hi + pad))) && m.posed_box().is_none_or(|b| in_view(planes, b))
+    }
+
+    /// Where the camera looks from this frame: the character's head, the
+    /// follow orbit's focus (`None`: a camera of its own, Freecam's). While
+    /// something solid stands between it and the camera (a far camera gone
+    /// through a ceiling the camera's sweep does not meet), Traced Light's
+    /// eye keeps the place's exposure and light instead of taking those of
+    /// what the camera sees on the other side (`rtgi.wgsl`'s `adapt`), so
+    /// the room does not flash bright or dark when the camera comes back.
+    pub fn set_camera_focus(&self, at: Option<Vec3>) {
+        self.camera_focus.set(at);
     }
 
     /// Character Reflections (Options > Extended > Graphics > World, with

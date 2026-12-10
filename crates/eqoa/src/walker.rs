@@ -777,9 +777,10 @@ impl Walker {
         self.freecam.is_some() && self.cam.camera_mode != 1
     }
 
-    /// The character's head, where Freecam's reach is measured from:
+    /// The character's head, where Freecam's reach is measured from and the
+    /// follow camera looks from (`render::Renderer::set_camera_focus`):
     /// the walk's place as drawn, the camera's target height over it.
-    fn head(&self) -> Vec3 {
+    pub(crate) fn head(&self) -> Vec3 {
         let p = &self.cam.walk.phys;
         Vec3::new(p.position.x.0, (p.position.y + self.cam.target_height + p.height_offset).0, p.position.z.0)
     }

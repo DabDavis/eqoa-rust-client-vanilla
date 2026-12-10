@@ -72,6 +72,7 @@ struct Uniform {
     eye_off: [f32; 4],
     dark: [f32; 4],
     lamps: [f32; 4],
+    focus: [f32; 4],
 }
 
 /// The eye's pass among `Passes::pipelines` (one group a frame).
@@ -310,7 +311,7 @@ impl GiGpu {
     /// `lamps`, Sun Shadows' this frame) the fixed lamps' shadows are made
     /// too.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi, time: f32) {
+    pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi, time: f32, focus: Option<glam::Vec3>) {
         let Some(p) = &self.passes else { return };
         let lamps = rt.lamps.get();
         let Some((w, h, k)) = self.frame.get() else { return };
@@ -384,6 +385,13 @@ impl GiGpu {
             // the lights inside a model's box (a bit each, whole in a float),
             // and whether the last run made them (their history there)
             lamps: [if lamps.0 { 1.0 } else { 0.0 }, (lamps.1 & 0xFFFF) as f32, if self.lamps_made.get() { 1.0 } else { 0.0 }, 0.0],
+            // where the camera looks from (`Renderer::set_camera_focus`), in
+            // the structure's space as the eye is: `adapt` holds the eye
+            // while something solid stands between them
+            focus: focus.map_or([0.0; 4], |f| {
+                let o = f - view.eye;
+                [off[0] + o.x, off[1] + o.y, off[2] + o.z, 1.0]
+            }),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let t = self.targets.borrow();
@@ -585,11 +593,12 @@ impl Targets {
 mod tests {
     use super::*;
 
-    /// The uniform as rtgi.wgsl declares it: two matrices and ten vectors.
+    /// The uniform as rtgi.wgsl declares it: two matrices and eleven vectors.
     #[test]
     fn the_uniform_is_the_shaders() {
-        assert_eq!(size_of::<Uniform>(), 2 * 64 + 10 * 16);
-        assert!(include_str!("rtgi.wgsl").contains("    dark: vec4<f32>,\n    // Light Shadows traced") && include_str!("rtgi.wgsl").contains("    lamps: vec4<f32>,\n};"));
+        assert_eq!(size_of::<Uniform>(), 2 * 64 + 11 * 16);
+        assert!(include_str!("rtgi.wgsl").contains("    dark: vec4<f32>,\n    // Light Shadows traced") && include_str!("rtgi.wgsl").contains("    lamps: vec4<f32>,\n    // where the camera looks from"));
+        assert!(include_str!("rtgi.wgsl").contains("    focus: vec4<f32>,\n};"));
     }
 
     /// The eye's row is the shader's, past every half size the passes run

@@ -26,6 +26,10 @@
 //!   was a knife's edge across the floor, Guk's lanterns' "blue squares"),
 //!   holds still, and keeps its dark side; a light of the moment's stays
 //!   sharp (its own ray).
+//! - Torches Only with the camera gone up through a room's ceiling and back:
+//!   the room as it was, the eye held while the ceiling stood between the
+//!   camera and where it looks from (two seconds at most); nothing
+//!   changed while nothing stands between.
 //!
 //! Traced Light is set for the process (`rt::set_gi`) before its device is
 //! made, so it has a test binary of its own. Needs an adapter that traces
@@ -796,4 +800,93 @@ fn a_lamps_shadow_edge_fades_by_its_flames_size_and_holds_still() {
     assert!(w_sharp <= 3, "a light of the moment's own ray: a sharp edge, {w_sharp} px");
     assert!(w_soft >= 6, "the fixed lamp's edge fades over its flame's width: {w_soft} px");
     assert!(moved == 0, "the edge holds still: {moved} px moved by more than 8");
+}
+
+/// The whole picture's mean (of the three channels).
+fn mean(px: &[u8]) -> f32 {
+    px.chunks(4).map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).sum::<f32>() / (px.len() / 4) as f32
+}
+
+/// A room lit by a lamp under Torches Only, with Light Shadows, and a dark
+/// room over its ceiling, the camera looking at the character's head from
+/// `path`'s places one after another at sixty frames a second, told where it
+/// looks from (`Renderer::set_camera_focus`) or not; each frame's picture.
+fn ceiling_path(focus: bool, path: &[(Vec3, u32)]) -> Option<Vec<Vec<u8>>> {
+    let none = |_: i32| None;
+    let (d, q, mut r) = setup(Some(Gi::with(GiMode::Bounce).dark(Dark::Torches)))?;
+    r.set_light_shadows(&d, true);
+    let mut models = room(Vec3::new(0.0, 3.0, 0.0), Vec3::new(8.0, 3.0, 8.0));
+    models.extend(room(Vec3::new(0.0, 9.0, 0.0), Vec3::new(8.0, 3.0, 8.0)));
+    let gpu: Vec<_> = models.iter().map(|m| r.upload(&d, &q, m, &[Mat4::IDENTITY.to_cols_array_2d()], &none)).collect();
+    let draws: Vec<Draw> = gpu.iter().map(Draw::Model).collect();
+    let lamp = render::PointLight { at: Vec3::new(0.0, 3.0, -4.0), range: 6.0, color: Vec3::new(0.5, 0.4, 0.25), fixed: true, over_bake: false, key: 1 };
+    let head = Vec3::new(0.0, 1.5, 0.0);
+    let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 800.0);
+    r.set_camera_focus(focus.then_some(head));
+    let mut out = Vec::new();
+    let mut t = 0u32;
+    for &(eye, n) in path {
+        let v = glam::camera::rh::view::look_at_mat4(eye, head, Vec3::Y);
+        let mut v = View { view_proj: proj * v, eye, ..view(Vec3::ZERO, 0.05) };
+        v.lights = Some(Lights::new(&[lamp]));
+        for _ in 0..n {
+            t += 1;
+            r.scroll_time = Some(t as f32 / 60.0);
+            out.push(render::capture(&d, &q, &mut r, SIZE, SIZE, &v, &draws, None));
+        }
+    }
+    Some(out)
+}
+
+/// Icetomb's altar room (jibrish, 2026-12-09: "shadows doing the flicker
+/// thing", "a lot on orb or sky"): his far camera went up through the
+/// room's icy ceiling, which the camera's sweep does not meet, and came
+/// back. Over the ceiling the eye took the dark place there for its own,
+/// and back in the room the room came back far too bright, settling over
+/// most of a second (85% over in his room). Told where the camera looks
+/// from, the eye holds while the ceiling stands between: after the frame
+/// that comes back (the light's history taken again, as after any cut) the
+/// room is as it was. Told nothing, it is as before (here 22% over for half
+/// a second, the scene's check that it shows the flash). With the camera in
+/// the room, where nothing stands between, the focus changes not a pixel.
+#[test]
+fn torches_only_room_comes_back_as_it_was_after_the_camera_goes_through_its_ceiling() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (inside, above) = (Vec3::new(0.0, 4.5, 6.0), Vec3::new(0.0, 8.0, 6.0));
+    // three seconds in the room (the eye settled from its start), a second
+    // over its ceiling, a second back
+    let path = [(inside, 180), (above, 60), (inside, 60)];
+    let Some(fixed) = ceiling_path(true, &path) else { return };
+    let Some(before) = ceiling_path(false, &path) else { return };
+    let settled = mean(&fixed[179]);
+    let back = |v: &[Vec<u8>]| v[241..].iter().map(|p| mean(p)).collect::<Vec<_>>();
+    let (b, b0) = (back(&fixed), back(&before));
+    let worst = |v: &[f32]| v.iter().map(|x| (x - settled).abs() / settled).fold(0.0f32, f32::max);
+    let show = |v: &[f32]| v.iter().step_by(4).map(|x| format!("{x:.0}")).collect::<Vec<_>>().join(" ");
+    eprintln!("settled {settled:.1}; back in the room, every fourth frame after the first:\nfixed  {}\nbefore {}", show(&b), show(&b0));
+    assert!(settled > 8.0, "the room lit by its lamp: {settled:.1}");
+    // the camera in the room: the focus changes nothing
+    let same = fixed[..180].iter().zip(&before[..180]).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)).max().unwrap_or(0);
+    assert_eq!(same, 0, "with nothing between the camera and its focus, the picture as before");
+    assert!(worst(&b0) > 0.15, "this scene shows the flash: off by {:.0}%\nbefore {}", worst(&b0) * 100.0, show(&b0));
+    assert!(worst(&b) < 0.03, "the room back as it was: off by {:.1}%\nfixed  {}", worst(&b) * 100.0, show(&b));
+}
+
+/// The eye holds two seconds at most (`rtgi.wgsl`'s `HOLD_MOST`): a far
+/// camera that stays over a low ceiling, still seeing the room through it,
+/// goes on seeing that, and the eye takes it as it did before. Four seconds
+/// over the ceiling: back in the room, the light is as it was without the
+/// focus, within a little (the two seconds' hold behind it).
+#[test]
+fn the_eye_holds_two_seconds_at_most_while_the_camera_is_cut_off() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (inside, above) = (Vec3::new(0.0, 4.5, 6.0), Vec3::new(0.0, 8.0, 6.0));
+    let path = [(inside, 180), (above, 240), (inside, 1)];
+    let Some(fixed) = ceiling_path(true, &path) else { return };
+    let Some(before) = ceiling_path(false, &path) else { return };
+    let settled = mean(&fixed[179]);
+    let (back, back_before) = (mean(&fixed[420]), mean(&before[420]));
+    eprintln!("settled {settled:.1}; back after four seconds over the ceiling {back:.1}, without the focus {back_before:.1}");
+    assert!(back > settled * 1.1, "after the hold the eye took the other side: {back:.1} against settled {settled:.1}");
+    assert!((back - back_before).abs() < back_before * 0.1, "as without the focus, within a little: {back:.1} against {back_before:.1}");
 }

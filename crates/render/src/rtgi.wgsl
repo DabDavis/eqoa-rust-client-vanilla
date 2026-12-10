@@ -71,6 +71,9 @@ struct Gi {
     // their rays, as `sunrt.wgsl`'s `rt_lamp`), z 1 where the last run made
     // them (their history is there to read)
     lamps: vec4<f32>,
+    // where the camera looks from (the character's head) less the
+    // structure's origin, w 1 where told (`cut_off`)
+    focus: vec4<f32>,
 };
 
 struct RtGeo {
@@ -992,6 +995,34 @@ fn dark_of(s: vec4<f32>) -> f32 {
 
 var<workgroup> part: array<vec3<f32>, 64>;
 
+// How far out of the camera's focus (the head) its ray to the camera starts,
+// past the character's own body, and how far short of the camera it ends.
+const FOCUS_CLEAR: f32 = 1.0;
+const FOCUS_SHORT: f32 = 0.25;
+// How long, in seconds, the eye holds while the camera stays cut off
+// (`adapt`): a camera bobbing through a ceiling is back well within it; one
+// that stays on the other side longer (a far camera over a low ceiling,
+// still seeing the room through it) sees there what it will go on seeing,
+// and the eye takes it as before.
+const HOLD_MOST: f32 = 2.0;
+
+// Whether something solid stands between the camera and where it looks from
+// (`Renderer::set_camera_focus`): a far camera gone through a ceiling or a
+// wall its sweep does not meet (Icetomb's ice over its altar room, jibrish's
+// clips of 2026-12-09), which then sees another place: the water over that
+// ceiling, the dark cave above, the sky. Its light is not the place's.
+fn cut_off() -> bool {
+    if (u.focus.w <= 0.0) {
+        return false;
+    }
+    let v = u.eye_off.xyz - u.focus.xyz;
+    let d = length(v);
+    if (d <= FOCUS_CLEAR + FOCUS_SHORT) {
+        return false;
+    }
+    return blocked(u.focus.xyz, v / d, FOCUS_CLEAR, d - FOCUS_SHORT);
+}
+
 // The eye, at a grid of 16 × 9 places of the frame: how dark it is (the sky
 // itself, nothing drawn, counts as open), and how much light was gathered
 // on its surfaces (the geometric mean of the light's luminance: a torch's
@@ -1000,6 +1031,10 @@ var<workgroup> part: array<vec3<f32>, 64>;
 // twice) moved `ADAPT` of the way toward them; the first frame straight to
 // them. r the eye's darkness, g this frame's, b the eye's light (kept where
 // no surface was read).
+// While the camera is cut off from where it looks from (`cut_off`) the eye
+// and the light round it hold, `HOLD_MOST` at most (w: 1 and the seconds
+// it has been cut off): what it sees is another place's, and the room it
+// comes back to flashed bright or dark while the eye came back.
 @compute @workgroup_size(8, 8)
 fn adapt(@builtin(local_invocation_index) li: u32) {
     var sum = vec3<f32>(0.0);
@@ -1022,6 +1057,7 @@ fn adapt(@builtin(local_invocation_index) li: u32) {
         }
         workgroupBarrier();
     }
+    var held = false;
     if (li == 0u) {
         let now = part[0].x / 144.0;
         let was = textureLoad(tb, vec2<i32>(0, EYE_ROW), 0);
@@ -1034,10 +1070,14 @@ fn adapt(@builtin(local_invocation_index) li: u32) {
         let seen = select(was.b, light, first);
         // `ADAPT` a sixtieth of a second, as many as have passed: a step a
         // frame went four times as slow at 30 frames as at 120
-        let k = 1.0 - pow(1.0 - ADAPT, clamp(u.eye_off.w, 0.0, 0.25) * 60.0);
-        textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, k), now, mix(seen, light, k), 1.0));
+        let step = clamp(u.eye_off.w, 0.0, 0.25);
+        let cut = !first && cut_off();
+        let cut_for = select(0.0, min(max(was.w - 1.0, 0.0) + step, HOLD_MOST + 1.0), cut);
+        held = cut && cut_for <= HOLD_MOST;
+        let k = select(1.0 - pow(1.0 - ADAPT, step * 60.0), 0.0, held);
+        textureStore(out0, vec2<i32>(0), vec4<f32>(mix(dark, now, k), now, mix(seen, light, k), 1.0 + cut_for));
     }
-    light_round(li);
+    light_round(li, held);
 }
 
 var<workgroup> round_part: array<vec4<f32>, 64>;
@@ -1059,7 +1099,7 @@ fn facing(n: vec3<f32>, k: u32) -> f32 {
 // light from texel 1 and the shares from 1 + ROUND of `adapt`'s eye (w 1;
 // 0 where no surface was read, the sky alone). A way few surfaces face (no
 // ceiling in an open street) leans on all of them alike.
-fn light_round(li: u32) {
+fn light_round(li: u32, held: bool) {
     var mine: array<vec4<f32>, 14>;
     for (var c = li; c < ROUND_W * ROUND_H; c += 64u) {
         let cell = vec2<f32>(f32(c % ROUND_W), f32(c / ROUND_W));
@@ -1108,6 +1148,11 @@ fn light_round(li: u32) {
             let sure = clamp(own.w / 4.0, 0.0, 1.0);
             l = vec4<f32>(mix(la, own.rgb / max(own.w, 1e-6), sure), 1.0);
             s = vec4<f32>(mix(sa, own_s.rgb / max(own_s.w, 1e-6), sure), 1.0);
+        }
+        // held (`adapt`): last frame's, the place's
+        if (held) {
+            l = textureLoad(tb, vec2<i32>(1 + i32(k), EYE_ROW), 0);
+            s = textureLoad(tb, vec2<i32>(1 + ROUND + i32(k), EYE_ROW), 0);
         }
         textureStore(out0, vec2<i32>(1 + i32(k), 0), l);
         textureStore(out0, vec2<i32>(1 + ROUND + i32(k), 0), s);
