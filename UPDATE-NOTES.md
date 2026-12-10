@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Bestiary pages turn with the arrow keys
+
+- **The bestiary's pages now turn with the keyboard's left and right arrows**, and Escape or Backspace closes it. Before, the arrows went to walking, so only a controller's d-pad or a click on the "<" and ">" of the page line could turn a page.
+
 ## 2026-12-10 · Auto-cast: Corrupt is a buff
 
 - **Auto-cast no longer fires the necromancer's Corrupt at your enemy.** Its description ("your strikes drain the enemy's health and power to you") read as an attack's, so an auto Corrupt was cast at the foe. A proc that works through your own hits is now kept up on you as a buff, as the server treats it.

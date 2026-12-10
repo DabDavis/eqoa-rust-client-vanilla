@@ -1837,6 +1837,18 @@ pub(crate) fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<(), E
     Ok(())
 }
 
+/// The bestiary's keys on the keyboard (`bestiaryplay`): the arrows left and
+/// right its pages, Escape or Backspace its close (triangle).
+pub(crate) fn bestiary_key_of(key: &Key) -> Option<i32> {
+    use crate::startmenu::keys as K;
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(K::LEFT),
+        Key::Named(NamedKey::ArrowRight) => Some(K::RIGHT),
+        Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
+        _ => None,
+    }
+}
+
 /// A mercenary's windows' keys on the keyboard (`mercplay`): its spell book
 /// (mode 62) as the player's spell book (mode 5) takes them, the arrows
 /// left and right its tabs and Page Up and Down the description's lines;
@@ -5163,6 +5175,24 @@ impl App {
             }
             return;
         }
+        // The bestiary (`bestiaryplay`): the arrows left and right turn its
+        // pages, Escape or Backspace (triangle) closes it. Until 2026-12-10 it
+        // had no keyboard of its own: the arrows went to the walk, so a page
+        // turned only by the d-pad or a click on the page line's ends (Live
+        // petition 6008: "Bestiary doesn't seem to have a way to advance
+        // pages? ... it only has a Triangle exit").
+        if let Some(p) = self.play.as_mut()
+            && p.typing.is_none()
+            && p.bestiary_owns()
+        {
+            let down = event.state == ElementState::Pressed;
+            if let Some(k) = bestiary_key_of(&event.logical_key)
+                && !(down && event.repeat)
+            {
+                p.bestiary_key(k, down);
+            }
+            return;
+        }
         // The live client's group search (mode 42, `groupsearch`): the
         // arrows, Enter or E (X), Escape or Backspace (triangle), Q (square:
         // the help), Tab and ` (R1 and L1: the column sorted by); its edit
@@ -8239,6 +8269,32 @@ mod tests {
     /// the d-pad's codes in both (the spell book scrolled with the pad
     /// alone before), Enter and E ✕, Escape and Backspace △; Page Up and
     /// Down the spell book's description lines, nothing in the inventory.
+    /// The bestiary's pages turn on the keyboard's arrows (Live petition 6008: they
+    /// went to the walk, so only the d-pad or a click turned one), and Escape closes it:
+    /// each key the window turns or closes by, and nothing else.
+    #[test]
+    fn the_bestiary_turns_its_pages_on_the_keyboard() {
+        use crate::bestiary::{BestiaryUp, BestiaryWnd, read};
+        let page = read(&{
+            let mut b = vec![1u8];
+            for v in [0u16, 3, 1] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(0);
+            b
+        })
+        .unwrap();
+        let mut w = BestiaryWnd::default();
+        let mut cues = Vec::new();
+        let mut press = |key: Key| bestiary_key_of(&key).and_then(|k| w.key(k, true, Some(&page), &mut cues));
+        assert!(matches!(press(Key::Named(NamedKey::ArrowRight)), Some(BestiaryUp::Page(1))), "the right arrow turns on");
+        assert!(press(Key::Named(NamedKey::ArrowLeft)).is_none(), "the left arrow on page 1: none back");
+        assert!(matches!(press(Key::Named(NamedKey::Escape)), Some(BestiaryUp::Close)), "Escape closes it");
+        assert!(matches!(press(Key::Named(NamedKey::Backspace)), Some(BestiaryUp::Close)), "Backspace closes it");
+        assert_eq!(bestiary_key_of(&Key::Character("w".into())), None, "no other key");
+        assert_eq!(bestiary_key_of(&Key::Named(NamedKey::ArrowUp)), None, "nor up");
+    }
+
     #[test]
     fn a_mercs_windows_take_the_arrows() {
         for mode in [61, 62] {
