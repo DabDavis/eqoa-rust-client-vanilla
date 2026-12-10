@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · No more yellow lines along edges under the torches
+
+- **Fixed: since today's soft lamp shadows, thin yellow or orange lines could show along the edges of steps, ledges, slabs and pillars,** often as a dashed line across a dark floor (Icetomb's raid arena, with its fires below the floor, showed them everywhere). This only happened with Traced Light on and Light Shadows traced. Where a surface no torch could reach met a surface facing a torch, the pixels along the edge took the torch's full light, straight through the rock.
+- Those edges now trace their own shadow, as they did before the soft shadows came in, so the lines are gone. Everything else looks the same: the soft lamp shadows are unchanged in Guk and Freeport.
+
 ## 2026-12-10 · The Icetomb arena has its own music
 
 - **The Icetomb raid arena plays its own song: "Carol of the Bells (The Black Crown)".** It starts when your arena introduction ends (at once if you have already seen it) and plays while you are in the arena, in a fight and out of one, in place of the battle music. It stops when the Named King falls or when you leave.
