@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Were forms are drawn without armour, as on live
+
+- **A player in a were form no longer has their armour stretched over the animal's body.** On live, were forms showed no armour; here pieces of chest, legs, robes and helms were pulled over the werewolf, the lion, the bear and the others, and looked awkward. Every were form (Werewolf Form and Wolfwere, Ratwere, Lionwere and Lionesswere, Bearwere, Gatorwere, and the feral, dire, sabretooth and primordial forms) is now drawn in its own hide: no armour, robe, helm, cape or armour glow. What you hold is unchanged, and your armour comes back the moment the form ends.
+- A lizardman in their own body still wears their armour, even though the primordial gator form uses the same body.
+
 ## 2026-12-10 · Helms fit a gnoll's neck
 
 - **A helm on a gnoll now sits over its neck instead of sinking into it.** The gnoll's thick neck and mane came out through the back and sides of every helm, and a chain helm's mail hung inside the neck. Helms on gnolls are now a little wider and deeper and sit slightly higher and further back, so the neck is inside each helm and the chain helm's mail lies on it. Other races' helms are unchanged.
