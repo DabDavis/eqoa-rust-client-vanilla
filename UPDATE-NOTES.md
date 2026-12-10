@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Hold R2 and press Square to change chat tabs
+
+- **With a controller, hold R2 and press Square to go to the next chat tab.** Each press moves on to the next tab you have set up (Extended > UI > Chat Tabs), or the next chat window you have pulled out on its own, and after the last it goes back round to Main. It is the same as holding C and pressing Tab on a keyboard. Let go of R2 and the chat closes as before.
+- If an item link's window is open, Square while holding R2 still turns its description's page, as before.
+- Without chat tabs nothing changes.
+
 ## 2026-12-10 · Auto-cast: Corrupt is a buff
 
 - **Auto-cast no longer fires the necromancer's Corrupt at your enemy.** Its description ("your strikes drain the enemy's health and power to you") read as an attack's, so an auto Corrupt was cast at the foe. A proc that works through your own hits is now kept up on you as a buff, as the server treats it.
