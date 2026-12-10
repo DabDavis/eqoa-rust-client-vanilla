@@ -7308,7 +7308,7 @@ mod tests {
         let d = ClientOptions::default();
         assert_eq!(d.quest_filter, Filter::All);
         assert!(!d.to_text().contains("quest_filter"), "the default writes nothing");
-        for f in [Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt] {
+        for f in [Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt, Filter::Weres] {
             let c = ClientOptions { quest_filter: f, ..Default::default() };
             let t = c.to_text();
             assert!(t.contains(&format!("quest_filter={}

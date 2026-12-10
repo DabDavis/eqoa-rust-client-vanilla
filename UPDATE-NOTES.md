@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Weres & Vampires quest filter
+
+- **The map's Quests list has a new filter, Weres & Vampires**: the quests of the wolf, bear, rat, lion and gator were lines, the werehunters' and the vampires', and the quests that lead to them.
+- On a quest's card, a quest of one of those lines now says so, for example *Starts the ratwere line* on its first quest and *Part of the ratwere line* on the rest, whichever filter is on. (This needs the server's update too; until then the filter shows every quest.)
 ## 2026-12-10 · No more yellow lines along edges under the torches
 
 - **Fixed: since today's soft lamp shadows, thin yellow or orange lines could show along the edges of steps, ledges, slabs and pillars,** often as a dashed line across a dark floor (Icetomb's raid arena, with its fires below the floor, showed them everywhere). This only happened with Traced Light on and Light Shadows traced. Where a surface no torch could reach met a surface facing a torch, the pixels along the edge took the torch's full light, straight through the rock.
