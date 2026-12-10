@@ -94,6 +94,8 @@ mod guild;
 // the music read whole before it plays: off a page's disc, read
 // asynchronously, and natively on a thread of its own
 mod bgm;
+// a dungeon's own music, fetched from the game's site (`Sound::battle_music`)
+mod arenamusic;
 mod bindpage;
 mod binds;
 mod blacksmith;

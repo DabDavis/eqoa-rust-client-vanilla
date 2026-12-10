@@ -144,6 +144,12 @@ pub struct Sound {
     /// the Options window's own VIBattleMusic (`VIWndOptions::m_music`),
     /// previewing a track on the same slot while its Sound page is up
     pub preview: Option<i32>,
+    /// the arena's music (`arenamusic`): its BGM path while the player stands
+    /// past its intro in an arena whose track is in, set by `play` each frame
+    pub arena: Option<String>,
+    /// whether the device streams an arena track (said in the log when it
+    /// starts and stops)
+    arena_heard: bool,
     /// the weather's intensity (`m_atmosphere.m_intensity`), which dims the
     /// track: set by `weather.rs` each frame
     pub weather: F<Ee>,
@@ -357,6 +363,8 @@ impl Sound {
             battle: (0, -1),
             battle_option: 9,
             preview: None,
+            arena: None,
+            arena_heard: false,
             weather: F::ZERO,
             outdoors: F::ONE,
             strays: Strays::new(),
@@ -491,15 +499,29 @@ impl Sound {
     /// player (`LeaderByte263`; groups are not ported) is fighting, else
     /// `Stop`. `None`: no creature of the player's yet (dead or not in the
     /// world): `Stop` too.
+    ///
+    /// In an arena with a track of its own (`arena`) that track plays on the
+    /// slot instead, in a fight or out of one: on the music's class, as the
+    /// battle music, so Music Volume (and Master Volume) set it; Battle Music
+    /// None leaves it off, as it leaves the battle music.
     pub fn battle_music(&mut self, fighting: Option<bool>) {
         if let Some(t) = self.preview {
             self.battle_play(t);
+        } else if let Some(path) = self.arena.as_ref().filter(|_| fighting.is_some() && self.battle_option != 0) {
+            // the next fight past the arena picks its own song
+            self.battle.0 = 0;
+            self.dev.play_bgm(0, path);
         } else if fighting == Some(true) {
             self.battle_play(self.battle_option);
         } else {
             // Stop: the state, and the slot's request
             self.battle.0 = 0;
             self.dev.stop_bgm(0);
+        }
+        let heard = self.dev.bgm_playing().starts_with(crate::arenamusic::BGM_PREFIX);
+        if heard != self.arena_heard {
+            self.arena_heard = heard;
+            crate::say(&format!("arena music: {} streams", if heard { self.dev.bgm_playing() } else { "no arena track" }));
         }
     }
 
@@ -1159,6 +1181,56 @@ mod tests {
             assert_eq!(s.dev.is_playing(hq), !stop, "the wing beat stopped with its creature: {stop}");
             assert!(s.chars.contains_key(&cont) && s.chars.contains_key(&beat), "the others still share the waves");
         }
+    }
+
+    /// The arena's track (`arenamusic`, the kit's file: `EQOA_ARENA_TRACK`,
+    /// the disc `EQOA_ISO`) through the driver: it streams on the battle
+    /// slot out of a fight and in one, Music Volume 0 silences it, Battle
+    /// Music None stops it, and with the arena left a fight has its battle
+    /// song again.
+    #[test]
+    fn the_arena_track_plays_in_the_battle_musics_place_under_the_music_volume() {
+        let (Some(track), Some(path)) = (std::env::var_os("EQOA_ARENA_TRACK"), std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)) else {
+            eprintln!("SKIP: no EQOA_ARENA_TRACK and EQOA_ISO");
+            return;
+        };
+        let arena = crate::arenamusic::load_for_test("xmasboss", std::fs::read(track).unwrap()).expect("the known track loads");
+        let mut s = Sound::offline(&path).unwrap();
+        let run = |s: &mut Sound, fighting: Option<bool>, frames: usize| {
+            let mut pcm = Vec::new();
+            for _ in 0..frames {
+                s.battle_music(fighting);
+                s.frame_alone();
+                pcm.extend(s.audio.render(1600));
+            }
+            pcm
+        };
+        let loud = |pcm: &[i16]| pcm.iter().filter(|&&v| v.unsigned_abs() > 64).count();
+        // in the arena, out of a fight: the arena's track, not silence
+        s.arena = Some(arena.clone());
+        let pcm = run(&mut s, Some(false), 120);
+        assert_eq!(s.dev.bgm_playing(), arena, "the arena's track streams");
+        let tail = &pcm[pcm.len() / 2..];
+        assert!(loud(tail) > tail.len() / 4, "music: {} of {} samples", loud(tail), tail.len());
+        // in a fight: still the arena's track, never a battle song
+        run(&mut s, Some(true), 30);
+        assert_eq!(s.dev.bgm_playing(), arena, "the fight keeps the arena's track");
+        assert_eq!(s.battle.0, 0);
+        // Music Volume at 0: silent, the track still playing
+        s.dev.set_sound_class_volume(1, 0.0);
+        let muted = run(&mut s, Some(true), 60);
+        assert_eq!(s.dev.bgm_playing(), arena);
+        assert_eq!(loud(&muted[muted.len() / 2..]), 0, "Music Volume 0 silences it");
+        s.dev.set_sound_class_volume(1, 1.0);
+        // Battle Music None: the slot stops
+        s.battle_option = 0;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "", "Battle Music None plays no arena track");
+        // the arena left, in a fight: the battle music as before
+        s.battle_option = 3;
+        s.arena = None;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "the battle music comes back");
     }
 
     /// The title's music plays: SETUP.CSF's `splash_screen` is uploaded

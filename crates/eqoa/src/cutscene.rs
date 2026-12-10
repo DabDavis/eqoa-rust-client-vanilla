@@ -98,6 +98,9 @@ struct Playing {
 pub struct Player {
     request: Option<Request>,
     playing: Option<Playing>,
+    /// the arena's music (kind 6, `arenamusic`): the world it plays in and
+    /// its track, from the server's start until its stop
+    music: Option<(u8, String)>,
 }
 
 fn reply(kind: u8, ticket: Ticket) -> Vec<u8> {
@@ -114,7 +117,7 @@ impl Player {
     pub fn for_preview(data: &[u8]) -> Option<(Self, i64)> {
         let scene = Scene::read(data)?;
         let duration = scene.duration();
-        let player = Self { request: None, playing: Some(Playing { scene, since: 0 }) };
+        let player = Self { request: None, playing: Some(Playing { scene, since: 0 }), music: None };
         Some((player, duration))
     }
 
@@ -137,6 +140,15 @@ impl Player {
         let [kind] = take(&mut b)?;
         let ticket = [u32::from_le_bytes(take(&mut b)?), u32::from_le_bytes(take(&mut b)?)];
         if ticket.contains(&0) {
+            return None;
+        }
+        // the arena's music: u8 world, u8 length and the track (length 0: stop)
+        if kind == 6 {
+            let [world, n] = take(&mut b)?;
+            if b.len() != n as usize || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')) {
+                return None;
+            }
+            self.music = (n > 0).then(|| (world, String::from_utf8_lossy(b).into_owned()));
             return None;
         }
         if kind == 1 && b.len() == 1 {
@@ -169,6 +181,12 @@ impl Player {
         }
         r.ready = true;
         Some(reply(2, r.ticket))
+    }
+
+    /// The arena track the server names for `world` (`arenamusic`), if it
+    /// names one there.
+    pub fn music(&self, world: i64) -> Option<&str> {
+        self.music.as_ref().filter(|m| i64::from(m.0) == world).map(|m| m.1.as_str())
     }
 
     pub fn finish(&mut self) -> Option<Vec<u8>> {

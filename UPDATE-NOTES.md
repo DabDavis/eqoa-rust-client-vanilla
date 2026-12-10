@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · The Icetomb arena has its own music
+
+- **The Icetomb raid arena plays its own song: "Carol of the Bells (The Black Crown)".** It starts when your arena introduction ends (at once if you have already seen it) and plays while you are in the arena, in a fight and out of one, in place of the battle music. It stops when the Named King falls or when you leave.
+- It follows your **Music Volume** (and Master Volume), as the battle music does, so it is as loud or as quiet as you have the music, and silent with the music off. With **Battle Music** set to None it does not play either.
+- The song is downloaded the first time you enter the arena (about 5 MB) and kept for next time. Until it is in, the battle music plays as before.
+- It needs the server's new update. A PlayStation 2 keeps its usual music.
+
 ## 2026-12-10 · Auto Target Swap leaves you targeting yourself
 
 - **Fixed: with Auto Target Swap on, targeting yourself to heal or buff yourself in a fight was swapped straight back to the creature or duel opponent hitting you,** so a heal meant for you went to them instead (a cleric's heal landed on her duel opponent). Auto Target Swap now never takes your target off yourself; a friend you target (a merc, a group member) is still swapped for your attacker as before.

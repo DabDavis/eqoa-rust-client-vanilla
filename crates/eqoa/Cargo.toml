@@ -28,6 +28,9 @@ vi.workspace = true
 net.workspace = true
 snd.workspace = true
 web-time.workspace = true
+# the updater's download (`update`) and the arena tracks (`arenamusic`), held
+# to the SHA-256 named for them, natively and in a page
+sha2 = "0.10.9"
 # the patcher's files (`patcher::http`): gzip's deflate, and zlib's CRC-32
 flate2.workspace = true
 # the community map markers' list (`map::community`), natively and in a page
@@ -47,9 +50,8 @@ cpal = "0.16"
 gilrs = "0.11.2"
 # The updater (`update`): HTTPS to the GitHub release (rustls on ring,
 # Mozilla's roots built in), and a download held to the SHA-256 its manifest
-# names.
+# names; the arena tracks (`arenamusic`) natively.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
-sha2 = "0.10.9"
 # Texture packs' cache (`texcache`): the cache's files mapped read-only so
 # that every client open shares one copy.
 memmap2 = "0.9.11"

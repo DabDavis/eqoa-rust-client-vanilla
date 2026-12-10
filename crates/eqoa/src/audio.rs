@@ -667,6 +667,7 @@ impl Audio {
     /// the wall clock while one is looked for, and with `EQOA_AUDIO=0` on the
     /// wall clock for good.
     pub fn open(disc: Box<dyn Disc>) -> Audio {
+        let disc = crate::arenamusic::ArenaDisc::wrap(disc);
         let shared = Arc::new(Mutex::new(Shared::new(disc)));
         let now = Instant::now();
         if std::env::var("EQOA_AUDIO").is_ok_and(|v| v == "0") {
@@ -948,6 +949,7 @@ impl Audio {
 
     /// The driver with no output and no thread: `render` advances it.
     pub fn offline(disc: Box<dyn Disc>) -> Audio {
+        let disc = crate::arenamusic::ArenaDisc::wrap(disc);
         let shared = Arc::new(Mutex::new(Shared::new(disc)));
         Self::with_shared(shared, None, "offline".into())
     }
@@ -957,6 +959,7 @@ impl Audio {
     /// asked for (`web::bgm`).
     #[cfg(target_arch = "wasm32")]
     pub fn web(disc: Box<dyn Disc>, fetch: Box<dyn FnMut()>) -> Audio {
+        let disc = crate::arenamusic::ArenaDisc::wrap(disc);
         let shared = Arc::new(Mutex::new(Shared::new(disc)));
         let mut a = Self::with_shared(shared, None, "the page's AudioWorklet".into());
         a.page = Some(Page { fetch, base: None, lead: LEAD_START, last: None, moves: Default::default(), dry: 0, wall: web_time::Instant::now(), gain: 1.0 });
