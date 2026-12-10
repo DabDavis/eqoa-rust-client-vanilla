@@ -1386,6 +1386,8 @@ pub fn shot_with(
         streamer.animate(&mut walker.scene, &renderer, &queue);
         eprintln!("{}", streamer.describe());
         let (mut proj, mut v) = walker.view(aspect);
+        // where the camera looks from, as the window's frame has it
+        renderer.set_camera_focus(Some(walker.head()));
         let mut shot_eye = walker.eye_position();
         let mut shot_dir = walker.eye.direction;
         // where the levels and the name plates go by (`lod::eye`): the
@@ -7740,6 +7742,9 @@ impl App {
                     }
                     mark(perf, 6);
                     let (proj, v) = w.view(g.config.width as f32 / g.config.height as f32);
+                    // where the camera looks from, for Traced Light's eye
+                    // (Freecam's camera is its own)
+                    g.renderer.set_camera_focus(if w.freecam_drawn() { None } else { Some(w.head()) });
                     if let Some(ps) = particles.as_mut() {
                         *batches = ps.frame(&w.scene, lib, w.eye_position(), proj * v, now);
                         bb_view = Some((v, proj));

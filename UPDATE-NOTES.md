@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-09 · No flash of light when the camera comes back through a ceiling
+
+- **With Dark Places on Torches Only (Traced Light on Bounce), a room no longer flashes too bright when your camera comes back through its ceiling.** A far camera can pass through a few ceilings it doesn't bump into, such as the icy ceiling over Icetomb's altar room. While the camera was on the other side, the lighting adjusted itself to the dark cave or the sky it saw there, so when it came back the room was lit for that other place and took most of a second to settle: 85% too bright in Icetomb's altar room, and a flash every time the camera bobbed through.
+- The game now checks each frame whether something solid stands between your character and the camera. While it does, the lighting keeps the room's own brightness, so the room comes back exactly as it was.
+- While the camera is in the same place as your character, nothing changes, to the pixel. Freecam is left as it was, and what the camera shows while it is outside the room is unchanged.
+
 ## 2026-12-09 · Light Shadows, Sun Shadows and Round Shadows cost less, same picture
 
 - **Light Shadows cost about a third of what they did where characters are around, and the picture is exactly the same, to the pixel.** Each light's shadow is drawn as six views around it, and every character near a light was drawn into nearly all six, because the game only knew a rough box round each character, padded on every side so it would cover any pose. The game now works out where each character's body can actually be in its current pose, and draws it only into the views it can really appear in. On Freeport's docks with every lighting option on, the lights' shadow drawing went from about 2,300 drawing commands a frame to about 750.

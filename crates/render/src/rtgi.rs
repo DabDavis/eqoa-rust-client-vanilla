@@ -71,6 +71,7 @@ struct Uniform {
     horizon: [f32; 4],
     eye_off: [f32; 4],
     dark: [f32; 4],
+    focus: [f32; 4],
 }
 
 /// The eye's pass among `Passes::pipelines` (one group a frame).
@@ -281,7 +282,7 @@ impl GiGpu {
     /// the eye moves by the time passed, a sixtieth where none is told, as a
     /// shot's frames all at one time).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi, time: f32) {
+    pub(crate) fn run(&self, rt: &crate::rt::Rt, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, depth: &wgpu::TextureView, lights: &wgpu::Buffer, rel: DMat4, view: &View, gi: &crate::rt::Gi, time: f32, focus: Option<glam::Vec3>) {
         let Some(p) = &self.passes else { return };
         let Some((w, h, k)) = self.frame.get() else { return };
         let inverse = rel.inverse();
@@ -350,6 +351,13 @@ impl GiGpu {
             // outdoors, at most indoors and the eye's key, as `gi.wgsl`'s
             // `gi_exposure` (the personal light's taken off: `own_boost`)
             dark: [if gi.mode == crate::rt::GiMode::Bounce && gi.indoor > 0.0 { 1.0 } else { 0.0 }, l.exposure, gi.indoor.max(0.0), gi.key.max(0.0)],
+            // where the camera looks from (`Renderer::set_camera_focus`), in
+            // the structure's space as the eye is: `adapt` holds the eye
+            // while something solid stands between them
+            focus: focus.map_or([0.0; 4], |f| {
+                let o = f - view.eye;
+                [off[0] + o.x, off[1] + o.y, off[2] + o.z, 1.0]
+            }),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let t = self.targets.borrow();
@@ -521,11 +529,11 @@ impl Targets {
 mod tests {
     use super::*;
 
-    /// The uniform as rtgi.wgsl declares it: two matrices and nine vectors.
+    /// The uniform as rtgi.wgsl declares it: two matrices and ten vectors.
     #[test]
     fn the_uniform_is_the_shaders() {
-        assert_eq!(size_of::<Uniform>(), 2 * 64 + 9 * 16);
-        assert!(include_str!("rtgi.wgsl").contains("    dark: vec4<f32>,\n};"));
+        assert_eq!(size_of::<Uniform>(), 2 * 64 + 10 * 16);
+        assert!(include_str!("rtgi.wgsl").contains("    focus: vec4<f32>,\n};"));
     }
 
     /// The eye's row is the shader's, past every half size the passes run
