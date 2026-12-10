@@ -271,7 +271,13 @@ pub const HEAD_SEATS: &[HeadSeat] = &[
     // up to 2 cm. Now the wide heads' helms are stretched 1.9 across, 1.6 up and 1.8
     // deep, 7 cm forward, and the narrow heads' 1.6, 1.5 and 1.7, 8 cm forward: the
     // head inside every helm but the spines and fins along the middle (out of the top
-    // and back, a crest) and the snout (out of the face) (`a_lizardmans_helm_holds_its_head`)
+    // and back, a crest) and the snout (out of the face) (`a_lizardmans_helm_holds_its_head`).
+    // The gnolls (Heirloom ticket 4297, a player: "the graphic goes into the neck of my
+    // gnoll. The graphic should lay on the neck"): at x1.45, 35 cm up and 10 cm
+    // forward the thick neck and mane came out through the back and sides of every
+    // helm, and the chain helm's mail hung inside it. Stretched 1.75 across, 1.5 up and
+    // 1.95 deep, 36 cm up and 6 cm forward, each helm lies over the neck, the mail on
+    // it, the snout out of the face (`a_gnolls_helm_lies_over_its_neck`)
     HeadSeat { bodies: &[0x9112_20E2, 0x2C1D_8724, 0x16BB_9E24], anchor: Anchor::Head, scale: [1.9, 1.6, 1.8], offset: [0.0, 0.36, 0.07] },
     HeadSeat { bodies: &[0xD45B_9F1F, 0x7468_EAE7, 0xEEBF_6DA5], anchor: Anchor::Head, scale: [1.6, 1.5, 1.7], offset: [0.0, 0.36, 0.08] },
     HeadSeat {
@@ -280,8 +286,8 @@ pub const HEAD_SEATS: &[HeadSeat] = &[
             0x16E3_20F7,
         ],
         anchor: Anchor::Head,
-        scale: [1.45; 3],
-        offset: [0.0, 0.35, 0.10],
+        scale: [1.75, 1.5, 1.95],
+        offset: [0.0, 0.36, 0.06],
     },
     HeadSeat { bodies: &[0xC5CB_F4CF, 0x0AE7_1D02], anchor: Anchor::Head, scale: [1.7; 3], offset: [0.0, 0.40, 0.14] },
     // the kobolds and the ratmen
@@ -4361,6 +4367,25 @@ mod tests {
             let (alone, seated) = (head_inside(&lib, id, Some((named, None))).unwrap(), head_inside(&lib, id, None).unwrap());
             eprintln!("{id:08X}: {:.0}% inside hung on its named node alone, {:.0}% seated", alone * 100.0, seated * 100.0);
             assert!(alone <= seated * 0.5, "{id:08X}: {:.0}% inside, hung on its named node alone, against {:.0}% seated", alone * 100.0, seated * 100.0);
+        }
+    }
+
+    /// Heirloom ticket 4297: a gnoll's helm lies over its neck. On the gnoll
+    /// player's body and two more of the family, more of the head lies inside
+    /// the seated helm's bounds than at the seat before (x1.45, 35 cm up, 10
+    /// cm forward), where the neck and the mane came out of its back and sides.
+    #[test]
+    fn a_gnolls_helm_lies_over_its_neck() {
+        let Some(lib) = disc() else { return };
+        let before = HelmFit { scale: Vec3::splat(1.45), offset: Vec3::new(0.0, 0.35, 0.10) };
+        for id in [0xCF41_5561u32, 0x17DA_0FEB, 0x3C6D_3677] {
+            let cs = sprite_of(&lib, id);
+            let seat = head_seat(id).expect("a gnoll's seat");
+            let now = HelmFit { scale: Vec3::from(seat.scale), offset: Vec3::from(seat.offset) };
+            let node = seat_node(&lib, id, &cs, seat).unwrap();
+            let (then, now) = (head_inside(&lib, id, Some((node, Some(before)))).unwrap(), head_inside(&lib, id, Some((node, Some(now)))).unwrap());
+            eprintln!("{id:08X}: {:.0}% of its head inside its helm, {:.0}% before", now * 100.0, then * 100.0);
+            assert!(now > then, "{id:08X}: {now} inside, {then} before");
         }
     }
 

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Helms fit a gnoll's neck
+
+- **A helm on a gnoll now sits over its neck instead of sinking into it.** The gnoll's thick neck and mane came out through the back and sides of every helm, and a chain helm's mail hung inside the neck. Helms on gnolls are now a little wider and deeper and sit slightly higher and further back, so the neck is inside each helm and the chain helm's mail lies on it. Other races' helms are unchanged.
+
 ## 2026-12-10 · Move the Target Details card in the Controller interface
 
 - **Move HUD now moves the Target Details card in the Controller interface too** (the card that opens when you target yourself or a player and press Square). Turn on Move HUD (Extended > HUD Layout), target someone, and drag the card where you want it; it stays there. The card shows while Move HUD is on, so you don't have to hold Square while you drag it. It keeps its size, as before. The PC interface already worked this way.
