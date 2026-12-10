@@ -862,9 +862,93 @@ pub struct GpuModel {
     /// Set once `destroy` has destroyed its buffers: its writes still held
     /// (`Renderer::hold_writes`) are let go.
     gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A skinned model's pose as last set (`set_palette`, `set_instances`),
+    /// for the box its vertices can reach in it (`posed_box`); none for every
+    /// other model.
+    pose: Option<std::cell::RefCell<Pose>>,
+}
+
+/// Where a skinned model's vertices can be as its palette places them: each
+/// bone that weighs a vertex, the box of those vertices in the model's own
+/// space (its middle and half size); the box of those no bone weighs (drawn
+/// where they are); and whether some vertex weighs a bone past the palette
+/// (`vs_main` leaves that share out, so its blend is pulled toward the
+/// model's origin, which the box then holds). A vertex is its bones' places
+/// blended by weights that add up to one (or less, toward the origin): inside
+/// the box round its bones' boxes as each bone places its own. With the
+/// palette as `vs_main` reads it (every matrix as last written: `set_palette`
+/// writes the first `n`), and the instances. Sun Shadows' cascades, Light
+/// Shadows' faces and the world's passes leave a model out where this box is
+/// not in them, as well as where its own box is not.
+pub(crate) struct Pose {
+    bones: Vec<(usize, Vec3, Vec3)>,
+    rest: Option<(Vec3, Vec3)>,
+    origin: bool,
+    palette: Vec<Mat4>,
+    instances: Vec<[[f32; 4]; 4]>,
+    /// the world box, once found for this pose (`posed_box`)
+    found: Option<Option<(Vec3, Vec3)>>,
+}
+
+impl Pose {
+    fn of(verts: &[Vertex], instances: &[[[f32; 4]; 4]]) -> Pose {
+        let mut boxes: Vec<Option<(Vec3, Vec3)>> = vec![None; MAX_BONES];
+        let (mut rest, mut origin) = (None, false);
+        let grow = |b: &mut Option<(Vec3, Vec3)>, p: Vec3| *b = Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))));
+        for v in verts {
+            let p = Vec3::from(v.pos);
+            if v.weights.iter().all(|&w| w == 0) {
+                grow(&mut rest, p);
+                continue;
+            }
+            for k in 0..4 {
+                if v.weights[k] == 0 {
+                    continue;
+                }
+                match boxes.get_mut(v.bones[k] as usize) {
+                    Some(b) => grow(b, p),
+                    None => origin = true,
+                }
+            }
+        }
+        let bones = boxes.into_iter().enumerate().filter_map(|(b, x)| x.map(|(lo, hi)| (b, (lo + hi) * 0.5, (hi - lo) * 0.5))).collect();
+        Pose { bones, rest, origin, palette: vec![Mat4::IDENTITY; MAX_BONES], instances: instances.to_vec(), found: None }
+    }
+
+    /// The box in the world its vertices can reach, a little wider (a
+    /// chunk's `CHUNK_PAD`: the GPU places them about the eye, the box is in
+    /// the world).
+    fn world(&mut self) -> Option<(Vec3, Vec3)> {
+        if let Some(f) = self.found {
+            return f;
+        }
+        let mut own: Option<(Vec3, Vec3)> = self.rest;
+        let mut take = |lo: Vec3, hi: Vec3| own = Some(own.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        for &(b, c, e) in &self.bones {
+            let m = self.palette[b];
+            let c = m.transform_point3(c);
+            let e = m.x_axis.truncate().abs() * e.x + m.y_axis.truncate().abs() * e.y + m.z_axis.truncate().abs() * e.z;
+            take(c - e, c + e);
+        }
+        if self.origin {
+            take(Vec3::ZERO, Vec3::ZERO);
+        }
+        let pad = Vec3::splat(CHUNK_PAD);
+        let f = own.and_then(|b| sunshadow::world_box(b, false, &self.instances)).map(|(lo, hi)| (lo - pad, hi + pad));
+        self.found = Some(f);
+        f
+    }
 }
 
 impl GpuModel {
+    /// The box its vertices can reach in the world in its pose as last set
+    /// (`Pose`), a skinned model's; `None` for every other (or no vertex).
+    /// Only ever a narrower test beside `world`'s: a model left out where it
+    /// is not in it draws nothing there.
+    pub(crate) fn posed_box(&self) -> Option<(Vec3, Vec3)> {
+        self.pose.as_ref().and_then(|p| p.borrow_mut().world())
+    }
+
     /// Destroys the model's buffers (its vertices, palette, instances,
     /// static lights, and each batch's indices and layers' uniforms), for a
     /// model let go once the work drawing it is submitted (the map's tiles,
@@ -2291,6 +2375,7 @@ impl Renderer {
             cut,
             look,
             gone: Default::default(),
+            pose: m.skinned.then(|| std::cell::RefCell::new(Pose::of(&verts, instances))),
         }
     }
 
@@ -2560,6 +2645,13 @@ impl Renderer {
     pub fn set_palette(&self, queue: &wgpu::Queue, m: &GpuModel, palette: &[[[f32; 4]; 4]]) {
         let n = palette.len().min(MAX_BONES);
         self.held.borrow_mut().write(queue, &m.palette, 0, bytemuck::cast_slice(&palette[..n]), Some(&m.gone));
+        if let Some(p) = &m.pose {
+            let mut p = p.borrow_mut();
+            for (k, a) in palette[..n].iter().enumerate() {
+                p.palette[k] = Mat4::from_cols_array_2d(a);
+            }
+            p.found = None;
+        }
     }
 
     /// Sets a model's instances' static lights (as many as it has).
@@ -2609,6 +2701,11 @@ impl Renderer {
         }
         m.world.set(sunshadow::world_box(m.bounds, m.skinned, &instances[..n]));
         m.core.set(sunshadow::world_box(m.bounds, false, &instances[..n]));
+        if let Some(p) = &m.pose {
+            let mut p = p.borrow_mut();
+            p.instances[..n].copy_from_slice(&instances[..n]);
+            p.found = None;
+        }
     }
 
     pub fn draw(
@@ -3118,7 +3215,9 @@ impl Renderer {
         // a little wider than the box, as a chunk's (`CHUNK_PAD`): the test
         // is in world coordinates, the vertices placed about the eye
         let pad = Vec3::splat(CHUNK_PAD);
-        m.world.get().is_none_or(|(lo, hi)| in_view(planes, (lo - pad, hi + pad)))
+        // and a skinned model by the box its pose can reach too, a narrower
+        // test than its own box's room to move (`GpuModel::posed_box`)
+        m.world.get().is_none_or(|(lo, hi)| in_view(planes, (lo - pad, hi + pad))) && m.posed_box().is_none_or(|b| in_view(planes, b))
     }
 
     /// Character Reflections (Options > Extended > Graphics > World, with
@@ -4624,6 +4723,71 @@ impl TextureSource for LibraryTextures<'_> {
 
 pub fn library_textures(lib: &esf::Library) -> LibraryTextures<'_> {
     LibraryTextures(lib)
+}
+
+#[cfg(test)]
+mod pose_tests {
+    use super::*;
+
+    /// A skinned model's posed box (`Pose`, `GpuModel::posed_box`) holds
+    /// every vertex where `vs_main` skins it (each bone's matrix times the
+    /// vertex, weighed by its share of the four weights, a bone past the
+    /// palette left out; a vertex no bone weighs where it is) and its
+    /// instance places it: bodies of 1,200 vertices on 40 bones, posed by
+    /// turned, scaled and moved bones, some vertices weighing a bone past the
+    /// palette, some none. The control: the box the bind pose makes misses
+    /// vertices once they are posed.
+    #[test]
+    fn a_posed_box_holds_every_vertex_as_skinned() {
+        let mut seed = 3u64;
+        let mut r = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut missed_bind = 0;
+        for body in 0..40 {
+            let verts: Vec<Vertex> = (0..1200)
+                .map(|k| {
+                    let (b, w) = match k % 50 {
+                        0 => ([255; 4], [0; 4]),
+                        1 => ([3, 80, 255, 255], [128, 127, 0, 0]),
+                        _ => ([(r() * 40.0) as u8, (r() * 40.0) as u8, (r() * 40.0) as u8, 255], [(r() * 200.0) as u8 + 1, (r() * 60.0) as u8, (r() * 20.0) as u8, 0]),
+                    };
+                    Vertex { pos: [r() - 0.5, r() * 1.9, r() * 0.6 - 0.3], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], color: [1.0; 4], bones: b, weights: w }
+                })
+                .collect();
+            let at = Vec3::new(25_300.0 + 50.0 * r(), 40.0, 15_700.0 + 50.0 * r());
+            let instance = Mat4::from_scale_rotation_translation(Vec3::splat(0.8 + 0.4 * r()), glam::Quat::from_rotation_y(6.28 * r()), at).to_cols_array_2d();
+            let mut pose = Pose::of(&verts, &[instance]);
+            let bind = pose.world().expect("a box");
+            let palette: Vec<Mat4> = (0..MAX_BONES)
+                .map(|_| Mat4::from_scale_rotation_translation(Vec3::splat(0.7 + 0.6 * r()), glam::Quat::from_euler(glam::EulerRot::YXZ, 6.28 * r(), 3.0 * r() - 1.5, r() - 0.5), Vec3::new(2.0 * r() - 1.0, 2.0 * r() - 1.0, 2.0 * r() - 1.0)))
+                .collect();
+            pose.palette.copy_from_slice(&palette);
+            pose.found = None;
+            let (lo, hi) = pose.world().expect("a box");
+            let place = Mat4::from_cols_array_2d(&instance);
+            for v in &verts {
+                let p = glam::Vec4::new(v.pos[0], v.pos[1], v.pos[2], 1.0);
+                let wsum: u32 = v.weights.iter().map(|&w| w as u32).sum();
+                let own = if wsum > 0 {
+                    let mut sp = glam::Vec4::ZERO;
+                    for k in 0..4 {
+                        if (v.bones[k] as usize) < MAX_BONES && v.weights[k] > 0 {
+                            sp += palette[v.bones[k] as usize] * p * (v.weights[k] as f32 / wsum as f32);
+                        }
+                    }
+                    sp.truncate()
+                } else {
+                    p.truncate()
+                };
+                let w = place.transform_point3(own);
+                assert!(w.cmpge(lo).all() && w.cmple(hi).all(), "body {body}: {w} outside {lo}..{hi}");
+                missed_bind += !(w.cmpge(bind.0).all() && w.cmple(bind.1).all()) as usize;
+            }
+        }
+        assert!(missed_bind > 1000, "the control: the bind pose's box misses {missed_bind} posed vertices");
+    }
 }
 
 #[cfg(test)]

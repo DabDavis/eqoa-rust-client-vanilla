@@ -69,6 +69,12 @@ pub trait ShadowScene<M: Model> {
     /// the centre transform, or the actor's transform when the sprite lacks
     /// the slot.
     fn slot_world_transform(&self, actor: i32, slot: i32) -> Matrix44<M>;
+    /// Its translation, all `RenderShadow` reads of it (a scene may find it
+    /// without the rest).
+    fn slot_world_location(&self, actor: i32, slot: i32) -> Vect3<M> {
+        let node = self.slot_world_transform(actor, slot);
+        Vect3::new(node.m[3].x, node.m[3].y, node.m[3].z)
+    }
     /// `QueryIntersection(box, VIActorFilter(), list)`.
     fn query(&mut self, b: &BBox<M>, l: &mut QueryTriList<M>);
 }
@@ -112,8 +118,7 @@ pub fn render_shadow<M: Model>(sc: &mut impl ShadowScene<M>, material: i32, acto
     let (to_local, _) = Matrix44::invert_partial(&to_world);
     let mut pts = [Vect3::<M>::default(); 6];
     for (i, &slot) in SLOTS.iter().enumerate() {
-        let node = sc.slot_world_transform(actor, slot);
-        let v = Vect3::new(node.m[3].x, node.m[3].y, node.m[3].z);
+        let v = sc.slot_world_location(actor, slot);
         pts[i] = to_local.mul_point(&v);
         if i >= 4 {
             pts[i] *= f(0.5);
