@@ -939,7 +939,7 @@ mod tests {
     }
 
     fn info<'a>(vui: &'a Vui, inv: &'a ItemList, base: &'a [i32; 29]) -> Info<'a> {
-        Info { words: &vui.words, inv, hp: [0; 4], base, class: 0, level: 1, attack_words: &[] }
+        Info { words: &vui.words, inv, hp: [0; 4], base, cur: None, class: 0, level: 1, attack_words: &[] }
     }
 
     /// Every 0x0F01, byte for byte: the opcode (0x0F01 little-endian), the

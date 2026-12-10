@@ -491,7 +491,7 @@ mod tests {
         let (vui, mut r) = (vui(), NullRaster);
         let (inv, c) = (corpse(3), corpse(2));
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut w = Loot::default();
         w.open(&vui, &r, 0);
         let mut cues = Vec::new();

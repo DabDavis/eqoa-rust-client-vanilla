@@ -925,7 +925,7 @@ mod tests {
         let words = vi::strtab::StringTable::default();
         let base = [0; 29];
         let attack = Vec::new();
-        let info = Info { words: &words, inv: &part.items, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &attack };
+        let info = Info { words: &words, inv: &part.items, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &attack };
         let mut cues = Vec::new();
         w.draw(&vui, &mut r, &part, &info, &|_| 5, 0, &mut cues);
         // style 0: the rows from the studs' corner (no atlas here: (16, 37))

@@ -229,6 +229,7 @@ impl Play {
                 inv: &self.dump.inventory,
                 hp: [self.stats.stat[7], self.stats.stat[8], self.stats.stat[9], self.stats.stat[10]],
                 base: &self.stats.base,
+                cur: Some(&self.stats.stat),
                 class,
                 level,
                 attack_words: &attack_words,

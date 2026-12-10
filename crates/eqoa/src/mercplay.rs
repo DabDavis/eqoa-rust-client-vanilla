@@ -429,6 +429,7 @@ impl Play {
                 inv: &v.list,
                 hp: [w.hp as i32, w.max_hp as i32, w.power as i32, w.max_power as i32],
                 base: &v.base,
+                cur: None,
                 class,
                 level,
                 attack_words: &attack_words,
