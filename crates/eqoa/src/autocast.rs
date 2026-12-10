@@ -288,7 +288,13 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // enchanter's Chaotic Flux, Live petition 5954, was guessed an attack and
     // started the auto-attack on a friend it was cast at)
     let lasting = has(&w, &["buff", "proc", "increase", "aura", "skin", "shield", "armor", "min", "regenerat", "over time", "per tic", "surround", "imbue", "your attacks", "your weapon"]);
-    if a.scope == 1 && harmful && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
+    // a proc worn on the player's own hits, kept up: its harm is what the
+    // wearer's strikes do (Heirloom petition 4349: the necromancer's Corrupt,
+    // "Takes a zombie's form; your strikes drain the enemy's health and power
+    // to you. Modified by INT. 5min", a friendly target's buff on the server,
+    // was cast at the foe as an attack)
+    let on_own_hits = lasting && has(&d, &["your strikes", "your attacks", "when you strike", "when you hit", "your melee hits"]);
+    if a.scope == 1 && harmful && !on_own_hits && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1263,6 +1269,8 @@ mod tests {
         assert_eq!(g("Field Dress", "Target, Increase Hitpoints by 125 ; Increase 25% based on CHA", 1), Some(Kind::Heal));
         assert_eq!(g("Lightning Ward", "Target, buff DR, PR, FR, CR, LR by 100, 30min", 1), Some(Kind::Buff));
         assert_eq!(g("Mark of Woe", "Target, Add Offensive Proc, Damage Target when they hit , 42sec", 1), Some(Kind::Buff));
+        // Heirloom petition 4349: a proc worn on the player's own hits is a buff, not an attack
+        assert_eq!(g("Corrupt", "Takes a zombie's form; your strikes drain the enemy's health and power to you. Modified by INT. 5min", 1), Some(Kind::Buff));
         // and the Attack it now is fires at the target in a fight
         let list = book(&[ab(7, 0, "Lightning Blast", "Target, ecrease Hitpoints by 708 ; Increase 30% based on DEX", 1)]);
         let mut c = auto(&[(7, guess(&list[&7]).unwrap())]);
