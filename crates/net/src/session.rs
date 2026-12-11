@@ -1699,7 +1699,7 @@ pub enum Event {
     /// (-1 none).
     GearSet { slot: u8, name: String, main: u32, off: u32 },
     /// 0x0060 (`Msg0060`): the item with inventory id `id` at `hp`.
-    ItemHp { id: u32, hp: i32 },
+    ItemHp { id: u32, hp: i32, silent: bool },
     /// 0x0772 (`Msg0772`): the group's roster, ids and names.
     GroupRoster { ids: Vec<u32>, names: Vec<String> },
     /// [`OP_RAID_ROSTER`]: a message's part of the whole raid group.
@@ -4571,7 +4571,10 @@ impl Session {
             }
             0x0060 => {
                 let id = r.u32();
-                ev.push(Event::ItemHp { id, hp: r.signed() as i32 });
+                let hp = r.signed() as i32;
+                // Repair All adds a byte to every update after the first.
+                let silent = matches!(r.data.get(r.pos..), Some([1]));
+                ev.push(Event::ItemHp { id, hp, silent });
             }
             0x0772 => {
                 let _x = r.u32();
@@ -4965,6 +4968,18 @@ mod tests {
         let mut ev = Vec::new();
         s.route(drdp::Message { ty, data, connection: s.conn, ..Default::default() }, &mut ev);
         ev
+    }
+
+    #[test]
+    fn repair_all_durability_updates_can_be_silent() {
+        let mut s = session();
+        let mut w = Writer::op(0x0060);
+        w.u32(42).signed(100);
+        let events = deliver(&mut s, drdp::TYPE_GUARANTEED, w.data.clone());
+        assert!(matches!(events.as_slice(), [Event::ItemHp { id: 42, hp: 100, silent: false }]));
+        w.u8(1);
+        let events = deliver(&mut s, drdp::TYPE_GUARANTEED, w.data);
+        assert!(matches!(events.as_slice(), [Event::ItemHp { id: 42, hp: 100, silent: true }]));
     }
 
     // 0x00B2 is the game's to answer, after its Respawn (`Play::msg_00b2`):

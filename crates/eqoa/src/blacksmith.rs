@@ -9,12 +9,23 @@
 //! The server opens it with 0x0061 (the smith's id, kept for the repairs) and
 //! only in play; triangle closes it (0x0063 out), and so does 0x0063 in. A
 //! pointer (`pointer`) selects a row, and repairs the selected one.
+//! Servers that offer Repair All supply its total for the whole pack.
 
 use crate::infotext::{self, Info};
+use crate::pointer::key::SQUARE;
 use crate::wndlist::WndList;
 use net::dump::NetItem;
 use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Raster, UI_COLORS, Vui, Window, wide};
+
+const REPAIR_ALL_BAR: [i32; 2] = [165, 324];
+const REPAIR_ALL_WIDTH: i32 = 320;
+
+#[derive(Clone, Copy)]
+pub struct RepairQuote {
+    pub count: u32,
+    pub total: u64,
+}
 
 /// `GetInvItemCondition`: the hit points over their most, 1 with none.
 pub fn condition(it: &NetItem) -> F<Ee> {
@@ -41,6 +52,7 @@ pub enum SmithOut {
     Close,
     /// `Send0062(i)`: the inventory item to repair
     Repair(i32),
+    RepairAll(u64),
 }
 
 /// One of the six stat lines and its colour.
@@ -58,13 +70,18 @@ pub struct Blacksmith {
     cost: i32,
     money: i32,
     lines: Vec<Line>,
+    pub repair_all: bool,
+    pub repair_quote: Option<RepairQuote>,
     pub visible: bool,
 }
 
 impl Default for Blacksmith {
     fn default() -> Self {
         // Init: the list at (16, 37), forty rows, the frame style
-        Blacksmith { list: WndList::with_rows([16, 37], 0, 40), window: Window::default(), text: String::new(), cost: 0, money: 0, lines: Vec::new(), visible: false }
+        Blacksmith {
+            list: WndList::with_rows([16, 37], 0, 40), window: Window::default(), text: String::new(),
+            cost: 0, money: 0, lines: Vec::new(), repair_all: false, repair_quote: None, visible: false,
+        }
     }
 }
 
@@ -91,7 +108,18 @@ impl Blacksmith {
     /// as the arrows select it, and the selected one repaired (X, the
     /// list's 256). The keys to press.
     pub fn point(&mut self, p: [f32; 2]) -> Vec<i32> {
+        let [x, y] = REPAIR_ALL_BAR;
+        if self.repair_all && self.visible
+            && (x as f32..(x + REPAIR_ALL_WIDTH) as f32).contains(&p[0])
+            && (y as f32..(y + 23) as f32).contains(&p[1])
+        {
+            return vec![SQUARE];
+        }
         self.list.row_at(p).map(|row| self.list.pick(row)).into_iter().collect()
+    }
+
+    fn payable_quote(&self, coin: i32) -> Option<RepairQuote> {
+        self.repair_quote.filter(|q| q.count > 0 && q.count < u32::MAX && q.total <= coin.max(0) as u64)
     }
 
     /// `OnKeyDown` / `OnKeyUp`: triangle closes; X and the arrows go to the
@@ -109,11 +137,21 @@ impl Blacksmith {
                 out.push(SmithOut::Close);
             }
             19 | 20 | 138 | 139 => self.list.key_up_down(key, true),
+            SQUARE if self.repair_all => match self.payable_quote(view.coin) {
+                Some(q) => {
+                    self.repair_quote = None;
+                    out.push(SmithOut::RepairAll(q.total));
+                }
+                None => cues.push(10),
+            },
             13 | 134 => {
                 // 256 with the list's selection
                 let sel = self.list.sel;
                 match view.info.inv.items.get(sel.max(0) as usize).filter(|_| sel >= 0) {
-                    Some(it) if usable(it) => out.push(SmithOut::Repair(sel)),
+                    Some(it) if usable(it) => {
+                        self.repair_quote = None;
+                        out.push(SmithOut::Repair(sel));
+                    }
                     _ => cues.push(10),
                 }
             }
@@ -236,6 +274,15 @@ impl Blacksmith {
             self.list.set_item(i, 0, -1, -1, -1, 0);
         }
         self.list.draw(vui, r, now, cues);
+        if self.repair_all {
+            let label = match self.repair_quote {
+                None => "|sRepair All (checking cost)".to_string(),
+                Some(q) if q.count == u32::MAX => "|sRepair All unavailable".to_string(),
+                Some(q) => format!("|sRepair All ({} {})", q.total, word(479)),
+            };
+            let color = if self.payable_quote(view.coin).is_some() { [1.0; 4] } else { [0.66, 0.66, 0.66, 1.0] };
+            vui.blit_bar(r, &wide(&label), color, REPAIR_ALL_BAR, 33, 34, REPAIR_ALL_WIDTH, 0, 1.0, 0, true);
+        }
     }
 }
 

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-11 · Repair All at the blacksmith
+
+- The blacksmith's **Repair All** button shows the total in tunar and repairs every repairable item you wear or carry. Click or tap it, or press Square.
+
 ## 2026-12-11 · Auto-cast takes Boot and other attacks
 
 - **The warrior's Boot can be set to auto-cast.** So can Punt and the Flurries (Flowing, Pulsing and Staccato) and Pandemonium, which auto-cast couldn't tell were attacks.
