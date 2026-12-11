@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-11 · DPS Meter Lines works with quests tracked
+
+- **The DPS meter shows the number of rows you pick in DPS Meter Lines.** With quests on your screen it was held to about three rows, whatever the option said. Now a number you pick comes first, and the quest tracker uses the space above it. The meter's usual place holds 9 to 11 rows; for 15 or more, drag the meter somewhere with more room with Move HUD.
+- Left at All, the meter now takes whatever space your tracked quests aren't using.
+
 ## 2026-12-11 · Improved Water at Spider Mine
 
 - Improved Water now covers the gently sloped part of the Spider Mine river, closing the sharp seam in its reflections.

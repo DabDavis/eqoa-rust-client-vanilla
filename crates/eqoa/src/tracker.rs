@@ -152,6 +152,15 @@ pub fn lines(quests: &[TrackedQuest], rows: usize, most: f32, width: impl Fn(&st
     out
 }
 
+/// The frame pixels all of `quests` take of the column (0: none).
+pub fn height(ui: &UiRaster, quests: &[TrackedQuest]) -> i32 {
+    let Some(font) = ui.assets.font.filter(|_| !quests.is_empty()) else { return 0 };
+    let f = &ui.ui.fonts[font];
+    let step = f.height as f32 * SCALE + 1.0;
+    let n = lines(quests, usize::MAX, (COLUMN[2] - COLUMN[0]) as f32, |s| f.string_width(&vi::ui::wide(s)) as f32 * SCALE).len();
+    (n as f32 * step).ceil() as i32
+}
+
 /// Draws the tracker in the HUD's frame, its column down to `bottom` (its own,
 /// `COLUMN`'s, or above the DPS meter's panel, `dpsmeter`); the frame
 /// rectangle its lines cover (for the pointer), or None when nothing was drawn.

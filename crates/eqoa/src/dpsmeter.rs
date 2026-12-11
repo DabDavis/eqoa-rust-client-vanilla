@@ -54,7 +54,8 @@
 //! the others; a merc's own taken is its owner's merc share. Layout 6 also
 //! sends a line for every merc out in the group, of nothing too, so with Mercs
 //! as Own Rows every merc has its row. DPS Meter Lines (All, the default: as
-//! many as fit; or 5 to 25) is the most rows the panel shows.
+//! many as fit under the quest tracker; or 5 to 25, before the tracker's
+//! quests) is the most rows the panel shows (`room`).
 
 use crate::ui::{Layout, UiRaster, wide};
 use net::session::{DPS_METER_MERC_LINES, DpsLine, DpsMeter};
@@ -758,6 +759,23 @@ pub struct Panel {
     pub room: usize,
 }
 
+/// The frame pixels the panel has above the column's bottom, where the quest
+/// tracker's words want `quests` of it and the faction tracker's panel
+/// `faction` (0: none there). DPS Meter Lines' number is what the player asked
+/// for: the whole column, the tracker's quests in what it leaves (Heirloom
+/// petition 4426: with quests tracked it showed three rows whatever the option
+/// said), and any height at all where Move HUD put it off the column (`moved`).
+/// At All, what the quests leave, never less than half the column.
+pub fn room(most_rows: usize, quests: i32, faction: i32, moved: bool) -> i32 {
+    let column = COLUMN[3] - COLUMN[1];
+    match most_rows {
+        0 if quests == 0 => column,
+        0 => (column - quests - faction - GAP).max(column / 2),
+        _ if moved => i32::MAX,
+        _ => column - faction,
+    }
+}
+
 /// The panel for `s` with `room` frame pixels for it above the column's bottom:
 /// as many rows as it has, `s.most_rows` at most (0: no most), fewer to fit
 /// (one at least).
@@ -1244,6 +1262,27 @@ mod tests {
             assert_eq!(p.rect[3], COLUMN[3]);
             assert!(p.rect[1] >= COLUMN[3] - room.max(HEAD_H + 2 + ROW_H), "{room}: {:?}", p.rect);
         }
+    }
+
+    /// The panel's height beside the quest tracker (petition 4426): an option's
+    /// number takes the column whatever the quests want, All what they leave
+    /// and at least half.
+    #[test]
+    fn the_lines_option_outranks_the_quest_tracker() {
+        let fit = |most_rows: usize, quests: i32, faction: i32, moved: bool| {
+            let s = Shown { most_rows, hide_mercs: Some(false), ..fight_shown(30) };
+            let s = Shown { columns: Columns::All, ..s };
+            panel(&s, room(most_rows, quests, faction, moved)).shown.len()
+        };
+        // Beaker's: half a column with the heading and Hide Mercs rows was three
+        let half = (COLUMN[3] - COLUMN[1]) / 2;
+        assert_eq!(fit(0, 500, 0, false), 3, "All under a long tracker: half");
+        assert_eq!(room(0, 500, 0, false), half);
+        assert_eq!(fit(0, 30, 0, false), 7, "All under a short one: what it leaves");
+        assert_eq!(fit(0, 0, 0, false), 9, "All with none: the column");
+        assert_eq!((fit(5, 500, 0, false), fit(10, 500, 0, false)), (5, 9), "a number: its own, up to the column");
+        assert_eq!(fit(10, 500, 19, false), 8, "less the faction tracker");
+        assert_eq!((fit(10, 500, 0, true), fit(25, 500, 0, true)), (10, 25), "moved off the column: all of them");
     }
 
     fn fight_shown(n: u32) -> Shown {

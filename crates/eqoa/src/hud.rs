@@ -874,18 +874,32 @@ impl Hud {
             }
         }
         // the DPS meter (`dpsmeter`) on the column's bottom, above the chat
-        // box, at most half of it under the quest tracker's quests; the
-        // tracker over what is left, both placed the same way
+        // box, in what the quest tracker's quests leave it (`dpsmeter::room`);
+        // the tracker over what is left, both placed the same way. Moved off
+        // the column (Move HUD), it takes none of it
         let col = crate::tracker::COLUMN;
+        let b = crate::hudlayout::Beyond { side: ui.ui.side(), top: ui.ui.top() };
+        let placed = |p: Piece| crate::hudlayout::layout().get(p).map_or([0.0; 2], |at| at.shift(p, b));
+        let apart = |p: Piece| {
+            let (a, o) = (placed(Piece::Meter), placed(p));
+            (a[0] - o[0]).abs() >= (col[2] - col[0]) as f32 || (a[1] - o[1]).abs() >= (col[3] - col[1]) as f32
+        };
         let meter = s.meter.as_ref().map(|m| {
-            let room = if s.tracker.is_empty() { col[3] - col[1] } else { (col[3] - col[1]) / 2 };
-            (m, crate::dpsmeter::panel(m, room))
+            let quests = if apart(Piece::Quests) { 0 } else { crate::tracker::height(ui, &s.tracker) };
+            let faction = match &s.faction {
+                Some(f) if !apart(Piece::Faction) => {
+                    let r = crate::factiontrack::panel(f, 0).rect;
+                    r[3] - r[1] + crate::factiontrack::GAP
+                }
+                _ => 0,
+            };
+            (m, crate::dpsmeter::panel(m, crate::dpsmeter::room(m.most_rows, quests, faction, placed(Piece::Meter) != [0.0; 2] && apart(Piece::Quests))))
         });
-        let bottom = meter.as_ref().map_or(col[3], |(_, p)| p.rect[1] - crate::dpsmeter::GAP);
+        let under = |p: Piece| meter.as_ref().filter(|_| !apart(p)).map_or(col[3], |(_, p)| p.rect[1] - crate::dpsmeter::GAP);
         // the faction tracker (`factiontrack`) on what is left, the quest
         // tracker over it
-        let faction = s.faction.as_ref().map(|f| (f, crate::factiontrack::panel(f, bottom)));
-        let bottom = faction.as_ref().map_or(bottom, |(_, p)| p.rect[1] - crate::factiontrack::GAP);
+        let faction = s.faction.as_ref().map(|f| (f, crate::factiontrack::panel(f, under(Piece::Faction))));
+        let bottom = faction.as_ref().map_or_else(|| under(Piece::Quests), |(_, p)| p.rect[1] - crate::factiontrack::GAP);
         if let Some((f, p)) = &faction {
             let mark = crate::hudlayout::begin(ui.ui, Piece::Faction);
             crate::factiontrack::draw(ui, f, p);
