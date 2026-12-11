@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-11 · Auto-cast takes Boot and other attacks
+
+- **The warrior's Boot can be set to auto-cast.** So can Punt and the Flurries (Flowing, Pulsing and Staccato) and Pandemonium, which auto-cast couldn't tell were attacks.
+- **Rend, Slash and the Glorious taunts (Taunt, Provoke, Bait, Goad, Incite) are now used as attacks.** Auto-cast took them for buffs or heals. If one of yours was already on auto-cast, turn it off and on again.
+
 ## 2026-12-11 · DPS Meter Lines works with quests tracked
 
 - **The DPS meter shows the number of rows you pick in DPS Meter Lines.** With quests on your screen it was held to about three rows, whatever the option said. Now a number you pick comes first, and the quest tracker uses the space above it. The meter's usual place holds 9 to 11 rows; for 15 or more, drag the meter somewhere with more room with Move HUD.

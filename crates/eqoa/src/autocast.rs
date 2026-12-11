@@ -237,6 +237,13 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && d.contains("gaining units of blood") {
         return Some(Kind::Attack);
     }
+    // a warrior's armour strikes and a tank's taunts, whose other words read as
+    // a buff's or a heal's ("Rend": "A slashing attack rends your enemies
+    // armor"; "Glorious Taunt": "Target, Increase Hate by 100 ..., Increase HP
+    // by 4 to self", cast at half health): Heirloom petition 4432's sweep
+    if a.scope == 1 && !d.contains("proc") && has(&d, &["slashing attack", "increase hate by"]) {
+        return Some(Kind::Attack);
+    }
     // a target's damage or heal named outright goes past the words that
     // name no kind (Heirloom petition 4060's sweep: the rogue's Rush,
     // "Target, Pickpocket, Decrease HP via Backstab by 16", Lava Breath,
@@ -270,7 +277,7 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if cures(a) && !names_a_change(a) {
         return None;
     }
-    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"]);
+    let harmful = has(&d, &["decrease", "damage", "injur", "assault", "strike", "rakes", "claws", "attack", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "debuff", "taunt", "hate", "provoke", "attention of your enemy", "root", "snare", "stun", "lance", "bolt", "blast", "burn", "shot", "blow", "slash", "pierce", "crush", "melee", "smite", "nuke", "lightning", "fire", "frost", "poison", "disease", "storm", "shock", "sleet", "spray", "jet", "slam", "malady", "affliction", "fever", "blight", "corrosive", "venom", "gale", "wilting", "sickening", "decaying wind", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage", "kick", "flurry", "boot upgrade", "pandemonium", "upgraded dot"]);
     // a debuff's words: "reducing your targets armor class" (Heirloom
     // petition 4058: the bard's Clashing Verses, "Surrounds your target with
     // clashing verses", read "surround" and "armor" as a buff's, was cast at
@@ -1183,6 +1190,24 @@ mod tests {
         assert_eq!(g("Malice", "A debuff that lowers your enemy's strength, agility, stamina, and armor class."), Some(Kind::Attack));
         assert_eq!(g("Scream of Pain", "Allows you to siphon your enemy's armor. Modified by INT."), Some(Kind::Attack));
         assert_eq!(g("Alesthenies' Mercy", "CM: A buff that increases the target's armor."), Some(Kind::Buff));
+    }
+
+    /// Attacks whose words name no harm, or a buff's or a heal's beside it
+    /// (Heirloom petition 4432: the warrior's Boot could not be made auto).
+    #[test]
+    fn a_kick_a_flurry_and_a_tanks_strike_are_attacks() {
+        for (name, desc) in [
+            ("Boot", "A swift kick to a tender area is often all you need."),
+            ("Punt", "Level 60 Epic third spell option. Power cost: 425, Cast: 1, Recast: 6. Boot upgrade. 940 dam w/ 600 str"),
+            ("Pulsing Flurry", "Level 60 Epic Combat path. Power cost: 0, Cast: 0, Recast: 0."),
+            ("Pandemonium", "Level 60 Epic third spell option. Power cost: 0, Cast: 0, Recast: 0. upgraded DoT"),
+            ("Rend", "A slashing attack rends your enemies armor, making it susceptible to attack."),
+            ("Glorious Taunt", "Target, Increase Hate by 100 ; Increase 10% based on STR, Increase HP by 4 to self ; Increase 5% based on CHA"),
+        ] {
+            assert_eq!(guess(&ab(1, 0, name, desc, 1)), Some(Kind::Attack), "{name}");
+        }
+        // the control: a proc that adds hate is still no attack
+        assert_ne!(guess(&ab(1, 0, "Ward", "Target, Add Defensive Proc, Increase Hate by 100, 5min", 1)), Some(Kind::Attack));
     }
 
     #[test]
