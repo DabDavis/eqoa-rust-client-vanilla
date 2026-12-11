@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-11 · Improved Water at Spider Mine
+
+- Improved Water now covers the gently sloped part of the Spider Mine river, closing the sharp seam in its reflections.
+
 ## 2026-12-11 · Android: a crash when the graphics restart
 
 - **Android: the game no longer closes when the phone resets its graphics.** It tried to draw on the screen a second time before letting go of the first, which Android refuses, and the game stopped. This was the crash report ending in NATIVE_WINDOW_IN_USE.

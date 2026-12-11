@@ -35,8 +35,9 @@ use vi::world::World;
 const PROBES: [f32; 2] = [0.04, 0.12];
 /// How near to up a water triangle's normal is (its cosine).
 const MIN_UP: f32 = 0.995;
-/// How far its corners' heights may differ.
-const MAX_HEIGHT_SPAN: f32 = 0.04;
+/// The grade allowed to rise more than the nearest probe distance. Broad
+/// river triangles can span several height steps while staying nearly level.
+const MAX_RIVER_GRADE: f32 = 0.01;
 /// The points inside a triangle probed, as weights of its corners.
 const SAMPLES: [[f32; 3]; 7] = [
     [1.0 / 3.0; 3],
@@ -74,7 +75,9 @@ fn water_triangle(p: [Vec3; 3], env: &mut impl FnMut(Vec3) -> u32) -> bool {
     let area2 = n.length_squared();
     let low = p.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
     let high = p.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-    if !area2.is_finite() || area2 <= 1e-12 || n.y * n.y < area2 * MIN_UP * MIN_UP || high - low > MAX_HEIGHT_SPAN {
+    let up2 = n.y * n.y;
+    let shallow = n.x * n.x + n.z * n.z <= up2 * MAX_RIVER_GRADE * MAX_RIVER_GRADE;
+    if !area2.is_finite() || area2 <= 1e-12 || up2 < area2 * MIN_UP * MIN_UP || (high - low > PROBES[0] && !shallow) {
         return false;
     }
     SAMPLES.iter().all(|w| {
@@ -246,6 +249,16 @@ mod tests {
     }
 
     #[test]
+    fn a_shallow_rise_in_a_river_mesh_keeps_the_water_shader() {
+        let mut m = mesh(2);
+        m.pos = vec![[0.0, 0.0, 0.0], [125.0, 0.0, 0.0], [125.0, -0.15625, -119.0], [0.0, 0.0, 0.0], [0.0, 0.0, 89.0], [125.0, 0.0, 0.0]];
+        let env = |p: Vec3| if p.y < p.z.min(0.0) * (0.15625 / 119.0) { WATER } else { DRY };
+        assert_eq!(annotate(&mut m, env), 2);
+        assert_eq!(m.water_batches, [true], "both triangles draw with the same water shader");
+        assert_eq!(m.batches[0].indices, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn dry_other_liquids_and_unknown_are_not_water() {
         // slime 2, lava 4, mud 8, their mixtures, and a point in no leaf
         for below in [0, 2, 4, 8, 3, 5, 9, u32::MAX] {
@@ -265,7 +278,8 @@ mod tests {
         }
         assert!(!water_triangle([Vec3::ZERO, Vec3::X, Vec3::Y], &mut water), "upright");
         assert!(!water_triangle([Vec3::ZERO, Vec3::X, Vec3::new(0.0, 0.2, 1.0)], &mut water), "sloped");
-        assert!(!water_triangle([Vec3::ZERO, Vec3::X * 100.0, Vec3::new(0.0, 0.05, 100.0)], &mut water), "too tall a span");
+        assert!(!water_triangle([Vec3::ZERO, Vec3::X * 100.0, Vec3::new(0.0, 0.05, 100.0)], &mut water), "partly above the water");
+        assert!(!water_triangle([Vec3::ZERO, Vec3::X * 100.0, Vec3::new(0.0, 2.0, 100.0)], &mut |p| if p.y < p.z * 0.02 { WATER } else { DRY }), "too steep across a large height change");
         assert!(!water_triangle([Vec3::ZERO; 3], &mut water));
         assert!(!water_triangle([Vec3::splat(f32::NAN), Vec3::X, Vec3::Z], &mut water));
         assert!(!water_triangle([Vec3::ZERO, Vec3::X * 4.0, Vec3::Z * 4.0], &mut |p| if p.x > 2.0 { DRY } else { water(p) }), "the centre alone would miss the border");
