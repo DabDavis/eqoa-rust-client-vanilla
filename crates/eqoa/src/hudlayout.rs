@@ -490,7 +490,6 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// The layout now.
-#[cfg(test)]
 pub fn layout() -> Layout {
     with(|s| s.layout)
 }
