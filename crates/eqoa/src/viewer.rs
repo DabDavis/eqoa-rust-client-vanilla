@@ -1226,7 +1226,7 @@ pub fn shot_with(
                 }
                 if p.cutscene.loading() && !p.loading() {
                     let at = Vec3::from(walker.cam.walk.phys.position.to_array());
-                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib));
+                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib), t, false);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(frame_ms as u64));
             }
@@ -1478,6 +1478,7 @@ pub fn shot_with(
         renderer.strips.append(&mut shot_trails);
         if let Some(p) = play.as_mut() {
             crate::cinderpool::Pool::draw(&mut p.cinder_pool, &mut walker.scene, p.player.world, &mut renderer.strips);
+            p.rime.draw(&mut walker.scene, p.player.world, &mut renderer.strips);
         }
         // the sandstorm's dust (`sanddust`), in the storm's colour
         if let Some(f) = crate::weather_zones::fog(&weather.regional, shot_hour) {
@@ -1533,6 +1534,7 @@ pub fn shot_with(
                     u.quads.clear();
                 }
                 p.draw_touch(u, &device, &queue, &mut touch, (w, h));
+                p.draw_dungeon_announcement(u, t);
             }
             let plates = p.plates();
             if let Some(t) = renderer.text.as_mut() {
@@ -7762,7 +7764,7 @@ impl App {
                     }
                     if let Some(p) = play.as_mut().filter(|p| p.cutscene.loading() && !p.loading()) {
                         let at = Vec3::from(w.cam.walk.phys.position.to_array());
-                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)));
+                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)), now, sound.is_some());
                     }
                     mark(perf, 4);
                     let cues: Vec<crate::sound::Cue> = play.as_mut().map(|p| std::mem::take(&mut p.cues)).unwrap_or_default();
@@ -7861,6 +7863,9 @@ impl App {
                     g.renderer.strips = bolts;
                     if let Some(p) = play.as_mut() {
                         g.renderer.strips.append(&mut p.trail_strips);
+                        if !loading && p.rime.active() {
+                            p.rime.draw(&mut w.scene, p.player.world, &mut g.renderer.strips);
+                        }
                         if !loading && p.cinder_pool.is_some() {
                             crate::cinderpool::Pool::draw(&mut p.cinder_pool, &mut w.scene, p.player.world, &mut g.renderer.strips);
                             bb_view = Some((v, proj));
@@ -8020,6 +8025,7 @@ impl App {
                             u.quads.clear();
                         }
                         p.draw_touch(u, &g.device, &g.queue, &mut self.touch, (g.config.width, g.config.height));
+                        p.draw_dungeon_announcement(u, self.clock.elapsed().as_millis() as i64);
                         // the update's notice (its Restart now logs out: the
                         // window closes) over the HUD and the touch pad (`update`)
                         #[cfg(not(target_arch = "wasm32"))]

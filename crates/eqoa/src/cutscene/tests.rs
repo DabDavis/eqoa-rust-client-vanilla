@@ -33,6 +33,35 @@ fn scene_packet() -> Vec<u8> {
     b
 }
 
+#[test]
+fn arena_music_preloads_and_plays_from_the_first_shot_through_the_end() {
+    let ticket = [7, 1];
+    let track = b"\x14\x08xmasboss";
+    for skip in [false, true] {
+        let mut p = Player::default();
+        p.message(&packet(ARENA_MUSIC_PRELOAD, ticket, track), 0);
+        assert_eq!(p.intro_music_to_preload(0), None);
+        p.message(&packet(1, [7, 2], &[20]), 0);
+        assert_eq!(p.intro_music_to_preload(0), None);
+        p.message(&packet(1, ticket, &[20]), 0);
+        assert_eq!(p.intro_music_to_preload(0), Some("xmasboss"));
+        assert_eq!(p.intro_music_to_preload(MUSIC_PRELOAD_WAIT_MS), None);
+        assert_eq!(p.music(20), None);
+
+        assert_eq!(p.ready(20, true), Some(reply(2, ticket)));
+        p.message(&packet(6, [7, 3], track), 10);
+        assert_eq!(p.music(20), None);
+        p.message(&packet(3, ticket, &scene_packet()), 10);
+        assert!(p.frame(10).0.is_some());
+        assert_eq!(p.music(20), Some("xmasboss"));
+        let done = if skip { p.finish() } else { p.frame(2010).1 };
+        assert_eq!(done, Some(reply(4, ticket)));
+        assert_eq!(p.music(20), Some("xmasboss"));
+        p.message(&packet(6, [7, 4], &[20, 0]), 2020);
+        assert_eq!(p.music(20), None);
+    }
+}
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[test]
 fn an_off_grid_cut_warms_the_new_shot_once() {
@@ -110,4 +139,23 @@ fn the_look_is_finite_through_a_reversal_and_marks_do_not_overshoot() {
         assert!(dir.is_normalized() && dir.cross(Vec3::Y).length() > 0.0);
         assert!((0.0..=1.0).contains(&eye.position.x.0));
     }
+}
+
+#[test]
+fn announcement_expires_and_never_starts_or_locks_the_camera() {
+    let mut p = Player::default();
+    let mut line = vec![ANNOUNCEMENT_LINE, 20, 42, 0, 0, 0];
+    line.extend_from_slice(&3000u16.to_le_bytes());
+    line.extend_from_slice(b"The Red Queen needs healing!");
+    p.message(&line, 1000);
+    assert_eq!(p.announcement(20, 1000), Some("The Red Queen needs healing!"));
+    assert_eq!(p.announcement(20, 3999), Some("The Red Queen needs healing!"));
+    assert_eq!(p.announcement(20, 4000), None);
+    assert_eq!(p.announcement(18, 1200), None);
+    assert!(!p.active() && !p.loading());
+    p.message(&line[..8], 5000);
+    assert_eq!(p.announcement(20, 5000), None);
+    p.message(&line, 7000);
+    p.clear_announcement();
+    assert_eq!(p.announcement(20, 7001), None);
 }

@@ -13,6 +13,84 @@ pub const OPCODE: u16 = 0x7EC4;
 const SEGMENTS: usize = 96;
 const DARK: [f32; 4] = [0.012, 0.023, 0.055, 1.0];
 const BRIGHT: [f32; 4] = [1.0, 0.18, 0.18, 1.0];
+const ICE: [f32; 4] = [0.48, 0.87, 1.0, 1.0];
+pub const RIME_MARKER: u8 = 0xFF;
+
+#[derive(Default)]
+pub struct Rime {
+    shapes: Vec<RimeShape>,
+}
+
+struct RimeShape {
+    world: u8,
+    instance: u32,
+    kind: u8,
+    id: u32,
+    center: [f32; 3],
+    extent: f32,
+    beam: [f32; 3], // direction X, direction Z, half-width (kind 2)
+    until: Instant,
+    mesh: Option<Strips>,
+}
+
+impl Rime {
+    pub fn receive(&mut self, data: &[u8], now: Instant) {
+        let mut r = Reader::new(data);
+        let (marker, world, instance, kind, id, left) = (r.u8(), r.u8(), r.u32(), r.u8(), r.u32(), r.u32());
+        if r.error || marker != RIME_MARKER || instance == 0 || id == 0 || !matches!(kind, 1 | 2) || left > 15000 {
+            return;
+        }
+        if left == 0 {
+            if r.pos == data.len() {
+                self.shapes.retain(|p| (p.world, p.instance, p.kind, p.id) != (world, instance, kind, id));
+            }
+            return;
+        }
+        let center = [r.f32(), r.f32(), r.f32()];
+        let extent = r.f32();
+        let beam = if kind == 2 { [r.f32(), r.f32(), r.f32()] } else { [0.0; 3] };
+        if r.error || r.pos != data.len() || !center.iter().chain(beam.iter()).all(|v| v.is_finite())
+            || !(0.0..=64.0).contains(&extent) || extent == 0.0
+            || kind == 2 && (!(0.99..=1.01).contains(&beam[0].hypot(beam[1])) || !(0.5..=30.0).contains(&beam[2]))
+        {
+            return;
+        }
+        self.shapes.retain(|p| p.until > now && (p.world, p.instance) == (world, instance) && (p.kind, p.id) != (kind, id));
+        if self.shapes.len() < 16 {
+            self.shapes.push(RimeShape { world, instance, kind, id, center, extent, beam,
+                until: now + Duration::from_millis(left.into()), mesh: None });
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.shapes.clear();
+    }
+
+    pub fn active(&self) -> bool {
+        !self.shapes.is_empty()
+    }
+
+    pub fn draw(&mut self, scene: &mut World<Ee>, world: i64, strips: &mut Vec<Strips>) {
+        let now = Instant::now();
+        self.shapes.retain(|p| now < p.until && i64::from(p.world) == world);
+        for shape in &mut self.shapes {
+            let [x, y, z] = shape.center;
+            if shape.mesh.is_none() && scene.find_leaf(&Vect3::of(x, y, z)).is_none() {
+                continue;
+            }
+            let height = |x, z| surface_on(scene, x, y, z, 1);
+            let mesh = shape.mesh.get_or_insert_with(|| {
+                if shape.kind == 2 {
+                    beam_boundary(shape.center, shape.extent, shape.beam, height)
+                } else {
+                    circle(shape.center, shape.extent, ICE, height)
+                }
+            });
+            strips.push(mesh.clone());
+        }
+    }
+}
+
 
 pub struct Pool {
     world: u8,
@@ -65,6 +143,10 @@ impl Pool {
 // Near the pool's elevation, use the higher of solid ground and the lava skin.
 // WalkFloor ignores characters. A rock ledge overhead must not pull the ring to the roof.
 fn surface(scene: &mut World<Ee>, x: f32, y: f32, z: f32) -> f32 {
+    surface_on(scene, x, y, z, 4)
+}
+
+fn surface_on(scene: &mut World<Ee>, x: f32, y: f32, z: f32, liquid_kind: u32) -> f32 {
     let from = Vect3::of(x, y + 4.0, z);
     let to = Vect3::of(x, y - 4.0, z);
     let mut solid = CollRay::default();
@@ -72,7 +154,7 @@ fn surface(scene: &mut World<Ee>, x: f32, y: f32, z: f32) -> f32 {
     let mut filter = Filter::new(FilterKind::WalkFloor, -1);
     let floor = scene.collide_ray(&mut solid, &mut filter).then(|| solid.hit_point().y.0);
     let mut lava = EnvRay::default();
-    lava.init(from, to, 4);
+    lava.init(from, to, liquid_kind);
     let liquid = scene.collide_env(&mut lava).then(|| lava.hit_point().y.0);
     match (floor, liquid) {
         (Some(a), Some(b)) => a.max(b),
@@ -83,7 +165,11 @@ fn surface(scene: &mut World<Ee>, x: f32, y: f32, z: f32) -> f32 {
 
 // All three bands are on the dangerous side. The outer vertices sit on the
 // server's circle. Lift them slightly to avoid z-fighting on shallow slopes.
-fn boundary(center: [f32; 3], radius: f32, mut height: impl FnMut(f32, f32) -> f32) -> Strips {
+fn boundary(center: [f32; 3], radius: f32, height: impl FnMut(f32, f32) -> f32) -> Strips {
+    circle(center, radius, BRIGHT, height)
+}
+
+fn circle(center: [f32; 3], radius: f32, bright: [f32; 4], mut height: impl FnMut(f32, f32) -> f32) -> Strips {
     let width = 0.85_f32.min(radius * 0.25);
     let mut bands = vec![Vec::with_capacity((SEGMENTS + 1) * 2); 3];
     for step in 0..=SEGMENTS {
@@ -99,7 +185,31 @@ fn boundary(center: [f32; 3], radius: f32, mut height: impl FnMut(f32, f32) -> f
             band.extend([([0.0; 2], pair[0]), ([0.0; 2], pair[1])]);
         }
     }
-    let colors = [DARK, BRIGHT, DARK].into_iter().map(|color| vec![color; (SEGMENTS + 1) * 2]).collect();
+    let colors = [DARK, bright, DARK].into_iter().map(|color| vec![color; (SEGMENTS + 1) * 2]).collect();
+    Strips { texture: 0, blend: 0, ztest: true, zwrite: false, color: [1.0; 4], strips: bands, colors }
+}
+
+// The outer strip follows precisely the server's forward and perpendicular limits.
+fn beam_boundary(center: [f32; 3], reach: f32, beam: [f32; 3], mut height: impl FnMut(f32, f32) -> f32) -> Strips {
+    let [dx, dz, width] = beam;
+    let corners = [(0.0, -width), (reach, -width), (reach, width), (0.0, width)];
+    let inner = [(0.36, -width+0.36), (reach-0.36, -width+0.36),
+        (reach-0.36, width-0.36), (0.36, width-0.36)];
+    let mut bands = Vec::new();
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let mut side = Vec::with_capacity(50);
+        for step in 0..=24 {
+            let t = step as f32 / 24.0;
+            for points in [corners, inner] {
+                let (f, s) = (points[i].0*(1.0-t) + points[j].0*t, points[i].1*(1.0-t) + points[j].1*t);
+                let (x, z) = (center[0]+dx*f+dz*s, center[2]+dz*f-dx*s);
+                side.push(([0.0; 2], [x, height(x, z)+0.14, z]));
+            }
+        }
+        bands.push(side);
+    }
+    let colors = bands.iter().map(|b| vec![ICE; b.len()]).collect();
     Strips { texture: 0, blend: 0, ztest: true, zwrite: false, color: [1.0; 4], strips: bands, colors }
 }
 
@@ -141,6 +251,41 @@ mod tests {
         Pool::receive(&mut pool, &invalid, now);
         Pool::receive(&mut pool, &invalid[..17], now);
         assert!(pool.is_none());
+    }
+
+
+    #[test]
+    fn rime_tracks_multiple_keys_and_its_frozen_breath_coordinates() {
+        let now = Instant::now();
+        let packet = |id: u32, lifetime: u32, beam: bool| {
+            let mut out = vec![RIME_MARKER, 20];
+            out.extend(3u32.to_le_bytes());
+            out.push(if beam { 2 } else { 1 });
+            out.extend(id.to_le_bytes());
+            out.extend(lifetime.to_le_bytes());
+            if lifetime != 0 {
+                for v in [8916.0_f32, 54.0, 4030.0, if beam { 39.0 } else { 10.0 }] {
+                    out.extend(v.to_le_bytes());
+                }
+                if beam {
+                    for v in [0.0_f32, 1.0, 7.0] { out.extend(v.to_le_bytes()); }
+                }
+            }
+            out
+        };
+        let mut warnings = Rime::default();
+        for id in 1..=4 { warnings.receive(&packet(id, 13000, false), now); }
+        warnings.receive(&packet(1, 4000, true), now);
+        assert_eq!(warnings.shapes.len(), 5);
+        warnings.receive(&packet(2, 0, false), now);
+        assert_eq!(warnings.shapes.len(), 4);
+        let beam = warnings.shapes.iter().find(|shape| shape.kind == 2).unwrap();
+        let mesh = beam_boundary(beam.center, beam.extent, beam.beam, |_, _| beam.center[1]);
+        let pts: Vec<_> = mesh.strips.iter().flatten().map(|v| v.1).collect();
+        assert!(pts.iter().all(|p| (8909.0..=8923.0).contains(&p[0]) && (4030.0..=4069.0).contains(&p[2])));
+        assert!(pts.iter().any(|p| p[0] == 8923.0 && p[2] == 4069.0));
+        warnings.clear();
+        assert!(!warnings.active());
     }
 
     #[test]

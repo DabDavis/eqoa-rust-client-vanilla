@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-10 · Icetomb raid warnings
+
+- The Red Queen's calls appear above the action, including when chat is hidden. Rime pools and the Named King's final Frost Breath show their outlines on the floor.
+- The full encounter is offered through Test Heroic Raids on Heirloom after the matching server update.
+
 ## 2026-12-10 · The macro (quick chat) editor opens in the PC interface
 
 - **Holding a direction on the quick-chat menu (Z) opens its editor again in the PC interface**, where you rename a choice, change its line or put it on a spell bar. If you had resized or pinned the Quick Chat window, the editor opened outside the window, so all you saw was a scroll bar. The Quick Chat window now always grows to show its branch menus and the editor, and keeps where you put it, its zoom and its pin; it no longer has a resize grip, as it sizes itself.

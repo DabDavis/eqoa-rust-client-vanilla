@@ -10,6 +10,10 @@ use vi::vect::Vect3;
 mod tests;
 
 pub const OP: u16 = 0x7EC5;
+pub const ANNOUNCEMENT_CAP: &[u8] = &[0xC5, 0x7E, 7, 1];
+const ANNOUNCEMENT_LINE: u8 = 8;
+const ARENA_MUSIC_PRELOAD: u8 = 9;
+const MUSIC_PRELOAD_WAIT_MS: i64 = 5_000;
 type Ticket = [u32; 2];
 
 #[derive(Clone, Copy)]
@@ -94,6 +98,19 @@ struct Playing {
     since: i64,
 }
 
+struct MusicPreload {
+    ticket: Ticket,
+    world: u8,
+    track: String,
+    until: i64,
+}
+
+struct Announcement {
+    world: u8,
+    until: i64,
+    text: String,
+}
+
 #[derive(Default)]
 pub struct Player {
     request: Option<Request>,
@@ -101,6 +118,8 @@ pub struct Player {
     /// the arena's music (kind 6, `arenamusic`): the world it plays in and
     /// its track, from the server's start until its stop
     music: Option<(u8, String)>,
+    music_preload: Option<MusicPreload>,
+    announcement: Option<Announcement>,
 }
 
 fn reply(kind: u8, ticket: Ticket) -> Vec<u8> {
@@ -117,7 +136,7 @@ impl Player {
     pub fn for_preview(data: &[u8]) -> Option<(Self, i64)> {
         let scene = Scene::read(data)?;
         let duration = scene.duration();
-        let player = Self { request: None, playing: Some(Playing { scene, since: 0 }), music: None };
+        let player = Self { playing: Some(Playing { scene, since: 0 }), ..Self::default() };
         Some((player, duration))
     }
 
@@ -138,21 +157,39 @@ impl Player {
             return Some(vec![OP as u8, (OP >> 8) as u8, 0, 1]);
         }
         let [kind] = take(&mut b)?;
+        if kind == ANNOUNCEMENT_LINE {
+            let [world] = take(&mut b)?;
+            let instance = u32::from_le_bytes(take(&mut b)?);
+            let duration = u16::from_le_bytes(take(&mut b)?);
+            let text = std::str::from_utf8(b).ok()?;
+            if instance != 0 && (1000..=10000).contains(&duration) && (1..=180).contains(&b.len())
+                && !text.trim().is_empty() && !text.chars().any(char::is_control)
+            {
+                self.announcement = Some(Announcement { world, until: ms.saturating_add(duration.into()), text: text.to_owned() });
+            }
+            return None;
+        }
         let ticket = [u32::from_le_bytes(take(&mut b)?), u32::from_le_bytes(take(&mut b)?)];
         if ticket.contains(&0) {
             return None;
         }
         // the arena's music: u8 world, u8 length and the track (length 0: stop)
-        if kind == 6 {
+        if kind == 6 || kind == ARENA_MUSIC_PRELOAD {
             let [world, n] = take(&mut b)?;
             if b.len() != n as usize || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')) {
                 return None;
             }
-            self.music = (n > 0).then(|| (world, String::from_utf8_lossy(b).into_owned()));
+            let track = || String::from_utf8_lossy(b).into_owned();
+            if kind == 6 {
+                self.music = (n > 0).then(|| (world, track()));
+            } else if n > 0 {
+                self.music_preload = Some(MusicPreload { ticket, world, track: track(), until: ms.saturating_add(MUSIC_PRELOAD_WAIT_MS) });
+            }
             return None;
         }
         if kind == 1 && b.len() == 1 {
             if self.request.as_ref().is_none_or(|r| r.ticket != ticket) {
+                self.announcement = None;
                 self.request = Some(Request { ticket, world: b[0], ready: false });
                 self.playing = None;
             }
@@ -167,6 +204,7 @@ impl Player {
             5 if b.is_empty() => {
                 self.request = None;
                 self.playing = None;
+                self.music_preload = None;
             }
             _ => {}
         }
@@ -183,14 +221,54 @@ impl Player {
         Some(reply(2, r.ticket))
     }
 
-    /// The arena track the server names for `world` (`arenamusic`), if it
-    /// names one there.
+    /// The pending intro's track can fetch while the destination loads. Give it a bounded
+    /// head start so a slow or unavailable download cannot keep the party waiting.
+    pub fn intro_music_to_preload(&self, ms: i64) -> Option<&str> {
+        let r = self.request.as_ref()?;
+        let preload = self.music_preload.as_ref()?;
+        (!r.ready && r.ticket == preload.ticket && r.world == preload.world && ms < preload.until)
+            .then_some(preload.track.as_str())
+    }
+
+    /// Select the arena track from the first shot through combat. A selection can
+    /// arrive before the start packet on the reliable channel.
     pub fn music(&self, world: i64) -> Option<&str> {
+        if self.request.is_some() && !self.active() {
+            return None;
+        }
         self.music.as_ref().filter(|m| i64::from(m.0) == world).map(|m| m.1.as_str())
+    }
+
+    fn announcement(&self, world: i64, ms: i64) -> Option<&str> {
+        self.announcement.as_ref().filter(|a| i64::from(a.world) == world && ms < a.until).map(|a| a.text.as_str())
+    }
+
+    pub fn clear_announcement(&mut self) {
+        self.announcement = None;
+    }
+
+    pub fn draw_announcement(&self, r: &mut UiRaster, world: i64, ms: i64) {
+        use render::ui::{Anchor, SCREEN_W, Vertical};
+        let (Some(message), Some(font)) = (self.announcement(world, ms), r.assets.font) else { return };
+        let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+        r.ui.anchor = Anchor::Middle;
+        r.ui.vertical = Vertical::Top;
+        let text = wide(message);
+        let width = r.ui.fonts[font].string_width(&text).max(1) as f32;
+        let scale = (17.0 / r.ui.fonts[font].height.max(1) as f32).min((SCREEN_W - 52.0) / width);
+        let half = width * scale * 0.5;
+        let mid = SCREEN_W * 0.5;
+        r.solid(3, [0.018, 0.027, 0.051, 0.91], [
+            [mid - half - 12.0, 70.0], [mid + half + 12.0, 70.0],
+            [mid + half + 12.0, 99.0], [mid - half - 12.0, 99.0],
+        ]);
+        r.ui.text_scaled(font, mid - half, 76.0, scale, [1.0, 0.91, 0.79, 1.0], &text);
+        (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
     }
 
     pub fn finish(&mut self) -> Option<Vec<u8>> {
         self.playing = None;
+        self.music_preload = None;
         self.request.take().map(|r| reply(4, r.ticket))
     }
 

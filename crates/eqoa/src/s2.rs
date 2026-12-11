@@ -1741,6 +1741,19 @@ mod tests {
         assert!(emitters.iter().all(|e| (40..52).contains(&e.node)));
     }
 
+
+    #[test]
+    #[ignore = "requires the local Icetomb patch built with --relic"]
+    fn icetomb_patch_registers_the_relic_alongside_the_original_cast() {
+        let dir = PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
+        let mut lib = esf::Library::new();
+        Rules::from_dir(&dir).load_patch_art(&mut lib, |message| panic!("{message}"));
+        for id in [0xE7FA3401_u32, 0xE7FA3491, 0xE7FA3501, 0xE7FA3481] {
+            let record = lib.lookup(id as i32).expect("required Icetomb model is registered");
+            assert_eq!(lib.file_name(record.file), "DUNGEON-ART.CSF");
+        }
+    }
+
     /// A world the disc does not carry comes whole out of the server's
     /// folder (the reference server's world 6), its name in any case; without the
     /// folder (the control) it is not there. Needs the disc (`run/eqoa.iso`)
