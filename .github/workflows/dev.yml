@@ -291,6 +291,12 @@ jobs:
       # the size a download is held to.
       - name: Write update.txt
         run: |
+          # every platform's program or no release: a run whose failed jobs alone
+          # were run again had only theirs, and the others' downloads were
+          # deleted from the release (2026-12-11)
+          for f in eqoa-vanilla-linux-x86_64 eqoa-vanilla-windows-x86_64.exe eqoa-vanilla-macos eqoa-vanilla-android.apk; do
+            [ -s "dist/$f" ] || { echo "::error::$f is missing: run every job again, not the failed ones alone"; exit 1; }
+          done
           {
             echo "version dev-${GITHUB_SHA::7}"
             echo "commit $GITHUB_SHA"
@@ -331,10 +337,11 @@ jobs:
           gh release edit dev --prerelease --title "Dev build" --notes-file notes.md
 
   # The run's own copies of the builds would be a second place to download
-  # one: gone once the release has them, or the run failed, or was replaced.
+  # one: gone once the release has them. A run on master that did not publish
+  # keeps them (a day at most), for its failed jobs to be run again.
   cleanup:
     needs: [build, android, publish]
-    if: always()
+    if: always() && (needs.publish.result == 'success' || github.ref != 'refs/heads/master')
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
