@@ -2520,6 +2520,13 @@ impl Gfx {
     fn remake_surface(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(instance) = &self.instance {
+            // Android's window takes one surface at a time (`App::remake`)
+            #[cfg(target_os = "android")]
+            if let Some(old) = self.surface.take()
+                && let_go_surface(old)
+            {
+                crate::gpulost::mark("the window's swap chain was still held by a frame as its surface was made again");
+            }
             match instance.create_surface(self.window.clone()) {
                 Ok(s) => {
                     if let Some(old) = self.surface.take()
@@ -4449,6 +4456,12 @@ impl App {
         if !crate::gpulost::lost() || self.gfx.is_none() {
             return true;
         }
+        // Android, in the back: no window to make a device's surface on until
+        // `resumed`, and nothing drawn until then
+        #[cfg(target_os = "android")]
+        if self.gfx.as_ref().is_some_and(|g| g.surface.is_none()) {
+            return true;
+        }
         if crate::gpulost::again_soon() {
             let why = format!("the graphics device was lost again ({}) within {} s of the last time", crate::gpulost::why(), crate::gpulost::REPEAT.as_secs());
             self.give_up_gfx(el, &why);
@@ -4546,6 +4559,16 @@ impl App {
             crate::say(&format!("graphics: a new device on {} ({:?}), offscreen", info.name, info.backend));
             return Ok((None, g.config.clone(), device, queue, render::fog16::supported(&adapter), Vec::new()));
         }
+        // Android: the window takes one surface at a time (another made while
+        // the old stands is refused, ERROR_NATIVE_WINDOW_IN_USE_KHR, which
+        // wgpu panics at: Heirloom 4385), so the old is let go first
+        #[cfg(target_os = "android")]
+        if let Some(old) = self.gfx.as_mut().and_then(|g| g.surface.take())
+            && let_go_surface(old)
+        {
+            return Err("the window's swap chain was still held by a frame".into());
+        }
+        let g = self.gfx.as_ref().ok_or("no window")?;
         let surface = instance.create_surface(g.window.clone()).map_err(|e| format!("surface: {e}"))?;
         // the card the first was made on (`resumed`): the faster of two, or
         // as `WGPU_POWER_PREF` says. Asked for neither, a laptop's new
