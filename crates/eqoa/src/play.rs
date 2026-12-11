@@ -5446,8 +5446,9 @@ impl Play {
         }
         if let Some(s) = sound.as_deref_mut() {
             s.battle_option = self.options.battle as i32;
-            // the arena's own music once the intro is over (`arenamusic`)
-            let arena = self.cutscene.music(self.player.world).filter(|_| !self.loading() && !self.cutscene.active()).and_then(crate::arenamusic::want);
+            // Start the fetch during loading, before cutscene_ready can reply.
+            self.waiting_for_intro_music(game_ms);
+            let arena = self.cutscene.music(self.player.world).filter(|_| !self.loading()).and_then(crate::arenamusic::want);
             if arena != s.arena {
                 crate::say(&format!("arena music: {}", arena.as_deref().unwrap_or("off")));
                 s.arena = arena;
@@ -6612,9 +6613,15 @@ impl Play {
         self.mode == 38
     }
 
-    pub fn cutscene_ready(&mut self, settled: bool) {
+    fn waiting_for_intro_music(&self, ms: i64) -> bool {
+        self.options.battle != 0 && self.options.music_volume != F::ZERO
+            && self.cutscene.intro_music_to_preload(ms).is_some_and(crate::arenamusic::loading)
+    }
+
+    pub fn cutscene_ready(&mut self, settled: bool, ms: i64, audio: bool) {
         let font_ready = self.hud.as_ref().is_some_and(|(_, assets, _)| assets.font.is_some());
-        let ready = settled && font_ready && !self.loading() && !self.world_pending() && self.arrival.is_empty() && !self.is_dead();
+        let ready = settled && font_ready && !self.loading() && !self.world_pending() && self.arrival.is_empty() && !self.is_dead()
+            && (!audio || !self.waiting_for_intro_music(ms));
         if let Some(b) = self.cutscene.ready(self.player.world,ready) { self.session.send(&b); }
     }
 

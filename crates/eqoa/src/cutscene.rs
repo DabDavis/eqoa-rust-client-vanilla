@@ -12,6 +12,8 @@ mod tests;
 pub const OP: u16 = 0x7EC5;
 pub const ANNOUNCEMENT_CAP: &[u8] = &[0xC5, 0x7E, 7, 1];
 const ANNOUNCEMENT_LINE: u8 = 8;
+const ARENA_MUSIC_PRELOAD: u8 = 9;
+const MUSIC_PRELOAD_WAIT_MS: i64 = 5_000;
 type Ticket = [u32; 2];
 
 #[derive(Clone, Copy)]
@@ -96,6 +98,13 @@ struct Playing {
     since: i64,
 }
 
+struct MusicPreload {
+    ticket: Ticket,
+    world: u8,
+    track: String,
+    until: i64,
+}
+
 struct Announcement {
     world: u8,
     until: i64,
@@ -109,6 +118,7 @@ pub struct Player {
     /// the arena's music (kind 6, `arenamusic`): the world it plays in and
     /// its track, from the server's start until its stop
     music: Option<(u8, String)>,
+    music_preload: Option<MusicPreload>,
     announcement: Option<Announcement>,
 }
 
@@ -126,7 +136,7 @@ impl Player {
     pub fn for_preview(data: &[u8]) -> Option<(Self, i64)> {
         let scene = Scene::read(data)?;
         let duration = scene.duration();
-        let player = Self { request: None, playing: Some(Playing { scene, since: 0 }), music: None, announcement: None };
+        let player = Self { playing: Some(Playing { scene, since: 0 }), ..Self::default() };
         Some((player, duration))
     }
 
@@ -164,12 +174,17 @@ impl Player {
             return None;
         }
         // the arena's music: u8 world, u8 length and the track (length 0: stop)
-        if kind == 6 {
+        if kind == 6 || kind == ARENA_MUSIC_PRELOAD {
             let [world, n] = take(&mut b)?;
             if b.len() != n as usize || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')) {
                 return None;
             }
-            self.music = (n > 0).then(|| (world, String::from_utf8_lossy(b).into_owned()));
+            let track = || String::from_utf8_lossy(b).into_owned();
+            if kind == 6 {
+                self.music = (n > 0).then(|| (world, track()));
+            } else if n > 0 {
+                self.music_preload = Some(MusicPreload { ticket, world, track: track(), until: ms.saturating_add(MUSIC_PRELOAD_WAIT_MS) });
+            }
             return None;
         }
         if kind == 1 && b.len() == 1 {
@@ -189,6 +204,7 @@ impl Player {
             5 if b.is_empty() => {
                 self.request = None;
                 self.playing = None;
+                self.music_preload = None;
             }
             _ => {}
         }
@@ -205,9 +221,21 @@ impl Player {
         Some(reply(2, r.ticket))
     }
 
-    /// The arena track the server names for `world` (`arenamusic`), if it
-    /// names one there.
+    /// The pending intro's track can fetch while the destination loads. Give it a bounded
+    /// head start so a slow or unavailable download cannot keep the party waiting.
+    pub fn intro_music_to_preload(&self, ms: i64) -> Option<&str> {
+        let r = self.request.as_ref()?;
+        let preload = self.music_preload.as_ref()?;
+        (!r.ready && r.ticket == preload.ticket && r.world == preload.world && ms < preload.until)
+            .then_some(preload.track.as_str())
+    }
+
+    /// Select the arena track from the first shot through combat. A selection can
+    /// arrive before the start packet on the reliable channel.
     pub fn music(&self, world: i64) -> Option<&str> {
+        if self.request.is_some() && !self.active() {
+            return None;
+        }
         self.music.as_ref().filter(|m| i64::from(m.0) == world).map(|m| m.1.as_str())
     }
 
@@ -240,6 +268,7 @@ impl Player {
 
     pub fn finish(&mut self) -> Option<Vec<u8>> {
         self.playing = None;
+        self.music_preload = None;
         self.request.take().map(|r| reply(4, r.ticket))
     }
 

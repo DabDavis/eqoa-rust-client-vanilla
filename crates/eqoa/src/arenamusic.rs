@@ -1,5 +1,5 @@
-//! A dungeon's own music: the track go-eqoa-server names for an arena once a
-//! player's intro is over (OpcodeCutscene kind 6, `cutscene::Player::music`),
+//! A dungeon's own music: the track go-eqoa-server names when an arena intro
+//! starts (OpcodeCutscene kind 6, `cutscene::Player::music`),
 //! played on the battle music's slot in place of the battle music, in or out of
 //! a fight (`Sound::battle_music`), under the options' Music Volume as the
 //! battle music is (the owner, 2026-12-10: "make sure it overrides combat music
@@ -61,18 +61,26 @@ static TRACKS: Mutex<Option<HashMap<String, Arc<LoopTrack>>>> = Mutex::new(None)
 /// it is asked for (None meanwhile, and for a name the client does not know or
 /// whose fetch failed: the battle music plays).
 pub fn want(name: &str) -> Option<String> {
+    (load(name) == Some(Load::Ready)).then(|| bgm_path(name))
+}
+
+/// Start preparing a known track and report whether it is still being fetched.
+pub fn loading(name: &str) -> bool {
+    load(name) == Some(Load::Fetching)
+}
+
+fn load(name: &str) -> Option<Load> {
     let k = KNOWN.iter().find(|k| k.name == name)?;
-    let mut loads = LOADS.lock().unwrap();
-    let loads = loads.get_or_insert_with(HashMap::new);
-    match loads.get(k.name) {
-        Some(Load::Ready) => Some(bgm_path(k.name)),
-        Some(_) => None,
-        None => {
-            loads.insert(k.name, Load::Fetching);
-            fetch(k);
-            None
+    {
+        let mut loads = LOADS.lock().unwrap();
+        let loads = loads.get_or_insert_with(HashMap::new);
+        if let Some(state) = loads.get(k.name) {
+            return Some(*state);
         }
+        loads.insert(k.name, Load::Fetching);
     }
+    fetch(k);
+    Some(Load::Fetching)
 }
 
 fn done(k: &'static Known, got: Result<Vec<u8>, String>) {

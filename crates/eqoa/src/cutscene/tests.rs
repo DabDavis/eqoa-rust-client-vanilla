@@ -33,6 +33,35 @@ fn scene_packet() -> Vec<u8> {
     b
 }
 
+#[test]
+fn arena_music_preloads_and_plays_from_the_first_shot_through_the_end() {
+    let ticket = [7, 1];
+    let track = b"\x14\x08xmasboss";
+    for skip in [false, true] {
+        let mut p = Player::default();
+        p.message(&packet(ARENA_MUSIC_PRELOAD, ticket, track), 0);
+        assert_eq!(p.intro_music_to_preload(0), None);
+        p.message(&packet(1, [7, 2], &[20]), 0);
+        assert_eq!(p.intro_music_to_preload(0), None);
+        p.message(&packet(1, ticket, &[20]), 0);
+        assert_eq!(p.intro_music_to_preload(0), Some("xmasboss"));
+        assert_eq!(p.intro_music_to_preload(MUSIC_PRELOAD_WAIT_MS), None);
+        assert_eq!(p.music(20), None);
+
+        assert_eq!(p.ready(20, true), Some(reply(2, ticket)));
+        p.message(&packet(6, [7, 3], track), 10);
+        assert_eq!(p.music(20), None);
+        p.message(&packet(3, ticket, &scene_packet()), 10);
+        assert!(p.frame(10).0.is_some());
+        assert_eq!(p.music(20), Some("xmasboss"));
+        let done = if skip { p.finish() } else { p.frame(2010).1 };
+        assert_eq!(done, Some(reply(4, ticket)));
+        assert_eq!(p.music(20), Some("xmasboss"));
+        p.message(&packet(6, [7, 4], &[20, 0]), 2020);
+        assert_eq!(p.music(20), None);
+    }
+}
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[test]
 fn an_off_grid_cut_warms_the_new_shot_once() {

@@ -1226,7 +1226,7 @@ pub fn shot_with(
                 }
                 if p.cutscene.loading() && !p.loading() {
                     let at = Vec3::from(walker.cam.walk.phys.position.to_array());
-                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib));
+                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib), t, false);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(frame_ms as u64));
             }
@@ -7764,7 +7764,7 @@ impl App {
                     }
                     if let Some(p) = play.as_mut().filter(|p| p.cutscene.loading() && !p.loading()) {
                         let at = Vec3::from(w.cam.walk.phys.position.to_array());
-                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)));
+                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)), now, sound.is_some());
                     }
                     mark(perf, 4);
                     let cues: Vec<crate::sound::Cue> = play.as_mut().map(|p| std::mem::take(&mut p.cues)).unwrap_or_default();
