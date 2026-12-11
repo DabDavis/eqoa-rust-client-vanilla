@@ -4801,12 +4801,14 @@ impl Play {
                     eprintln!("play: weapon set {slot} {name:?}: items {} and {} (0x0021)", main as i32, off as i32);
                     self.gear.set(slot, name, main, off);
                 }
-                Event::ItemHp { id, hp } => {
+                Event::ItemHp { id, hp, silent } => {
                     // Msg0060: the hit points and sound 1
                     if let Some(k) = crate::inventory::find(&self.dump.inventory, id) {
                         crate::inventory::set_hp(&mut self.dump.inventory, k, hp as i64);
                     }
-                    self.cues.push(crate::sound::Cue::Ui(1));
+                    if !silent {
+                        self.cues.push(crate::sound::Cue::Ui(1));
+                    }
                 }
                 Event::Opcode { op: crate::cutscene::OP, data } => {
                     let active = self.cutscene.active();

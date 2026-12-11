@@ -7,8 +7,10 @@
 //! fields.
 
 use super::Play;
-use crate::blacksmith::{Blacksmith, SmithOut};
+use crate::blacksmith::{Blacksmith, RepairQuote, SmithOut};
 use crate::cs::{CsClient, Inbox, InboxUp, Request, RequestUp};
+
+const OP_REPAIR_ALL: u16 = 0x7ED3;
 
 pub struct SupportWindows {
     /// `VIClient::m_p33950`
@@ -171,9 +173,24 @@ impl Play {
                 let id = r.u32();
                 if self.mode == 0 {
                     self.support.smith_id = id;
+                    self.support.smith.repair_quote = None;
                     self.cues.push(crate::sound::Cue::Ui(15));
                     self.mode = 19;
                     self.support.opening = Some(19);
+                    if self.support.smith.repair_all {
+                        self.send_repair_all(None);
+                    }
+                }
+            }
+            OP_REPAIR_ALL if data.is_empty() => {
+                self.support.smith.repair_all = true;
+                if self.mode == 19 {
+                    self.send_repair_all(None);
+                }
+            }
+            OP_REPAIR_ALL => {
+                if data.len() == 16 && self.mode == 19 && r.u32() == self.support.smith_id {
+                    self.support.smith.repair_quote = Some(RepairQuote { count: r.u32(), total: r.u64() });
                 }
             }
             // Msg0063: the window put away, the chat box live again
@@ -183,6 +200,15 @@ impl Play {
             _ => return false,
         }
         true
+    }
+
+    fn send_repair_all(&mut self, quote: Option<u64>) {
+        let mut w = net::stream::Writer::op(OP_REPAIR_ALL);
+        w.u32(self.support.smith_id);
+        if let Some(total) = quote {
+            w.u64(total);
+        }
+        self.session.send(&w.data);
     }
 
     /// `CloseCSRequest` / `CloseCSInbox`: hidden, back to the start menu.
@@ -202,6 +228,7 @@ impl Play {
             c.mode = 0;
         }
         self.support.smith.visible = false;
+        self.support.smith.repair_quote = None;
     }
 
     /// The windows' opening, keys, drawing and what they ask.
@@ -315,8 +342,13 @@ impl Play {
                         let mut w = net::stream::Writer::op(0x0062);
                         w.u32(it.inv_index).u32(self.support.smith_id);
                         self.session.send(&w.data);
+                        if self.support.smith.repair_all {
+                            self.send_repair_all(None);
+                        }
                     }
                 }
+                SmithOut::RepairAll(total) if self.mode == 19 => self.send_repair_all(Some(total)),
+                SmithOut::RepairAll(_) => {}
             }
         }
     }
@@ -328,6 +360,43 @@ mod tests {
 
     fn sent(p: &mut super::Play) -> Vec<Vec<u8>> {
         p.session.record.as_mut().map(std::mem::take).unwrap_or_default().into_iter().map(|(_, d)| d).collect()
+    }
+
+    #[test]
+    fn blacksmith_repair_all_shows_and_sends_the_server_quote() {
+        let mut p = play();
+        let smith = 43u32;
+        let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::Said::default());
+        p.support_opcode(0x0061, &smith.to_le_bytes());
+        p.run_support(&vui, &mut r);
+        assert!(p.support_point([230.0, 332.0]).is_empty(), "an older server has no bulk button");
+        assert!(sent(&mut p).is_empty());
+
+        p.support_opcode(super::OP_REPAIR_ALL, &[]);
+        let mut quote_request = net::stream::Writer::op(super::OP_REPAIR_ALL);
+        quote_request.u32(smith);
+        assert_eq!(sent(&mut p), [quote_request.data.clone()]);
+
+        let mut quote = net::stream::Writer::op(super::OP_REPAIR_ALL);
+        quote.u32(smith).u32(2).u64(85);
+        p.support_opcode(super::OP_REPAIR_ALL, &quote.data[2..]);
+        p.run_support(&vui, &mut r);
+        assert!(r.0.iter().any(|s| s.contains("Repair All (85")), "rendered text: {:?}", r.0);
+
+        for key in p.support_point([230.0, 332.0]) {
+            p.support_key(key, true);
+        }
+        p.run_support(&vui, &mut r);
+        assert!(sent(&mut p).is_empty(), "no tunar, no repair request");
+
+        p.dump.player.p34 = 85;
+        for key in p.support_point([230.0, 332.0]) {
+            p.support_key(key, true);
+            p.support_key(key, true);
+        }
+        p.run_support(&vui, &mut r);
+        quote_request.u64(85);
+        assert_eq!(sent(&mut p), [quote_request.data], "only one request carries the displayed price");
     }
 
     /// F3 opens Support's request form only on a server that offered bug
