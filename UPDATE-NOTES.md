@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-12 · More of your processor at work in crowds
+
+- **Crowded places draw more frames a second on Windows, Mac and Linux.** Each frame, every character and creature near you is posed: its skeleton set to where its animation is at that moment. The game did that on one core of your processor. Now up to four cores share that work. On a test laptop at Freeport's docks it took about 40% off that part of the frame and about a tenth off the whole frame.
+- Nothing looks or moves differently: each pose is worked out exactly as before, just on another core, and everything around it still happens in the same order.
+- In a browser and on Android the game keeps to one core, as before.
+
 ## 2026-12-12 · Faster in crowded towns
 
 - **Busy places like Freeport's docks draw more frames a second.** Every creature near you is set on the ground each frame. That check had been testing each one against every other character and every piece of ground in the area. Now it first skips the ones that are clearly too far away to touch. On a test laptop this took about a third off that work and roughly a tenth off each frame in a crowd.

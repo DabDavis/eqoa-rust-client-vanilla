@@ -75,6 +75,42 @@ use vi::walk::{WalkControl, WalkPhysics};
 /// `gEntityUpdateRate`.
 pub const UPDATE_RATE: u32 = 100;
 
+/// A creature's part of the frame before its pose that the part after reads
+/// (`Play::frame`: its pose is between, on a thread of `pose_threads`).
+struct Posing {
+    hidden: bool,
+    prop: Option<net::decor::PetArt>,
+    scale: f32,
+    off: [f32; 3],
+    actor: Matrix44<Ee>,
+    at: Vect3<Ee>,
+    eye: Vect3<Ee>,
+    shown: bool,
+    pose: bool,
+    /// `calc_trans_about_center(actor)` after the pose.
+    centre: Matrix44<Ee>,
+}
+
+thread_local! {
+    /// The threads kept to pose a frame's creatures (`vi::posemany::Pool`),
+    /// out of here while a frame poses.
+    static POSE_POOL: std::cell::Cell<Option<vi::posemany::Pool<Ee>>> = const { std::cell::Cell::new(None) };
+}
+
+/// The threads a frame's creatures are posed on (`vi::posemany`): natively
+/// one less than the machine's, at most 4; a page and a phone the one.
+fn pose_threads() -> usize {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4))
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        1
+    }
+}
+
 /// One drawn entity: its model as a CSprite, animated on its own clock.
 struct Puppet {
     /// The entity it was made for: another one in its slot is made anew
@@ -5582,6 +5618,14 @@ impl Play {
         // Mercenaries > Visibility's rows, read once a frame
         let merc_shown = crate::settings::mercs_shown();
         let creatures_at = web_time::Instant::now();
+        // Each creature in three parts (`vi::posemany`): what reads or writes
+        // anything shared before its pose and after it, one after another in
+        // slot order, as ever; its pose, which is its own skeleton's alone,
+        // lent to the posing threads (natively, `pose_threads`) as soon as
+        // what comes before it is done, every one back before what comes
+        // after.
+        let mut posing: Vec<Option<Posing>> = (0..self.entities.slots.len()).map(|_| None).collect();
+        let mut pose_pool = POSE_POOL.take().unwrap_or_else(|| vi::posemany::Pool::new(pose_threads()));
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             // each one as the game draws it: its `GetModel()` as `Changed`
             // last set it (`drawn_model`)
@@ -5661,79 +5705,101 @@ impl Play {
             let near = !hidden && crate::lod::within(&at, &eye, crate::lod::off_dist(&p.gpu.lod_dists));
             far += (shown && !near) as u32;
             let pose = p.first || near || (shown && self.drawn.wrapping_add(slot as u32).is_multiple_of(every));
+            let mut centre = actor;
+            if let Some(cs) = p.sprite.as_mut() {
+                p.anims.time = game_ms;
+                // UpdateCreatures: a dead creature's sprite dies, a walking
+                // one's follows its walk control, any other takes
+                // SetLocomotion(state) (`creature_loco`).
+                if let Some(c) = &e.creature {
+                    let walk = self.walks[slot].as_ref().map(|(_, w)| w).filter(|_| c.p255 != 0);
+                    match (creature_loco(c.state, walk.is_some()), walk) {
+                        // laid down at once for a corpse seen first, its
+                        // spells ended
+                        (CreatureLoco::Death, _) => {
+                            if !cs.dead {
+                                cs.set_death(true, p.first, &p.anims, &mut p.rand, None);
+                                self.dead_casters.push(slot as i32);
+                            }
+                        }
+                        (CreatureLoco::Walk, Some(w)) => {
+                            w.update_sprite(cs, &p.anims, &mut p.rand);
+                        }
+                        _ => {
+                            cs.set_locomotion(c.state as i32, &p.anims, &mut p.rand);
+                            // a player's jump: the fall in by its top, the
+                            // landing once down (`jump::draw_air`)
+                            crate::jump::draw_air(&mut self.airs[slot], self.aloft_vy[slot], cs, &p.anims, &mut p.rand);
+                        }
+                    }
+                    if watching(&c.name) {
+                        let w = self.walks[slot].as_ref().map(|(_, w)| w);
+                        eprintln!(
+                            "[watch] {game_ms} {} pos {:.2?} drawn {:.2?} state {} p255 {} walk {:?} vel {:.2?} anim {:?} stamp {} pose {} frame {} blend {:.2} air {:?} tint {}",
+                            c.name,
+                            e.pos,
+                            e.actor_pos,
+                            c.state,
+                            c.p255,
+                            w.map(|w| (w.committed.loco_state, w.phys.flags)),
+                            c.velocity,
+                            [cs.cur[0].anim, cs.cur[1].anim],
+                            e.stamp,
+                            pose,
+                            if cs.cur[0].play >= 0 { cs.h.plays.get(cs.cur[0].play).frame_a } else { -1 },
+                            crate::jump::blended(cs, &p.anims),
+                            self.airs[slot],
+                            p.tint.map_or_else(|| "none".to_string(), |t| if t.glow != 0 { format!("{:08X} glow {:08X}", t.color, t.glow) } else { format!("{:08X}", t.color) })
+                        );
+                    }
+                }
+                // VICSprite::Process: the sounds its triggers fired, for the
+                // 24 heard (`heard_slots`) within earshot; past them it is
+                // quiet, its loops stopped (`hush`)
+                if let Some(s) = sound.as_deref_mut() {
+                    // (a hidden merc unheard as well as unseen)
+                    let heard = !hidden && heard[slot] && CSprite::calc_volume_and_pan(&walker.eye.position, &walker.eye.direction, &at).0 > F::ZERO;
+                    if heard && p.wisp {
+                        // a Wisp's moving makes no sound (`wisp::Hushed`)
+                        let quiet = crate::wisp::step_sounds(cs);
+                        let mut sink = s.sink();
+                        cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut crate::wisp::Hushed { inner: &mut sink, quiet }));
+                    } else if heard {
+                        cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut s.sink()));
+                    } else {
+                        hush(cs, s);
+                    }
+                }
+                // VIHSprite::Raster's Process at the skeleton's level for
+                // its distance, from the eye the levels go by
+                // (`lod::anim_level`; every node with Level of Detail off),
+                // and its centre transform: lent to the posing threads, which
+                // pose it while the next creatures go on (`posemany`)
+                let level = pose.then(|| crate::lod::anim_level(&cs.h, &actor, &eye, lod_on));
+                if let Some(m) = pose_pool.lend(slot, &mut cs.h, &mut p.anims, level, actor) {
+                    centre = m;
+                }
+            }
+            posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre });
+        }
+        // every pose back in its place
+        pose_pool.take_back(|slot, h, sc, centre| {
+            if let Some(Puppet { sprite: Some(cs), anims, .. }) = self.puppets[slot].as_mut() {
+                cs.h = h;
+                *anims = sc;
+            }
+            if let Some(ps) = posing[slot].as_mut() {
+                ps.centre = centre;
+            }
+        });
+        POSE_POOL.set(Some(pose_pool));
+        for (slot, entity) in self.entities.slots.iter().enumerate() {
+            let Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre }) = posing[slot].take() else { continue };
+            let (Some(e), Some(p)) = (entity.as_ref(), self.puppets[slot].as_mut()) else { continue };
             let (matrix, palette) = match p.sprite.as_mut() {
                 Some(cs) => {
-                    p.anims.time = game_ms;
-                    // UpdateCreatures: a dead creature's sprite dies, a walking
-                    // one's follows its walk control, any other takes
-                    // SetLocomotion(state) (`creature_loco`).
-                    if let Some(c) = &e.creature {
-                        let walk = self.walks[slot].as_ref().map(|(_, w)| w).filter(|_| c.p255 != 0);
-                        match (creature_loco(c.state, walk.is_some()), walk) {
-                            // laid down at once for a corpse seen first, its
-                            // spells ended
-                            (CreatureLoco::Death, _) => {
-                                if !cs.dead {
-                                    cs.set_death(true, p.first, &p.anims, &mut p.rand, None);
-                                    self.dead_casters.push(slot as i32);
-                                }
-                            }
-                            (CreatureLoco::Walk, Some(w)) => {
-                                w.update_sprite(cs, &p.anims, &mut p.rand);
-                            }
-                            _ => {
-                                cs.set_locomotion(c.state as i32, &p.anims, &mut p.rand);
-                                // a player's jump: the fall in by its top, the
-                                // landing once down (`jump::draw_air`)
-                                crate::jump::draw_air(&mut self.airs[slot], self.aloft_vy[slot], cs, &p.anims, &mut p.rand);
-                            }
-                        }
-                        if watching(&c.name) {
-                            let w = self.walks[slot].as_ref().map(|(_, w)| w);
-                            eprintln!(
-                                "[watch] {game_ms} {} pos {:.2?} drawn {:.2?} state {} p255 {} walk {:?} vel {:.2?} anim {:?} stamp {} pose {} frame {} blend {:.2} air {:?} tint {}",
-                                c.name,
-                                e.pos,
-                                e.actor_pos,
-                                c.state,
-                                c.p255,
-                                w.map(|w| (w.committed.loco_state, w.phys.flags)),
-                                c.velocity,
-                                [cs.cur[0].anim, cs.cur[1].anim],
-                                e.stamp,
-                                pose,
-                                if cs.cur[0].play >= 0 { cs.h.plays.get(cs.cur[0].play).frame_a } else { -1 },
-                                crate::jump::blended(cs, &p.anims),
-                                self.airs[slot],
-                                p.tint.map_or_else(|| "none".to_string(), |t| if t.glow != 0 { format!("{:08X} glow {:08X}", t.color, t.glow) } else { format!("{:08X}", t.color) })
-                            );
-                        }
-                    }
-                    // VICSprite::Process: the sounds its triggers fired, for the
-                    // 24 heard (`heard_slots`) within earshot; past them it is
-                    // quiet, its loops stopped (`hush`)
-                    if let Some(s) = sound.as_deref_mut() {
-                        // (a hidden merc unheard as well as unseen)
-                        let heard = !hidden && heard[slot] && CSprite::calc_volume_and_pan(&walker.eye.position, &walker.eye.direction, &at).0 > F::ZERO;
-                        if heard && p.wisp {
-                            // a Wisp's moving makes no sound (`wisp::Hushed`)
-                            let quiet = crate::wisp::step_sounds(cs);
-                            let mut sink = s.sink();
-                            cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut crate::wisp::Hushed { inner: &mut sink, quiet }));
-                        } else if heard {
-                            cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut s.sink()));
-                        } else {
-                            hush(cs, s);
-                        }
-                    }
-                    // VIHSprite::Raster's Process at the skeleton's level for
-                    // its distance, from the eye the levels go by
-                    // (`lod::anim_level`; every node with Level of Detail off)
-                    if pose {
-                        cs.h.process(crate::lod::anim_level(&cs.h, &actor, &eye, lod_on), &p.anims);
-                    }
                     p.first = false;
-                    let m = cs.h.calc_trans_about_center(&actor, &p.anims);
+                    let m = centre;
                     // Feet on Slopes (`feet`): the legs fitted to the ground
                     // under each foot, for a body standing near the eye; drawing
                     // only, after the pose and before what reads its nodes
