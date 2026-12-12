@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-12 · Icetomb: the Frost Breath is outlined in red
+
+- **In the Icetomb raid, the Named King's Frost Breath now has a red outline on the ground,** like Cinder Brand's, so the area it will hit is easy to see.
+
 ## 2026-12-11 · Downloads for Windows, Linux and Android are back
 
 - **The Windows, Linux and Android downloads went missing this afternoon.** They are back, and a game that could not update will now.
