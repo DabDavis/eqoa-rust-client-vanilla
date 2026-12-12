@@ -14,7 +14,7 @@ use crate::character::{AnimCache, load_hsprite};
 use crate::clipstack::{Camera, ClipStack};
 use crate::coll::{CollRay, CollSphere, EnvRay};
 use crate::hsprite::{AnimScene, HSprite};
-use crate::collide::{Capsule, Collide, CollBuffer, cull_ray_sphere, cull_sphere};
+use crate::collide::{Capsule, Collide, CollBuffer, cull_ray_sphere, cull_sphere, surely_culled};
 use crate::flora::{Dist, FloraModel, FloraScene, QueryTriList, Set, ZoneFlora};
 use crate::fpu::{F, Model, clamp, f};
 use crate::geom::{BBox, Matrix44, Plane, Sphere};
@@ -1388,7 +1388,8 @@ impl<M: Model> World<M> {
             }
             self.actors[i].stamp80 = self.stamp;
             let Some(sprite) = self.actors[i].sprite else { return false };
-            if self.filtered(f, i, sprite) || s.cull(&self.actors[i].bound) {
+            // `surely_culled`: a native look first, the same answer
+            if self.filtered(f, i, sprite) || s.surely_culled(&self.actors[i].bound) || s.cull(&self.actors[i].bound) {
                 return false;
             }
             let m = self.actors[i].object_to_world;
@@ -1400,7 +1401,10 @@ impl<M: Model> World<M> {
             }
             return hit;
         }
-        if !s.cull(&self.actors[i].bound) {
+        // `surely_culled`: a native look first, the same answer (a room of
+        // a town holds a hundred actors, each looked at by every creature's
+        // walk to the ground every frame)
+        if !(s.surely_culled(&self.actors[i].bound) || s.cull(&self.actors[i].bound)) {
             let a = &self.actors[i];
             if a.stamp80 == self.stamp || a.flags & 0x14 != 0 {
                 return false;
@@ -1928,6 +1932,9 @@ pub trait Swept<M: Model> {
     fn hit_point(&self) -> Vect3<M>;
     /// `Cull(.., VISphere &)` against an actor's bound.
     fn cull(&self, b: &Sphere<M>) -> bool;
+    /// True only where `cull` surely answers true (`collide::surely_culled`),
+    /// for a look ahead of it.
+    fn surely_culled(&self, b: &Sphere<M>) -> bool;
     /// `CollideObj` under the collider's world.
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool;
     /// `VICSprite::Collide`'s capsule under the collider's world: a sphere's
@@ -1950,6 +1957,9 @@ impl<M: Model> Swept<M> for CollSphere<M> {
     fn cull(&self, b: &Sphere<M>) -> bool {
         cull_sphere(self, b)
     }
+    fn surely_culled(&self, b: &Sphere<M>) -> bool {
+        surely_culled(&self.ray, self.radius, b)
+    }
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool {
         c.collide_obj(self, buf)
     }
@@ -1971,6 +1981,9 @@ impl<M: Model> Swept<M> for CollRay<M> {
     }
     fn cull(&self, b: &Sphere<M>) -> bool {
         cull_ray_sphere(self, b)
+    }
+    fn surely_culled(&self, b: &Sphere<M>) -> bool {
+        surely_culled(self, F::ZERO, b)
     }
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool {
         c.collide_ray_obj(self, buf)

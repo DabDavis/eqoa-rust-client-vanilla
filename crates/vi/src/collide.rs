@@ -322,7 +322,8 @@ impl<M: Model> Collide<M> {
                             let a = c;
                             c = d;
                             d = b.vertex(vert, pt);
-                            let h = if !flip { collide_tri(s, pr.mat, &a, &c, &d) } else { collide_tri(s, pr.mat, &c, &a, &d) };
+                            // `surely_missed`: a native look first, the same answer
+                            let h = if surely_missed(s, &a, &c, &d) { false } else if !flip { collide_tri(s, pr.mat, &a, &c, &d) } else { collide_tri(s, pr.mat, &c, &a, &d) };
                             hit |= h;
                             flip = !flip;
                             vert += 1;
@@ -362,6 +363,32 @@ pub fn cull_bbox<M: Model>(s: &CollSphere<M>, b: &BBox<M>) -> bool {
         || (a.z < mn.z && e.z < mn.z)
 }
 
+/// A native test that can stand ahead of `cull_sphere` and `cull_ray_sphere`
+/// (the sweep `r` with its `radius`, 0 for a ray), never in their place: true
+/// only where they surely answer 1, the whole sweep farther from the sphere
+/// than its reach by a margin. They answer 0 only for a start inside the
+/// reach or a way in before the current hit, and the hit is at most the
+/// sweep's end (`hit_time` 1 at most), so a sweep that stays out of reach
+/// along its whole length is culled by them too; the margin (half a unit,
+/// and more far out) is far above their rounding. Anything else (a hit
+/// past the end, a sweep of no length, a value not a number) answers false
+/// and leaves it to them. Lossless: what it passes they would have culled.
+pub fn surely_culled<M: Model>(r: &CollRay<M>, radius: F<M>, v: &Sphere<M>) -> bool {
+    if !(r.hit_time.0 <= 1.0 && r.length.0 > 1e-3) {
+        return false;
+    }
+    let p = |a: &Vect3<M>| [a.x.0 as f64, a.y.0 as f64, a.z.0 as f64];
+    let (a, e, c) = (p(&r.start), p(&r.end), p(&v.c));
+    let d = [e[0] - a[0], e[1] - a[1], e[2] - a[2]];
+    let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let t = if dd > 0.0 { ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0) } else { 0.0 };
+    let q = [a[0] + d[0] * t - c[0], a[1] + d[1] * t - c[1], a[2] + d[2] * t - c[2]];
+    let far = a.iter().chain(&e).chain(&c).fold(0.0f64, |m, x| m.max(x.abs()));
+    let reach = (radius.0 as f64 + v.r.0 as f64).abs() + 0.5 + far * 2e-5;
+    q[0] * q[0] + q[1] * q[1] + q[2] * q[2] > reach * reach
+}
+
 /// `Cull(VICollSphere &, VISphere &)`: 1 when the sweep cannot reach the
 /// sphere before its current hit.
 pub fn cull_sphere<M: Model>(s: &CollSphere<M>, v: &Sphere<M>) -> bool {
@@ -394,6 +421,54 @@ fn point_in_triangle<M: Model>(p: &Vect3<M>, pl: &Plane<M>, v0: &Vect3<M>, v1: &
         let d = Vect3::new(p.x - b.x, p.y - b.y, p.z - b.z);
         let c = Vect3::new(e.y * d.z - e.z * d.y, -e.x * d.z + e.z * d.x, e.x * d.y - e.y * d.x);
         if F::ZERO < c.x * pl.n.x + c.y * pl.n.y + c.z * pl.n.z {
+            return false;
+        }
+    }
+    true
+}
+
+/// A native test that can stand ahead of `collide_tri` (never in its place):
+/// true only where it surely finds no hit and so changes nothing. Its face,
+/// edge and vertex tests each answer only for a touch along the sweep before
+/// the current hit (at most its end), so a triangle whose box the swept
+/// sphere stays out of, by its radius and a margin (a twentieth of a unit,
+/// and more far out: above their rounding), is not hit. One exception is
+/// kept for it: an edge nearly along the sweep (within about 2 degrees) makes
+/// the edge test's cylinder ill-conditioned, its answer free to land away
+/// from the edge, so a triangle with one is always left to it; as is a
+/// sweep of no length, a hit past the end, a value not a number.
+pub fn surely_missed<M: Model>(s: &CollSphere<M>, v0: &Vect3<M>, v1: &Vect3<M>, v2: &Vect3<M>) -> bool {
+    let r = &s.ray;
+    if !(r.hit_time.0 <= 1.0 && r.length.0 > 1e-3) {
+        return false;
+    }
+    let p = |a: &Vect3<M>| [a.x.0 as f64, a.y.0 as f64, a.z.0 as f64];
+    let (a, e, d) = (p(&r.start), p(&r.end), p(&r.dir));
+    let t = [p(v0), p(v1), p(v2)];
+    let far = a.iter().chain(&e).chain(t.iter().flatten()).fold(0.0f64, |m, x| m.max(x.abs()));
+    let reach = (s.radius.0 as f64).abs() + 0.05 + far * 4e-6;
+    let mut apart = false;
+    for k in 0..3 {
+        let (lo, hi) = (t[0][k].min(t[1][k]).min(t[2][k]), t[0][k].max(t[1][k]).max(t[2][k]));
+        // both ends past the same side: the whole sweep is (a straight line)
+        if (a[k] - reach > hi && e[k] - reach > hi) || (a[k] + reach < lo && e[k] + reach < lo) {
+            apart = true;
+        }
+    }
+    if !apart {
+        return false;
+    }
+    let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+        let g = [t[j][0] - t[i][0], t[j][1] - t[i][1], t[j][2] - t[i][2]];
+        let gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+        if gg == 0.0 {
+            // no edge: its test is the vertex's alone
+            continue;
+        }
+        let x = [d[1] * g[2] - d[2] * g[1], d[2] * g[0] - d[0] * g[2], d[0] * g[1] - d[1] * g[0]];
+        let sin2 = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) / (dd * gg);
+        if !(sin2 > 1e-3) {
             return false;
         }
     }
@@ -933,5 +1008,148 @@ impl<M: Model> Collide<M> {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod surely_culled_tests {
+    use super::*;
+    use crate::fpu::Ee;
+
+    fn v(x: f32, y: f32, z: f32) -> Vect3<Ee> {
+        Vect3::of(x, y, z)
+    }
+
+    /// Never true where the exact culls answer 0: random sweeps (short and
+    /// long, near the origin and out at Freeport's 25,000) against spheres
+    /// all round them, many just past the margin; and it does pass most of
+    /// the far ones (what it is for).
+    #[test]
+    fn it_passes_only_what_the_exact_culls_cull() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32
+        };
+        let (mut passed, mut far) = (0, 0);
+        for i in 0..200_000 {
+            let base = if i % 2 == 0 { 0.0 } else { 25_000.0 };
+            let len = [0.01, 0.5, 3.0, 40.0][i % 4];
+            let a = v(base + rnd() * 20.0, rnd() * 20.0, base + rnd() * 20.0);
+            let dir = v(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5);
+            let e = v(a.x.0 + dir.x.0 * len, a.y.0 + dir.y.0 * len, a.z.0 + dir.z.0 * len);
+            let c = v(a.x.0 + (rnd() - 0.5) * 60.0, a.y.0 + (rnd() - 0.5) * 60.0, a.z.0 + (rnd() - 0.5) * 60.0);
+            let b = Sphere { c, r: F::new(rnd() * 3.0) };
+            let radius = F::new([0.0, 0.1, 0.5][i % 3]);
+            let mut s = CollSphere::<Ee>::default();
+            s.init(a, e, radius);
+            if i % 5 == 0 {
+                s.ray.hit_time = F::new(rnd());
+            }
+            if surely_culled(&s.ray, s.radius, &b) {
+                passed += 1;
+                assert!(cull_sphere(&s, &b), "sphere sweep {i}: {a:?} -> {e:?} r {radius:?} vs {b:?}");
+            }
+            let mut r = CollRay::<Ee>::default();
+            r.init(a, e);
+            if surely_culled(&r, F::ZERO, &b) {
+                assert!(cull_ray_sphere(&r, &b), "ray {i}: {a:?} -> {e:?} vs {b:?}");
+            }
+            far += cull_sphere(&s, &b) as u32;
+        }
+        assert!(passed > far as usize / 2, "passed {passed} of {far} culled");
+    }
+
+    /// The control: with no margin and the reach shrunk, it would pass
+    /// spheres the exact cull keeps (so the test above can fail).
+    #[test]
+    fn a_reach_too_short_would_pass_what_is_kept() {
+        let mut s = CollSphere::<Ee>::default();
+        s.init(v(0.0, 1.5, 0.0), v(0.0, -1.5, 0.0), F::new(0.1));
+        // a sphere the sweep goes through: kept, and never passed
+        let b = Sphere { c: v(0.3, 0.0, 0.0), r: F::new(0.5) };
+        assert!(!cull_sphere(&s, &b));
+        assert!(!surely_culled(&s.ray, s.radius, &b));
+        // 0.7 off: out of reach by 0.1 (culled), inside the margin (not passed)
+        let b = Sphere { c: v(0.7, 0.0, 0.0), r: F::new(0.5) };
+        assert!(cull_sphere(&s, &b));
+        assert!(!surely_culled(&s.ray, s.radius, &b));
+        // 5 off: passed
+        let b = Sphere { c: v(5.0, 0.0, 0.0), r: F::new(0.5) };
+        assert!(surely_culled(&s.ray, s.radius, &b));
+    }
+}
+
+#[cfg(test)]
+mod surely_missed_tests {
+    use super::*;
+    use crate::fpu::Ee;
+
+    fn v(x: f32, y: f32, z: f32) -> Vect3<Ee> {
+        Vect3::of(x, y, z)
+    }
+
+    /// Never true where `collide_tri` hits or changes the sweep: random
+    /// triangles (floors, walls, slivers, edges along the sweep) round
+    /// random sweeps (a creature's walk to the ground, 3 down, and others),
+    /// near the origin and out at Freeport's 25,000; and it passes most of
+    /// the far ones.
+    #[test]
+    fn it_passes_only_triangles_collide_tri_misses() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32
+        };
+        let (mut passed, mut missed) = (0, 0);
+        for i in 0..300_000 {
+            let base = if i % 2 == 0 { 0.0 } else { 25_000.0 };
+            let a = v(base + rnd() * 10.0, 50.0 + rnd() * 10.0, base + rnd() * 10.0);
+            let e = if i % 3 == 0 { v(a.x.0, a.y.0 - 3.0, a.z.0) } else { v(a.x.0 + (rnd() - 0.5) * 8.0, a.y.0 + (rnd() - 0.5) * 8.0, a.z.0 + (rnd() - 0.5) * 8.0) };
+            let size = [0.2, 2.0, 12.0][i % 3];
+            let o = v(a.x.0 + (rnd() - 0.5) * 16.0, a.y.0 + (rnd() - 0.5) * 16.0, a.z.0 + (rnd() - 0.5) * 16.0);
+            let mut corner = || v(o.x.0 + (rnd() - 0.5) * size, o.y.0 + (rnd() - 0.5) * size, o.z.0 + (rnd() - 0.5) * size);
+            let (p0, mut p1, p2) = (corner(), corner(), corner());
+            if i % 7 == 0 {
+                // an edge along the sweep, or nearly
+                let k = rnd() * 4.0;
+                let tilt = [0.0, 1e-4, 0.01, 0.05][i % 4];
+                p1 = v(p0.x.0 + (e.x.0 - a.x.0) * k + tilt, p0.y.0 + (e.y.0 - a.y.0) * k, p0.z.0 + (e.z.0 - a.z.0) * k);
+            }
+            let mut s = CollSphere::<Ee>::default();
+            s.init(a, e, F::new([0.1, 0.0, 0.5][i % 3]));
+            if i % 5 == 0 {
+                s.ray.hit_time = F::new(rnd());
+            }
+            let skip = surely_missed(&s, &p0, &p1, &p2);
+            let before = (s.ray.hit_time.0.to_bits(), s.ray.hit_idx, s.ray.hit_normal);
+            let hit = collide_tri(&mut s, 3, &p0, &p1, &p2);
+            let after = (s.ray.hit_time.0.to_bits(), s.ray.hit_idx, s.ray.hit_normal);
+            missed += (!hit && before == after) as usize;
+            if skip {
+                passed += 1;
+                assert!(!hit && before == after, "triangle {i}: {p0:?} {p1:?} {p2:?} sweep {a:?} -> {e:?}");
+            }
+        }
+        assert!(passed > missed / 2, "passed {passed} of {missed} missed");
+    }
+
+    /// The control: a floor under a creature's walk to the ground is never
+    /// passed (it is hit), one a few units aside is; a wall's edge along the
+    /// walk is never passed, near or not.
+    #[test]
+    fn a_floor_below_is_kept_and_one_aside_passed() {
+        let mut s = CollSphere::<Ee>::default();
+        s.init(v(25_000.0, 55.5, 15_000.0), v(25_000.0, 52.5, 15_000.0), F::new(0.1));
+        let (f0, f1, f2) = (v(24_999.0, 54.0, 14_999.0), v(25_001.0, 54.0, 14_999.0), v(25_000.0, 54.0, 15_001.0));
+        assert!(!surely_missed(&s, &f0, &f1, &f2));
+        let (g0, g1, g2) = (v(24_990.0, 54.0, 14_999.0), v(24_992.0, 54.0, 14_999.0), v(24_991.0, 54.0, 15_001.0));
+        assert!(surely_missed(&s, &g0, &g1, &g2));
+        let (w0, w1, w2) = (v(24_990.0, 50.0, 14_999.0), v(24_990.0, 58.0, 14_999.0), v(24_991.0, 54.0, 14_999.0));
+        assert!(!surely_missed(&s, &w0, &w1, &w2), "an edge along the walk");
     }
 }

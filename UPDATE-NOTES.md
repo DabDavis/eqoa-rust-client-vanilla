@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-12 · Faster in crowded towns
+
+- **Busy places like Freeport's docks draw more frames a second.** Every creature near you is set on the ground each frame. That check had been testing each one against every other character and every piece of ground in the area. Now it first skips the ones that are clearly too far away to touch. On a test laptop this took about a third off that work and roughly a tenth off each frame in a crowd.
+- Nothing looks or moves differently: everything the check skips is something it would have passed over anyway.
+- The game also stopped looking for a 2002 disc file on every frame when you play with Frontiers art.
+
 ## 2026-12-12 · Combat Text: Split Rows
 
 - **New option: Extended > Combat > Damage Numbers > Combat Text.** Classic is the game's numbers, floating over whoever was hit. **Split Rows** puts them in two rows beside your character instead: on the left, the damage and heals you do to others; on the right, the damage and heals that land on you, your own heals on yourself included.
