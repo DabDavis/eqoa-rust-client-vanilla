@@ -90,14 +90,23 @@ pub enum Piece {
     /// the mark (the owner, 2026-12-03: "give players a way to adjust the
     /// total boxes size with the old text, when they /hud").
     MapTooltip,
+    /// Combat Text's left row, the player's hits (`damage`, Split Rows;
+    /// jibrish, 2026-12-11: "make sure these are moveable in /hud"): its
+    /// column is noted whether or not a number is up, so it is outlined and
+    /// picked up while the HUD moves; a click there in play goes through
+    /// (`clicks_through`).
+    HitRow,
+    /// Combat Text's right row, what lands on the player.
+    TakenRow,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 25] = [
+pub const PIECES: [Piece; 27] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
     Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
+    Piece::HitRow, Piece::TakenRow,
 ];
 const N: usize = PIECES.len();
 
@@ -153,6 +162,12 @@ impl Piece {
         }
     }
 
+    /// A piece that is only drawn over the world, never clicked: a click on
+    /// it in play is the world's (Combat Text's rows).
+    pub fn clicks_through(self) -> bool {
+        matches!(self, Piece::HitRow | Piece::TakenRow)
+    }
+
     fn index(self) -> usize {
         PIECES.iter().position(|&p| p == self).expect("every piece is listed")
     }
@@ -185,6 +200,8 @@ impl Piece {
             Piece::Stats => "stats",
             Piece::Focus => "focus",
             Piece::MapTooltip => "maptip",
+            Piece::HitRow => "combat-out",
+            Piece::TakenRow => "combat-in",
         }
     }
 
@@ -216,6 +233,8 @@ impl Piece {
             Piece::Stats => "Stat Window",
             Piece::Focus => "Focus Target",
             Piece::MapTooltip => "Map Tooltip",
+            Piece::HitRow => "Your Hits",
+            Piece::TakenRow => "Hits on You",
         }
     }
 
@@ -227,7 +246,7 @@ impl Piece {
             Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
-            Piece::RaidPrompts => (Edge::Middle, Edge::Middle),
+            Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
             Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar => (Edge::End, Edge::End),
             Piece::Minimap | Piece::MapTooltip | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)

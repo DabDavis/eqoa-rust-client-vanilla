@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-12 · Combat Text: Split Rows
+
+- **New option: Extended > Combat > Damage Numbers > Combat Text.** Classic is the game's numbers, floating over whoever was hit. **Split Rows** puts them in two rows beside your character instead: on the left, the damage and heals you do to others; on the right, the damage and heals that land on you, your own heals on yourself included.
+- In Split Rows each new number starts at the bottom of its row and pushes the older ones up, so none cover each other, and up to 40 can show at once (Classic shows 32). The rows stay put when you turn the camera, in first person too, and keep your Number Colors and Number Sizes.
+- **Move the rows with Move HUD** (`/hud`): they show up as "Your Hits" and "Hits on You", and can be dragged and resized like any other piece.
+
 ## 2026-12-12 · Icetomb: the Frost Breath is outlined in red
 
 - **In the Icetomb raid, the Named King's Frost Breath now has a red outline on the ground,** like Cinder Brand's, so the area it will hit is easy to see.

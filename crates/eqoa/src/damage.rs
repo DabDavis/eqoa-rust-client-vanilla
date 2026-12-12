@@ -12,6 +12,21 @@
 //! the point goes through the view that is drawn and into the HUD's frame
 //! (`render::ui::frame_from_ndc`), cut only to the window, so a number over a
 //! creature off the frame's sides is still drawn there.
+//!
+//! Combat Text at Split Rows (Extended > Combat > Damage Numbers; jibrish,
+//! 2026-12-11: "2 rows of floating combat text ... outbound damage you do on
+//! the left row and inbound heals or damage on the right row side by side",
+//! with no boxes or labels, just the rows) draws none of that: each number
+//! goes to a row beside the player, the left for what the player does to
+//! another, the right for what lands on the player (a heal it casts on
+//! itself too). A row's numbers rise from the player's chest, the newest at
+//! the foot, each pushing the ones above it up so that none covers another,
+//! for 1.3 s, 40 of them at most (the game's 32 over creatures), the oldest
+//! giving way to a new one. They neither shake nor grow, and keep to the
+//! screen as the camera turns, first person too. The colours are the game's
+//! (and Number Colors') as ever. Each row is a piece of the HUD
+//! (`hudlayout::Piece::HitRow`, `TakenRow`), drawn under the rest of it and
+//! moved, and sized, in Move HUD (`/hud`).
 
 // The decomp's own literal for the bounce, 3.1415, not pi.
 #![allow(clippy::approx_constant)]
@@ -74,6 +89,77 @@ struct Laid {
     quads: Vec<Quad>,
 }
 
+/// A number in a row (Split Rows): its row (0 left, what the player did; 1
+/// right, what it took), its life (gone past 1, `ROW_LIFE` seconds), how far
+/// up its row it is drawn now (frame units over the foot), and as `Number`.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    amount: i32,
+    side: u8,
+    time: f32,
+    lift: f32,
+    rgb: Option<[u8; 3]>,
+    size: f32,
+}
+
+/// Split Rows' numbers at most, both rows together (the game's 32, and a
+/// little more).
+pub const ROW_POOL: usize = 40;
+/// A row number's life, in seconds.
+const ROW_LIFE: f32 = 1.3;
+/// How far up a number rises over its life, unpushed (frame units).
+const ROW_RISE: f32 = 120.0;
+/// The rows' middles, left and right of the frame's middle, and their foot
+/// (the player's chest on a walk camera), in the 640x448 frame.
+const ROW_DX: f32 = 105.0;
+const ROW_FOOT: f32 = 272.0;
+/// A number pushed this far up is gone: the rows' tops.
+const ROW_TOP: f32 = 215.0;
+/// Half a row's column, across (four digits at its first size fit).
+const ROW_HALF_W: f32 = 45.0;
+
+/// Combat Text (Extended > Combat > Damage Numbers): the game's numbers over
+/// creatures, or the two rows beside the player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Classic,
+    Split,
+}
+
+impl Layout {
+    pub fn name(self) -> &'static str {
+        match self {
+            Layout::Classic => "Classic",
+            Layout::Split => "Split Rows",
+        }
+    }
+
+    /// Its `client.opt` value.
+    pub fn key(self) -> &'static str {
+        match self {
+            Layout::Classic => "classic",
+            Layout::Split => "split",
+        }
+    }
+
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "classic" => Some(Layout::Classic),
+            "split" => Some(Layout::Split),
+            _ => None,
+        }
+    }
+
+    /// The other one (two choices, either way).
+    pub fn step(self) -> Self {
+        match self {
+            Layout::Classic => Layout::Split,
+            Layout::Split => Layout::Classic,
+        }
+    }
+}
+
 pub struct Damage {
     slot: [i16; 2],
     numbers: [Number; 32],
@@ -90,12 +176,19 @@ pub struct Damage {
     /// from it, and its digits' quads about that point (shaken, faded and
     /// grown as `Draw` drew them).
     laid: Vec<Laid>,
+    /// Split Rows' numbers, oldest first, and the last frame's delta.
+    rows: Vec<Row>,
+    dt: f32,
+    /// The rows' numbers laid out: each one's row, lift and digits' quads
+    /// about its point; the font they were laid out in.
+    laid_rows: Vec<(u8, f32, Vec<Quad>)>,
+    row_tex: Option<usize>,
 }
 
 impl Default for Damage {
     /// `Init`: all 32 numbers on the free list, in order.
     fn default() -> Self {
-        Damage { slot: [0; 2], numbers: [Number::default(); 32], active: Vec::new(), free: (0..32).collect(), rand: Rand(1), last: None, history: [0.0; 8], laid: Vec::new() }
+        Damage { slot: [0; 2], numbers: [Number::default(); 32], active: Vec::new(), free: (0..32).collect(), rand: Rand(1), last: None, history: [0.0; 8], laid: Vec::new(), rows: Vec::new(), dt: 0.0, laid_rows: Vec::new(), row_tex: None }
     }
 }
 
@@ -127,6 +220,34 @@ impl Damage {
         self.slot[z as usize] = (self.slot[z as usize] + 1) % 3;
     }
 
+    /// A number in a row (Split Rows): the left (`side` 0) for one the player
+    /// made on another, the right (1) for one on the player. With 40 up, the
+    /// oldest goes.
+    pub fn add_row(&mut self, amount: i32, side: u8, rgb: Option<[u8; 3]>, size: f32) {
+        if self.rows.len() >= ROW_POOL {
+            self.rows.remove(0);
+        }
+        self.rows.push(Row { amount, side: side.min(1), time: 0.0, lift: 0.0, rgb, size });
+    }
+
+    /// The rows moved on by `dt`: each number older, gone past its life or
+    /// its row's top; each rising, and pushed up to clear the newer one
+    /// under it.
+    fn step_rows(&mut self, dt: f32) {
+        for r in &mut self.rows {
+            r.time += dt / ROW_LIFE;
+        }
+        for side in 0..2u8 {
+            let mut floor: Option<f32> = None;
+            for r in self.rows.iter_mut().rev().filter(|r| r.side == side) {
+                r.lift = (r.time * ROW_RISE).max(floor.unwrap_or(f32::MIN));
+                // the next one up clears this one's digits
+                floor = Some(r.lift + 24.0 * 1.15 * r.size + 2.0);
+            }
+        }
+        self.rows.retain(|r| r.time <= 1.0 && r.lift <= ROW_TOP);
+    }
+
     /// How many numbers are up.
     #[cfg(test)]
     fn len(&self) -> usize {
@@ -150,6 +271,7 @@ impl Damage {
     pub fn step(&mut self, now_ms: i64, find: impl Fn(u32) -> Option<Target>) -> Vec<Shown> {
         const BOUNCE: [f32; 3] = [0.8, 1.0, 1.25];
         let dt = self.delta(now_ms);
+        self.dt = dt;
         let mut out = Vec::new();
         let mut k = 0;
         while k < self.active.len() {
@@ -205,7 +327,16 @@ impl Damage {
     pub fn frame(&mut self, tex: Option<usize>, now_ms: i64, view_proj: Mat4, find: impl Fn(u32) -> Option<Target>) {
         let shown = self.step(now_ms, find);
         self.laid.clear();
+        self.step_rows(self.dt);
+        self.laid_rows.clear();
+        self.row_tex = tex;
         let Some(tex) = tex else { return };
+        for k in 0..self.rows.len() {
+            let r = self.rows[k];
+            let mut quads = Vec::new();
+            draw_row(&mut quads, tex, r.amount, row_color(&r), r.time, r.size);
+            self.laid_rows.push((r.side, r.lift, quads));
+        }
         for s in shown {
             if !in_frustum(view_proj * s.at.extend(1.0)) {
                 continue;
@@ -245,6 +376,33 @@ impl Damage {
         out
     }
 
+    /// A row as the HUD draws it (`hudlayout::Piece::HitRow`, `TakenRow`:
+    /// moved where the player put it), in the frame where it stands unmoved,
+    /// beside the frame's middle: first its column, unseen (what the HUD
+    /// outlines, picks up and keeps on the screen, the same whether a number
+    /// is up or not), then its numbers. None before the font is in.
+    pub fn row_quads(&self, side: u8) -> Option<(Quad, Vec<Quad>)> {
+        let tex = self.row_tex?;
+        let x = 320.0 + if side == 0 { -ROW_DX } else { ROW_DX };
+        let [l, t, r, b] = [x - ROW_HALF_W, ROW_FOOT - ROW_TOP - 16.0, x + ROW_HALF_W, ROW_FOOT + 16.0];
+        let column = Quad { tex, blend: 3, pos: [[l, t], [r, t], [r, b], [l, b]], uv: glyph_uv(0), color: [0.0; 4], clip: None };
+        let mut numbers = Vec::new();
+        for (s, lift, quads) in &self.laid_rows {
+            if *s != side {
+                continue;
+            }
+            for q in quads {
+                let mut q = *q;
+                for v in &mut q.pos {
+                    v[0] += x;
+                    v[1] += ROW_FOOT - lift;
+                }
+                numbers.push(q);
+            }
+        }
+        Some((column, numbers))
+    }
+
     /// `Draw`: the digits of |amount| from `pos` less half their width and
     /// 13 up, each 12x24 scaled by 0.9 + 1.2 t and 10 apart, fading in over
     /// 0.2 s and out from 0.5, each corner thrown up to 10 pixels while it
@@ -279,6 +437,44 @@ impl Damage {
             out.push(Quad { tex, blend: 3, pos: q, uv, color: [col[0], col[1], col[2], a], clip: None });
             p[0] += scale * 10.0;
         }
+    }
+}
+
+/// A row number's colour: the patch's, else the game's (green a heal,
+/// yellow one on the player, white one it made).
+fn row_color(r: &Row) -> [f32; 4] {
+    if let Some([red, g, b]) = r.rgb {
+        [red as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
+    } else if r.amount > 0 {
+        [0.0, 1.0, 0.0, 1.0]
+    } else if r.side != 0 {
+        [0.8, 0.8, 0.1, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    }
+}
+
+/// A row number's digits about its point (centred on it): the game's glyphs
+/// at 1.15 times its first size (and `size`), popping in from 1.5 over the
+/// first 0.1 of its life, fading in over that and out over the last 0.3; no
+/// shake.
+fn draw_row(out: &mut Vec<Quad>, tex: usize, amount: i32, col: [f32; 4], t: f32, size: f32) {
+    let a = if t < 0.08 {
+        t / 0.08
+    } else if t > 0.7 {
+        (1.0 - t) / 0.3
+    } else {
+        1.0
+    }
+    .clamp(0.0, 1.0);
+    let scale = (1.15 + 0.35 * (1.0 - t / 0.1).max(0.0)) * size;
+    let text = amount.wrapping_abs().to_string();
+    let mut x = -(text.len() as f32) * 10.0 * 0.5 * scale - scale;
+    let y = -12.0 * scale;
+    for c in text.bytes() {
+        let pos = [[x, y], [x + scale * 12.0, y], [x + scale * 12.0, y + scale * 24.0], [x, y + scale * 24.0]];
+        out.push(Quad { tex, blend: 3, pos, uv: glyph_uv(c as i32 - '0' as i32), color: [col[0], col[1], col[2], a], clip: None });
+        x += scale * 10.0;
     }
 }
 
@@ -319,6 +515,75 @@ mod tests {
         assert_eq!(d.len(), 32);
         // the 26 that fitted moved the slot; the 14 that did not, did not
         assert_eq!(d.slot[0], (2 + 26) % 3);
+    }
+
+    /// Split Rows: the player's hits go left, what lands on it right, beside
+    /// the frame's middle and whatever the view; a new one at the foot pushes
+    /// the older up so no two cover each other; 40 at most, the oldest giving
+    /// way; gone after 1.3 s.
+    #[test]
+    fn split_rows_stack_beside_the_player_and_hold_40() {
+        let mut d = Damage::default();
+        let none = |_: u32| None::<Target>;
+        d.frame(Some(1), 0, Mat4::IDENTITY, none);
+        d.add_row(-47, 0, None, 1.0);
+        d.frame(Some(1), 100, Mat4::IDENTITY, none);
+        d.add_row(-52, 0, None, 1.0);
+        d.add_row(-22, 1, None, 1.0);
+        d.add_row(96, 1, None, 1.0);
+        for k in 0..4 {
+            d.frame(Some(1), 200 + k * 33, Mat4::IDENTITY, none);
+        }
+        // the classic list is untouched: none over a creature, nothing placed
+        assert!(d.active.is_empty() && d.laid.is_empty());
+        assert!(d.place(Mat4::IDENTITY, (640, 448), |_| None).is_empty());
+        let ((lcol, left), (rcol, right)) = (d.row_quads(0).unwrap(), d.row_quads(1).unwrap());
+        let quads: Vec<Quad> = left.iter().chain(&right).copied().collect();
+        assert_eq!(quads.len(), 2 + 2 + 2 + 2, "four numbers of two digits");
+        let mid = |q: &Quad| (q.pos[0][0] + q.pos[2][0]) * 0.5;
+        let (left, right): (Vec<&Quad>, Vec<&Quad>) = (left.iter().collect(), right.iter().collect());
+        assert_eq!((left.len(), right.len()), (4, 4));
+        // each column unseen, and round its numbers
+        for (col, nums) in [(lcol, &left), (rcol, &right)] {
+            assert_eq!(col.color[3], 0.0);
+            assert!(nums.iter().all(|q| q.pos.iter().all(|p| p[0] >= col.pos[0][0] && p[0] <= col.pos[2][0] && p[1] >= col.pos[0][1] && p[1] <= col.pos[2][1])));
+        }
+        assert!(left.iter().all(|q| mid(q) > 320.0 - ROW_DX - 40.0 && mid(q) < 320.0 - ROW_DX + 40.0));
+        assert!(right.iter().all(|q| mid(q) > 320.0 + ROW_DX - 40.0 && mid(q) < 320.0 + ROW_DX + 40.0));
+        // the colours: white made, green healed, yellow taken
+        assert_eq!(left[0].color[..3], [1.0, 1.0, 1.0]);
+        assert!(right.iter().any(|q| q.color[..3] == [0.0, 1.0, 0.0]) && right.iter().any(|q| q.color[..3] == [0.8, 0.8, 0.1]));
+        // in each row the newer number's digits are wholly under the older's
+        for side in 0..2u8 {
+            let lifts: Vec<f32> = d.rows.iter().filter(|r| r.side == side).map(|r| r.lift).collect();
+            assert!(lifts[0] - lifts[1] >= 24.0 * 1.15, "row {side}: {lifts:?}");
+        }
+        // the column stays put while numbers come and go
+        d.add_row(-5, 0, None, 1.0);
+        d.frame(Some(1), 340, Mat4::IDENTITY, none);
+        assert_eq!(d.row_quads(0).unwrap().0.pos, lcol.pos);
+        // 40 at most, the oldest giving way
+        for k in 0..50 {
+            d.add_row(-(k + 1), (k % 2) as u8, None, 1.0);
+        }
+        assert_eq!(d.rows.len(), ROW_POOL);
+        assert_eq!(d.rows[0].amount, -11, "the first 10 given way");
+        // and all gone after their 1.3 s
+        for k in 0..60 {
+            d.frame(Some(1), 400 + k * 33, Mat4::IDENTITY, none);
+        }
+        assert!(d.rows.is_empty() && d.row_quads(0).unwrap().1.is_empty() && d.row_quads(1).unwrap().1.is_empty());
+    }
+
+    /// Combat Text's two choices and their `client.opt` keys.
+    #[test]
+    fn combat_text_layouts_step_and_keep() {
+        assert_eq!(Layout::default(), Layout::Classic);
+        assert_eq!((Layout::Classic.step(), Layout::Split.step()), (Layout::Split, Layout::Classic));
+        for l in [Layout::Classic, Layout::Split] {
+            assert_eq!(Layout::from_key(l.key()), Some(l));
+        }
+        assert_eq!(Layout::from_key("rows"), None);
     }
 
     #[test]
