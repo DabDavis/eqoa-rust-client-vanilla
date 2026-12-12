@@ -301,7 +301,12 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // to you. Modified by INT. 5min", a friendly target's buff on the server,
     // was cast at the foe as an attack)
     let on_own_hits = lasting && has(&d, &["your strikes", "your attacks", "when you strike", "when you hit", "your melee hits"]);
-    if a.scope == 1 && harmful && !on_own_hits && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
+    // a damage shield worn, kept up: its harm is what it does to those who
+    // hit its wearer (Heirloom petition 4485: the CM's Bladecoat +, "A buff
+    // that increases your armor. Damages those who strike you.", cast at a
+    // target, was guessed an attack and could not be an auto buff)
+    let shields_wearer = lasting && has(&d, &["damage shield", "who strike you", "who strikes you", "who hit you", "who hits you", "who attack you", "who attacks you", "when you are hit", "when you are struck"]);
+    if a.scope == 1 && harmful && !on_own_hits && !shields_wearer && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
@@ -1296,6 +1301,8 @@ mod tests {
         assert_eq!(g("Mark of Woe", "Target, Add Offensive Proc, Damage Target when they hit , 42sec", 1), Some(Kind::Buff));
         // Heirloom petition 4349: a proc worn on the player's own hits is a buff, not an attack
         assert_eq!(g("Corrupt", "Takes a zombie's form; your strikes drain the enemy's health and power to you. Modified by INT. 5min", 1), Some(Kind::Buff));
+        // Heirloom petition 4485: a damage shield cast at a target is a buff, not an attack
+        assert_eq!(g("Bladecoat +", "CM: A buff that increases your armor. Damages those who strike you.", 1), Some(Kind::Buff));
         // and the Attack it now is fires at the target in a fight
         let list = book(&[ab(7, 0, "Lightning Blast", "Target, ecrease Hitpoints by 708 ; Increase 30% based on DEX", 1)]);
         let mut c = auto(&[(7, guess(&list[&7]).unwrap())]);
