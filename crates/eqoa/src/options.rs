@@ -1089,6 +1089,9 @@ impl WndOptions {
                     // walk from the next frame (`viewer::controls`)
                     AD_KEYS => c.ad_turn = !c.ad_turn,
                     FIRST_PERSON_BODY => c.first_person_body = !c.first_person_body,
+                    // Combat Text: the game's numbers or Split Rows, for the
+                    // next number (`damage`)
+                    COMBAT_TEXT => c.combat_text = c.combat_text.step(),
                     19 => c.capture = !c.capture,
                     21 => c.background_sound = !c.background_sound,
                     // Art (`era`): drawn as it moves, the window's (`viewer`
@@ -2947,6 +2950,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (crate::numsize::ITEMS[1], crate::numsize::LABELS[1]),
     (crate::numsize::ITEMS[2], crate::numsize::LABELS[2]),
     (crate::numsize::ITEMS[3], crate::numsize::LABELS[3]),
+    (COMBAT_TEXT, "Combat Text"),
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
@@ -3319,6 +3323,9 @@ const AD_KEYS: i32 = 250;
 /// body drawn in first person, its head left out (`play::fp_body_geometry`).
 /// 440, not the next free: 409 on are other branches'.
 const FIRST_PERSON_BODY: i32 = 440;
+/// Combat Text at Damage Numbers (jibrish, 2026-12-11): Classic or Split Rows
+/// (`damage::Layout`).
+pub(crate) const COMBAT_TEXT: i32 = 374;
 /// HUD Extras' rows (petitions 2924-2928): Buff Timers (the Buff Window's
 /// time left on each icon), Stat Window (`statwnd`), Item Slot Icons (the
 /// item quick slots' items' own icons, `hudmenu`).
@@ -3432,7 +3439,7 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 38] = [
+const ALL_CATEGORIES: [Category; 39] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3487,6 +3494,7 @@ const ALL_CATEGORIES: [Category; 38] = [
     // numbers (a folder of their own), the meter
     Category { name: "Casting & Targeting", items: AUTO_CAST_PAGE, note: Note::None, folder: F_COMBAT },
     Category { name: "Attacks & Weapons", items: &[ATTACK_ABILITIES, WEAPON_SWAP_BACK, AUTO_WEAPON_SWAP], note: Note::None, folder: F_COMBAT },
+    Category { name: "Combat Text", items: &[COMBAT_TEXT], note: Note::None, folder: F_DAMAGE_NUMBERS },
     Category { name: "Number Sizes", items: &crate::numsize::ITEMS, note: Note::None, folder: F_DAMAGE_NUMBERS },
     // (the merc's two colours, and the meter's two merc rows, on
     // Mercenaries > Numbers & DPS Meter since 2026-12-09)
@@ -3864,6 +3872,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         18 => on_off(c.screen_shake),
         AD_KEYS => wide(if c.ad_turn { "Turn" } else { "Strafe" }),
         FIRST_PERSON_BODY => on_off(c.first_person_body),
+        COMBAT_TEXT => wide(c.combat_text.name()),
         19 => on_off(c.capture),
         21 => on_off(c.background_sound),
         SLOW_UNFOCUSED => on_off(c.slow_unfocused[crate::multibox::place()]),
@@ -6505,7 +6514,7 @@ mod tests {
             );
             assert_eq!(
                 of(&["Combat", "Damage Numbers"]),
-                vec![("Number Sizes", crate::numsize::LABELS.to_vec()), ("Number Colors", crate::numcolor::LABELS.iter().copied().filter(|l| !l.starts_with("Merc")).collect())],
+                vec![("Combat Text", vec!["Combat Text"]), ("Number Sizes", crate::numsize::LABELS.to_vec()), ("Number Colors", crate::numcolor::LABELS.iter().copied().filter(|l| !l.starts_with("Merc")).collect())],
                 "the floating numbers, as the Game page names them"
             );
             assert_eq!(
@@ -7157,7 +7166,7 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");

@@ -192,7 +192,7 @@ impl Play {
 
     fn empty_gem_space(&self, at: [f32; 2], size: (u32, u32), view: glam::Mat4) -> bool {
         let frame = frame_from_window(size, at);
-        let over_hud = hudlayout::drawn_all().iter().any(|&(_, [x0, y0, x1, y1])|
+        let over_hud = hudlayout::drawn_all().iter().any(|&(p, [x0, y0, x1, y1])| !p.clicks_through() &&
             frame[0] >= x0 && frame[0] < x1 && frame[1] >= y0 && frame[1] < y1);
         !over_hud && !self.links.covers(frame)
             && !self.raid.ready.covers(frame)

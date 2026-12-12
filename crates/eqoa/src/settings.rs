@@ -1628,6 +1628,9 @@ pub struct ClientOptions {
     /// 2026-12-01: damage and healing, "both outbound and inbound"), in percent
     /// of the game's, in `numsize::ROWS`' order. 100 by default.
     pub number_sizes: [u8; crate::numsize::ROWS],
+    /// Combat Text (`damage::Layout`; jibrish, 2026-12-11): the game's numbers
+    /// over creatures, or Split Rows beside the player. Classic by default.
+    pub combat_text: crate::damage::Layout,
     /// DPS Meter (`dpsmeter`; the server owner's of 2026-11-10: "lets add dps
     /// meters, will work solo, group, raid"): the HUD's damage meter of the
     /// player's group, where the server keeps one (go-eqoa-server's offer,
@@ -2502,6 +2505,7 @@ impl Default for ClientOptions {
             loading_tips: true,
             number_colors: crate::numcolor::DEFAULTS,
             number_sizes: [crate::numsize::GAME; crate::numsize::ROWS],
+            combat_text: crate::damage::Layout::Classic,
             dps_meter: false,
             dps_view: crate::dpsmeter::View::Fight,
             dps_columns: crate::dpsmeter::Columns::Dps,
@@ -2779,6 +2783,10 @@ impl ClientOptions {
             if n != crate::numsize::GAME {
                 s.push_str(&format!("number_size.{key}={n}\n"));
             }
+        }
+        // Combat Text only when not the game's
+        if self.combat_text != crate::damage::Layout::Classic {
+            s.push_str(&format!("combat_text={}\n", self.combat_text.key()));
         }
         // the DPS Meter only when on, what it shows only when Overall
         if self.dps_meter {
@@ -3270,6 +3278,7 @@ impl ClientOptions {
                 ("ad_keys", "turn") => c.ad_turn = true,
                 ("ad_keys", "strafe") => c.ad_turn = false,
                 ("first_person_body", "on") => c.first_person_body = true,
+                ("combat_text", v) if crate::damage::Layout::from_key(v).is_some() => c.combat_text = crate::damage::Layout::from_key(v).unwrap_or_default(),
                 ("first_person_body", "off") => c.first_person_body = false,
                 ("capture_controller", "on") => c.capture = true,
                 ("capture_controller", "off") => c.capture = false,
@@ -4031,7 +4040,7 @@ pub mod qol {
             44 | 45 | 85 => QUEST_HELPER,
             crate::options::TARGET_OF_TARGET => TARGET_LEVEL,
             70..=72 | crate::options::DPS_COLUMNS | crate::options::DPS_SORT | crate::options::DPS_HIDE_MERCS | crate::options::DPS_MERC_ROWS | crate::options::DPS_LINES => DPS_METER,
-            64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => NUMBER_COLORS,
+            64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM | crate::options::COMBAT_TEXT => NUMBER_COLORS,
             86 | crate::options::HEALTH_NUMBERS => POWER_BARS,
             83 | crate::options::BUFF_TIMERS => BUFF_WINDOW,
             crate::options::STAT_WINDOW => STAT_CAPS,
@@ -4086,6 +4095,7 @@ pub mod qol {
         }
         if off(NUMBER_COLORS) {
             c.number_colors = [0; crate::numcolor::ROWS];
+            c.combat_text = crate::damage::Layout::Classic;
         }
         if off(POWER_BARS) {
             (c.power_bars, c.health_numbers) = (false, false);
@@ -4654,6 +4664,12 @@ pub fn minimap_colors() -> ([crate::numcolor::Choice; crate::minimapcolor::ROLES
 /// Number Colors now: each row's choice (`numcolor`).
 pub fn number_colors() -> [crate::numcolor::Choice; crate::numcolor::ROWS] {
     client().number_colors
+}
+
+/// Combat Text now: the game's numbers or Split Rows (`damage`); the game's
+/// where the server turns Number Colors off (an [OG] account).
+pub fn combat_text() -> crate::damage::Layout {
+    client().combat_text
 }
 
 /// The floating numbers' sizes now, in percent (`numsize`).
@@ -8421,6 +8437,16 @@ mod tests {
 
     /// First Person Body (ticket 4021): Off by default and not written
     /// so; On kept and read back.
+    #[test]
+    fn combat_text_is_classic_by_default_and_split_rows_are_kept() {
+        assert_eq!(ClientOptions::default().combat_text, crate::damage::Layout::Classic);
+        assert!(!ClientOptions::default().to_text().contains("combat_text"), "nothing kept at the default");
+        let opts = ClientOptions { combat_text: crate::damage::Layout::Split, ..Default::default() };
+        assert!(opts.to_text().contains("combat_text=split\n"));
+        assert_eq!(ClientOptions::from_text(&opts.to_text()).combat_text, crate::damage::Layout::Split);
+        assert_eq!(ClientOptions::from_text("combat_text=sideways\n").combat_text, crate::damage::Layout::Classic, "an odd value");
+    }
+
     #[test]
     fn first_person_body_is_off_by_default_and_can_be_saved() {
         assert!(!ClientOptions::default().first_person_body);

@@ -9763,7 +9763,16 @@ impl Play {
         }
         // the size of its kind (`numsize`)
         let size = crate::numsize::scale(amount, Some(attacker) == me, &crate::settings::number_sizes());
-        if Some(attacker) == me {
+        // Combat Text at Split Rows: what lands on the player in the right
+        // row (its own heal on itself too), what it does to another in the
+        // left, beside it on any camera (`damage`)
+        if crate::settings::combat_text() == crate::damage::Layout::Split {
+            if me == Some(defender) {
+                self.damage.add_row(amount, 1, rgb, size);
+            } else if me == Some(attacker) {
+                self.damage.add_row(amount, 0, rgb, size);
+            }
+        } else if Some(attacker) == me {
             self.damage.add_sized(defender, amount, 0, rgb, size);
         } else if camera_mode != 0 && self.mode != 38
             && let Some(me) = me
@@ -12642,6 +12651,27 @@ impl Play {
                 Some(crate::damage::Target { pos: e.actor_pos, slot4: puppets.get(k).and_then(|p| p.as_ref()).and_then(|p| p.slot4_at) })
             });
             let mut r = assets.raster(ui);
+            // Combat Text at Split Rows (`damage`): its two rows first, under
+            // the rest of the HUD as the game's numbers are, each a piece of
+            // its own to move (`/hud`): its column noted, then its numbers
+            // drawn at its place without counting (`hudlayout::seal`)
+            if crate::settings::combat_text() == crate::damage::Layout::Split && !self.loading.up() {
+                let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+                r.ui.anchor = Anchor::Middle;
+                r.ui.vertical = Vertical::Middle;
+                for (side, piece) in [(0u8, crate::hudlayout::Piece::HitRow), (1, crate::hudlayout::Piece::TakenRow)] {
+                    if let Some((column, numbers)) = self.damage.row_quads(side) {
+                        let m = crate::hudlayout::begin(r.ui, piece);
+                        r.ui.push(column);
+                        let m = crate::hudlayout::seal(r.ui, m);
+                        for q in numbers {
+                            r.ui.push(q);
+                        }
+                        crate::hudlayout::end(r.ui, m);
+                    }
+                }
+                (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+            }
             // A window wider than 4:3 has the HUD at its sides (`Anchor`):
             // the frame, the gauges, the group, the effects and the target's
             // bar at the left (`Hud::draw`); the chat box, the quick menus,
