@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-12 · No crash report on closing the game (Windows)
+
+- **Closing the game on Windows no longer reports a crash.** Since the last build, quitting could leave a "threads should not terminate unexpectedly" crash report behind, offered again at the next start. Nothing was lost in play: it happened only as the game was already closing. It came from the new helper cores that pose characters in crowds, which Windows stops before the game has finished closing; the game no longer waits for them then.
+
 ## 2026-12-12 · More of your processor at work in crowds
 
 - **Crowded places draw more frames a second on Windows, Mac and Linux.** Each frame, every character and creature near you is posed: its skeleton set to where its animation is at that moment. The game did that on one core of your processor. Now up to four cores share that work. On a test laptop at Freeport's docks it took about 40% off that part of the frame and about a tenth off the whole frame.

@@ -160,12 +160,28 @@ impl<M: Model + Send> Pool<M> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<M: Model> Drop for Pool<M> {
+    /// Tells the threads to stop and lets them go, without a `join`: the pool
+    /// is dropped with its thread's locals, at the program's exit, and on
+    /// Windows `ExitProcess` has already ended the threads by then, so a
+    /// `join` panics ("threads should not terminate unexpectedly", two crash
+    /// reports on 2026-12-12). For the same reason the stop flag's lock is
+    /// only tried: one held by a thread that was ended stays held.
     fn drop(&mut self) {
-        lock(&self.shared.queue).1 = true;
-        self.shared.ready.notify_all();
-        for w in self.workers.drain(..) {
-            let _ = w.join();
+        for _ in 0..1000 {
+            match self.shared.queue.try_lock() {
+                Ok(mut q) => {
+                    q.1 = true;
+                    break;
+                }
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    e.into_inner().1 = true;
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
+            }
         }
+        self.shared.ready.notify_all();
+        self.workers.clear();
     }
 }
 
