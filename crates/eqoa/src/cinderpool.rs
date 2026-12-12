@@ -189,27 +189,34 @@ fn circle(center: [f32; 3], radius: f32, bright: [f32; 4], mut height: impl FnMu
     Strips { texture: 0, blend: 0, ztest: true, zwrite: false, color: [1.0; 4], strips: bands, colors }
 }
 
-// The outer strip follows precisely the server's forward and perpendicular limits.
+// Give the breath the same red rim as Cinder Brand. The outer edge follows
+// the server's forward and perpendicular limits.
 fn beam_boundary(center: [f32; 3], reach: f32, beam: [f32; 3], mut height: impl FnMut(f32, f32) -> f32) -> Strips {
     let [dx, dz, width] = beam;
-    let corners = [(0.0, -width), (reach, -width), (reach, width), (0.0, width)];
-    let inner = [(0.36, -width+0.36), (reach-0.36, -width+0.36),
-        (reach-0.36, width-0.36), (0.36, width-0.36)];
-    let mut bands = Vec::new();
+    let rim = 0.85_f32.min(width * 0.5).min(reach * 0.25);
+    let corners = [0.0, 0.24, 0.76, 1.0].map(|fraction| {
+        let inset = fraction * rim;
+        let half = width - inset;
+        [(inset, -half), (reach - inset, -half), (reach - inset, half), (inset, half)]
+    });
+    let mut bands = Vec::with_capacity(12);
+    let mut colors = Vec::with_capacity(12);
     for i in 0..4 {
         let j = (i + 1) % 4;
-        let mut side = Vec::with_capacity(50);
-        for step in 0..=24 {
-            let t = step as f32 / 24.0;
-            for points in [corners, inner] {
-                let (f, s) = (points[i].0*(1.0-t) + points[j].0*t, points[i].1*(1.0-t) + points[j].1*t);
-                let (x, z) = (center[0]+dx*f+dz*s, center[2]+dz*f-dx*s);
-                side.push(([0.0; 2], [x, height(x, z)+0.14, z]));
+        for (pair, color) in corners.windows(2).zip([DARK, BRIGHT, DARK]) {
+            let mut side = Vec::with_capacity(50);
+            for step in 0..=24 {
+                let t = step as f32 / 24.0;
+                for points in pair {
+                    let (f, s) = (points[i].0 * (1.0 - t) + points[j].0 * t, points[i].1 * (1.0 - t) + points[j].1 * t);
+                    let (x, z) = (center[0] + dx * f + dz * s, center[2] + dz * f - dx * s);
+                    side.push(([0.0; 2], [x, height(x, z) + 0.14, z]));
+                }
             }
+            colors.push(vec![color; side.len()]);
+            bands.push(side);
         }
-        bands.push(side);
     }
-    let colors = bands.iter().map(|b| vec![ICE; b.len()]).collect();
     Strips { texture: 0, blend: 0, ztest: true, zwrite: false, color: [1.0; 4], strips: bands, colors }
 }
 
@@ -281,6 +288,7 @@ mod tests {
         assert_eq!(warnings.shapes.len(), 4);
         let beam = warnings.shapes.iter().find(|shape| shape.kind == 2).unwrap();
         let mesh = beam_boundary(beam.center, beam.extent, beam.beam, |_, _| beam.center[1]);
+        assert_eq!(mesh.colors.iter().map(|band| band[0]).collect::<Vec<_>>(), [DARK, BRIGHT, DARK].repeat(4));
         let pts: Vec<_> = mesh.strips.iter().flatten().map(|v| v.1).collect();
         assert!(pts.iter().all(|p| (8909.0..=8923.0).contains(&p[0]) && (4030.0..=4069.0).contains(&p[2])));
         assert!(pts.iter().any(|p| p[0] == 8923.0 && p[2] == 4069.0));
