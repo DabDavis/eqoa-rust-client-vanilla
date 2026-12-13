@@ -1325,6 +1325,13 @@ pub trait TextureSource {
     fn request_model(&self, _id: i32, _key: u64) -> bool {
         false
     }
+    /// Whether `id` is a texture made from another (a dye's, a tint's, a
+    /// trim's: `recolor`), no surface of its own: none of a pack's ways in
+    /// (`pending`, `packed`, `request_model`) knows it, so a model defers
+    /// one made from a pack's stand-in (`Renderer::make_deferred`).
+    fn derived(&self, _id: i32) -> bool {
+        false
+    }
     /// A pack's stand-in for `id` in a compressed form (`Pack::packed`),
     /// made a texture as it is where the device has BCn.
     fn packed(&self, _id: i32) -> Option<std::sync::Arc<packed::Packed>> {
@@ -1434,6 +1441,17 @@ pub struct Renderer {
     held: std::cell::RefCell<held::Held>,
     model_textures: modeltex::Stream,
     model_pack_refresh: bool,
+    /// Recolours made from a pack's stand-in (`TextureSource::derived`)
+    /// that models were given at the game's own size, waiting to be made at
+    /// the pack's within a frame's allowance (`make_deferred`): id and key.
+    derived: std::collections::VecDeque<(i32, u64)>,
+    /// `make_deferred` has run this frame: a model's recolour may wait for
+    /// it (none runs in a viewer that never calls it: made at once there).
+    derived_service: bool,
+    /// The bytes of the last recolour `make_deferred` made: the room the
+    /// next one needs (its own unknown until made), so a frame's stays
+    /// within the allowance but for one larger than all of it.
+    derived_last: u64,
     /// DictIDs a batch asked for that no loaded file holds.
     pub missing_textures: std::collections::BTreeSet<i32>,
     start: web_time::Instant,
@@ -1857,6 +1875,9 @@ impl Renderer {
             held: Default::default(),
             model_textures: Default::default(),
             model_pack_refresh: true,
+            derived: Default::default(),
+            derived_service: false,
+            derived_last: 0,
             missing_textures: Default::default(),
             start: web_time::Instant::now(),
             scroll_time: None,
@@ -1901,12 +1922,30 @@ impl Renderer {
             return (self.texture_shifted(device, queue, id, src), None);
         }
         let key = src.key(id);
+        // a recolour of a pack's stand-in (a dye, a tint, a trim): none of the
+        // pack's ways in knows it, and made here it is recoloured at the
+        // pack's size and written at once, past the frame's allowance (a
+        // crowd's armour: 20 to 40 of 5.3 MiB in one frame, a second and
+        // more, Heirloom 4391/4466/4521/4522). The game's own now, the
+        // pack's once `make_deferred` reaches it within the allowance.
+        if self.derived_service && !self.textures.contains_key(&key) && src.derived(id) && src.own_key(id) != key {
+            if !self.model_textures.requested(key) && !self.derived.iter().any(|d| d.1 == key) {
+                self.derived.push_back((id, key));
+            }
+            return (self.own_texture(device, queue, id, src), Some(key));
+        }
         if self.textures.contains_key(&key) || !(self.model_textures.requested(key) || src.request_model(id, key)) {
             return (self.texture_shifted(device, queue, id, src), None);
         }
+        (self.own_texture(device, queue, id, src), Some(key))
+    }
+
+    /// The game's own texture for `id`, under its own key: what a model
+    /// draws while the pack's waits.
+    fn own_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: i32, src: &Textures) -> Option<(wgpu::TextureView, f32)> {
         let native_key = src.own_key(id);
         if let Some(texture) = self.textures.get(&native_key) {
-            return (texture.clone(), Some(key));
+            return texture.clone();
         }
         let levels = src.own_levels(id);
         let texture = if levels.is_empty() {
@@ -1919,7 +1958,46 @@ impl Renderer {
             self.note_mask(native_key, &levels);
         }
         self.textures.insert(native_key, texture.clone());
-        (texture, Some(key))
+        texture
+    }
+
+    /// The recolours models wait for (`model_texture`) made at the pack's
+    /// size, each as `texture_shifted` makes one, while the frame's
+    /// allowance has room (8 MiB and 2 ms, one at least, shared with the
+    /// stand-ins and model replacements `take_stand_ins` writes), and
+    /// handed to the layers waiting for them. `src` is the library the game
+    /// draws from in one view: a recolour whose key it does not give (the
+    /// other view's, another library's) waits for its own. Called each frame
+    /// before models are made; from then on a model's recolour waits for it.
+    pub fn make_deferred(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, src: &Textures) {
+        self.derived_service = true;
+        let mut kept = std::collections::VecDeque::new();
+        while let Some((id, key)) = self.derived.pop_front() {
+            if self.textures.contains_key(&key) {
+                self.model_textures.finish(key);
+                continue;
+            }
+            if !self.model_textures.live(key) {
+                // nothing draws it any more
+                self.model_textures.forget(key);
+                continue;
+            }
+            if src.key(id) != key || self.upload_budget.remaining() < self.derived_last.max(1) {
+                kept.push_back((id, key));
+                continue;
+            }
+            let (bytes, started) = (self.upload_budget.bytes, web_time::Instant::now());
+            self.texture_shifted(device, queue, id, src);
+            if self.upload_budget.bytes == bytes {
+                // the game's own after all (no room in the pack's budget):
+                // its time counted still
+                self.upload_budget.record(0, started);
+            } else {
+                self.derived_last = self.upload_budget.bytes - bytes;
+            }
+            self.model_textures.finish(key);
+        }
+        self.derived = kept;
     }
 
     fn model_alpha(&self, id: i32, src: &Textures, textured: bool, pending: bool) -> u8 {
@@ -2182,6 +2260,7 @@ impl Renderer {
     /// uploads. Called once before each frame. How many were written.
     pub fn take_stand_ins(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
         self.upload_budget = Default::default();
+        self.derived_service = false;
         self.model_pack_refresh = true;
         let pack = pack();
         if let Some(p) = pack.as_ref() {
@@ -2635,11 +2714,36 @@ impl Renderer {
             self.trim = guarded(device, &mut self.refused, &mut self.refusals, TRIM, || Some(trimglow::Pipeline::new(device, frame, material, palette, format)));
         }
         let Some(p) = self.trim.take() else { return };
-        let views: std::collections::HashMap<i32, Option<wgpu::TextureView>> = trimglow::by_mask(trims).into_iter().map(|(_, id, _)| (id, self.texture(device, queue, id, textures))).collect();
-        for &id in views.keys() {
-            self.hold_in(m, id, textures);
+        // a mask of a pack's stand-in, a recolour as a dye's is: the game's
+        // own now and the pack's once `make_deferred` reaches it, as a
+        // model's layers (`model_texture`)
+        let mut waits = std::collections::HashMap::new();
+        let mut views = std::collections::HashMap::new();
+        for (_, id, _) in trimglow::by_mask(trims) {
+            if views.contains_key(&id) {
+                continue;
+            }
+            let key = textures.key(id);
+            let view = if self.derived_service && !self.textures.contains_key(&key) && textures.derived(id) && textures.own_key(id) != key {
+                if !self.model_textures.requested(key) && !self.derived.iter().any(|d| d.1 == key) {
+                    self.derived.push_back((id, key));
+                }
+                waits.insert(id, key);
+                self.own_texture(device, queue, id, textures).map(|(v, _)| v)
+            } else {
+                self.hold_in(m, id, textures);
+                self.texture(device, queue, id, textures)
+            };
+            views.insert(id, view);
         }
         m.trim = p.trim(device, &self.material_layout, &self.samplers[0], model, m.bounds, trims, |id| views.get(&id).cloned().flatten());
+        if let Some(t) = m.trim.as_mut() {
+            for part in &mut t.parts {
+                if let Some(&key) = waits.get(&part.mask) {
+                    part.upgrade = Some(self.model_textures.register_trim(key, &part.uniform));
+                }
+            }
+        }
         self.trim = Some(p);
     }
 
@@ -3192,7 +3296,7 @@ impl Renderer {
                 pass.set_vertex_buffer(1, m.instances.slice(..));
                 pass.set_vertex_buffer(2, t.normals.slice(..));
             }
-            pass.set_bind_group(1, &part.bg, &[]);
+            pass.set_bind_group(1, part.bind_group(), &[]);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..m.instance_count);
             draws += 1;
@@ -4682,7 +4786,9 @@ impl TextureSource for LibraryTextures<'_> {
                 None => decor_texture(id).map(|l| l.as_ref().clone()).unwrap_or_default(),
             };
         };
-        if let Some(l) = pack().and_then(|p| p.levels(c, &s, era)).filter(|l| !l.is_empty()) {
+        if !OWN_ONLY.with(|o| o.get())
+            && let Some(l) = pack().and_then(|p| p.levels(c, &s, era)).filter(|l| !l.is_empty())
+        {
             return l;
         }
         s.decode_levels(&c.data)
@@ -4723,16 +4829,39 @@ impl TextureSource for LibraryTextures<'_> {
     fn own_levels(&self, id: i32) -> Vec<esf::Image> {
         match self.surface(id) {
             Some((c, s, _)) => s.decode_levels(&c.data),
-            None => self.levels(id),
+            // a recolour of the game's own levels, its source's pack's
+            // stand-in left out all the way down (`OWN_ONLY`)
+            None => {
+                let was = OWN_ONLY.with(|o| o.replace(true));
+                let levels = self.levels(id);
+                OWN_ONLY.with(|o| o.set(was));
+                levels
+            }
         }
     }
     fn own_key(&self, id: i32) -> u64 {
+        // a recolour's own: of its source's own (equal to `key` only where no
+        // pack stands in anywhere down the chain)
+        if self.surface(id).is_none()
+            && let Some((source, r)) = recolor::source_of(id)
+        {
+            return recolor::key_of(self.own_key(source), r);
+        }
         self.0.texture_key(id)
+    }
+    fn derived(&self, id: i32) -> bool {
+        self.surface(id).is_none() && recolor::source_of(id).is_some()
     }
     fn request_model(&self, id: i32, key: u64) -> bool {
         let Some((c, s, era)) = self.surface(id) else { return false };
         pack().is_some_and(|p| p.request_model(key, c, &s, era))
     }
+}
+
+thread_local! {
+    /// `LibraryTextures::own_levels` making a recolour: every surface down
+    /// its chain read as the game's own, never a pack's stand-in.
+    static OWN_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn library_textures(lib: &esf::Library) -> LibraryTextures<'_> {

@@ -5618,6 +5618,13 @@ impl Play {
         // Mercenaries > Visibility's rows, read once a frame
         let merc_shown = crate::settings::mercs_shown();
         let creatures_at = web_time::Instant::now();
+        // the dyed, tinted and trimmed textures of a pack's stand-ins that
+        // creatures were given at the game's own size, made at the pack's
+        // within the frame's allowance, in either view (a crowd's all at
+        // once froze a window a second and more: Heirloom 4521/4522)
+        for era in [esf::Era::Frontiers, esf::Era::Y2002] {
+            lib.with_view(era, || g.renderer.make_deferred(g.device, g.queue, &render::library_textures(lib)));
+        }
         // Each creature in three parts (`vi::posemany`): what reads or writes
         // anything shared before its pose and after it, one after another in
         // slot order, as ever; its pose, which is its own skeleton's alone,
