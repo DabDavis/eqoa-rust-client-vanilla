@@ -7472,7 +7472,11 @@ impl Play {
             let name_at = self.puppets.get(slot).and_then(|p| p.as_ref()).and_then(|p| p.name_at);
             let head = pick_head(foot, name_at);
             let (Some((a, depth)), Some((b, _))) = (px(foot), px(head)) else { continue };
-            let reach = ((b - a).length() * 0.25).max(12.0);
+            // (at most a sixth of the window's height: a creature at the
+            // camera, its head or feet barely before the eye, projects
+            // millions of pixels long, and its reach took every click,
+            // Heirloom 4560: an avalanche worm under the view, reach 2147974)
+            let reach = ((b - a).length() * 0.25).max(12.0).min(h / 6.0);
             let off_upright = crate::mouse::to_segment(cursor, a, b);
             let name = e.creature.as_ref().map(|c| c.name.trim().to_string()).unwrap_or_default();
             let puppet = self.puppets.get(slot).and_then(|p| p.as_ref());
@@ -7498,7 +7502,11 @@ impl Play {
             // the ray met it, the middle behind the camera): the nearest the
             // camera wins, so a small creature before a big one is the one
             // clicked, and one behind it (a merc fighting it) is not
-            let depth = if crate::mouse::to_segment(cursor, a, b) <= reach {
+            // its upright counts only with an end of it near the window: one
+            // at the camera, both ends flung far off, could cross the
+            // cursor anywhere
+            let near_window = |p: glam::Vec2| p.x > -w && p.x < 2.0 * w && p.y > -h && p.y < 2.0 * h;
+            let depth = if (near_window(a) || near_window(b)) && crate::mouse::to_segment(cursor, a, b) <= reach {
                 depth
             } else {
                 let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).filter(|&bx| box_fits(bx, foot, head));

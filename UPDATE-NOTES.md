@@ -8,6 +8,11 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+
+## 2026-12-13 · No more clicks on creatures right under the camera
+
+- **A creature right below or beside the camera, out of view, no longer catches your clicks.** Its clickable reach could stretch across the whole screen; it's now limited to a sensible size around creatures you can actually see.
+
 ## 2026-12-13 · The quest tracker always shows your quest
 
 - **The quest tracker no longer shows only "+1 more"** when your quest has more lines than fit. It now shows as much of the quest as fits.
