@@ -43,6 +43,8 @@ pub struct HudState {
     /// bars carry their tiny icons, beside its con (`target_effects_pieces`);
     /// none unless Extended's Debuff Icons says Target Window.
     pub target_effects: Vec<MemberFx>,
+    /// Public encounter buff, independent of personal debuff and timer settings.
+    pub sacrifice_stacks: u8,
     /// `m_targetInfoValid` and `m_targetDisposition`.
     pub target_info: Option<u8>,
     /// The player has targeted themselves and has +0x2C (`m_p2C > 0`).
@@ -262,7 +264,23 @@ pub fn target_effects_pieces(at: [i32; 2], s: &HudState) -> Vec<FxPiece> {
         return Vec::new();
     }
     let (bar, status) = target_bar(at, s);
-    member_effects_pieces(bar, status, &s.target_effects.iter().map(|e| e.icon).collect::<Vec<_>>())
+    let slots = status + usize::from(s.sacrifice_stacks > 0);
+    // Beside both con and Sacrifice, 48 pixels remain. Keep all twelve
+    // personal effects in view even when both rows would otherwise fill.
+    let compact = s.sacrifice_stacks > 0 && slots == 2 && s.target_effects.len() > 8;
+    bar_effects_pieces(bar, slots, &s.target_effects.iter().map(|e| e.icon).collect::<Vec<_>>(), compact)
+}
+
+pub(crate) const SACRIFICE_ICON: u32 = 0xF343_993F;
+
+/// One full status slot beside the con, ahead of the two rows of small debuffs.
+fn sacrifice_piece(at: [i32; 2], s: &HudState) -> Option<FxPiece> {
+    s.target_name.as_ref()?;
+    if s.sacrifice_stacks == 0 { return None; }
+    let (bar, status) = target_bar(at, s);
+    let x = bar[0] + MEMBER_FX_AT[0] + 25 * status as i32;
+    let y = bar[1] + MEMBER_FX_AT[1];
+    Some(FxPiece { art: FxArt::Icon(SACRIFICE_ICON), r: [x as f32, y as f32, 21.0, 21.0] })
 }
 
 /// The player's own health gauge's number (the gauge at `PLAYER_GAUGE`),
@@ -387,14 +405,19 @@ const MEMBER_FX_SHADE: f32 = 0.5;
 /// icons (0 to 2), in the order they went on, left to right and the first row
 /// first: each icon's rectangle, which is its tile's too.
 pub fn member_effects_pieces(at: [i32; 2], status: usize, icons: &[u32]) -> Vec<FxPiece> {
-    let x0 = at[0] + MEMBER_FX_AT[0] + 25 * status.min(2) as i32;
-    let per_row = ((MEMBER_FX_RIGHT + MEMBER_FX_STEP - MEMBER_FX - MEMBER_FX_AT[0] - 25 * status.min(2) as i32) / MEMBER_FX_STEP).max(0) as usize;
+    bar_effects_pieces(at, status.min(2), icons, false)
+}
+
+fn bar_effects_pieces(at: [i32; 2], slots: usize, icons: &[u32], compact: bool) -> Vec<FxPiece> {
+    let x0 = at[0] + MEMBER_FX_AT[0] + 25 * slots as i32;
+    let (size, step) = if compact { (8, 8) } else { (MEMBER_FX, MEMBER_FX_STEP) };
+    let per_row = ((at[0] + MEMBER_FX_RIGHT + step - size - x0) / step).max(0) as usize;
     let most = per_row * MEMBER_FX_ROWS;
     let mut out = Vec::new();
     for (i, &icon) in icons.iter().take(most).enumerate() {
         let (col, row) = ((i % per_row) as i32, (i / per_row) as i32);
-        let (x, y) = (x0 + col * MEMBER_FX_STEP, at[1] + MEMBER_FX_AT[1] + row * MEMBER_FX_STEP);
-        out.push(FxPiece { art: FxArt::Icon(icon), r: [x as f32, y as f32, MEMBER_FX as f32, MEMBER_FX as f32] });
+        let (x, y) = (x0 + col * step, at[1] + MEMBER_FX_AT[1] + row * MEMBER_FX_STEP);
+        out.push(FxPiece { art: FxArt::Icon(icon), r: [x as f32, y as f32, size as f32, size as f32] });
     }
     out
 }
@@ -413,7 +436,7 @@ fn draw_member_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], status: usize
 /// translucent tile, the icons whole, then with `timers` their times.
 fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool) {
     for p in pieces {
-        ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [MEMBER_FX, MEMBER_FX], 3, MEMBER_FX_SHADE);
+        ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [p.r[2] as i32, p.r[3] as i32], 3, MEMBER_FX_SHADE);
     }
     draw_fx_pieces(vui, ui, pieces, 1.0);
     if timers {
@@ -1083,6 +1106,18 @@ impl Hud {
         if s.self_targeted_flag {
             vui.blit_ex(ui, 211, p, 3, self.glow0, 0);
         }
+        if let Some(icon) = sacrifice_piece(at, s) {
+            let count = s.sacrifice_stacks;
+            ui.blit(icon_id("black"), 0, [icon.r[0] as i32, icon.r[1] as i32], [0, 0], [21, 21], 3, MEMBER_FX_SHADE);
+            draw_fx_pieces(vui, ui, &[icon], 1.0);
+            draw_icon_stacks(ui, &[(icon.r, count.to_string())]);
+            if let Some(f) = self.fx_point {
+                let fx = MemberFx { icon: SACRIFICE_ICON, name: format!("Sacrifice ({count}/15)"), left_ms: net::buffs::NO_END };
+                if let Some((r, name, left)) = member_fx_at(&[icon], &[fx], f, |q| ui.ui.placed(q)) {
+                    self.fx_named = Some((Piece::Target, r, name, left));
+                }
+            }
+        }
         // Debuff Icons (petition 3020): the player's effects on the target
         // beside its con, as a member's bar carries its tiny icons
         let pieces = target_effects_pieces(at, s);
@@ -1345,6 +1380,25 @@ mod tests {
         let both = HudState { self_targeted_flag: true, ..con.clone() };
         assert_eq!(target_effects_pieces(TARGET_AT, &both)[0].r[0], (bar[0] + 126) as f32, "and past the self-target flag");
         assert!(target_effects_pieces(TARGET_AT, &HudState { target_name: None, ..con }).is_empty(), "the control: no creature targeted");
+    }
+
+    #[test]
+    fn sacrifice_stacks_have_their_own_slot_even_without_personal_debuffs() {
+        use super::{MemberFx, TARGET_AT, sacrifice_piece, target_effects_pieces};
+        let mut s = HudState { target_name: Some("The Named King".into()), target_info: Some(2), ..Default::default() };
+        assert!(sacrifice_piece(TARGET_AT, &s).is_none());
+        s.sacrifice_stacks = 1;
+        let icon = sacrifice_piece(TARGET_AT, &s).unwrap();
+        assert_eq!(icon.art, FxArt::Icon(0xF343_993F));
+        assert_eq!(icon.r, [(TARGET_AT[0] + 101) as f32, (TARGET_AT[1] + 50) as f32, 21.0, 21.0]);
+        s.sacrifice_stacks = 15;
+        s.target_effects = vec![MemberFx { icon: 1, name: "Slow".into(), left_ms: 9_000 }; 12];
+        assert_eq!(sacrifice_piece(TARGET_AT, &s), Some(icon));
+        let pieces = target_effects_pieces(TARGET_AT, &s);
+        assert_eq!(pieces.len(), 12, "no personal debuffs lost to the stack count");
+        assert!(pieces.iter().all(|p| p.r[0] >= icon.r[0] + icon.r[2] && p.r[0] + p.r[2] <= (TARGET_AT[0] + 174) as f32));
+        s.target_name = None;
+        assert!(sacrifice_piece(TARGET_AT, &s).is_none());
     }
 
     /// Group Effects' names and times (Heirloom petition 2962): each tiny icon

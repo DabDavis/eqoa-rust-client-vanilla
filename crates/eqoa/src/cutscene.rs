@@ -13,6 +13,8 @@ pub const OP: u16 = 0x7EC5;
 pub const ANNOUNCEMENT_CAP: &[u8] = &[0xC5, 0x7E, 7, 1];
 const ANNOUNCEMENT_LINE: u8 = 8;
 const ARENA_MUSIC_PRELOAD: u8 = 9;
+pub const SACRIFICE_CAP: &[u8] = &[0xC5, 0x7E, 10, 1];
+const SACRIFICE_STACKS: u8 = 11;
 const MUSIC_PRELOAD_WAIT_MS: i64 = 5_000;
 type Ticket = [u32; 2];
 
@@ -120,6 +122,8 @@ pub struct Player {
     music: Option<(u8, String)>,
     music_preload: Option<MusicPreload>,
     announcement: Option<Announcement>,
+    // The King's object id belongs to this viewer. Keep it across target switches.
+    sacrifice: Option<(u8, u32, u8)>,
 }
 
 fn reply(kind: u8, ticket: Ticket) -> Vec<u8> {
@@ -157,6 +161,15 @@ impl Player {
             return Some(vec![OP as u8, (OP >> 8) as u8, 0, 1]);
         }
         let [kind] = take(&mut b)?;
+        if kind == SACRIFICE_STACKS {
+            let instance = u32::from_le_bytes(take(&mut b)?);
+            let id = u32::from_le_bytes(take(&mut b)?);
+            let [world, stacks] = take(&mut b)?;
+            if b.is_empty() && instance != 0 && id != 0 && stacks <= 15 {
+                self.sacrifice = (stacks > 0).then_some((world, id, stacks));
+            }
+            return None;
+        }
         if kind == ANNOUNCEMENT_LINE {
             let [world] = take(&mut b)?;
             let instance = u32::from_le_bytes(take(&mut b)?);
@@ -243,8 +256,16 @@ impl Player {
         self.announcement.as_ref().filter(|a| i64::from(a.world) == world && ms < a.until).map(|a| a.text.as_str())
     }
 
-    pub fn clear_announcement(&mut self) {
+    pub fn sacrifice_stacks(&self, world: i64, target: u32) -> u8 {
+        match self.sacrifice {
+            Some((w, id, count)) if i64::from(w) == world && id == target => count,
+            _ => 0,
+        }
+    }
+
+    pub fn clear_dungeon_hud(&mut self) {
         self.announcement = None;
+        self.sacrifice = None;
     }
 
     pub fn draw_announcement(&self, r: &mut UiRaster, world: i64, ms: i64) {
