@@ -132,8 +132,25 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             }
             return;
         }
+        // in a browser, anything else taken as the device lost and made
+        // again, never a panic that stops the page: the browser's WebGPU
+        // names no cause, and a refusal there comes as the device goes
+        // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
+        // window 2 of 2: "wgpu error: Validation failure." in the same
+        // moment as "the device was lost (Unknown)"); a loss again within
+        // `REPEAT` of a recovery is not recovered from, as any loss
+        #[cfg(target_arch = "wasm32")]
+        {
+            let text = e.to_string();
+            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
+            mark(&format!("the browser refused a call ({line}): taken as the device lost"));
+            return;
+        }
         // anything else as wgpu's default handler takes it
-        panic!("wgpu error: {e}\n");
+        #[allow(unreachable_code)]
+        {
+            panic!("wgpu error: {e}\n");
+        }
     }));
 }
 

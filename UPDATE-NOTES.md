@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · The page keeps going when a tablet's graphics reset
+
+- **The web page no longer stops with "wgpu error: Validation failure."** When a browser's graphics reset under the game (seen on an iPad), the browser could refuse a call just as it happened, and the page stopped with a crash report. Now that is handled like any other graphics reset: the graphics are made again and the game goes on.
+
 ## 2026-12-12 · Damage shields cast on a target can be auto buffs
 
 - **Bladecoat + can now be set to Auto-Cast as a buff.** A damage shield cast on someone ("damages those who strike you") was read as an attack because of its damage, so it couldn't be made an auto buff. Now it is kept up like your other buffs. The level 60 epic's Shield of 1000 Needles is read the same way. No other spell's auto-cast kind changed.
