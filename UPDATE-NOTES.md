@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · Clicking a big creature works with others around it
+
+- **Clicking a big creature's body now picks it even when other creatures, mercs or pets stand behind it.** With the last update, anyone standing behind a big creature could still take a click aimed at its body. Now the creature nearest to you under the pointer is the one picked. The clickable area also reaches a little further out on big bodies, to cover leaves, horns and limbs beyond the skeleton (a treant's crown, for one).
+
 ## 2026-12-13 · Big creatures can be clicked anywhere on their body
 
 - **A left or right click now hits anywhere on a creature's body**, not only a narrow upright strip from its feet to its name. Large and long creatures (drakes, giants, horses and the like) had only a small clickable part, often around the ring at their feet, and it could take several clicks to find it. When a small creature stands in front of a big one, clicking on the small one still picks it.
