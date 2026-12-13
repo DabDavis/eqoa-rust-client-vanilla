@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+
+## 2026-12-13 · Clicks no longer pick players off screen
+
+- **Clicking a creature no longer sometimes picks a player who isn't on your screen.** A creature's clickable area now only counts where the creature actually stands and at its own size, so a click on Bruce Buffer gets Bruce Buffer. Bug reports also now always name the creature a click picked, wherever it was.
+
 ## 2026-12-13 · Clicks no longer pick creatures far away
 
 - **Clicking a creature no longer sometimes targets a different creature far away** (a click on a treant picking a shriek in the distance, or a right click showing another creature's loot). A distant creature the game hadn't fully animated yet could catch clicks from almost anywhere on screen; it no longer does, so the creature under your pointer gets the click.

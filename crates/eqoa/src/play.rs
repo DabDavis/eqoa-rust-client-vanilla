@@ -1681,6 +1681,22 @@ fn node_box(cs: &CSprite<Ee>, m: &Matrix44<Ee>) -> Option<([f32; 3], [f32; 3])> 
 /// fighters, one lying dead) is met however near: its corners behind the
 /// camera had refused it whole (Heirloom 4502). The point is `near` when the
 /// ray starts inside the box.
+/// Whether a body's box (`node_box`) is its creature's as it stands now:
+/// about its actor (`foot`), its middle within half its own breadth and a
+/// little of the actor across the ground and its height spanning the actor's,
+/// and no bigger than a few times the creature's height (`head`, the name's
+/// point): a box left where a creature was, or stretched by a stray node,
+/// caught clicks on others (Heirloom 4555: Bruce Buffer clicked, a player off
+/// the screen picked).
+fn box_fits(b: ([f32; 3], [f32; 3]), foot: glam::Vec3, head: glam::Vec3) -> bool {
+    let (lo, hi) = (glam::Vec3::from(b.0), glam::Vec3::from(b.1));
+    let size = hi - lo;
+    let tall = (head - foot).length().max(2.5);
+    let mid = (lo + hi) * 0.5;
+    let across = glam::Vec2::new(mid.x - foot.x, mid.z - foot.z).length();
+    size.max_element() <= tall * 4.0 && across <= glam::Vec2::new(size.x, size.z).length() * 0.5 + 2.0 && foot.y >= lo.y - 2.0 && foot.y <= hi.y + 2.0
+}
+
 fn ray_meets_box(near: glam::Vec3, far: glam::Vec3, b: ([f32; 3], [f32; 3]), pad: f32, grow: f32) -> Option<glam::Vec3> {
     let (lo, hi) = (glam::Vec3::from(b.0), glam::Vec3::from(b.1));
     let g = (hi - lo) * grow + pad;
@@ -7456,6 +7472,10 @@ impl Play {
                 Some(p) if !p.shown => "not shown".to_string(),
                 Some(p) => match p.pick_box {
                     None => "no box".to_string(),
+                    Some(bx) if !box_fits(bx, foot, head) => {
+                        let c = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5 - foot;
+                        format!("box refused ({:.0}x{:.0}x{:.0}, its middle {:.0},{:.0},{:.0} off)", bx.1[0] - bx.0[0], bx.1[1] - bx.0[1], bx.1[2] - bx.0[2], c.x, c.y, c.z)
+                    }
                     Some(bx) => match ray.and_then(|(n, f)| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW)) {
                         Some(_) => format!("box met ({:.0}x{:.0}x{:.0})", bx.1[0] - bx.0[0], bx.1[1] - bx.0[1], bx.1[2] - bx.0[2]),
                         None => format!("box missed ({:.0}x{:.0}x{:.0})", bx.1[0] - bx.0[0], bx.1[1] - bx.0[1], bx.1[2] - bx.0[2]),
@@ -7472,7 +7492,7 @@ impl Play {
             let depth = if crate::mouse::to_segment(cursor, a, b) <= reach {
                 depth
             } else {
-                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box);
+                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).filter(|&bx| box_fits(bx, foot, head));
                 let met = bx.zip(ray).and_then(|(bx, (n, f))| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW).map(|at| (bx, at)));
                 let Some((bx, at)) = met else { continue };
                 let middle = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5;
@@ -7493,9 +7513,13 @@ impl Play {
         });
         let picked = best.and_then(|b| self.entities.slots.iter().flatten().find(|e| e.id == b.0)).and_then(|e| e.creature.as_ref()).map_or("nothing".to_string(), |c| c.name.trim().to_string());
         let mut line = format!("at ({:.0}, {:.0}) of {w:.0}x{h:.0}, looking {pitch:.0} deg, picked {picked}", cursor.x, cursor.y);
-        for (_, l) in seen.iter().take(6) {
-            line.push_str("; ");
-            line.push_str(l);
+        let tag = best.map(|b| format!(" #{}:", b.0));
+        for (i, (_, l)) in seen.iter().enumerate() {
+            // the six nearest the cursor, and the one picked wherever it is
+            if i < 6 || tag.as_deref().is_some_and(|t| l.contains(t)) {
+                line.push_str("; ");
+                line.push_str(l);
+            }
         }
         LAST_PICK.with_borrow_mut(|s| *s = line);
         best.map(|b| b.0)
@@ -16184,6 +16208,22 @@ mod commands {
     /// `VIMatrix44`'s zeroed default, at the world's origin: a box over the
     /// world, Heirloom 4546), and posed in its bind pose its box is its
     /// own, about the actor (a treant's 16.6 by 12).
+    /// A box counts only about its creature as it stands (Heirloom 4555):
+    /// a treant's own box does, the same box left 30 away does not, nor a
+    /// person's box stretched over a crowd.
+    #[test]
+    fn a_box_counts_only_on_its_creature() {
+        let foot = glam::Vec3::new(100.0, 5.0, 200.0);
+        let treant = ([91.7, 5.0, 195.6], [108.3, 17.0, 204.0]);
+        assert!(box_fits(treant, foot, foot + glam::Vec3::Y * 12.0));
+        let left = ([121.7, 5.0, 195.6], [138.3, 17.0, 204.0]);
+        assert!(!box_fits(left, foot, foot + glam::Vec3::Y * 12.0), "left where it was");
+        let person = ([99.5, 5.0, 199.5], [100.5, 7.0, 200.5]);
+        assert!(box_fits(person, foot, foot + glam::Vec3::Y * 2.0));
+        let stretched = ([80.0, 5.0, 180.0], [120.0, 7.0, 220.0]);
+        assert!(!box_fits(stretched, foot, foot + glam::Vec3::Y * 2.0), "a person's box over a crowd");
+    }
+
     #[test]
     fn a_body_never_posed_has_no_box() {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
