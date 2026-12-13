@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · Bug reports say what your last click hit
+
+- **A bug report now includes what your last click on a creature picked, and why the creatures near the pointer were or weren't picked.** If clicking a creature doesn't work, click it once, then file a bug report straight away: it helps track down the cause. Nothing else changes.
+
 ## 2026-12-13 · Big creatures clickable all over, close up too
 
 - **A big creature (a treant, say) can now be clicked anywhere on its body, even close up, and a dead one anywhere on its corpse.** The last two updates still failed when the camera was near a large body, or over a large corpse lying lengthways: then only its head took the click. Clicks now meet the body itself in the world, however close the camera is.

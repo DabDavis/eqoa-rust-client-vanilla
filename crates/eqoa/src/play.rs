@@ -1612,6 +1612,14 @@ fn a_player(e: &net::entity::Entity) -> bool {
 /// name plate sat too low to be clicked (Heirloom 2897).
 const MIN_PICK_HEIGHT: f32 = 1.6;
 
+thread_local! {
+    /// The last click's pick as `Play::creature_at_for` saw it, for the bug
+    /// report (`Play::bug_note`, Heirloom 4502: treants not clicked at one
+    /// camera angle): the ray's pitch, what was picked, and the creatures
+    /// nearest the cursor with how each was or was not met.
+    static LAST_PICK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// How far a body's node box (`node_box`) is grown before the mouse picks
 /// it: its bones lie inside its skin.
 const PICK_BOX_PAD: f32 = 0.3;
@@ -7412,6 +7420,8 @@ impl Play {
         let me = self.self_id32();
         let merc_shown = crate::settings::mercs_shown();
         let mut best: Option<(u32, u8, f32)> = None;
+        // for the bug report: (how far off its upright, a line on it)
+        let mut seen: Vec<(f32, String)> = Vec::new();
         for (slot, e) in self.entities.slots.iter().enumerate() {
             // any with an actor, a body or none (its upright two high)
             let Some(e) = e.as_ref().filter(|e| self.in_scene(e)) else { continue };
@@ -7424,6 +7434,21 @@ impl Play {
             let head = pick_head(foot, name_at);
             let (Some((a, depth)), Some((b, _))) = (px(foot), px(head)) else { continue };
             let reach = ((b - a).length() * 0.25).max(12.0);
+            let off_upright = crate::mouse::to_segment(cursor, a, b);
+            let name = e.creature.as_ref().map(|c| c.name.trim().to_string()).unwrap_or_default();
+            let puppet = self.puppets.get(slot).and_then(|p| p.as_ref());
+            let boxed_how = match puppet {
+                None => "no body".to_string(),
+                Some(p) if !p.shown => "not shown".to_string(),
+                Some(p) => match p.pick_box {
+                    None => "no box".to_string(),
+                    Some(bx) => match ray.and_then(|(n, f)| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW)) {
+                        Some(_) => format!("box met ({:.0}x{:.0}x{:.0})", bx.1[0] - bx.0[0], bx.1[1] - bx.0[1], bx.1[2] - bx.0[2]),
+                        None => format!("box missed ({:.0}x{:.0}x{:.0})", bx.1[0] - bx.0[0], bx.1[1] - bx.0[1], bx.1[2] - bx.0[2]),
+                    },
+                },
+            };
+            seen.push((off_upright, format!("{name} #{}: upright {off_upright:.0}px (reach {reach:.0}), {boxed_how}, depth {depth:.1}", e.id)));
             // its upright, as ever, or (Heirloom 4502: a big creature's
             // clickable part was a fifth of it) anywhere on its body's box
             // the click's ray meets, at the depth of the box's middle (where
@@ -7447,6 +7472,18 @@ impl Play {
                 best = Some((e.id, rank, depth));
             }
         }
+        seen.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let pitch = ray.map_or(f32::NAN, |(n, f)| {
+            let d = (f - n).normalize_or_zero();
+            d.y.asin().to_degrees()
+        });
+        let picked = best.and_then(|b| self.entities.slots.iter().flatten().find(|e| e.id == b.0)).and_then(|e| e.creature.as_ref()).map_or("nothing".to_string(), |c| c.name.trim().to_string());
+        let mut line = format!("at ({:.0}, {:.0}) of {w:.0}x{h:.0}, looking {pitch:.0} deg, picked {picked}", cursor.x, cursor.y);
+        for (_, l) in seen.iter().take(6) {
+            line.push_str("; ");
+            line.push_str(l);
+        }
+        LAST_PICK.with_borrow_mut(|s| *s = line);
         best.map(|b| b.0)
     }
 
@@ -8412,6 +8449,10 @@ impl Play {
         }
         lines.push(("entities shown", self.entities.slots.iter().flatten().count().to_string()));
         lines.push(("window", self.mode.to_string()));
+        let pick = LAST_PICK.with_borrow(|s| s.clone());
+        if !pick.is_empty() {
+            lines.push(("last click", pick));
+        }
         if self.chat_unsent > 0 || self.reopened > 0 {
             lines.push(("chat", format!("{} lines not sent (no self id), the game connection reopened {} times in the world", self.chat_unsent, self.reopened)));
         }
