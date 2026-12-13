@@ -5734,6 +5734,15 @@ impl Play {
         let mut posing: Vec<Option<Posing>> = (0..self.entities.slots.len()).map(|_| None).collect();
         let mut pose_pool = POSE_POOL.take().unwrap_or_else(|| vi::posemany::Pool::new(pose_threads()));
         for (slot, entity) in self.entities.slots.iter().enumerate() {
+            // a body's clickable box and whether it is shown are this
+            // frame's, set below only for one placed this frame: one left
+            // from an earlier frame (the slot's creature gone and another of
+            // the same body come in, or this one passed over) put a box
+            // where a creature was (Heirloom 4556: a treant elder clicked, a
+            // diviner of another camp picked)
+            if let Some(p) = self.puppets[slot].as_mut() {
+                p.pick_box = None;
+            }
             // each one as the game draws it: its `GetModel()` as `Changed`
             // last set it (`drawn_model`)
             let want = entity.as_ref().filter(|e| Some(e.id) != me && e.drawn_model != 0);
