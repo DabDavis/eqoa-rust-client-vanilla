@@ -136,6 +136,10 @@ struct Puppet {
     projectile: [Option<u32>; 2],
     /// The name plate's anchor this frame: 0.6 above the name node (3).
     name_at: Option<[f32; 3]>,
+    /// The world box of its posed skeleton's nodes this frame (min, max),
+    /// which a mouse click hits as well as its upright (`creature_at_for`:
+    /// a drake's wings, a horse's length, a giant's breadth; Heirloom 4502).
+    pick_box: Option<([f32; 3], [f32; 3])>,
     /// Slot 4's place this frame (`CalcSlotWorldTransform(4)`), which a
     /// damage number floats from.
     slot4_at: Option<[f32; 3]>,
@@ -1608,6 +1612,10 @@ fn a_player(e: &net::entity::Entity) -> bool {
 /// name plate sat too low to be clicked (Heirloom 2897).
 const MIN_PICK_HEIGHT: f32 = 1.6;
 
+/// How far a body's node box (`node_box`) is grown before the mouse picks
+/// it: its bones lie inside its skin.
+const PICK_BOX_PAD: f32 = 0.3;
+
 /// The top of a creature's upright as the mouse picks it
 /// (`Play::creature_at_for`): its name plate's anchor (two up with none),
 /// `MIN_PICK_HEIGHT` above the feet at least, so a small body (a 0.9 goblin)
@@ -1618,6 +1626,42 @@ fn pick_head(foot: glam::Vec3, name_at: Option<[f32; 3]>) -> glam::Vec3 {
         head.y = foot.y + MIN_PICK_HEIGHT;
     }
     head
+}
+
+/// The world box (min, max) of a posed sprite's nodes under the actor's
+/// transform `m`: what the mouse picks besides its upright
+/// (`Play::creature_at_for`). None with no nodes.
+fn node_box(cs: &CSprite<Ee>, m: &Matrix44<Ee>) -> Option<([f32; 3], [f32; 3])> {
+    let mut b: Option<([f32; 3], [f32; 3])> = None;
+    for n in &cs.h.nodes {
+        let w = Matrix44::mul(&n.world, m).mul_point(&Vect3::of(0.0, 0.0, 0.0)).to_array();
+        if !w.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let (lo, hi) = b.get_or_insert((w, w));
+        for k in 0..3 {
+            lo[k] = lo[k].min(w[k]);
+            hi[k] = hi[k].max(w[k]);
+        }
+    }
+    b
+}
+
+/// Whether window point `cursor` falls in the screen rectangle of world box
+/// `b` grown by `pad` (projected by `px`), and its nearest corner's depth:
+/// a body's breadth clicked (`Play::creature_at_for`). None when any corner
+/// is behind the camera.
+fn in_box_on_screen(cursor: glam::Vec2, b: ([f32; 3], [f32; 3]), pad: f32, px: impl Fn(glam::Vec3) -> Option<(glam::Vec2, f32)>) -> Option<f32> {
+    let (lo, hi) = (glam::Vec3::from(b.0) - pad, glam::Vec3::from(b.1) + pad);
+    let (mut min, mut max, mut depth) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN), f32::MAX);
+    for k in 0..8 {
+        let c = glam::Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+        let (at, d) = px(c)?;
+        min = min.min(at);
+        max = max.max(at);
+        depth = depth.min(d);
+    }
+    (cursor.cmpge(min).all() && cursor.cmple(max).all()).then_some(depth)
 }
 
 /// A server's mercenary: a creature of a pet's name colour (3, which
@@ -1983,7 +2027,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default() };
                     p.set_casts();
                     Some(p)
                 })
@@ -5853,6 +5897,7 @@ impl Play {
                         a.to_array()
                     });
                     p.slot4_at = slot_point(cs, 4, &m);
+                    p.pick_box = node_box(cs, &m);
                     (m.to_cols(), if pose { cs.h.blend.iter().map(|m| m.to_cols()).collect::<Vec<_>>() } else { Vec::new() })
                 }
                 None => {
@@ -7353,10 +7398,16 @@ impl Play {
             let head = pick_head(foot, name_at);
             let (Some((a, depth)), Some((b, _))) = (px(foot), px(head)) else { continue };
             let reach = ((b - a).length() * 0.25).max(12.0);
-            if crate::mouse::to_segment(cursor, a, b) > reach {
+            // its upright, as ever, or (Heirloom 4502: a big creature's
+            // clickable part was a fifth of it) anywhere on its body's box,
+            // which ranks after every upright under the cursor so a small
+            // creature before a big one is still the one clicked
+            let upright = crate::mouse::to_segment(cursor, a, b) <= reach;
+            let boxed = !upright && self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).and_then(|bx| in_box_on_screen(cursor, bx, PICK_BOX_PAD, px)).is_some();
+            if !upright && !boxed {
                 continue;
             }
-            let rank = (interact && self.own_side(e)) as u8;
+            let rank = ((interact && self.own_side(e)) as u8) * 2 + boxed as u8;
             if best.is_none_or(|(_, r, d)| rank < r || (rank == r && depth < d)) {
                 best = Some((e.id, rank, depth));
             }
@@ -16037,6 +16088,21 @@ mod commands {
         p.entities.slots[1] = Some(creature(merc, -9.0, "Ralthas", 1, 3, 0));
         assert_eq!(right(&p), Some(merc), "only the side: its nearest");
         crate::settings::testing::reset(false);
+    }
+
+    /// A big body's breadth is clicked (Heirloom 4502: a fifth of a big
+    /// creature took a click): a point in its node box's screen rectangle,
+    /// grown by the pad, hits; one outside misses; a corner behind the
+    /// camera refuses.
+    #[test]
+    fn a_body_box_is_clicked_across_its_breadth() {
+        // a plain projection: x and y straight to window pixels, z the depth
+        let px = |p: glam::Vec3| (p.z > 0.0).then(|| (glam::Vec2::new(p.x * 10.0 + 320.0, 240.0 - p.y * 10.0), p.z));
+        let b = ([-8.0, 0.0, 10.0], [8.0, 4.0, 14.0]);
+        assert_eq!(in_box_on_screen(glam::Vec2::new(390.0, 220.0), b, 0.0, px), Some(10.0), "inside, at the near corner's depth");
+        assert_eq!(in_box_on_screen(glam::Vec2::new(402.0, 240.0), b, 0.0, px), None, "past its side");
+        assert_eq!(in_box_on_screen(glam::Vec2::new(402.0, 240.0), b, 0.3, px), Some(9.7), "the pad takes a near miss");
+        assert_eq!(in_box_on_screen(glam::Vec2::new(320.0, 220.0), ([-8.0, 0.0, -1.0], [8.0, 4.0, 14.0]), 0.0, px), None, "behind the camera");
     }
 
     /// A small body's upright is picked `MIN_PICK_HEIGHT` tall at least (a

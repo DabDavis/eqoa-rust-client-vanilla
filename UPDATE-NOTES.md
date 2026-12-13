@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · Big creatures can be clicked anywhere on their body
+
+- **A left or right click now hits anywhere on a creature's body**, not only a narrow upright strip from its feet to its name. Large and long creatures (drakes, giants, horses and the like) had only a small clickable part, often around the ring at their feet, and it could take several clicks to find it. When a small creature stands in front of a big one, clicking on the small one still picks it.
+
 ## 2026-12-13 · Enduring Energize can be an auto buff
 
 - **The Enduring Energize combat art can now be set to Auto-Cast**, kept up on your pet like the necromancers' pet buffs. Its description says it "heals" the pet over time, and the game read that as a pet heal (which it doesn't auto-cast) rather than as part of a buff. No other spell's auto-cast kind changed.
