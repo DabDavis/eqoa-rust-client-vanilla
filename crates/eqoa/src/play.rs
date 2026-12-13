@@ -4949,7 +4949,10 @@ impl Play {
                 Event::Opcode { op: crate::cutscene::OP, data } => {
                     let active = self.cutscene.active();
                     if let Some(b) = self.cutscene.message(&data,game_ms) { self.session.send(&b); }
-                    if data == [0, 1] { self.session.send(crate::cutscene::ANNOUNCEMENT_CAP); }
+                    if data == [0, 1] {
+                        self.session.send(crate::cutscene::ANNOUNCEMENT_CAP);
+                        self.session.send(crate::cutscene::SACRIFICE_CAP);
+                    }
                     if !active && self.cutscene.active() {
                         self.autorun = false;
                         self.following = false;
@@ -5385,7 +5388,7 @@ impl Play {
                     }
                 }
                 Event::Disconnected(r) => {
-                    self.cutscene.clear_announcement();
+                    self.cutscene.clear_dungeon_hud();
                     self.rime.clear();
                     self.cinder_pool = None;
                     let text = net::session::disconnect_word(r)
@@ -5454,7 +5457,7 @@ impl Play {
                     self.stood_sent = false;
                     let (arrival, heading, here) = (player.pos, player.hpr[0], player.world == self.player.world);
                     if !here {
-                        self.cutscene.clear_announcement();
+                        self.cutscene.clear_dungeon_hud();
                         self.rime.clear();
                     }
                     let far = !here || crate::loading::far(walker_at(walker), arrival);
@@ -7241,7 +7244,7 @@ impl Play {
                     // black until the new world is entered (`world_entered`),
                     // the old one not shown while it loads
                     self.fade.set(1.0, 0.0);
-                    self.cutscene.clear_announcement();
+                    self.cutscene.clear_dungeon_hud();
                     self.rime.clear();
                     self.player.world = world as i64;
                     self.player.pos = pos;
@@ -12846,6 +12849,8 @@ impl Play {
             target_level: self.target_level(crate::settings::target_level()),
             target_hp: target.map_or(0, |e| e.p19 as i32),
             target_effects: self.target_effects(target.filter(|e| e.creature.is_some()).map(|e| e.id)),
+            sacrifice_stacks: target.filter(|e| e.creature.is_some() && e.p19 > 0)
+                .map_or(0, |e| self.cutscene.sacrifice_stacks(self.player.world, e.id)),
             target_info: self.target_info,
             self_targeted_flag: Some(self.target) == me && self.dump.player.p2c > 0,
             pet,

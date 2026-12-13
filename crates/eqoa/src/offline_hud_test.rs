@@ -115,6 +115,34 @@ pub(super) fn offline_assets() -> (esf::Library, crate::viewer::Source, std::pat
 
 #[test]
 #[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_sacrifice_target_png() {
+    let (mut lib, src, output) = offline_assets();
+    let ui = &lib.files[lib.file_named("UI.CSF").unwrap()].1;
+    let icon = ui.surfaces.iter().find(|s| s.dict_id as u32 == crate::hud::SACRIFICE_ICON).expect("Sacrifice icon");
+    assert!(icon.decode(&ui.data).unwrap().rgba.chunks_exact(4).any(|px| px[3] != 0));
+    crate::settings::testing::reset(false);
+    for (pc, count) in [(true, 15), (false, 1)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        // The mock transport has no peer. Drop its pending login before the
+        // offline render or its timeout correctly clears all dungeon HUD state.
+        p.session.conn = None;
+        p.session.drdp = drdp::Drdp::create_client(drdp::Addr { ip: [127, 0, 0, 1], port: 5000 }, p.session.now());
+        p.entities.slots[1].as_mut().unwrap().creature.as_mut().unwrap().name = "The Named King".into();
+        p.target_info = Some(2);
+        let mut msg = vec![11, 1, 0, 0, 0];
+        msg.extend_from_slice(&p.target.to_le_bytes());
+        msg.extend_from_slice(&[p.player.world as u8, count]);
+        p.cutscene.message(&msg, 0);
+        assert_eq!(p.cutscene.sacrifice_stacks(p.player.world, p.target), count);
+        let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+        let path = output.join(format!("sacrifice-{count}.png"));
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 720), path.to_str().unwrap(), Some(p)).expect("offline target HUD");
+    }
+}
+
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
 fn offline_pc_and_controller_hud_png() {
     let (mut lib, src, output) = offline_assets();
     let script = crate::viewer::Script { ms: 1000, controls: Default::default() };

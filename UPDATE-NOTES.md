@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-13 · The Named King's sacrifices
+
+- Target the King in Icetomb to see how many sacrifices he has absorbed. The gold number on the Sacrifice icon stays visible even with Debuff Icons and Buff Timers off.
+
 ## 2026-12-13 · The map stays sharp on wide screens
 
 - **The map no longer flickers between sharp and grainy on wide screens**, and no longer causes pauses of about a second while it's open. On a wide window it kept throwing away detailed pieces still on screen and redrawing them; it now keeps every piece you can see.

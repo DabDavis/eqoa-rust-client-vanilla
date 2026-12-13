@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn sacrifice_stacks_follow_the_king_across_retargets_and_clear_on_exit() {
+    let mut p = Player::default();
+    assert_eq!(SACRIFICE_CAP, &[0xC5, 0x7E, 10, 1]);
+    // The same little-endian snapshot as the server's first viewer.
+    let first = [11, 1, 0, 0, 0, 0xA1, 0x86, 1, 0, 20, 1];
+    p.message(&first, 0);
+    assert_eq!(p.sacrifice_stacks(20, 100001), 1);
+    assert_eq!(p.sacrifice_stacks(20, 100002), 0);
+    assert_eq!(p.sacrifice_stacks(19, 100001), 0);
+    p.message(&packet(11, [1, 100001], &[20, 15]), 100);
+    p.message(&first[..10], 110);
+    p.message(&packet(11, [1, 100001], &[20, 16]), 120);
+    p.message(&packet(11, [0, 100001], &[20, 0]), 130);
+    assert_eq!(p.sacrifice_stacks(20, 100001), 15);
+    p.message(&packet(11, [1, 100001], &[20, 0]), 200);
+    assert_eq!(p.sacrifice_stacks(20, 100001), 0);
+    p.message(&first, 300);
+    p.clear_dungeon_hud();
+    assert_eq!(p.sacrifice_stacks(20, 100001), 0);
+}
+
 fn packet(kind: u8, ticket: Ticket, rest: &[u8]) -> Vec<u8> {
     let mut b = reply(kind, ticket)[2..].to_vec();
     b.extend_from_slice(rest);
@@ -156,6 +178,6 @@ fn announcement_expires_and_never_starts_or_locks_the_camera() {
     p.message(&line[..8], 5000);
     assert_eq!(p.announcement(20, 5000), None);
     p.message(&line, 7000);
-    p.clear_announcement();
+    p.clear_dungeon_hud();
     assert_eq!(p.announcement(20, 7001), None);
 }

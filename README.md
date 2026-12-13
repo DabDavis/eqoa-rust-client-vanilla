@@ -716,6 +716,9 @@ or a browser (each described where it lives below):
   plate as above; Off, or on a server that sends none, nothing is drawn, as on a PS2 (a client.opt
   from before reads on as Target Window, off as Off). A server that turns Pet Effects off
   (`qol::PET_EFFECTS`) turns this off too.
+- **Icetomb sacrifices**. The Named King's target bar shows a Sacrifice icon with the total
+  absorbed this pull. The dungeon HUD sends the count for the King's object ID on each viewer's
+  connection. The icon and its gold number stay visible with Debuff Icons or Buff Timers off.
 - **Number colours by what made them** (the server owner's of 2026-11-09, of a player's
   ask "to see/change colors of damage/procs/healing for player/pets similar to the way SS
   does": "we can add the number colors to extended menu"; `numcolor.rs`): CLIENT colours
