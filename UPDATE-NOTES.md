@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · Enduring Energize can be an auto buff
+
+- **The Enduring Energize combat art can now be set to Auto-Cast**, kept up on your pet like the necromancers' pet buffs. Its description says it "heals" the pet over time, and the game read that as a pet heal (which it doesn't auto-cast) rather than as part of a buff. No other spell's auto-cast kind changed.
+
 ## 2026-12-13 · No more freezes when a crowd comes into view with a texture pack
 
 - **With a texture pack on, a crowd coming into view no longer freezes the game for a second or more.** Dyed, tinted and trimmed armour is made from the pack's textures by recolouring them, and the game made every such piece in sight in the same frame, at the pack's full size: in a busy camp that could be 20 to 40 large textures at once, over 200 MB in one frame, and with several windows open the frame rate fell to single figures. Now each piece shows the game's own texture first and turns into the pack's a moment later, a few a frame, within the same allowance the pack's other textures already keep to. The glow of an aura on armour trim waits the same way.

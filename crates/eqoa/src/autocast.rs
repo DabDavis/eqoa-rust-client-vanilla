@@ -259,7 +259,13 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 3 {
         let heal = has(&d, &["pet heal", "heal hp", "heals ", "heal your", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend", "repair"]);
         let buff = has(&d, &["buff", "proc", "increas", "empower", "strengthen", "reinforce", "mastery", "mark", "aura", "shield", "regenerat", "over time", "per tic", "min"]);
-        return (buff && !heal).then_some(Kind::Buff);
+        // a heal that lasts, laid on with the rest of a buff, is the buff's
+        // (Live petition 6065: the CM's Enduring Energize, "Raises your pet's
+        // STR, STA and DEX by 30 and heals it 68 HP per tick for 30
+        // minutes", read "heals " and could not be an auto buff, where the
+        // necromancer's pet buffs, which never say heal, could)
+        let lasts = has(&d, &["per tic", "over time", "minute", "min,", "min.", "hour"]) || d.trim_end().ends_with("min");
+        return (buff && (!heal || lasts)).then_some(Kind::Buff);
     }
     // anything wider (4) the player casts
     if !(0..=2).contains(&a.scope) {
@@ -1758,6 +1764,11 @@ mod tests {
         assert_eq!(g("Fusion", "Pet, Heal Hp by 722"), None);
         assert_eq!(g("Repair", "CM: Heals your pet. Modified by AGI."), None);
         assert_eq!(g("Ghostly Death", "Pet, Invis, 10min"), None);
+        // a heal over time laid on with the buff (Live petition 6065), and its
+        // spell's form; a pet's heal of its hit points at once still none
+        assert_eq!(g("Enduring Energize", "Raises your pet's STR, STA and DEX by 30 and heals it 68 HP per tick for 30 minutes. Modified by AGI."), Some(Kind::Buff));
+        assert_eq!(g("Energize", "Pet, Increase HP per tic by 68, Increase STR & DEX by 30, 5min"), Some(Kind::Buff));
+        assert_eq!(g("Mend Pet", "Heals your pet over time, 1min"), Some(Kind::Buff));
         assert_eq!(Kind::Buff.when_for(&ab(1, 0, "Elemental Mark", "", 3), true), "when its effect is gone from your pet");
     }
 
