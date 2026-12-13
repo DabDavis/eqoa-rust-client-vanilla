@@ -1624,6 +1624,11 @@ thread_local! {
 /// it: its bones lie inside its skin.
 const PICK_BOX_PAD: f32 = 0.3;
 
+/// The farthest a node may be from its actor and count in its box
+/// (`node_box`): past any body's reach (a dragon's wings are some 20), so a
+/// stray node cannot stretch a box over the world.
+const NODE_BOX_REACH: f32 = 60.0;
+
 /// And by this share of its own size on each side: a big body's skin, leaves
 /// and horns reach further past its bones (a treant's crown, Heirloom 4502).
 const PICK_BOX_GROW: f32 = 0.15;
@@ -1645,9 +1650,18 @@ fn pick_head(foot: glam::Vec3, name_at: Option<[f32; 3]>) -> glam::Vec3 {
 /// (`Play::creature_at_for`). None with no nodes.
 fn node_box(cs: &CSprite<Ee>, m: &Matrix44<Ee>) -> Option<([f32; 3], [f32; 3])> {
     let mut b: Option<([f32; 3], [f32; 3])> = None;
+    let at = m.mul_point(&Vect3::of(0.0, 0.0, 0.0)).to_array();
     for n in &cs.h.nodes {
+        // a node never posed (past the skeleton's level for its distance
+        // since it was made) keeps `VIMatrix44`'s zeroed default, which puts
+        // it at the world's origin: that stretched the box across the world,
+        // and a click met it anywhere (Heirloom 4546: a treant clicked, a
+        // shriek far off picked)
+        if n.world.m[3].w.0 == 0.0 {
+            continue;
+        }
         let w = Matrix44::mul(&n.world, m).mul_point(&Vect3::of(0.0, 0.0, 0.0)).to_array();
-        if !w.iter().all(|v| v.is_finite()) {
+        if !w.iter().all(|v| v.is_finite()) || (0..3).any(|k| (w[k] - at[k]).abs() > NODE_BOX_REACH) {
             continue;
         }
         let (lo, hi) = b.get_or_insert((w, w));
@@ -16164,6 +16178,34 @@ mod commands {
         p.entities.slots[1] = Some(creature(merc, -9.0, "Ralthas", 1, 3, 0));
         assert_eq!(right(&p), Some(merc), "only the side: its nearest");
         crate::settings::testing::reset(false);
+    }
+
+    /// On the disc: a body never posed has no node box (its nodes keep
+    /// `VIMatrix44`'s zeroed default, at the world's origin: a box over the
+    /// world, Heirloom 4546), and posed in its bind pose its box is its
+    /// own, about the actor (a treant's 16.6 by 12).
+    #[test]
+    fn a_body_never_posed_has_no_box() {
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let Ok(mut iso) = iso::Iso::open(&p) else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let mut lib = Library::new();
+        lib.add("CHAR.ESF", esf::Container::open(iso.read("CHAR.ESF").unwrap()).unwrap());
+        let r = lib.lookup(0x6626_2F1C).unwrap();
+        let mut cs = load_csprite(&lib, r, &mut AnimScene::default(), &mut AnimCache::new(), &mut Rand(1)).unwrap();
+        let mut m = Matrix44::identity();
+        m.m[3].x = F::new(25000.0);
+        m.m[3].z = F::new(15000.0);
+        assert_eq!(node_box(&cs, &m), None, "never posed: no box");
+        for n in &mut cs.h.nodes {
+            let bind = glam::Mat4::from_cols_array_2d(&n.inv_bind_world.to_cols()).inverse();
+            n.world = glam_to_matrix(bind.to_cols_array_2d());
+        }
+        let (lo, hi) = node_box(&cs, &m).expect("posed: a box");
+        assert!(lo[0] > 24980.0 && hi[0] < 25020.0 && lo[2] > 14980.0 && hi[2] < 15020.0, "about the actor: {lo:?} .. {hi:?}");
+        assert!(hi[0] - lo[0] > 15.0 && hi[1] - lo[1] > 11.0, "the treant's own size: {lo:?} .. {hi:?}");
     }
 
     /// A big body's breadth is clicked (Heirloom 4502: a fifth of a big
