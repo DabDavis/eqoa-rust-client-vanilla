@@ -7,6 +7,11 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+
+## 2026-12-13 · The quest tracker always shows your quest
+
+- **The quest tracker no longer shows only "+1 more"** when your quest has more lines than fit. It now shows as much of the quest as fits.
+
 ## 2026-12-13 · Repair All shows its button
 
 - **The blacksmith's Repair All bar now shows the square button to press** instead of the letters "|s" in front of it.
