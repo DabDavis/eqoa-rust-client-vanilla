@@ -281,7 +281,14 @@ impl Blacksmith {
                 Some(q) => format!("|sRepair All ({} {})", q.total, word(479)),
             };
             let color = if self.payable_quote(view.coin).is_some() { [1.0; 4] } else { [0.66, 0.66, 0.66, 1.0] };
-            vui.blit_bar(r, &wide(&label), color, REPAIR_ALL_BAR, 33, 34, REPAIR_ALL_WIDTH, 0, 1.0, 0, true);
+            // the bar, then its label by the window's text (Heirloom 4558:
+            // `BlitBar`'s plain string wrote the |s as "|s", where the
+            // window's text draws the square button)
+            vui.blit_bar(r, &[], color, REPAIR_ALL_BAR, 33, 34, REPAIR_ALL_WIDTH, 0, 1.0, 0, true);
+            let label = wide(&label);
+            let [x, y] = REPAIR_ALL_BAR;
+            let w = self.window.text_width(vui, r, &label);
+            self.window.draw_text_internal(vui, r, &label, x + REPAIR_ALL_WIDTH / 2 - w / 2, y + vui.entry(34).uv1[1] / 2 - 3, color, 1);
         }
     }
 }

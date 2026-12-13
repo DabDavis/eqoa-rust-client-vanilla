@@ -6,6 +6,11 @@ in the same push as the changes it describes. The dev release's page shows them
 is put on the page by `.github/workflows/notes.yml`.
 
 
+
+## 2026-12-13 · Repair All shows its button
+
+- **The blacksmith's Repair All bar now shows the square button to press** instead of the letters "|s" in front of it.
+
 ## 2026-12-13 · Clicks no longer pick players off screen
 
 - **Clicking a creature no longer sometimes picks a player who isn't on your screen.** A creature's clickable area now only counts where the creature actually stands and at its own size, so a click on Bruce Buffer gets Bruce Buffer. Bug reports also now always name the creature a click picked, wherever it was. A creature that has just left no longer leaves a clickable spot behind where it stood.
