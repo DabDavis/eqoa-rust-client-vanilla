@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-13 · Big creatures clickable all over, close up too
+
+- **A big creature (a treant, say) can now be clicked anywhere on its body, even close up, and a dead one anywhere on its corpse.** The last two updates still failed when the camera was near a large body, or over a large corpse lying lengthways: then only its head took the click. Clicks now meet the body itself in the world, however close the camera is.
+
 ## 2026-12-13 · Clicking a big creature works with others around it
 
 - **Clicking a big creature's body now picks it even when other creatures, mercs or pets stand behind it.** With the last update, anyone standing behind a big creature could still take a click aimed at its body. Now the creature nearest to you under the pointer is the one picked. The clickable area also reaches a little further out on big bodies, to cover leaves, horns and limbs beyond the skeleton (a treant's crown, for one).

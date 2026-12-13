@@ -1651,24 +1651,35 @@ fn node_box(cs: &CSprite<Ee>, m: &Matrix44<Ee>) -> Option<([f32; 3], [f32; 3])> 
     b
 }
 
-/// Whether window point `cursor` falls in the screen rectangle of world box
-/// `b` grown by `pad` and by `grow` of its own size on each side (projected
-/// by `px`), and its centre's depth: a body's breadth clicked
-/// (`Play::creature_at_for`), ranked against other creatures where the body
-/// stands. None when any corner is behind the camera.
-fn in_box_on_screen(cursor: glam::Vec2, b: ([f32; 3], [f32; 3]), pad: f32, grow: f32, px: impl Fn(glam::Vec3) -> Option<(glam::Vec2, f32)>) -> Option<f32> {
+/// Where the click's ray from `near` to `far` (the window point unprojected
+/// to the near and far planes) first meets world box `b`, grown by `pad`
+/// and by `grow` of its own size on each side: a body's breadth clicked
+/// (`Play::creature_at_for`). A ray in the world, not the box's corners on
+/// the screen, so a big body close to the camera (a treant beside its
+/// fighters, one lying dead) is met however near: its corners behind the
+/// camera had refused it whole (Heirloom 4502). The point is `near` when the
+/// ray starts inside the box.
+fn ray_meets_box(near: glam::Vec3, far: glam::Vec3, b: ([f32; 3], [f32; 3]), pad: f32, grow: f32) -> Option<glam::Vec3> {
     let (lo, hi) = (glam::Vec3::from(b.0), glam::Vec3::from(b.1));
     let g = (hi - lo) * grow + pad;
     let (lo, hi) = (lo - g, hi + g);
-    let (mut min, mut max) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
-    let (_, depth) = px((lo + hi) * 0.5)?;
-    for k in 0..8 {
-        let c = glam::Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
-        let (at, _) = px(c)?;
-        min = min.min(at);
-        max = max.max(at);
+    let d = far - near;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for k in 0..3 {
+        if d[k].abs() < 1e-9 {
+            if near[k] < lo[k] || near[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, c) = ((lo[k] - near[k]) / d[k], (hi[k] - near[k]) / d[k]);
+        t0 = t0.max(a.min(c));
+        t1 = t1.min(a.max(c));
+        if t0 > t1 {
+            return None;
+        }
     }
-    (cursor.cmpge(min).all() && cursor.cmple(max).all()).then_some(depth)
+    Some(near + d * t0)
 }
 
 /// A server's mercenary: a creature of a pet's name colour (3, which
@@ -7390,6 +7401,14 @@ impl Play {
             (c.w > 0.0).then(|| (glam::Vec2::new((c.x / c.w + 1.0) * 0.5 * w, (1.0 - c.y / c.w) * 0.5 * h), c.w))
         };
         let cursor = glam::Vec2::new(at.0 as f32, at.1 as f32);
+        // the click's ray: the window point on the near and far planes
+        // (depth 0 and 1), for the bodies' boxes
+        let ray = {
+            let inv = view_proj.inverse();
+            let ndc = glam::Vec2::new(cursor.x / w * 2.0 - 1.0, 1.0 - cursor.y / h * 2.0);
+            let (n, f) = (inv * glam::Vec4::new(ndc.x, ndc.y, 0.0, 1.0), inv * glam::Vec4::new(ndc.x, ndc.y, 1.0, 1.0));
+            (n.w.abs() > 1e-12 && f.w.abs() > 1e-12).then(|| (n.truncate() / n.w, f.truncate() / f.w))
+        };
         let me = self.self_id32();
         let merc_shown = crate::settings::mercs_shown();
         let mut best: Option<(u32, u8, f32)> = None;
@@ -7406,16 +7425,21 @@ impl Play {
             let (Some((a, depth)), Some((b, _))) = (px(foot), px(head)) else { continue };
             let reach = ((b - a).length() * 0.25).max(12.0);
             // its upright, as ever, or (Heirloom 4502: a big creature's
-            // clickable part was a fifth of it) anywhere on its body's box,
-            // at the depth of the box's middle: the nearest the camera wins,
-            // so a small creature before a big one is the one clicked, and
-            // one behind it (a merc fighting it) no longer takes the click
+            // clickable part was a fifth of it) anywhere on its body's box
+            // the click's ray meets, at the depth of the box's middle (where
+            // the ray met it, the middle behind the camera): the nearest the
+            // camera wins, so a small creature before a big one is the one
+            // clicked, and one behind it (a merc fighting it) is not
             let depth = if crate::mouse::to_segment(cursor, a, b) <= reach {
                 depth
             } else {
-                match self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).and_then(|bx| in_box_on_screen(cursor, bx, PICK_BOX_PAD, PICK_BOX_GROW, px)) {
-                    Some(d) => d,
-                    None => continue,
+                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box);
+                let met = bx.zip(ray).and_then(|(bx, (n, f))| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW).map(|at| (bx, at)));
+                let Some((bx, at)) = met else { continue };
+                let middle = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5;
+                match (px(middle), px(at)) {
+                    (Some((_, d)), _) | (None, Some((_, d))) => d,
+                    (None, None) => 0.0,
                 }
             };
             let rank = (interact && self.own_side(e)) as u8;
@@ -16102,19 +16126,21 @@ mod commands {
     }
 
     /// A big body's breadth is clicked (Heirloom 4502: a fifth of a big
-    /// creature took a click): a point in its node box's screen rectangle,
-    /// grown by the pad, hits; one outside misses; a corner behind the
-    /// camera refuses.
+    /// creature took a click): the click's ray meets its node box, grown by
+    /// the pad and by its size, from outside or from within (the camera
+    /// close by), and misses past its side or when the box is behind it.
     #[test]
-    fn a_body_box_is_clicked_across_its_breadth() {
-        // a plain projection: x and y straight to window pixels, z the depth
-        let px = |p: glam::Vec3| (p.z > 0.0).then(|| (glam::Vec2::new(p.x * 10.0 + 320.0, 240.0 - p.y * 10.0), p.z));
+    fn a_body_box_is_met_by_the_clicks_ray() {
+        let v3 = glam::Vec3::new;
         let b = ([-8.0, 0.0, 10.0], [8.0, 4.0, 14.0]);
-        assert_eq!(in_box_on_screen(glam::Vec2::new(390.0, 220.0), b, 0.0, 0.0, px), Some(12.0), "inside, at its middle's depth");
-        assert_eq!(in_box_on_screen(glam::Vec2::new(402.0, 240.0), b, 0.0, 0.0, px), None, "past its side");
-        assert_eq!(in_box_on_screen(glam::Vec2::new(402.0, 240.0), b, 0.3, 0.0, px), Some(12.0), "the pad takes a near miss");
-        assert_eq!(in_box_on_screen(glam::Vec2::new(410.0, 240.0), b, 0.0, 0.15, px), Some(12.0), "a big body grows with its size (16 wide: 2.4 a side)");
-        assert_eq!(in_box_on_screen(glam::Vec2::new(320.0, 220.0), ([-8.0, 0.0, -1.0], [8.0, 4.0, 14.0]), 0.0, 0.0, px), None, "behind the camera");
+        let (n, f) = (v3(0.0, 2.0, 0.0), v3(0.0, 2.0, 100.0));
+        assert_eq!(ray_meets_box(n, f, b, 0.0, 0.0), Some(v3(0.0, 2.0, 10.0)), "its front face");
+        assert_eq!(ray_meets_box(v3(9.0, 2.0, 0.0), v3(9.0, 2.0, 100.0), b, 0.0, 0.0), None, "past its side");
+        assert!(ray_meets_box(v3(8.2, 2.0, 0.0), v3(8.2, 2.0, 100.0), b, 0.3, 0.0).is_some(), "the pad takes a near miss");
+        assert!(ray_meets_box(v3(10.0, 2.0, 0.0), v3(10.0, 2.0, 100.0), b, 0.0, 0.15).is_some(), "a big body grows with its size (16 wide: 2.4 a side)");
+        assert_eq!(ray_meets_box(v3(0.0, 2.0, 12.0), v3(0.0, 2.0, 100.0), b, 0.0, 0.0), Some(v3(0.0, 2.0, 12.0)), "the camera within it: met where the ray starts");
+        assert_eq!(ray_meets_box(v3(0.0, 2.0, 20.0), v3(0.0, 2.0, 100.0), b, 0.0, 0.0), None, "behind the camera");
+        assert!(ray_meets_box(v3(-30.0, 2.0, 12.0), v3(30.0, 2.0, 12.0), b, 0.0, 0.0).is_some(), "lengthways along it, as a corpse lying across the view");
     }
 
     /// A small body's upright is picked `MIN_PICK_HEIGHT` tall at least (a
