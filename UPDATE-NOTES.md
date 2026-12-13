@@ -9,6 +9,11 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+
+## 2026-12-13 · The map stays sharp on wide screens
+
+- **The map no longer flickers between sharp and grainy on wide screens**, and no longer causes pauses of about a second while it's open. On a wide window it kept throwing away detailed pieces still on screen and redrawing them; it now keeps every piece you can see.
+
 ## 2026-12-13 · No more clicks on creatures right under the camera
 
 - **A creature right below or beside the camera, out of view, no longer catches your clicks.** Its clickable reach could stretch across the whole screen; it's now limited to a sensible size around creatures you can actually see.

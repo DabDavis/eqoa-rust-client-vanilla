@@ -1821,11 +1821,8 @@ impl Map {
             l.map.write(cx.queue, t, [0, 0], TILE, TILE, &px);
             w.tiles.insert(zi, (t, frame));
         }
-        // the least lately wanted let go past the limit
-        while w.tiles.len() > MAX_TILES {
-            let Some((&zi, &(t, _))) = w.tiles.iter().min_by_key(|(_, (_, used))| *used) else { break };
+        for t in let_go(&mut w.tiles, frame) {
             l.map.free(t);
-            w.tiles.remove(&zi);
         }
     }
 
@@ -2361,6 +2358,26 @@ fn budget(b: (Duration, f32), dt: f32) -> Duration {
 /// The tiles worth having for view `v` in a `size` window: the cells it
 /// shows, nearest its middle first, while an overview texel would be more
 /// than two pixels across.
+/// The tiles let go past `MAX_TILES` (their textures, to free): the least
+/// lately wanted first, never one wanted this frame or the last (`frame`;
+/// the asks stamp after the pictures are taken): the view's 40 and the
+/// minimap's zones together could pass the limit, and a tile let go while on
+/// screen was asked for again the next frame and made again, over and over,
+/// the overview's coarse picture showing between (Heirloom 4565: a
+/// 3440-wide window, the map grainy and a 1.2 s frame every 2 s).
+fn let_go(tiles: &mut BTreeMap<usize, (usize, u64)>, frame: u64) -> Vec<usize> {
+    let mut out = Vec::new();
+    while tiles.len() > MAX_TILES {
+        let Some((&zi, &(t, used))) = tiles.iter().min_by_key(|(_, (_, used))| *used) else { break };
+        if used + 1 >= frame {
+            break;
+        }
+        tiles.remove(&zi);
+        out.push(t);
+    }
+    out
+}
+
 fn wanted_tiles(cells: &cells::Cells, v: View, size: (u32, u32)) -> Vec<usize> {
     if v.scale > TILE_SCALE {
         return Vec::new();

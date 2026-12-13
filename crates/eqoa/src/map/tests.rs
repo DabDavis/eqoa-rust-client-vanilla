@@ -1192,3 +1192,16 @@ fn m_in_a_town_opens_the_towns_map() {
     assert!(m.town().is_none() && m.follow, "Town Map First off: the world's view");
     crate::settings::testing::reset(false);
 }
+
+/// Past the limit the least lately wanted tiles go, never one wanted this
+/// frame or the last (Heirloom 4565: the view's 40 and the minimap's zones
+/// together let go tiles on screen, made again every frame). The control: an
+/// old one goes.
+#[test]
+fn tiles_on_screen_are_never_let_go() {
+    let mut tiles: BTreeMap<usize, (usize, u64)> = (0..MAX_TILES + 4).map(|zi| (zi, (zi, 100))).collect();
+    assert!(let_go(&mut tiles, 101).is_empty(), "all wanted last frame: none go");
+    assert_eq!(tiles.len(), MAX_TILES + 4);
+    tiles.insert(999, (999, 50));
+    assert_eq!(let_go(&mut tiles, 101), vec![999], "the control: the old one goes, the rest kept");
+}
