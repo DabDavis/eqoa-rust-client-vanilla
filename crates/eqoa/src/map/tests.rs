@@ -264,7 +264,32 @@ fn the_view_wants_the_tiles_it_shows() {
     let far = View { center: FREEPORT, scale: TILE_SCALE * 1.01 };
     assert!(wanted_tiles(&cells, far, size).is_empty(), "the control: too far out");
     let wide = View { center: [15000.0, 17000.0], scale: TILE_SCALE * 0.99 };
-    assert_eq!(wanted_tiles(&cells, wide, (8000, 8000)).len(), MAX_TILES);
+    let all = cells.zone_at.iter().flatten().count();
+    assert_eq!(wanted_tiles(&cells, wide, (8000, 8000)).len(), all.min(MOST_TILES));
+}
+
+/// Heirloom 4571: a 3440x1440 window, just in past the scale tiles are
+/// wanted, shows more cells than `MAX_TILES`; every one shown is held, none
+/// left to the overview's coarse picture. The control: a small window keeps
+/// `MAX_TILES`, and no window passes `MOST_TILES`.
+#[test]
+fn a_wide_window_holds_a_tile_for_every_cell_it_shows() {
+    let cells = cells::Cells::new(&tunaria());
+    let size = (3440, 1440);
+    let v = View { center: [15000.0, 17000.0], scale: TILE_SCALE * 0.99 };
+    let s = v.shown(size);
+    let shown = (0..cells.len())
+        .filter(|&c| cells.zone_at[c].is_some())
+        .filter(|&c| {
+            let r = cells.rect(c);
+            !(r[2] < s[0] || r[0] > s[2] || r[3] < s[1] || r[1] > s[3])
+        })
+        .count();
+    assert!(shown > MAX_TILES, "{shown}");
+    assert_eq!(wanted_tiles(&cells, v, size).len(), shown);
+    assert!(tile_limit(size) >= shown);
+    assert_eq!(tile_limit((800, 600)), MAX_TILES, "the control: a small window");
+    assert_eq!(tile_limit((16000, 16000)), MOST_TILES);
 }
 
 /// The compass's rose is where a click opens the map: its middle and its
@@ -1200,8 +1225,8 @@ fn m_in_a_town_opens_the_towns_map() {
 #[test]
 fn tiles_on_screen_are_never_let_go() {
     let mut tiles: BTreeMap<usize, (usize, u64)> = (0..MAX_TILES + 4).map(|zi| (zi, (zi, 100))).collect();
-    assert!(let_go(&mut tiles, 101).is_empty(), "all wanted last frame: none go");
+    assert!(let_go(&mut tiles, 101, MAX_TILES).is_empty(), "all wanted last frame: none go");
     assert_eq!(tiles.len(), MAX_TILES + 4);
     tiles.insert(999, (999, 50));
-    assert_eq!(let_go(&mut tiles, 101), vec![999], "the control: the old one goes, the rest kept");
+    assert_eq!(let_go(&mut tiles, 101, MAX_TILES), vec![999], "the control: the old one goes, the rest kept");
 }

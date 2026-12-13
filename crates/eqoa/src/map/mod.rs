@@ -140,6 +140,18 @@ const PLAY_DELAY: Duration = Duration::from_secs(5);
 /// overview texel (15.6 units) is more than two pixels across.
 const MAX_TILES: usize = 40;
 const TILE_SCALE: f32 = 2000.0 / 128.0 / 2.0;
+/// The most tiles a window's limit (`tile_limit`) goes to (180 MB).
+const MOST_TILES: usize = 128;
+
+/// The tiles held for a `size` window: as many as its cells at the scale
+/// tiles are first wanted (`TILE_SCALE`), a row and a column more for the
+/// edges, at least `MAX_TILES` and at most `MOST_TILES` (Heirloom 4571: a
+/// 3440x1440 window shows 15 by 7 cells there, and held only the 40 nearest
+/// the middle, the rest the overview's coarse picture: grainy).
+fn tile_limit(size: (u32, u32)) -> usize {
+    let across = |px: u32| (px as f32 * TILE_SCALE / cells::CELL).ceil() as usize + 1;
+    (across(size.0) * across(size.1)).clamp(MAX_TILES, MOST_TILES)
+}
 
 /// A zoom step (L1, R1, + and -, a wheel's notch), and the right stick's
 /// and the held keys' zoom and pan a second at full push.
@@ -1821,7 +1833,7 @@ impl Map {
             l.map.write(cx.queue, t, [0, 0], TILE, TILE, &px);
             w.tiles.insert(zi, (t, frame));
         }
-        for t in let_go(&mut w.tiles, frame) {
+        for t in let_go(&mut w.tiles, frame, tile_limit(cx.size)) {
             l.map.free(t);
         }
     }
@@ -2358,16 +2370,16 @@ fn budget(b: (Duration, f32), dt: f32) -> Duration {
 /// The tiles worth having for view `v` in a `size` window: the cells it
 /// shows, nearest its middle first, while an overview texel would be more
 /// than two pixels across.
-/// The tiles let go past `MAX_TILES` (their textures, to free): the least
+/// The tiles let go past `limit` (`tile_limit`; their textures, to free): the least
 /// lately wanted first, never one wanted this frame or the last (`frame`;
 /// the asks stamp after the pictures are taken): the view's 40 and the
 /// minimap's zones together could pass the limit, and a tile let go while on
 /// screen was asked for again the next frame and made again, over and over,
 /// the overview's coarse picture showing between (Heirloom 4565: a
 /// 3440-wide window, the map grainy and a 1.2 s frame every 2 s).
-fn let_go(tiles: &mut BTreeMap<usize, (usize, u64)>, frame: u64) -> Vec<usize> {
+fn let_go(tiles: &mut BTreeMap<usize, (usize, u64)>, frame: u64, limit: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    while tiles.len() > MAX_TILES {
+    while tiles.len() > limit {
         let Some((&zi, &(t, used))) = tiles.iter().min_by_key(|(_, (_, used))| *used) else { break };
         if used + 1 >= frame {
             break;
@@ -2395,7 +2407,7 @@ fn wanted_tiles(cells: &cells::Cells, v: View, size: (u32, u32)) -> Vec<usize> {
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out.into_iter().take(MAX_TILES).map(|(_, zi)| zi).collect()
+    out.into_iter().take(tile_limit(size)).map(|(_, zi)| zi).collect()
 }
 
 /// How a keyboard key works the map while it is up, by its name (the

@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-13 · The whole map sharp on big screens
+
+- On a large or wide screen, the edges of the map stayed grainy when zoomed in. It now keeps a sharp picture for every part on screen.
+
 ## 2026-12-13 · The Named King's sacrifices
 
 - Target the King in Icetomb to see how many sacrifices he has absorbed. The gold number on the Sacrifice icon stays visible even with Debuff Icons and Buff Timers off.
