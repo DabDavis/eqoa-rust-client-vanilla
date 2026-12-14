@@ -220,6 +220,7 @@ impl Play {
             hp: self.stats.stat[7],
             hp_max: self.stats.stat[8],
             power: self.stats.stat[9],
+            alchemist_pack: (self.dump.player.class == 14 && me.is_some()).then_some(self.dump.inventory.items.as_slice()),
             has_pet: self.pet_id != u32::MAX,
             pet: (self.pet_id != u32::MAX).then_some(self.pet_id),
             pet_effects: self.auto_pet_effects(),
@@ -455,6 +456,24 @@ mod tests {
         p.session.mercs = Some(net::session::Mercs { own: true, names: vec!["Carian".into()], owners: vec!["Healer".into()], classes: vec![(0, 0)] });
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!(uses(&mut p, &sent), [(1, 0x300)], "its merc at 20%");
+    }
+
+    #[test]
+    fn an_alchemist_brews_at_self_and_keeps_the_selected_target() {
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let a = net::dump::Ability { desc: "SELF Summons Acidic Potion".into(), ..ability(7, 2, "Acidic Mixture", 0) };
+        let (mut p, sent) = rig(&[a]);
+        p.dump.player.class = 14;
+        p.entities.slots[5] = Some(creature(0x300, 0, [5.0, 0.0, 0.0]));
+        p.target = 0x300;
+        p.autocast_command("3");
+        assert_eq!(p.autocast.on.get(&7), Some(&Kind::Potion));
+        p.auto_frame_at(glam::Vec3::ZERO);
+        assert_eq!(uses(&mut p, &sent), [(2, 0x100)]);
+        assert_eq!(p.target, 0x300);
+        assert!(!p.auto_attack);
+        p.autocast_command("Acidic Mixture");
+        assert!(!p.autocast.on.contains_key(&7));
     }
 
     /// An attack slot in a fight sends the press's 0x0032 (the token, its

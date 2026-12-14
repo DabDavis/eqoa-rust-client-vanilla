@@ -10,6 +10,12 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · Auto-Cast for Alchemist potions
+
+- Turn on **Auto-Cast** for a potion recipe by right-clicking its quick-bar slot, long-pressing on touch, holding **○** or **E** for a second, or typing **/autocast** followed by the slot number.
+- You'll make another batch when the spell is ready and you have enough power and room. Brewing pauses when the stack fills and resumes when there's space. It leaves your target selected and never drinks or throws the potions.
+- If **/autocast** lists an old recipe as a buff, toggle that slot off and on once to switch it to potion making.
+
 ## 2026-12-14 · Move and resize the Controller interface
 
 - Type **/hud** or turn on **Move HUD**. Press **L3** to toggle the cursor, move it with the left stick and hold **X** to drag a panel or its corner. Mouse and touch work too. Choose **Lock** when done.

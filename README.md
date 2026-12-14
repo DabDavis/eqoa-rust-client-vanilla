@@ -792,7 +792,10 @@ or a browser (each described where it lives below):
   in a fight (the attack held, or a hit given or taken in the last 10 s) at a living
   creature targeted within the ability's range; a buff when its effect (by name, channel
   0x43) is not on the player, or, once its length has been seen, 6 s before its end; a
-  summoning with no pet; a heal below half health. Auto-Cast Group Heals (Heirloom petition
+  summoning with no pet; a heal below half health. An Alchemist's potion recipe casts
+  on the Alchemist when ready, after other auto slots, while the pack or the existing
+  stack has room. The usual toggle recognizes the recipe and keeps it per character.
+  Auto-Cast Group Heals (Heirloom petition
   3915; on by default, a cleric's, a druid's or a shaman's alone): a heal cast at a target
   goes to the lowest of the player, its group (a merc in the group is one) and its own mercs
   below half health, in its range and without its effect on them (Group Effects), as a press
