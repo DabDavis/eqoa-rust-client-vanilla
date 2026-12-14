@@ -1675,7 +1675,13 @@ impl Map {
         self.arrive(cx.player, cx.world);
         let name = cx.lib.files.get(WORLD_FILE).map(|f| f.0.clone()).unwrap_or_default();
         let era = cx.lib.era_of(WORLD_FILE);
-        let r = renew(self.layers.as_ref().map(|l| l.view), cx.lib.view(), self.home.as_ref().or(self.world.as_ref()).map(|w| (w.name.as_str(), w.era)), &name, era);
+        let mut r = renew(self.layers.as_ref().map(|l| l.view), cx.lib.view(), self.home.as_ref().or(self.world.as_ref()).map(|w| (w.name.as_str(), w.era)), &name, era);
+        // HD Map turned on or off: the world's map made again at the new
+        // detail, from its own cache, looking where it was
+        if !r.world && self.home.is_none() && self.world.as_ref().is_some_and(|w| w.builder.tile != cells::tile_px()) {
+            r.world = true;
+            r.keep_view = true;
+        }
         if r.layers || r.world {
             // the player's world again first (`places`): a new world, or the
             // art turned, makes it again
@@ -1799,9 +1805,12 @@ impl Map {
         }
         let ranges: Vec<(u64, usize)> = (0..lib.zone_count(WORLD_FILE)).map(|z| lib.zone_range(WORLD_FILE, z).unwrap_or((0, 0))).collect();
         let key = cells::cache_key(&name, &c.data, &ranges);
+        let tile = cells::tile_px();
+        let key = if tile == TILE { key } else { cells::hd_key(&key) };
         let store = store::open(&key);
         let source = source(lib);
-        let builder = Builder::new(WORLD_FILE, &bounds, store, source);
+        let mut builder = Builder::new(WORLD_FILE, &bounds, store, source);
+        builder.tile = tile;
         let overview = self.layers.as_mut().map(|l| {
             let (w, h) = builder.cells.overview_size();
             l.map.texture(cx.device, w.max(1), h.max(1), OVERVIEW_LEVELS)
@@ -1829,8 +1838,12 @@ impl Map {
             if !wanted.contains(&zi) || w.tiles.contains_key(&zi) {
                 continue;
             }
-            let t = l.map.texture(cx.device, TILE, TILE, render::map::full_chain(TILE, TILE));
-            l.map.write(cx.queue, t, [0, 0], TILE, TILE, &px);
+            let n = w.builder.tile;
+            if px.len() != (n * n * 4) as usize {
+                continue;
+            }
+            let t = l.map.texture(cx.device, n, n, render::map::full_chain(n, n));
+            l.map.write(cx.queue, t, [0, 0], n, n, &px);
             w.tiles.insert(zi, (t, frame));
         }
         for t in let_go(&mut w.tiles, frame, tile_limit(cx.size)) {

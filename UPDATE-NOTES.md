@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · HD Map
+
+- **New option: Extended > Map & Quests > Map > HD Map** (off by default). It draws the map's zone pictures at twice the detail, so the map stays sharp on large and tall screens and when zoomed in. The first time you open the map with it on, the zones are drawn again in HD and kept for next time. It uses more graphics memory, so leave it off on phones and older computers.
+
 ## 2026-12-14 · Clicks land on the creature you click
 
 - **Clicking right on a creature's body now targets it**: its head, torso, arms and legs as they are drawn and animated. Before, a click on an arm or the edge of a body could miss, or pick a bigger creature standing beside it.

@@ -2024,6 +2024,10 @@ pub struct ClientOptions {
     /// (`feet`); off, the game's: the body on the one floor point under it, the
     /// uphill foot in the hill.
     pub feet_on_slopes: bool,
+    /// HD Map (Heirloom 4576: the map grainy on a 3440x1440 screen): each
+    /// zone's map picture drawn and kept at twice the detail (`map::cells`
+    /// TILE_HD), off by default; from the next world's map.
+    pub map_hd: bool,
     /// Environment: how much of the effect volumes placed in the world
     /// (ground fog, dust, falling leaves, light shafts, the flocks of birds:
     /// `fx`) is drawn, 0 to 100 in tens: 100, the game's, as it draws them;
@@ -2588,6 +2592,7 @@ impl Default for ClientOptions {
             flora: SHARE_FULL,
             shadows: true,
             feet_on_slopes: true,
+            map_hd: false,
             environment: SHARE_FULL,
             weather: SHARE_FULL,
             foliage_density: 1,
@@ -3065,6 +3070,9 @@ impl ClientOptions {
             s.push_str("character_reflections=on\n");
         }
         // Improved Sky only when on
+        if self.map_hd {
+            s.push_str("map_hd=on\n");
+        }
         if self.improved_sky {
             s.push_str("improved_sky=on\n");
         }
@@ -3534,6 +3542,8 @@ impl ClientOptions {
                 ("improved_water", "off") => c.improved_water = false,
                 ("character_reflections", "on") => c.character_reflections = true,
                 ("character_reflections", "off") => c.character_reflections = false,
+                ("map_hd", "on") => c.map_hd = true,
+                ("map_hd", "off") => c.map_hd = false,
                 ("improved_sky", "on") => c.improved_sky = true,
                 ("improved_sky", "off") => c.improved_sky = false,
                 ("shadows", "on") => c.shadows = true,
@@ -4940,6 +4950,11 @@ pub fn map_towns() -> bool {
 /// Feet on Slopes now (`ClientOptions::feet_on_slopes`, `feet`).
 pub fn feet_on_slopes() -> bool {
     client().feet_on_slopes
+}
+
+/// HD Map now (`ClientOptions::map_hd`).
+pub fn map_hd() -> bool {
+    client().map_hd
 }
 
 /// Town Map First now (`ClientOptions::town_map`).
@@ -7047,6 +7062,18 @@ mod tests {
 
     /// Feet on Slopes (the owner's of 2026-11-26): on by default, a client.opt
     /// without the key reads on, and it is written only when off.
+    #[test]
+    fn hd_map_is_off_unless_turned_on() {
+        let d = ClientOptions::default();
+        assert!(!d.map_hd, "off by default");
+        assert!(!d.to_text().contains("map_hd"));
+        assert!(!ClientOptions::from_text("lod=on\n").map_hd, "an old client.opt");
+        let t = ClientOptions { map_hd: true, ..Default::default() }.to_text();
+        assert!(t.contains("map_hd=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t).map_hd, "round trip");
+        assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
+    }
+
     #[test]
     fn feet_on_slopes_is_on_unless_turned_off() {
         let d = ClientOptions::default();

@@ -1234,6 +1234,8 @@ impl WndOptions {
                     41 => c.map = !c.map,
                     // Town Map First: from the next M (`map::Map::show`)
                     TOWN_MAP => c.town_map = !c.town_map,
+                    // HD Map: from the next world's map (`map::Map`)
+                    MAP_HD => c.map_hd = !c.map_hd,
                     // Minimap: drawn or not from the next frame (`map::mini`)
                     42 => c.minimap = !c.minimap,
                     // Map Pointer: the dart on the minimap and the map turned
@@ -2937,6 +2939,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (MASTER_VOLUME, "Master Volume"),
     (HUD_SAVE, "Save HUD Layout"),
     (TOWN_MAP, "Town Map First"),
+    (MAP_HD, "HD Map"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FIELD_OF_VIEW, "Field of View"),
     (MAX_BRIGHTNESS, "Max Brightness"),
@@ -3179,6 +3182,9 @@ pub(crate) const HUD_SAVE: i32 = 341;
 /// Town Map First's (Live petition 5650): M in a town opens the map on the
 /// town (`map::Map::show`), on UI's Map page.
 pub(crate) const TOWN_MAP: i32 = 342;
+/// HD Map's (Heirloom 4576, off by default): the map's zone pictures at
+/// twice the detail, on UI's Map page.
+pub(crate) const MAP_HD: i32 = 488;
 /// Feet on Slopes' (the owner's of 2026-11-26, on by default): a biped's legs
 /// fitted to the ground under each foot (`feet`), on Graphics' Characters page.
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
@@ -3487,7 +3493,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
     Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
     // Map & Quests
-    Category { name: "Map", items: &[41, 42, TOWN_MAP, 87, 91, 43], note: Note::None, folder: F_MAP },
+    Category { name: "Map", items: &[41, 42, TOWN_MAP, MAP_HD, 87, 91, 43], note: Note::None, folder: F_MAP },
     Category { name: "Quests", items: &[44, 45, 85], note: Note::None, folder: F_MAP },
     Category { name: "Minimap Colors", items: &[300, 301, 302, 303, 304, 305, 306, crate::minimapcolor::SPELLS_SHOWN_ITEM], note: Note::None, folder: F_MAP },
     // Combat: the automation, the attacks and weapon sets, the floating
@@ -3887,6 +3893,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         29 => on_off(c.update_notices),
         41 => on_off(c.map),
         TOWN_MAP => on_off(c.town_map),
+        MAP_HD => on_off(c.map_hd),
         42 => on_off(c.minimap),
         87 => wide(c.map_pointer.name()),
         91 => on_off(c.minimap_scroll),
@@ -6495,7 +6502,7 @@ mod tests {
             assert_eq!(
                 of(&["Map & Quests"]),
                 vec![
-                    ("Map", vec!["Map", "Minimap", "Town Map First", "Map Pointer", "Minimap Scroll Frame", "Camp & Coach Markers"]),
+                    ("Map", vec!["Map", "Minimap", "Town Map First", "HD Map", "Map Pointer", "Minimap Scroll Frame", "Camp & Coach Markers"]),
                     ("Quests", vec!["Quest Helper", "Quest Tracker", "Overhead Quest Marks"]),
                     ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
                 ],
