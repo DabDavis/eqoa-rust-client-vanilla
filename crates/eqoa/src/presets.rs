@@ -13,10 +13,12 @@
 //! Filtering 4x (his "dybamic lighting and shadows should be on for medium for
 //! sure, and improved sky if its not too texing, foliage reacts as well, and
 //! 2x distance": Improved Sky measured under a millisecond a frame on a
-//! card). High adds the rest of the lighting (HDR, Glow's Halo, Ambient
+//! card). Medium also blends nearby terrain edges and shows wet surfaces
+//! during rain. High adds Material Detail's texture samples and the rest of
+//! the lighting (HDR, Glow's Halo, Ambient
 //! Occlusion), Edge Smoothing, Improved Water, twice the plants, 96
 //! characters (his "high 90's or low 100's"), World Distance 1.5x. Ultra is
-//! every row at its most, ray tracing with Bounce light and World Distance
+//! every row at its most, including Procedural Grass, ray tracing with Bounce light and World Distance
 //! 3x too; it is never put on by itself. (World Distance came after the
 //! values were reviewed; his "Yes, those values": Retail, Retail, 1.5x, 3x.)
 //!
@@ -62,6 +64,7 @@ struct Look {
     shadow_distance: u16,
     hdr_lighting: bool,
     glow: GlowLook,
+    material_detail: bool,
     ambient_occlusion: bool,
     // Ray Tracing
     ray_tracing: bool,
@@ -76,11 +79,14 @@ struct Look {
     improved_water: bool,
     character_reflections: bool,
     improved_sky: bool,
+    terrain_blending: bool,
+    wet_surfaces: bool,
     // Foliage
     flora: u8,
     foliage_density: u8,
     foliage_distance: u16,
     foliage_reacts: bool,
+    procedural_grass: bool,
     // Characters
     entity_slots: u8,
     entity_view: u16,
@@ -98,6 +104,7 @@ const LOW: Look = Look {
     shadow_distance: crate::settings::SHADOW_DISTANCE_GAME,
     hdr_lighting: false,
     glow: GlowLook::Off,
+    material_detail: false,
     ambient_occlusion: false,
     ray_tracing: false,
     traced_light: 0,
@@ -109,10 +116,13 @@ const LOW: Look = Look {
     improved_water: false,
     character_reflections: false,
     improved_sky: false,
+    terrain_blending: false,
+    wet_surfaces: false,
     flora: 0,
     foliage_density: 1,
     foliage_distance: vi::flora::DISTANCE_RETAIL,
     foliage_reacts: false,
+    procedural_grass: false,
     entity_slots: crate::settings::ENTITY_SLOTS_GAME,
     entity_view: crate::settings::ENTITY_VIEW_GAME,
     // on: the game's levels, cheaper than every body at its nearest
@@ -130,6 +140,9 @@ const MEDIUM: Look = Look {
     environment: crate::settings::SHARE_FULL,
     weather: crate::settings::SHARE_FULL,
     improved_sky: true,
+    // Short strips at texture boundaries, plus rain shading on existing surfaces.
+    terrain_blending: true,
+    wet_surfaces: true,
     flora: crate::settings::SHARE_FULL,
     foliage_distance: 200,
     foliage_reacts: true,
@@ -146,6 +159,8 @@ const HIGH: Look = Look {
     shadow_distance: 500,
     hdr_lighting: true,
     glow: GlowLook::Halo,
+    // Four extra texture samples per eligible pixel under Dynamic Lighting.
+    material_detail: true,
     ambient_occlusion: true,
     spell_effects: 80,
     world_distance: 150,
@@ -169,6 +184,8 @@ const ULTRA: Look = Look {
     // (`settings::world_distance_drawn`)
     world_distance: 300,
     foliage_density: 3,
+    // The nearby grass mesh can add thousands of animated clumps.
+    procedural_grass: true,
     entity_slots: crate::settings::ENTITY_SLOTS_MAX,
     entity_view: crate::settings::ENTITY_VIEW_MAX,
     // off: every body drawn at its nearest level out to its off distance
@@ -207,9 +224,9 @@ impl Preset {
     pub fn about(self) -> &'static str {
         match self {
             Preset::Low => "Everything off",
-            Preset::Medium => "Lighting and shadows on",
-            Preset::High => "Glow, HDR, water, more plants",
-            Preset::Ultra => "Everything on, ray tracing too",
+            Preset::Medium => "Shadows, terrain and rain",
+            Preset::High => "HDR, water and material detail",
+            Preset::Ultra => "Grass and ray tracing too",
         }
     }
 
@@ -236,6 +253,7 @@ impl Preset {
             shadow_distance: l.shadow_distance,
             hdr_lighting: l.hdr_lighting,
             glow: l.glow,
+            material_detail: l.material_detail,
             ambient_occlusion: l.ambient_occlusion,
             ray_tracing: l.ray_tracing,
             traced_light: l.traced_light,
@@ -247,10 +265,13 @@ impl Preset {
             improved_water: l.improved_water,
             character_reflections: l.character_reflections,
             improved_sky: l.improved_sky,
+            terrain_blending: l.terrain_blending,
+            wet_surfaces: l.wet_surfaces,
             flora: l.flora,
             foliage_density: l.foliage_density,
             foliage_distance: l.foliage_distance,
             foliage_reacts: l.foliage_reacts,
+            procedural_grass: l.procedural_grass,
             entity_slots: l.entity_slots,
             entity_view: l.entity_view,
             lod: l.lod,
@@ -500,14 +521,10 @@ mod tests {
             texture_packs: true,
             dark_places: 1,
             personal_light: false,
-            material_detail: true, terrain_blending: true, procedural_grass: true, wet_surfaces: true,
             ..ClientOptions::default()
         };
         for p in Preset::ALL {
             let c = p.apply(mine);
-            assert!(c.material_detail && c.terrain_blending && c.procedural_grass && c.wet_surfaces);
-            let off = p.apply(ClientOptions::default());
-            assert!(!off.material_detail && !off.terrain_blending && !off.procedural_grass && !off.wet_surfaces);
             assert_eq!(Preset::of(&c), Some(p), "{p:?}");
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
@@ -522,6 +539,37 @@ mod tests {
         }
         // the defaults (an install from before presets) are none of them
         assert_eq!(Preset::of(&ClientOptions::default()), None);
+    }
+
+    #[test]
+    fn landscape_and_material_tiers_apply_in_both_directions() {
+        let d = ClientOptions::default();
+        for (p, expected) in [
+            (Preset::Low,    [false, false, false, false]),
+            (Preset::Medium, [true,  true,  false, false]),
+            (Preset::High,   [true,  true,  true,  false]),
+            (Preset::Ultra,  [true,  true,  true,  true]),
+        ] {
+            let c = p.apply(d);
+            assert_eq!([c.terrain_blending, c.wet_surfaces, c.material_detail, c.procedural_grass], expected, "{p:?}");
+            assert!(!c.material_detail || c.dynamic_lighting);
+            assert!(!c.procedural_grass || c.flora > 0);
+            assert!(!c.wet_surfaces || c.weather > 0);
+            for old in Preset::ALL {
+                assert_eq!(p.apply(old.apply(d)), c, "{old:?} to {p:?}");
+            }
+            for custom in [
+                ClientOptions { terrain_blending: !c.terrain_blending, ..c },
+                ClientOptions { wet_surfaces: !c.wet_surfaces, ..c },
+                ClientOptions { material_detail: !c.material_detail, ..c },
+                ClientOptions { procedural_grass: !c.procedural_grass, ..c },
+            ] {
+                let saved = ClientOptions::from_text(&custom.to_text());
+                assert_eq!(saved, custom);
+                assert_eq!(Preset::of(&saved), None);
+                assert_eq!(p.apply(saved), c);
+            }
+        }
     }
 
     /// Every value a preset sets is one its row steps to, and kept through

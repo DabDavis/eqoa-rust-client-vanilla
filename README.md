@@ -182,11 +182,15 @@ or a browser (each described where it lives below):
   them, `options::preset_label`): Low, Medium, High
   and Ultra, each row putting its preset's Graphics rows on at a second press (`arm`),
   nothing else touched (Display's rows, Fog, the PS2 blends, Dark Places, World Art, the
-  texture packs are the player's). Low is everything off but Mipmaps and Level of Detail (off, each costs
-  more), Medium Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
-  Distance 2x, Texture Filtering 4x; High the rest of the lighting, Improved Water, 2x
-  plants to 3x, 96 characters to 300, World Distance 1.5x; Ultra every row at its most,
-  ray tracing on Bounce and World Distance 3x included. A new install (no options kept, its own or its account's) takes its device's
+  texture packs are the player's). Low keeps Mipmaps and Level of Detail on for performance.
+  Medium adds Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
+  Distance 2x, Texture Filtering 4x, Terrain Blending and Wet Surfaces. High adds
+  Material Detail, the rest of the lighting, Improved Water, 2x plants to 3x,
+  96 characters to 300 and World Distance 1.5x. Ultra adds Procedural Grass
+  and maximizes the other rows, including ray tracing on Bounce and World Distance 3x.
+  Change any of the four new options individually to customize the preset.
+  Saved settings stay in place on update. Reapply a preset to take its new values.
+  A new install (no options kept, its own or its account's) takes its device's
   (`presets::recommend`, `settings::note_device`, as its adapter is made): a phone, WebGL,
   software or built-in graphics Low, a strong card or an Apple M Pro/Max/Ultra High, any
   other computer and a browser Medium, never Ultra; the Preset page names it
@@ -376,11 +380,10 @@ or a browser (each described where it lives below):
 - **Wet Surfaces** (Graphics > World, `wet_surfaces=on`) darkens upward
   facing world surfaces and adds a sky sheen in rain. The effect follows
   local outdoor exposure and shelter around the player, with gradual drying.
-  All three landscape settings start off. Presets preserve them. They
-  work independently of Dynamic Lighting and Material Detail. No game
+  All three landscape options work independently of Dynamic Lighting and Material Detail. No game
   textures or geometry are distributed.
-- **Material Detail** (Extended > Graphics > Lighting & Shadows, off by
-  default, `material_detail=on` in client.opt) works with Dynamic Lighting.
+- **Material Detail** (Extended > Graphics > Lighting & Shadows,
+  `material_detail=on` in client.opt) works with Dynamic Lighting.
   The shader samples four neighbours in the player's current texture to
   generate a normal at each shaded pixel. Angled light picks out ridges and
   grooves. Smooth, bright, neutral colours take a tighter highlight than
@@ -388,7 +391,7 @@ or a browser (each described where it lives below):
   No separate maps are downloaded, written or uploaded. The effect fades
   with distance and at grazing angles. It skips blended, scrolling and
   emissive layers, radial plants and Improved Water. Shadow tests use the
-  mesh normal. Graphics presets leave the player's choice alone.
+  mesh normal.
 - **Dynamic Lighting** (the user's of 2026-11-08, phase 1; Extended > Lighting, off
   by default, and off the PS2's light exactly): the strip programs' light worked out
   for every pixel instead of every vertex (the sun and the personal light, the same

@@ -5242,6 +5242,8 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::High));
         assert!(settings::client().hdr_lighting && settings::client().entity_slots == 96);
+        let high = settings::client();
+        assert!(high.material_detail && high.terrain_blending && high.wet_surfaces && !high.procedural_grass);
         // a row of the preset's moved by hand: Custom
         settings::set_client(settings::ClientOptions { spell_effects: 40, ..settings::client() });
         assert_eq!((preset_entry(), value_text(&vui, PRESET_HIGH)), ("Graphics: Custom".to_string(), Some(wide("Apply"))));
@@ -5588,6 +5590,17 @@ mod tests {
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::spell_effects(), 72, "or the eight above");
         settings::set_client(settings::ClientOptions { spell_effects: 64, ..settings::client() });
+        for item in [TERRAIN_BLENDING, WET_SURFACES, PROCEDURAL_GRASS] {
+            goto!(item);
+            let before = settings::client();
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            let after = settings::client();
+            assert_eq!(after.terrain_blending, before.terrain_blending ^ (item == TERRAIN_BLENDING));
+            assert_eq!(after.wet_surfaces, before.wet_surfaces ^ (item == WET_SURFACES));
+            assert_eq!(after.procedural_grass, before.procedural_grass ^ (item == PROCEDURAL_GRASS));
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(settings::client(), before);
+        }
         // Material Detail can be chosen before Dynamic Lighting is on.
         goto!(MATERIAL_DETAIL);
         assert!(!settings::client().material_detail);

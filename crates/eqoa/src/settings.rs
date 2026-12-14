@@ -2149,7 +2149,7 @@ pub struct ClientOptions {
     pub hdr_lighting: bool,
     /// Optional relief and highlights from locally sampled textures.
     pub material_detail: bool,
-    /// Local landscape effects, independent of graphics presets.
+    /// Each landscape effect can be changed after applying a graphics preset.
     pub terrain_blending: bool,
     pub procedural_grass: bool,
     pub wet_surfaces: bool,
@@ -7994,11 +7994,13 @@ mod tests {
         assert_eq!(note_device(&builtin), Some(Preset::Low));
         assert_eq!((recommended(), client().entity_slots, client().flora, client().dynamic_lighting), (Preset::Low, 24, 0, false));
         assert_eq!(Preset::of(&client()), Some(Preset::Low));
+        assert!(!client().terrain_blending && !client().wet_surfaces && !client().material_detail && !client().procedural_grass);
         assert!(String::from_utf8(store::read(CLIENT_FILE).unwrap()).unwrap().contains("spell_effects=24"), "kept, as Save Changes keeps it");
         assert_eq!(note_device(&builtin), None, "the next start: client.opt is there");
         testing::reset(false);
         assert_eq!(note_device(&strong), Some(Preset::High));
         assert!(client().hdr_lighting && client().entity_slots == 96 && !client().ray_tracing, "High, never Ultra");
+        assert!(client().terrain_blending && client().wet_surfaces && client().material_detail && !client().procedural_grass);
         testing::reset(false);
         let phone = Device { name: "Adreno (TM) 740", chip: Chip::Builtin, page: false, mobile: true, gl: false };
         assert_eq!(note_device(&phone), Some(Preset::Low));
@@ -8006,6 +8008,7 @@ mod tests {
         let page = Device { name: "", chip: Chip::Unknown, page: true, mobile: false, gl: false };
         assert_eq!(note_device(&page), Some(Preset::Medium));
         assert!(client().dynamic_lighting && client().sun_shadows && client().improved_sky);
+        assert!(client().terrain_blending && client().wet_surfaces && !client().material_detail && !client().procedural_grass);
         // the control: a player who logged in before and never saved the
         // Extended rows keeps the defaults they played with
         testing::reset(false);
