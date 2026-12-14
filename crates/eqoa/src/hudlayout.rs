@@ -84,10 +84,7 @@ pub enum Piece {
     Stats,
     /// The focus target's window (`focus`), above the target box.
     Focus,
-    /// The card under the pointer on the minimap (`map::mini`): sized here
-    /// only (`size_only`), it keeps its place beside the minimap, level with
-    /// the mark (the owner, 2026-12-03: "give players a way to adjust the
-    /// total boxes size with the old text, when they /hud").
+    /// The minimap's hover card. It follows the mark until placed in Move HUD.
     MapTooltip,
     /// Combat Text's left row, the player's hits (`damage`, Split Rows;
     /// jibrish, 2026-12-11: "make sure these are moveable in /hud"): its
@@ -241,13 +238,13 @@ impl Piece {
     /// across a wider window and up or down a taller one.
     pub fn own(self) -> (Edge, Edge) {
         match self {
-            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects => (Edge::Start, Edge::Start),
+            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip => (Edge::Start, Edge::Start),
             Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
             Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
             Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar => (Edge::End, Edge::End),
-            Piece::Minimap | Piece::MapTooltip | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
+            Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
                 crate::hudmenu::UtilityLayout::UpperLeft => (Edge::Start, Edge::Start),
@@ -543,13 +540,6 @@ pub fn unlocked() -> bool {
     with(|s| s.unlocked)
 }
 
-/// A piece that is sized while the HUD moves but never moved, pinned or
-/// placed: where it goes is its own (the minimap's tooltip, beside the
-/// minimap and level with the mark under the pointer).
-pub fn size_only(piece: Piece) -> bool {
-    piece == Piece::MapTooltip
-}
-
 /// A piece's size in the current interface, relative to its usual scale.
 pub fn piece_scale_percent(piece: Piece) -> u16 {
     with(|s| s.layout.percent[piece.index()])
@@ -625,8 +615,9 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         },
         // At the original Controller positions the minimap's roller ends
         // exactly where the carousel's vertical frame starts (x = 589).
+        // Keep that gap when the bars move so the map and its card stay put.
         None if piece == Piece::Minimap && crate::settings::minimap_scroll()
-            && s.layout.get(Piece::QuickMenus).is_none() && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
+            && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
         // Spell Bar Size can enlarge an unplaced stack without a drag.
         None if s.layout.percent[piece.index()] != 100 => [0.0; 2],
         None => return [0.0; 2],
@@ -964,7 +955,7 @@ pub fn press(p: [f32; 2], b: Beyond) -> Press {
             return Press::Piece(piece);
         }
         let Some(piece) = piece_at_in(s, p) else { return Press::None };
-        if s.layout.pinned[piece.index()] || size_only(piece) { return Press::Piece(piece); }
+        if s.layout.pinned[piece.index()] { return Press::Piece(piece); }
         let shift = drawn_shift(s, piece, b);
         s.drag = Some(Drag { piece, from: p, shift, kind: DragKind::Move });
         Press::Piece(piece)
@@ -1026,7 +1017,7 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
                     origin + (rect[j] - d.shift[a] - origin) * ratio
                 });
                 s.natural[i] = Some(natural);
-                if next == percent || size_only(d.piece) { s.layout.set(d.piece, place); return; }
+                if next == percent { s.layout.set(d.piece, place); return; }
                 let want = std::array::from_fn(|a| {
                     let fixed = if direction[a] > 0.0 { a } else { a + 2 };
                     rect[fixed] - natural[fixed]
@@ -1042,7 +1033,8 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let Some(n) = s.natural[i] else { return };
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
-        let place = (to != [0.0; 2]).then(|| Place::of(d.piece, to, rect, b));
+        // The tooltip's zero is the screen corner. None follows the minimap.
+        let place = (to != [0.0; 2] || d.piece == Piece::MapTooltip).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
     });
 }
@@ -1419,16 +1411,14 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
             x = right + 3.0;
         }
         words(ui, x, at[1] + 2.0, piece.label(), WORDS);
-        if !size_only(piece) {
-            let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
-            let w = width(ui, label) + 8.0;
-            let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
-            let top = at[1].clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
-            let rect = [left, top, left + w, top + TEXT_H + 5.0];
-            fill(ui, rect, BUTTON);
-            words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
-            buttons.push((rect, Button::Pin(piece)));
-        }
+        let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
+        let w = width(ui, label) + 8.0;
+        let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
+        let top = at[1].clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
+        let rect = [left, top, left + w, top + TEXT_H + 5.0];
+        fill(ui, rect, BUTTON);
+        words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
+        buttons.push((rect, Button::Pin(piece)));
         if !pins[piece.index()] {
             for grip in grips(piece, at, b) {
                 let [l, t, r, bottom] = grip.rect;
@@ -1527,11 +1517,6 @@ mod tests {
             drag_to([start[0] + 25.0 * grip.direction[0], start[1] + 16.0 * grip.direction[1]], WIDE);
             assert!(release());
             assert_eq!(piece_scale_percent(piece), 125, "{piece:?}");
-            // a size-only piece is placed by what draws it (the minimap's
-            // tooltip beside the minimap), not kept at its far corner here
-            if size_only(piece) {
-                continue;
-            }
             let after = frame_point(piece, fixed, WIDE);
             assert!((far[0] - after[0]).abs() <= 0.51 && (far[1] - after[1]).abs() <= 0.51, "{piece:?}: {far:?} -> {after:?}");
         }
@@ -1565,46 +1550,6 @@ mod tests {
             reset();
         }
         crate::settings::testing::reset(false);
-        testing_reset();
-    }
-
-    /// The minimap's tooltip (the owner, 2026-12-03) is sized from its corner
-    /// while the HUD moves, in either interface, and kept; a press on its
-    /// body takes it but never moves it, and a resize gives it no place (it
-    /// goes beside the minimap, level with the mark). The controls: the PC
-    /// has no Pin for it, Reset HUD puts its size back.
-    #[test]
-    fn the_map_tooltip_is_sized_but_never_moved() {
-        testing_reset();
-        crate::settings::testing::reset(false);
-        crate::settings::set_ui_mode(false).unwrap();
-        set_unlocked(true);
-        let piece = Piece::MapTooltip;
-        assert!(size_only(piece));
-        assert!(!size_only(Piece::Minimap), "the minimap still moves");
-        let rect = [380.0, 100.0, 470.0, 160.0];
-        frame_begin();
-        note(piece, rect, [0.0; 2]);
-        frame_end();
-        // its body: taken, not dragged
-        assert_eq!(press([420.0, 130.0], WIDE), Press::Piece(piece));
-        drag_to([300.0, 200.0], WIDE);
-        assert!(release());
-        assert_eq!(layout().get(piece), None, "never moved");
-        // its corner: sized
-        let grip = grips(piece, rect, WIDE)[0];
-        with(|s| s.scale_grips = vec![grip]);
-        let start = [(grip.rect[0] + grip.rect[2]) * 0.5, (grip.rect[1] + grip.rect[3]) * 0.5];
-        assert_eq!(press(start, WIDE), Press::Piece(piece));
-        drag_to([start[0] + 45.0 * grip.direction[0], start[1] + 30.0 * grip.direction[1]], WIDE);
-        assert!(release());
-        assert_eq!(piece_scale_percent(piece), 150);
-        assert_eq!(layout().get(piece), None, "sized, still no place");
-        assert!(layout().to_text().contains("size maptip 150
-"));
-        assert_eq!(Layout::from_text(&layout().to_text()), layout(), "read back");
-        reset();
-        assert_eq!(piece_scale_percent(piece), 100, "Reset HUD puts it back");
         testing_reset();
     }
 
@@ -1729,7 +1674,7 @@ mod tests {
     }
 
     #[test]
-    fn controller_minimap_leaves_a_gutter_beside_the_stock_carousel() {
+    fn controller_minimap_keeps_its_gutter_when_the_carousel_moves() {
         crate::settings::testing::reset(false);
         testing_reset();
         assert_eq!(shift(Piece::Minimap, WIDE), [0.0; 2]);
@@ -1742,7 +1687,7 @@ mod tests {
             s.layout = Layout::default();
             s.layout.set(Piece::QuickMenus, Some(moved));
         });
-        assert_eq!(shift(Piece::Minimap, WIDE), [0.0; 2]);
+        assert_eq!(shift(Piece::Minimap, WIDE), [-4.0, 0.0]);
     }
 
     #[test]

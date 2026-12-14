@@ -327,6 +327,73 @@ fn offline_target_of_target_moves_resizes_and_hides() {
 }
 
 #[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_map_tooltip_and_bars_move_independently() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let tip = Piece::MapTooltip;
+    // Put a friendly NPC at the center of the map for a real hover after Lock.
+    let npc = p.entities.slots[1].as_mut().unwrap();
+    npc.actor_pos = world.walker.cam.walk.phys.position.to_array();
+    npc.creature.as_mut().unwrap().npc_flags |= 0x80;
+    for pc in [false, true] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        p.chat_line("/hud move");
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let drag = |p: &mut Play, piece, from: [f32; 2], delta: [f32; 2]| {
+            let to = [from[0] + delta[0], from[1] + delta[1]];
+            if pc {
+                assert!(p.hud_press(pixel(size, from), size));
+                assert_eq!(hudlayout::dragged(), Some(piece));
+                assert!(p.hud_drag(pixel(size, to), size) && p.hud_release());
+            } else {
+                p.test_pad_drag(size, from, to);
+            }
+        };
+        let bars = if pc { Piece::SpellBars } else { Piece::QuickMenus };
+        assert_eq!(hudlayout::layout().get(tip), None, "the other interface has its own layout");
+        let (auto, original, map) = (rect(tip), rect(bars), rect(Piece::Minimap));
+        drag(&mut p, bars, in_rect(original, 0.15, 0.06), if pc { [55., -55.] } else { [-520., 145.] });
+        for _ in 0..3 { world.frame(&mut p, size); }
+        let moved = rect(bars);
+        assert_ne!(moved, original);
+        assert_eq!(rect(Piece::Minimap), map);
+        assert_eq!(rect(tip), auto, "bars moved the default tooltip");
+        drag(&mut p, tip, in_rect(auto, 0.5, 0.5), [-75., 50.]);
+        world.frame(&mut p, size);
+        assert_eq!(&rect(tip)[..2], &[auto[0] - 75., auto[1] + 50.]);
+        resize(&mut world, &mut p, size, tip);
+        assert_eq!(rect(bars), moved);
+        let placed = rect(tip);
+        let pin = [placed[2] - 6., placed[1] + 5.];
+        assert!(p.hud_press(pixel(size, pin), size) && p.hud_release());
+        p.chat_line("/hud lock");
+        hudlayout::testing_reset();
+        p.map.mini_hover(Some(pixel(size, in_rect(map, 0.5, 0.5))));
+        world.frame(&mut p, size);
+        assert_eq!(&rect(tip)[..2], &placed[..2], "the NPC card uses the saved position");
+        assert_ne!(size_of(rect(tip)), size_of(placed));
+        p.chat_line("/hud move");
+        world.frame(&mut p, size);
+        assert_eq!(rect(tip), placed);
+        assert!(hudlayout::scale_grips(tip).is_empty());
+        assert_eq!(rect(bars), moved);
+        drag(&mut p, bars, in_rect(moved, 0.15, 0.06), if pc { [25., -25.] } else { [-60., 0.] });
+        world.frame(&mut p, size);
+        assert_ne!(rect(bars), moved);
+        assert_eq!(rect(tip), placed, "bars moved a pinned tooltip");
+        let mode = if pc { "pc" } else { "controller" };
+        crate::texpack::write_png(&out.join(format!("map-tooltip-{mode}.png")), size.0, size.1, &world.pixels(&p, size)).unwrap();
+        p.map.mini_hover(None);
+        p.chat_line("/hud lock");
+    }
+}
+
+#[test]
 #[ignore = "manual real-disc offline GPU, Controller"]
 fn offline_controller_hud_edits_and_raid_input() {
     let (lib, source, out) = offline_assets();
