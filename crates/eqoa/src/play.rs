@@ -43,6 +43,8 @@ mod groupmark;
 mod linkplay;
 #[path = "buffplay.rs"]
 mod buffplay;
+#[path = "rimemark.rs"]
+mod rimemark;
 #[path = "statplay.rs"]
 mod statplay;
 #[path = "mercplay.rs"]
@@ -12853,6 +12855,7 @@ impl Play {
         if !self.loading.up() {
             let under = self.damage.place(view_proj, size, |id| self.drawn_at(id));
             ui.quads.splice(0..0, under);
+            self.draw_rime_marks(ui, view_proj, size);
         }
     }
 

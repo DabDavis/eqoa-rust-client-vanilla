@@ -19,6 +19,14 @@ pub const RIME_MARKER: u8 = 0xFF;
 #[derive(Default)]
 pub struct Rime {
     shapes: Vec<RimeShape>,
+    marks: Option<Marks>,
+}
+
+struct Marks {
+    world: u8,
+    instance: u32,
+    until: Instant,
+    objects: Vec<u32>,
 }
 
 struct RimeShape {
@@ -36,8 +44,34 @@ struct RimeShape {
 impl Rime {
     pub fn receive(&mut self, data: &[u8], now: Instant) {
         let mut r = Reader::new(data);
-        let (marker, world, instance, kind, id, left) = (r.u8(), r.u8(), r.u32(), r.u8(), r.u32(), r.u32());
-        if r.error || marker != RIME_MARKER || instance == 0 || id == 0 || !matches!(kind, 1 | 2) || left > 15000 {
+        let (marker, world, instance, kind) = (r.u8(), r.u8(), r.u32(), r.u8());
+        if r.error || marker != RIME_MARKER || instance == 0 {
+            return;
+        }
+        // Kind 3 is a complete list for one cast, not a ground shape.
+        // Zero identifies this player. Other IDs are local to our view.
+        if kind == 3 {
+            let (left, n) = (r.u32(), r.u8() as usize);
+            if r.error || n > 4 || left > 15000 || (left == 0) != (n == 0) || r.pos + 4 * n != data.len() {
+                return;
+            }
+            if n == 0 {
+                if self.marks.as_ref().is_some_and(|m| (m.world, m.instance) == (world, instance)) {
+                    self.marks = None;
+                }
+                return;
+            }
+            let mut objects = Vec::with_capacity(n);
+            for _ in 0..n {
+                let id = r.u32();
+                if objects.contains(&id) { return; }
+                objects.push(id);
+            }
+            self.marks = Some(Marks { world, instance, until: now + Duration::from_millis(left.into()), objects });
+            return;
+        }
+        let (id, left) = (r.u32(), r.u32());
+        if r.error || id == 0 || !matches!(kind, 1 | 2) || left > 15000 {
             return;
         }
         if left == 0 {
@@ -64,6 +98,12 @@ impl Rime {
 
     pub fn clear(&mut self) {
         self.shapes.clear();
+        self.marks = None;
+    }
+
+    pub fn marks(&self, world: i64, now: Instant) -> Option<(&[u32], Duration)> {
+        let m = self.marks.as_ref()?;
+        (i64::from(m.world) == world && now < m.until).then(|| (m.objects.as_slice(), m.until - now))
     }
 
     pub fn active(&self) -> bool {

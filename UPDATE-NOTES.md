@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Rime Mark in Icetomb
+
+- On Heirloom, a snowflake points to each player marked by the Named King.
+  If you're marked, move away from the raid before the countdown ends.
+  When the ice pool lands, step out of it.
+
 ## 2026-12-14 · Buff tooltips
 
 - Hovering over a buff now shows its full name, time and controls even when
