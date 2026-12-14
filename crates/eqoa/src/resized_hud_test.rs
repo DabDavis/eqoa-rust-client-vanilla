@@ -328,6 +328,46 @@ fn offline_target_of_target_moves_resizes_and_hides() {
 
 #[test]
 #[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_buff_tooltip_above_a_moved_bar() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (1440, 810);
+    p.session.buffs_offer = true;
+    p.session.agree_buffs(true);
+    p.session.buffs_at = p.session.now();
+    p.session.buffs = FIXTURE_SPELLS.iter().enumerate().map(|(i, &(name, _, icon, ..))| net::buffs::Line {
+        id: i as u32 + 1, name: name.into(), icon: icon as u32, whose: net::buffs::ON_PLAYER,
+        left_ms: 240_000, removable: true, stacks: 0,
+    }).collect();
+    let black = p.hud.as_ref().unwrap().1.surface(vi::ui::icon_id("black")).unwrap();
+    for (pc, mode, scale) in [(true, "pc", 100), (false, "controller", 125)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        // Move the stacked spells out of the way so the buff row is visible.
+        assert!(crate::settings::save_hud_layout(&format!("effects l 110 t 378\nsize effects {scale}\nspellbars r -100 b -245\n")));
+        hudlayout::testing_reset();
+        p.spell_hover(None, size);
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let bar = rect(Piece::Effects);
+        let icon = in_rect(bar, 0.56, 0.5);
+        p.spell_hover(Some(pixel(size, icon)), size);
+        world.frame(&mut p, size);
+        assert_eq!(rect(Piece::Effects), bar, "the tooltip must not move or enlarge the bar");
+        crate::texpack::write_png(&out.join(format!("buff-tooltip-{mode}.png")), size.0, size.1, &world.pixels(&p, size)).unwrap();
+        let ui = world.renderer.ui.as_ref().unwrap();
+        let tip = ui.quads.iter().rev().find(|q| q.tex == black && q.color[3] == 0.8
+            && q.pos[0][0] < icon[0] && q.pos[2][0] > icon[0] && (q.pos[2][1] - bar[1]).abs() < 6.)
+            .expect("tooltip backdrop above the hovered buff");
+        let [l, t, r, b] = tip.clip.unwrap_or([0, 0, 640, 448]);
+        assert!(tip.pos.iter().all(|&[x, y]| x >= l as f32 && x <= r as f32 && y >= t as f32 && y <= b as f32),
+            "{mode}: buff tooltip {:?} cut by {:?}", tip.pos, tip.clip);
+    }
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
 fn offline_map_tooltip_and_bars_move_independently() {
     let (lib, source, out) = offline_assets();
     crate::settings::testing::reset(false);

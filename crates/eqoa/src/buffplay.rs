@@ -117,11 +117,7 @@ impl Play {
     /// piece's place but not counted in it.
     pub(super) fn draw_buff_info(&mut self, vui: &vi::ui::Vui, r: &mut crate::ui::UiRaster) {
         let now = self.session.now() as i64;
-        let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Effects);
-        let m = crate::hudlayout::seal(r.ui, m);
-        let screen = crate::hudlayout::screen_rect(r.ui, &m);
-        self.buffs.draw_info(vui, r, now, screen);
-        crate::hudlayout::end(r.ui, m);
+        crate::hud::draw_effect_tooltip(r, crate::hudlayout::Piece::Effects, |r, screen| self.buffs.draw_info(vui, r, now, screen));
     }
 
     /// The mouse moved to frame point `f` (none: it left the window): the
