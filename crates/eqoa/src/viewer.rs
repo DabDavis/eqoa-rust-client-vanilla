@@ -5663,6 +5663,27 @@ impl App {
             // E, Escape; C (the windows' ○) the roster's sort; Q (□),
             // ` (L1) and Tab (R1) the Macros page's (a trigger off, a
             // slider by ten)
+            // the options' Search edit box (`options::Search`) takes the
+            // keyboard as an edit box does: typed characters, Backspace,
+            // Enter, Escape and the arrows across its line
+            if p.options_typing() {
+                let named = match &event.logical_key {
+                    Key::Named(NamedKey::Backspace) => Some(8),
+                    Key::Named(NamedKey::Escape) => Some(27),
+                    Key::Named(NamedKey::Enter) => Some(13),
+                    Key::Named(NamedKey::ArrowLeft) => Some(17),
+                    Key::Named(NamedKey::ArrowRight) => Some(18),
+                    _ => None,
+                };
+                if let Some(k) = named {
+                    p.panel_key(k, down);
+                } else if down && let Some(t) = &event.text {
+                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
+                        p.panel_key(c as i32, true);
+                    }
+                }
+                return;
+            }
             if p.panel_up() {
                 let k = match &event.logical_key {
                     Key::Named(NamedKey::ArrowUp) => Some(K::UP),

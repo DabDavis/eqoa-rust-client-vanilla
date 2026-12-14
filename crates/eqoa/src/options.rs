@@ -611,9 +611,149 @@ pub struct WndOptions {
     /// Settings Transfer's rows (`acctsettings`): what the server offers and
     /// lists, Load's pick, what a ✕ said; play keeps it current
     pub transfer: crate::acctsettings::Rows,
+    /// Extended's Search (`Search`)
+    search: Search,
+}
+
+/// Extended's Search (the owner's of 2026-12-14: "so player can find what
+/// they need"): the first menu's last row opens the edit box (`editbox`,
+/// the keyboard, a pad's soft keyboard or a finger), and the words typed
+/// list the rows whose label, page or folders hold every one of them
+/// (`search_rows`), each as "Row - Page"; ✕ on one opens its page on it
+/// (`go_to_row`), where Back walks up the folders as from any page, and
+/// Back from the list is the first menu again.
+#[derive(Default)]
+struct Search {
+    edit: crate::editbox::EditBox,
+    /// the edit box has the keys
+    editing: bool,
+    /// the words last searched for, and the rows found: (page, row's item)
+    query: String,
+    results: Vec<(usize, i32)>,
+    /// the list has the keys, and its chosen row; its window
+    open: bool,
+    sel: i32,
+    window: Window,
+}
+
+/// The first menu's row that opens Search, after the folders.
+const SEARCH_ROW: &str = "Search...";
+/// Search's title, its edit box's and its list's.
+const SEARCH: &str = "Search Options";
+/// The most rows Search lists (the rest: a line saying how many more).
+const SEARCH_MOST: usize = 12;
+/// The longest search the edit box takes.
+const SEARCH_LEN: usize = 40;
+
+/// The Extended rows whose words hold every word of `query` (case aside):
+/// the row's label, its page's name and its folders', on the pages shown
+/// here, each row once (where it is first listed); those whose own label
+/// holds them all first. None for no words.
+fn search_rows(query: &str) -> Vec<(usize, i32)> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(usize, i32)> = Vec::new();
+    for c in (0..CATEGORIES.len()).filter(|&c| page_shown(c)) {
+        let cat = category(c);
+        for &item in cat.items {
+            let label = label_of(item);
+            if label.is_empty() || out.iter().any(|&(_, i)| i == item) {
+                continue;
+            }
+            let hay = format!("{label} {} {}", cat.name, CATEGORIES[c].folder.join(" ")).to_lowercase();
+            if words.iter().all(|w| hay.contains(w.as_str())) {
+                out.push((c, item));
+            }
+        }
+    }
+    let own = |item: i32| words.iter().all(|w| label_of(item).to_lowercase().contains(w.as_str()));
+    out.sort_by_key(|&(_, i)| !own(i));
+    out
+}
+
+/// Search's list's lines: each row found as "Row - Page", up to
+/// `SEARCH_MOST`, and then how many more; or that nothing matches.
+fn search_lines(results: &[(usize, i32)]) -> Vec<String> {
+    if results.is_empty() {
+        return vec!["Nothing matches: try other words".to_string()];
+    }
+    let mut out: Vec<String> = results.iter().take(SEARCH_MOST).map(|&(c, i)| format!("{} - {}", label_of(i), category(c).name)).collect();
+    if results.len() > SEARCH_MOST {
+        out.push(format!("{} more: add a word", results.len() - SEARCH_MOST));
+    }
+    out
 }
 
 impl WndOptions {
+    /// Search's edit box has the keys: typed characters are its
+    /// (`viewer`: Backspace 8, Enter 13, Escape 27, the arrows 17 and 18).
+    pub fn typing(&self) -> bool {
+        self.page == 3 && self.search.editing
+    }
+
+    /// Search's edit box opened over Extended's first menu, on the words
+    /// last searched for.
+    fn begin_search(&mut self, now: i64) {
+        let e = &mut self.search.edit;
+        e.set_rows(1);
+        e.set_max_length(SEARCH_LEN);
+        e.set_allow_spaces(true);
+        e.set_center(CENTER);
+        e.set_text(&wide(&self.search.query));
+        e.title = wide(SEARCH);
+        e.purpose = 0;
+        e.focus(now);
+        self.search.editing = true;
+    }
+
+    /// Search's list for the words in its edit box, over the first menu.
+    fn show_search(&mut self, vui: &Vui, r: &dyn Raster) {
+        let q = String::from_utf16_lossy(&self.search.edit.text).trim().to_string();
+        self.search.query = q.clone();
+        if q.is_empty() {
+            return;
+        }
+        self.search.results = search_rows(&q);
+        self.search.sel = 0;
+        self.search.open = true;
+        let lines = search_lines(&self.search.results).len();
+        Self::extended_window(vui, r, &self.window, &mut self.search.window, 440, lines, &format!("{SEARCH}: {q}"));
+    }
+
+    /// Row `item` of page `c` opened as the folders would open it: its
+    /// folder's menu (and the folder's in it), the page, the row chosen.
+    fn go_to_row(&mut self, vui: &Vui, r: &dyn Raster, c: usize, item: i32) {
+        let f = CATEGORIES[c].folder;
+        let tops = top_folders();
+        let Some(g) = tops.iter().position(|&t| t == f[0]) else { return };
+        self.search.open = false;
+        self.grp = Some(g);
+        self.grp_sel = g as i32;
+        self.sub = None;
+        self.cat = None;
+        let outer = &f[..1];
+        let es = entries(outer);
+        if lone(outer).is_none() {
+            Self::extended_window(vui, r, &self.window, &mut self.window5, 300, es.len(), tops[g]);
+        }
+        if f.len() > 1 {
+            let k = es.iter().position(|&e| e == Entry::Folder(f[1])).unwrap_or(0);
+            self.cat_sel = k as i32;
+            self.sub = Some(k);
+            let inner = entries(&f[..2]);
+            self.sub_sel = inner.iter().position(|&e| e == Entry::Page(c)).unwrap_or(0) as i32;
+            if lone(&f[..2]).is_none() {
+                Self::extended_window(vui, r, &self.window, &mut self.window6, 300, inner.len(), &titled(outer, f[1]));
+            }
+        } else {
+            self.cat_sel = es.iter().position(|&e| e == Entry::Page(c)).unwrap_or(0) as i32;
+        }
+        self.open_category(vui, r, c);
+        self.row = category(c).items.iter().position(|&i| i == item).unwrap_or(0) as i32;
+    }
+
     /// A pointer at frame point `p` (`pointer`): the box's choices; a menu
     /// row (the options menu's, or Extended's categories) chosen at once
     /// (✕); a page's row reached with up and down, its label then its value
@@ -632,6 +772,9 @@ impl WndOptions {
         if self.page == 5 {
             return self.macros.point(p);
         }
+        if self.typing() {
+            return self.search.edit.point(p).flatten().into_iter().collect();
+        }
         let Some(h) = self.hits.at(p) else { return Vec::new() };
         if self.page == -1 && matches!(h, MODE_PC_HIT | MODE_PAD_HIT) {
             self.sel = MODE_ROW;
@@ -640,7 +783,9 @@ impl WndOptions {
         let k = h % HIT_ROWS;
         if h < LABEL {
             // a menu: `Prev`/`Next` start the tick's pulse over
-            if self.page == 3 && self.grp.is_none() {
+            if self.page == 3 && self.search.open {
+                self.search.sel = k;
+            } else if self.page == 3 && self.grp.is_none() {
                 self.grp_sel = k;
             } else if self.page == 3 && self.sub.is_some() {
                 self.sub_sel = k;
@@ -729,6 +874,10 @@ impl WndOptions {
 
     /// A key let go: the Controls or Macros page's held direction ends.
     pub fn release(&mut self, key: i32) {
+        if self.typing() {
+            self.search.edit.key_up(key);
+            return;
+        }
         match self.page {
             4 => {
                 self.controls.key(key, false, self.now, &mut Vec::new());
@@ -817,6 +966,17 @@ impl WndOptions {
             return;
         }
         if self.save_count != 0 {
+            return;
+        }
+        if self.typing() {
+            match self.search.edit.key(vui, &*r, key, now, cues) {
+                crate::editbox::EditUp::Done(_) => {
+                    self.search.editing = false;
+                    self.show_search(vui, &*r);
+                }
+                crate::editbox::EditUp::Cancel => self.search.editing = false,
+                crate::editbox::EditUp::None => {}
+            }
             return;
         }
         if self.page == 4 {
@@ -921,6 +1081,7 @@ impl WndOptions {
     fn at(&mut self) -> &mut i32 {
         match (self.page, self.grp, self.sub, self.cat) {
             (-1, _, _, _) => &mut self.sel,
+            (3, None, _, _) if self.search.open => &mut self.search.sel,
             (3, None, _, _) => &mut self.grp_sel,
             (3, Some(_), Some(_), None) => &mut self.sub_sel,
             (3, Some(_), None, None) => &mut self.cat_sel,
@@ -949,7 +1110,9 @@ impl WndOptions {
         self.armed = None;
         let last = match (self.page, self.grp, self.cat) {
             (-1, _, _) => MENU.len() as i32 - 1,
-            (3, None, _) => top_folders().len() as i32 - 1,
+            (3, None, _) if self.search.open => self.search.results.len().min(SEARCH_MOST) as i32 - 1,
+            // the folders, and Search after them
+            (3, None, _) => top_folders().len() as i32,
             (3, Some(_), None) => entries(&self.path()).len() as i32 - 1,
             (3, _, Some(c)) => category(c).items.len() as i32 - 1,
             (page, _, _) => {
@@ -1702,6 +1865,21 @@ impl WndOptions {
             self.choose_ui(!crate::settings::pc_mode(), cues);
             return false;
         }
+        if self.page == 3 && self.search.open {
+            match self.search.results.get(self.search.sel.max(0) as usize).copied().filter(|_| (self.search.sel as usize) < SEARCH_MOST) {
+                Some((c, item)) => {
+                    cues.push(8);
+                    self.go_to_row(vui, r, c, item);
+                }
+                None => cues.push(9),
+            }
+            return false;
+        }
+        if self.page == 3 && self.grp.is_none() && self.grp_sel == top_folders().len() as i32 {
+            cues.push(8);
+            self.begin_search(self.now);
+            return false;
+        }
         if self.page == 3 && self.grp.is_none() {
             cues.push(8);
             let tops = top_folders();
@@ -1868,7 +2046,9 @@ impl WndOptions {
                 self.cat = None;
                 self.cat_sel = 0;
                 self.armed = None;
-                Self::extended_window(vui, r, &self.window, &mut self.window4, 300, top_folders().len(), EXTENDED);
+                self.search.open = false;
+                self.search.editing = false;
+                Self::extended_window(vui, r, &self.window, &mut self.window4, 300, top_folders().len() + 1, EXTENDED);
                 return false;
             }
             4 | 5 => {
@@ -2003,6 +2183,10 @@ impl WndOptions {
     fn back(&mut self, cues: &mut Vec<i32>) -> bool {
         cues.push(8);
         self.armed = None;
+        if self.page == 3 && self.search.open {
+            self.search.open = false;
+            return false;
+        }
         if self.page == 3 && self.cat.is_some() {
             self.cat = None;
             // a folder of one page went with its page
@@ -2075,6 +2259,9 @@ impl WndOptions {
                 }
                 if let Some(c) = self.cat {
                     self.draw_category(vui, r, c);
+                }
+                if self.search.editing {
+                    self.search.edit.draw(vui, r, vui.time, &mut self.controls_cues);
                 }
             }
             4 => self.controls.draw(vui, r, &mut self.window2, &mut self.controls_cues),
@@ -2323,9 +2510,15 @@ impl WndOptions {
     /// over it; its rows answer a pointer only while it has the keys (no
     /// group's menu or page open).
     fn draw_groups(&mut self, vui: &Vui, r: &mut dyn Raster) {
-        let names = top_folders();
-        let (sel, live) = (self.grp_sel, self.grp.is_none());
+        let mut names = top_folders();
+        names.push(SEARCH_ROW);
+        let (sel, live) = (self.grp_sel, self.grp.is_none() && !self.search.open && !self.search.editing);
         Self::draw_menu_of(vui, r, &mut self.window4, &mut self.hits, &names, sel, live);
+        if self.search.open && self.grp.is_none() {
+            let lines = search_lines(&self.search.results);
+            let names: Vec<&str> = lines.iter().map(String::as_str).collect();
+            Self::draw_menu_of(vui, r, &mut self.search.window, &mut self.hits, &names, self.search.sel, true);
+        }
     }
 
     /// The open folder's menu, as the folders' (`draw_groups`), in its
@@ -6312,6 +6505,122 @@ mod tests {
     /// back a step at a time, the entry left still lit, then to the menu on
     /// Extended, then closed. (Planted: a Back from a page straight to the
     /// folders, or a page opening on the one before.)
+    /// Extended's Search (the owner's of 2026-12-14): the first menu's last
+    /// row opens the edit box, which takes the keyboard (the options say so,
+    /// `typing`); the words typed list the rows that hold them, the row whose
+    /// own label does first; ✕ on one opens its page on it, folders and all,
+    /// and Back walks up from there as from any page. Back from the list is
+    /// the first menu; Escape in the edit box lists nothing. Words in no row
+    /// say so, and ✕ on that line does nothing (the control).
+    #[test]
+    fn search_finds_a_row_and_opens_its_page_on_it() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        let mut press = |w: &mut WndOptions, k: i32, cues: &mut Vec<i32>| {
+            w.key(&vui, &mut r, &mut o, k, 0, cues, &mut ups);
+            w.draw(&vui, &mut NullRaster, &GameOptions::default(), &mut ups);
+        };
+        press(&mut w, key::CROSS, &mut cues);
+        let tops = top_folders();
+        assert_eq!(w.window4.rows, tops.len() as i32 + 4, "the folders and Search");
+        for _ in 0..tops.len() {
+            press(&mut w, key::DOWN, &mut cues);
+        }
+        assert_eq!(w.grp_sel, tops.len() as i32, "Search, after the folders");
+        press(&mut w, key::DOWN, &mut cues);
+        assert_eq!((w.grp_sel, cues.last()), (tops.len() as i32, Some(&9)), "the last row");
+        press(&mut w, key::CROSS, &mut cues);
+        assert!(w.typing(), "the edit box has the keys");
+        for c in "hd MAP".chars() {
+            press(&mut w, c as i32, &mut cues);
+        }
+        press(&mut w, 13, &mut cues);
+        assert!(!w.typing() && w.search.open, "listed");
+        let (c, item) = w.search.results[0];
+        assert_eq!((item, category(c).name), (MAP_HD, "Map"), "HD Map first: {:?}", search_lines(&w.search.results));
+        press(&mut w, key::CROSS, &mut cues);
+        assert!(!w.search.open);
+        assert_eq!((w.cat, w.item), (Some(c), MAP_HD), "its page, on it");
+        assert_eq!(w.path(), ["Map & Quests"], "in its folder");
+        press(&mut w, key::TRIANGLE, &mut cues);
+        assert_eq!((w.cat, w.grp.map(|g| tops[g])), (None, Some("Map & Quests")), "Back: its folder's menu");
+        press(&mut w, key::TRIANGLE, &mut cues);
+        assert_eq!(w.grp, None, "and the folders");
+        // a row in another folder: that folder opened
+        w.grp_sel = tops.len() as i32;
+        press(&mut w, key::CROSS, &mut cues);
+        for _ in 0..10 {
+            press(&mut w, 8, &mut cues);
+        }
+        for ch in "feet".chars() {
+            press(&mut w, ch as i32, &mut cues);
+        }
+        press(&mut w, 13, &mut cues);
+        let (c, item) = w.search.results[0];
+        assert_eq!(item, FEET_ON_SLOPES);
+        press(&mut w, key::CROSS, &mut cues);
+        assert_eq!((w.cat, w.item), (Some(c), FEET_ON_SLOPES));
+        assert_eq!(w.window2.title.chars(), wide(&titled(&w.path(), category(c).name)), "titled where it is");
+        // Back from the list: the folders; Escape in the edit box: no list
+        while w.grp.is_some() {
+            press(&mut w, key::TRIANGLE, &mut cues);
+        }
+        assert_eq!((w.page, w.grp), (3, None));
+        w.grp_sel = tops.len() as i32;
+        press(&mut w, key::CROSS, &mut cues);
+        press(&mut w, 13, &mut cues);
+        assert!(w.search.open, "the words kept, listed again");
+        press(&mut w, key::TRIANGLE, &mut cues);
+        assert!(!w.search.open && w.grp.is_none(), "Back: the folders");
+        press(&mut w, key::CROSS, &mut cues);
+        press(&mut w, 27, &mut cues);
+        assert!(!w.typing() && !w.search.open, "Escape: nothing listed");
+        // the control: words in no row
+        press(&mut w, key::CROSS, &mut cues);
+        for ch in "zzqx".chars() {
+            press(&mut w, ch as i32, &mut cues);
+        }
+        press(&mut w, 13, &mut cues);
+        assert!(w.search.results.is_empty() && w.search.open);
+        assert_eq!(search_lines(&w.search.results), ["Nothing matches: try other words"]);
+        press(&mut w, key::CROSS, &mut cues);
+        assert_eq!((w.search.open, cues.last()), (true, Some(&9)), "nothing to open");
+    }
+
+    /// Search's words: every one in the row's label, page or folders, case
+    /// aside; the rows whose own label holds them first; a long list says
+    /// how many more.
+    #[test]
+    fn search_rows_hold_every_word() {
+        crate::settings::testing::reset(false);
+        let shadows = search_rows("SHADOWS");
+        assert!(shadows.len() >= 3, "{:?}", search_lines(&shadows));
+        assert!(shadows.iter().all(|&(c, i)| format!("{} {} {}", label_of(i), category(c).name, CATEGORIES[c].folder.join(" ")).to_lowercase().contains("shadows")));
+        let first_page_only = shadows.iter().position(|&(_, i)| !label_of(i).to_lowercase().contains("shadows"));
+        if let Some(k) = first_page_only {
+            assert!(shadows[k..].iter().all(|&(_, i)| !label_of(i).to_lowercase().contains("shadows")), "the labels' first");
+        }
+        assert!(search_rows("   ").is_empty(), "no words");
+        let both = search_rows("sun shadows");
+        assert!(both.iter().all(|&(_, i)| label_of(i).to_lowercase().contains("sun") || category_of_item_name(i).contains("sun")));
+        let many = search_rows("a");
+        assert!(many.len() > SEARCH_MOST);
+        let lines = search_lines(&many);
+        assert_eq!(lines.len(), SEARCH_MOST + 1);
+        assert_eq!(lines.last().unwrap(), &format!("{} more: add a word", many.len() - SEARCH_MOST));
+    }
+
+    fn category_of_item_name(item: i32) -> String {
+        CATEGORIES.iter().filter(|c| c.items.contains(&item)).map(|c| format!("{} {}", c.name, c.folder.join(" ")).to_lowercase()).collect()
+    }
+
     #[test]
     fn each_folder_and_page_opens_and_back_goes_up_a_step() {
         use crate::pointer::testing::{NullRaster, vui};
@@ -6330,7 +6639,7 @@ mod tests {
         let tops = top_folders();
         assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System"], "nine folders, each a thing on screen or a kind of play");
         // the folders' window holds them and, a row clear, the legend
-        assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 3, wide(EXTENDED)), "the folders' window");
+        assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 4, wide(EXTENDED)), "the folders' window (and Search)");
         let bottom = |w: &Window| w.top_left()[1] + w.size[1];
         assert_eq!(bottom(&w.window4), bottom(&w.window), "its bottom where the menu's is (the title's menu under it in view)");
         let mut keys = |w: &mut WndOptions, k: i32, cues: &mut Vec<i32>| {
@@ -6399,7 +6708,9 @@ mod tests {
             keys(&mut w, key::DOWN, &mut cues);
         }
         assert_eq!(pages, (0..CATEGORIES.len()).filter(|&i| page_shown(i)).count(), "every listed page reached");
-        assert_eq!(cues.last(), Some(&9), "no folder past the last");
+        assert_eq!((w.grp_sel, cues.last()), (tops.len() as i32, Some(&11)), "past the last folder, Search");
+        keys(&mut w, key::DOWN, &mut cues);
+        assert_eq!(cues.last(), Some(&9), "nothing past Search");
         assert!(!w.back(&mut cues), "the folders go back to the menu");
         assert_eq!((w.page, w.sel), (-1, 3));
         assert!(w.back(&mut cues), "and the menu closes");

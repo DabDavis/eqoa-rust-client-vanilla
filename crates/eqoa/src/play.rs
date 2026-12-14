@@ -12268,12 +12268,18 @@ impl Play {
         self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
     }
 
+    /// The options' Search edit box has the keys (`options::WndOptions::typing`).
+    pub fn options_typing(&self) -> bool {
+        self.mode == 34 && self.options_wnd.typing()
+    }
+
     /// Whether the keyboard is typing into an edit box (the edit box, the
     /// quick chat's, the bank's, the NPC windows', support's and mail's
-    /// editors, the plain line before the HUD): its keys are never remapped
-    /// (`binds`).
+    /// editors, the options' Search, the plain line before the HUD): its
+    /// keys are never remapped (`binds`).
     pub fn keyboard_typing(&mut self) -> bool {
-        self.typing.is_some()
+        self.options_typing()
+            || self.typing.is_some()
             || self.mode == 2
             || self.quick_typing()
             || (self.bank_owns() && self.bank_typing())

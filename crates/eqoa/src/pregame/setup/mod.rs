@@ -227,7 +227,7 @@ impl Setup {
 
     /// An edit box has the keyboard (Network Setup's).
     pub fn typing(&self) -> bool {
-        self.net_visible && self.net.editing
+        (self.net_visible && self.net.editing) || (self.focus == Some(Focus::Options) && self.options_wnd.typing())
     }
 
     /// What the Options window's Controls or Macros page waits for, if

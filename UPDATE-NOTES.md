@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · Search the Extended options
+
+- **New: Extended > Search...** (the last row of Extended's first menu). Type a few words, like "shadows" or "map", and you get every setting whose name, page or folder has them. Pick one and its page opens with that setting selected. Works with a keyboard, a controller's on-screen keyboard, or touch.
+
 ## 2026-12-14 · HD Map
 
 - **New option: Extended > Map & Quests > Map > HD Map** (off by default). It draws the map's zone pictures at twice the detail, so the map stays sharp on large and tall screens and when zoomed in. The first time you open the map with it on, the zones are drawn again in HD and kept for next time. It uses more graphics memory, so leave it off on phones and older computers.
