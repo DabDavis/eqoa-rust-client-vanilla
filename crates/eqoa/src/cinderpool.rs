@@ -1,5 +1,5 @@
-//! Heroic Nagafen's Cinder Brand. The encounter sends the final position after
-//! moving it off the valves, along with the same radius it uses to burn players.
+//! Nagafen and Icetomb warnings. The server sends the targets before
+//! impact and the final position and radius of each pool when it lands.
 use net::stream::Reader;
 use render::billboard::Strips;
 use vi::coll::{CollRay, EnvRay};
@@ -22,7 +22,11 @@ pub struct Rime {
     marks: Option<Marks>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind { Rime, Cinder }
+
 struct Marks {
+    kind: MarkKind,
     world: u8,
     instance: u32,
     until: Instant,
@@ -48,15 +52,16 @@ impl Rime {
         if r.error || marker != RIME_MARKER || instance == 0 {
             return;
         }
-        // Kind 3 is a complete list for one cast, not a ground shape.
+        // Kinds 3 and 4 replace the visible targets for one cast.
         // Zero identifies this player. Other IDs are local to our view.
-        if kind == 3 {
+        if matches!(kind, 3 | 4) {
+            let (kind, limit) = if kind == 3 { (MarkKind::Rime, 4) } else { (MarkKind::Cinder, 1) };
             let (left, n) = (r.u32(), r.u8() as usize);
-            if r.error || n > 4 || left > 15000 || (left == 0) != (n == 0) || r.pos + 4 * n != data.len() {
+            if r.error || n > limit || left > 15000 || (left == 0) != (n == 0) || r.pos + 4 * n != data.len() {
                 return;
             }
             if n == 0 {
-                if self.marks.as_ref().is_some_and(|m| (m.world, m.instance) == (world, instance)) {
+                if self.marks.as_ref().is_some_and(|m| (m.world, m.instance, m.kind) == (world, instance, kind)) {
                     self.marks = None;
                 }
                 return;
@@ -67,7 +72,7 @@ impl Rime {
                 if objects.contains(&id) { return; }
                 objects.push(id);
             }
-            self.marks = Some(Marks { world, instance, until: now + Duration::from_millis(left.into()), objects });
+            self.marks = Some(Marks { kind, world, instance, until: now + Duration::from_millis(left.into()), objects });
             return;
         }
         let (id, left) = (r.u32(), r.u32());
@@ -101,9 +106,9 @@ impl Rime {
         self.marks = None;
     }
 
-    pub fn marks(&self, world: i64, now: Instant) -> Option<(&[u32], Duration)> {
+    pub fn marks(&self, world: i64, now: Instant) -> Option<(&[u32], Duration, MarkKind)> {
         let m = self.marks.as_ref()?;
-        (i64::from(m.world) == world && now < m.until).then(|| (m.objects.as_slice(), m.until - now))
+        (i64::from(m.world) == world && now < m.until).then(|| (m.objects.as_slice(), m.until - now, m.kind))
     }
 
     pub fn active(&self) -> bool {

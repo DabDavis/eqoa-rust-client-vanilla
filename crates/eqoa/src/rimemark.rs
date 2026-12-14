@@ -1,6 +1,7 @@
-//! The Named King's pre-impact warning. Draw from the current pose on every
+//! Rime Mark and Cinder Brand warnings. Draw from the current pose on every
 //! frame, independently of name filtering, the target and the buff window.
 use super::Play;
+use crate::cinderpool::MarkKind;
 use glam::{Mat4, Vec2, Vec3};
 use render::ui::{Quad, Ui, frame_from_ndc};
 use web_time::{Duration, Instant};
@@ -10,6 +11,16 @@ const INK: Color = [0.01, 0.025, 0.062, 1.0];
 const ICE: Color = [0.26, 0.91, 1.0, 1.0];
 const SNOW: Color = [0.97, 1.0, 1.0, 1.0];
 const GOLD: Color = [1.0, 0.76, 0.19, 1.0];
+const EMBER: Color = [1.0, 0.44, 0.09, 1.0];
+
+impl MarkKind {
+    fn style(self) -> (&'static str, Color, Color) {
+        match self {
+            Self::Rime => ("RIME MARK", ICE, [0.02, 0.17, 0.36, 1.0]),
+            Self::Cinder => ("CINDER BRAND", EMBER, [0.21, 0.025, 0.018, 1.0]),
+        }
+    }
+}
 
 impl Play {
     fn rime_head(&self, id: u32) -> Option<[f32; 3]> {
@@ -28,7 +39,7 @@ impl Play {
         let now = Instant::now();
         #[cfg(test)]
         let now = tests::SHOT_TIME.get().unwrap_or(now);
-        let Some((ids, left)) = self.rime.marks(self.player.world, now) else { return };
+        let Some((ids, left, kind)) = self.rime.marks(self.player.world, now) else { return };
         let Some((_, assets, _)) = &self.hud else { return };
         let Some(tex) = assets.white else { return };
         let mut heads = [Vec2::ZERO; 4];
@@ -48,10 +59,10 @@ impl Play {
         tests::HEADS.set(heads.len());
         // Still readable in first person or with Own Name Plate off.
         if ids.contains(&0) && self.death.is_none() {
-            warning(ui, tex, assets.font, left, warning_top(heads));
+            warning(ui, tex, assets.font, kind, left, warning_top(heads));
         }
         for &at in heads {
-            crystal(ui, tex, at, true);
+            mark_icon(ui, tex, at, kind, true);
         }
     }
 }
@@ -71,16 +82,30 @@ fn quad(ui: &mut Ui, tex: usize, color: Color, pos: [[f32; 2]; 4]) {
     ui.push_whole(Quad { tex, blend: 3, pos, uv: [[0.5, 0.5]; 4], color, clip: None });
 }
 
-fn crystal(ui: &mut Ui, tex: usize, at: Vec2, pointer: bool) {
+fn mark_icon(ui: &mut Ui, tex: usize, at: Vec2, kind: MarkKind, pointer: bool) {
     let (x, y) = (at.x, at.y);
     if pointer {
         for (w, tip, color) in [(9.0, 22.0, INK), (6.0, 20.0, GOLD)] {
             quad(ui, tex, color, [[x-w, y+11.0], [x+w, y+11.0], [x, y+tip], [x, y+tip]]);
         }
     }
-    // A dark keyline for ice and snow, a bright one for dark armor.
-    for (radius, color) in [(17.0, INK), (15.5, ICE), (13.5, [0.02, 0.17, 0.36, 1.0])] {
+    let (_, rim, fill) = kind.style();
+    for (radius, color) in [(17.0, INK), (15.5, rim), (13.5, fill)] {
         quad(ui, tex, color, [[x, y-radius], [x+radius, y], [x, y+radius], [x-radius, y]]);
+    }
+    if kind == MarkKind::Cinder {
+        // A forked flame with a white-hot core is distinct even without color.
+        let mut fire = |color, points: [[f32; 2]; 4]| {
+            quad(ui, tex, color, points.map(|[dx, dy]| [x + dx, y + dy]));
+        };
+        let red = [1.0, 0.18, 0.025, 1.0];
+        fire(red, [[-8., 2.], [0., -6.], [8., 2.], [0., 10.]]);
+        fire(red, [[-2., -11.], [3., -6.], [5., 2.], [-4., 2.]]);
+        fire(EMBER, [[-7., -5.], [-2., 0.], [-4., 6.], [-8., 2.]]);
+        fire(EMBER, [[7., -5.], [8., 2.], [4., 6.], [2., 1.]]);
+        fire(GOLD, [[0., -7.], [5., 3.], [0., 9.], [-5., 3.]]);
+        fire([1.0, 1.0, 0.85, 1.0], [[1., -2.], [3., 5.], [0., 9.], [-3., 4.]]);
+        return;
     }
     let mut stroke = |a: Vec2, b: Vec2, width: f32| {
         let n = (b-a).normalize().perp() * (width * 0.5);
@@ -107,9 +132,10 @@ fn warning_top(heads: &[Vec2]) -> f32 {
     if overlaps(104.0) > overlaps(275.0) { 275.0 } else { 104.0 }
 }
 
-fn warning(ui: &mut Ui, tex: usize, font: Option<usize>, left: Duration, top: f32) {
+fn warning(ui: &mut Ui, tex: usize, font: Option<usize>, kind: MarkKind, left: Duration, top: f32) {
     let secs = seconds(left);
-    let accent = if secs <= 2 { GOLD } else { ICE };
+    let (title, tint, _) = kind.style();
+    let accent = if secs <= 2 { GOLD } else { tint };
     for (x0, y0, x1, y1, color) in [
         (234.0, top, 406.0, top + 40.0, INK),
         (235.0, top + 1.0, 405.0, top + 2.0, accent),
@@ -118,7 +144,7 @@ fn warning(ui: &mut Ui, tex: usize, font: Option<usize>, left: Duration, top: f3
     ] {
         quad(ui, tex, color, [[x0,y0], [x1,y0], [x1,y1], [x0,y1]]);
     }
-    crystal(ui, tex, Vec2::new(255.0, top + 20.0), false);
+    mark_icon(ui, tex, Vec2::new(255.0, top + 20.0), kind, false);
     let Some(font) = font else { return };
     let mut label = |s: &str, mid: f32, y: f32, h: f32, max_w: f32, color| {
         let text = crate::ui::wide(s);
@@ -129,7 +155,7 @@ fn warning(ui: &mut Ui, tex: usize, font: Option<usize>, left: Duration, top: f3
             ui.push_whole(q);
         }
     };
-    label("RIME MARK", 318.0, top + 3.0, 14.0, 87.0, ICE);
+    label(title, 318.0, top + 3.0, 14.0, 87.0, tint);
     label("Move away!", 318.0, top + 18.0, 17.0, 87.0, SNOW);
     label(&format!("{secs}s"), 385.0, top + 9.0, 22.0, 34.0, accent);
 }
@@ -153,6 +179,37 @@ mod tests {
         msg.push(ids.len() as u8);
         for id in ids { msg.extend(id.to_le_bytes()); }
         msg
+    }
+
+    fn brand(world: u8, instance: u32, left: u32, ids: &[u32]) -> Vec<u8> {
+        let mut msg = packet(world, instance, left, ids);
+        msg[6] = 4;
+        msg
+    }
+
+    #[test]
+    fn cinder_brand_is_one_carrier_and_only_that_player_gets_the_clock() {
+        let mut r = Rime::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        r.receive(&brand(18, 9, 6000, &[0]), now);
+        let (ids, left, kind) = r.marks(18, later).unwrap();
+        assert_eq!((ids, seconds(left), kind), (&[0][..], 4, MarkKind::Cinder));
+        assert_eq!(kind.style().0, "CINDER BRAND");
+        assert!(!r.active(), "the warning is not the pool");
+        assert!(r.marks(20, now).is_none());
+        r.receive(&brand(18, 9, 4000, &[100010]), later);
+        for bad in [brand(18, 9, 2000, &[0, 100010]), brand(18, 9, 0, &[0]),
+            brand(18, 10, 0, &[]), packet(18, 9, 0, &[])] {
+            r.receive(&bad, later);
+            assert_eq!(r.marks(18, later).unwrap().0, &[100010]);
+        }
+        assert!(r.marks(18, now + Duration::from_secs(6)).is_none());
+        r.receive(&brand(18, 9, 0, &[]), later);
+        assert!(r.marks(18, later).is_none());
+        r.receive(&packet(20, 1, 6000, &[0, 42]), later);
+        r.receive(&brand(20, 1, 0, &[]), later);
+        assert_eq!(r.marks(20, later).unwrap().2, MarkKind::Rime);
     }
 
     #[test]
@@ -221,6 +278,17 @@ mod tests {
     #[test]
     #[ignore = "offline GPU fixture requires a local disc and output directory"]
     fn offline_rime_mark_png() {
+        capture_marks("rime", &[0, 0x200]);
+    }
+
+    #[test]
+    #[ignore = "offline GPU fixture requires a local disc and output directory"]
+    fn offline_cinder_brand_png() {
+        capture_marks("brand", &[0]);
+        capture_marks("observer", &[0x200]);
+    }
+
+    fn capture_marks(name: &str, ids: &[u32]) {
         use crate::play::offline_hud_test::{fixture_play, offline_assets};
         let (mut lib, src, output) = offline_assets();
         crate::settings::testing::reset(false);
@@ -241,12 +309,13 @@ mod tests {
             let now = Instant::now();
             SHOT_TIME.set(Some(now));
             HEADS.set(0);
-            p.rime.receive(&packet(p.player.world as u8, 1, if pc { 5000 } else { 2000 }, &[0, 0x200]), now);
+            let encode = if name == "rime" { packet } else { brand };
+            p.rime.receive(&encode(p.player.world as u8, 1, if pc { 5000 } else { 2000 }, ids), now);
             let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
-            let path = output.join(format!("rime-{}.png", size.0));
+            let path = output.join(format!("{name}-{}.png", size.0));
             crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, path.to_str().unwrap(), Some(p)).expect("offline HUD");
             SHOT_TIME.set(None);
-            assert_eq!(HEADS.get(), 2, "both marked players must be on screen");
+            assert_eq!(HEADS.get(), ids.len(), "only the marked players get pointers");
         }
     }
 }

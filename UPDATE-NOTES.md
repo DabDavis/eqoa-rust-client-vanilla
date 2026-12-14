@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Mythic Lord Nagafen's Cinder Brand
+
+- On Heirloom, a flame now points to the player carrying Cinder Brand.
+  If you see the countdown, move away from the raid before it ends.
+  Step out of the fire pool when it lands.
+
 ## 2026-12-14 · Rime Mark in Icetomb
 
 - On Heirloom, a snowflake points to each player marked by the Named King.
