@@ -500,10 +500,14 @@ mod tests {
             texture_packs: true,
             dark_places: 1,
             personal_light: false,
+            material_detail: true, terrain_blending: true, procedural_grass: true, wet_surfaces: true,
             ..ClientOptions::default()
         };
         for p in Preset::ALL {
             let c = p.apply(mine);
+            assert!(c.material_detail && c.terrain_blending && c.procedural_grass && c.wet_surfaces);
+            let off = p.apply(ClientOptions::default());
+            assert!(!off.material_detail && !off.terrain_blending && !off.procedural_grass && !off.wet_surfaces);
             assert_eq!(Preset::of(&c), Some(p), "{p:?}");
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(

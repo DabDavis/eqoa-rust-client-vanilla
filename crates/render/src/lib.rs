@@ -1534,6 +1534,8 @@ pub struct Renderer {
     /// Material Detail on opaque world surfaces under Dynamic Lighting.
     /// Read each frame, without rebuilding models or pipelines.
     pub material_detail: bool,
+    /// Local rain film, from dry to saturated. Only world surfaces use it.
+    pub wetness: f32,
     format: wgpu::TextureFormat,
     /// Labels (name plates), once a font is set.
     pub text: Option<text::Text>,
@@ -1957,6 +1959,7 @@ impl Renderer {
             start: web_time::Instant::now(),
             scroll_time: None,
             material_detail: false,
+            wetness: 0.0,
             format,
             text: None,
             ui: None,
@@ -2413,7 +2416,15 @@ impl Renderer {
         instances: &[[[f32; 4]; 4]],
         textures: &Textures,
     ) -> GpuModel {
-        self.upload_with(device, queue, m, instances, textures, false)
+        self.upload_with(device, queue, m, instances, textures, 0.0)
+    }
+
+    /// Generated ground geometry is visual only. Never let it shadow the
+    /// receiving ground or enter collision and ray acceleration structures.
+    pub fn upload_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, m: &esf::Model, textures: &Textures, blades: bool) -> GpuModel {
+        let mut gpu = self.upload_with(device, queue, m, &[IDENTITY], textures, if blades { -3.0 } else { -2.0 });
+        gpu.casts = false;
+        gpu
     }
 
     /// Uploads a radial flora plant (a flora sprite's model) with room for
@@ -2423,7 +2434,7 @@ impl Renderer {
     /// vertex alpha is the plant's fade, an instance's static-light alpha
     /// (`set_static_lights`). Draw its instances with `Draw::Instances`.
     pub fn upload_flora(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, m: &esf::Model, capacity: usize, textures: &Textures) -> GpuModel {
-        self.upload_with(device, queue, m, &vec![IDENTITY; capacity.max(1)], textures, true)
+        self.upload_with(device, queue, m, &vec![IDENTITY; capacity.max(1)], textures, 1.0)
     }
 
     fn upload_with(
@@ -2433,7 +2444,7 @@ impl Renderer {
         m: &esf::Model,
         instances: &[[[f32; 4]; 4]],
         textures: &Textures,
-        flora: bool,
+        layer_kind: f32,
     ) -> GpuModel {
         let outer = self.begin_holds();
         let verts = vertices_of(m);
@@ -2469,7 +2480,7 @@ impl Renderer {
                 let (view, shift) = texture.unzip();
                 let (blend, mut base, si) = layer_state(l, view.is_some() || pending.is_some());
                 base.flags[2] += shift.unwrap_or(0.0);
-                base.flags[3] = flora as i32 as f32;
+                base.flags[3] = layer_kind;
                 let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("layer"),
                     contents: bytemuck::bytes_of(&base),
@@ -2979,9 +2990,10 @@ impl Renderer {
                 Some((p, r, _)) => p.extend(r).to_array(),
                 None => [0.0; 4],
             },
-            // w was unused. The personal light's presence is point.w.
+            // w: integer part Material Detail, fractional part rain / 4.
+            // No new bindings or shader layouts, including on WebGL.
             point_color: view.point.map_or(glam::Vec3::ZERO, |(_, _, c)| c)
-                .extend((self.material_detail && rect.is_none()) as i32 as f32).to_array(),
+                .extend(if rect.is_none() { self.material_detail as i32 as f32 + self.wetness.clamp(0.0, 1.0) * 0.25 } else { 0.0 }).to_array(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniform));
         if let Some(vp) = view.sky_view_proj {
@@ -3530,6 +3542,8 @@ impl Renderer {
     fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures) -> Material {
         let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
         let (blend, mut base, si) = layer_state(l, view.is_some());
+        // World groups only. Single models (including player gear) keep 0.
+        base.flags[3] = -1.0;
         base.flags[2] += shift.unwrap_or(0.0);
         let solid = solid(if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 }, base.tint[3]);
         let key = (textures.key(l.texture), si, bytemuck::cast(base));

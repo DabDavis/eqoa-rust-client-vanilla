@@ -515,6 +515,7 @@ struct Loaded {
 pub struct Streamer {
     file: usize,
     zones: BTreeMap<usize, Loaded>,
+    ground: crate::ground::Ground,
     /// The deferred world's zones' source (`None`: the world was read whole).
     source: Option<Box<dyn ZoneSource>>,
     /// Zones asked for whose bytes have not come yet.
@@ -532,7 +533,7 @@ impl Streamer {
     /// `source` (`None`: read whole); `pending` are zones already asked of
     /// it (what [`fill`] left in flight).
     pub fn new(file: usize, source: Option<Box<dyn ZoneSource>>, pending: Vec<usize>) -> Self {
-        Streamer { file, zones: BTreeMap::new(), source, requested: pending.into_iter().collect() }
+        Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect() }
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -648,7 +649,18 @@ impl Streamer {
                 refreshed = true;
             }
         }
-        !release.is_empty() || n > 0 || refreshed
+        let changed = !release.is_empty() || n > 0 || refreshed;
+        let c = crate::settings::client();
+        let grass = c.procedural_grass && c.flora > 0;
+        if c.terrain_blending || grass {
+            if self.ground.needs_update(at, changed, c.terrain_blending, grass, generation) {
+                let near = self.zones.keys().copied().filter(|&z| world.zone_bounds[z].distance_squared(&eye).0 < 140.0 * 140.0);
+                self.ground.rebuild(lib, self.file, near, world, &mut g);
+            }
+        } else {
+            self.ground = Default::default();
+        }
+        changed
     }
 
     /// Zone `z` uploaded, its parts and animated props as one group.
@@ -685,6 +697,7 @@ impl Streamer {
 
     /// Replace all graphics resources after the previous device is lost.
     pub fn device_changed(&mut self, world: &mut World<Ee>, lib: &Library, mut g: Gpu) {
+        self.ground = Default::default();
         let zones: Vec<usize> = self.zones.keys().copied().collect();
         for z in zones {
             self.upload(z, world, lib, &mut g);
@@ -727,7 +740,7 @@ impl Streamer {
 
     /// Each loaded zone's models, as `Renderer::draw` takes them.
     pub fn draws(&self) -> impl Iterator<Item = render::Draw<'_>> {
-        self.zones.values().map(|l| render::Draw::Group(&l.group))
+        self.zones.values().map(|l| render::Draw::Group(&l.group)).chain(self.ground.draws())
     }
 
     pub fn describe(&self) -> String {

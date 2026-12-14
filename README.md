@@ -365,6 +365,20 @@ or a browser (each described where it lives below):
   as the game is at every login, or Off; told to a server that asks for it
   (go-eqoa-server's 0x7E60), whose filter it is; on any other server nothing is
   sent.
+- **Terrain Blending** (Extended > Graphics > World, `terrain_blending=on`)
+  pairs edges of neighbouring terrain triangles with different base textures.
+  Each side samples the other side's texture near the join. The local mesh
+  is unchanged for collision, movement and shadows.
+- **Procedural Grass** (Graphics > Foliage, `procedural_grass=on`) grows
+  tapered blades on gently sloped terrain whose local texture looks grassy.
+  Fixed world cells keep the roots in place as the camera moves. The tips
+  sway in the wind. Turning Foliage Shown all the way down hides them.
+- **Wet Surfaces** (Graphics > World, `wet_surfaces=on`) darkens upward
+  facing world surfaces and adds a sky sheen in rain. The effect follows
+  local outdoor exposure and shelter around the player, with gradual drying.
+  All three landscape settings start off. Presets preserve them. They
+  work independently of Dynamic Lighting and Material Detail. No game
+  textures or geometry are distributed.
 - **Material Detail** (Extended > Graphics > Lighting & Shadows, off by
   default, `material_detail=on` in client.opt) works with Dynamic Lighting.
   The shader samples four neighbours in the player's current texture to

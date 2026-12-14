@@ -85,8 +85,9 @@ fn vs_lit(v: VsIn) -> LitOut {
         nrm = vec4<f32>(sn.xyz, 0.0);
     }
     // relative to the eye first, as vs_main
+    pos = vec4<f32>(ground_position(pos.xyz, v.uv), pos.w);
     let rel = v.m0.xyz * pos.x + v.m1.xyz * pos.y + v.m2.xyz * pos.z + (v.m3.xyz - frame.eye.xyz);
-    o.clip = frame.view_proj * vec4<f32>(rel, 1.0);
+    o.clip = ground_clip(frame.view_proj * vec4<f32>(rel, 1.0));
     o.ndc = o.clip.xyw;
     let fog = clamp((frame.fog.y - o.clip.w) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
     let s = layer.uv1.zw * frame.sun.w;
@@ -100,6 +101,7 @@ fn vs_lit(v: VsIn) -> LitOut {
     let ambient = frame.ambient.rgb + layer.emissive.rgb;
     o.base = vec4<f32>(v.color.rgb + ambient + v.static_light.rgb, v.color.a * v.static_light.a);
     o.misc = vec4<f32>(fog, o.clip.w, 1.0, select(1.0, 0.0, wsum > 0.0));
+    if (layer.flags.w == -2.0) { o.misc.z = f32(v.bones.x) / 255.0; }
     if (layer.flags.w > 0.5) {
         o.base = vec4<f32>(ambient + frame.sun.rgb * 0.15, 0.0);
         o.misc.z = v.static_light.a;
@@ -311,17 +313,18 @@ fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
     if (layer.flags.x > 0.5) {
         texel = gs_texel(i.uv, i.misc.y, dx, dy);
     }
-    let alpha = texel.a * layer.tint.a * i.misc.z;
+    let alpha = texel.a * layer.tint.a * ground_alpha(i.misc.z, i.rel);
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
     let surface = surface_detail(i, texel, dx, dy, px, py);
-    let t = tinted(texel.rgb) * surface.relief;
+    let t = ground_colour(tinted(texel.rgb), i.uv) * surface.relief;
     let light = shade(i, baked, surface);
     var rgb = t * min(light, vec3<f32>(1.0));
     if (hdr_on()) {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
     }
+    rgb = wet_ground(rgb, i.rel, i.nrm);
     if (frame.fog_color.w > 0.5) {
         rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.misc.x, i.rel));
     }

@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Terrain, grass and rain
+
+- In Extended > Graphics > World, try Terrain Blending for smoother ground
+  transitions or Wet Surfaces for a sheen on the ground when it rains.
+- In Graphics > Foliage, try Procedural Grass for swaying blades on grassy ground.
+  Each option starts off and can be switched on separately.
+
 ## 2026-12-14 · Material Detail
 
 - For more texture depth and highlights, open Extended > Graphics > Lighting & Shadows

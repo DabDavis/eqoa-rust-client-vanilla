@@ -109,6 +109,30 @@ fn material_detail_follows_the_surface_and_can_be_switched_live() {
     }
 }
 
+#[test]
+fn wet_surfaces_affect_only_the_world_and_clear_on_the_next_frame() {
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    r.set_dynamic_lighting(&g.device, true);
+    let mut model = floor(UP,1.0);
+    model.batches[0].layers[0].texture = 7;
+    let tex = |_:i32| Some(esf::Image { width:4, height:4, rgba:[165,142,95,255].repeat(16), alpha:false });
+    let part = GroupPart { model:&model, instances:&[render::IDENTITY], statics:&[], moves:false, baked:false };
+    let zone = r.upload_group(&g.device,&g.queue,&[part],&tex);
+    let actor = r.upload(&g.device,&g.queue,&model,&[render::IDENTITY],&tex);
+    for lights in [None,Some(Lights::default())] {
+        let v = View { lights, sun:Vec3::splat(0.45), ..view(0.3) };
+        let dry = shot(&g,&mut r,&v,&[Draw::Group(&zone)]);
+        let person = shot(&g,&mut r,&v,&[Draw::Model(&actor)]);
+        r.wetness = 1.0;
+        let wet = shot(&g,&mut r,&v,&[Draw::Group(&zone)]);
+        assert!(red(&dry,32,32) - red(&wet,32,32) > 0.04, "wet ground darkens");
+        assert!(shot(&g,&mut r,&v,&[Draw::Model(&actor)]) == person);
+        r.wetness = 0.0;
+        assert!(shot(&g,&mut r,&v,&[Draw::Group(&zone)]) == dry);
+    }
+}
+
 /// The camera HALF over the floor's centre, looking down, +x to the right.
 fn view(ambient: f32) -> View {
     let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 1000.0);

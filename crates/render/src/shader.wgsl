@@ -50,7 +50,7 @@ struct Frame {
     fog_color: vec4<f32>,  // w: on
     fog: vec4<f32>,        // near, far, 0, w: 1 a storm's (storm_fog)
     point: vec4<f32>,      // the point light: xyz, range (0: none)
-    point_color: vec4<f32>, // w: Material Detail in the lit passes
+    point_color: vec4<f32>, // w: Material Detail plus 1/4 of the rain film
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -296,6 +296,69 @@ struct VsOut {
     @location(6) rel: vec3<f32>,
 };
 
+// Layer kind (flags.w): 1 radial plant, 0 regular, -1 zone, -2 transition
+// strip, -3 blade. The generated vertices are already in world coordinates.
+fn ground_position(p: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if (layer.flags.w > -2.5) { return p; }
+    let d = length(p.xz - frame.eye.xz);
+    let fade = 1.0 - smoothstep(17.0, 30.0, d);
+    let wind = sin(dot(p.xz, vec2<f32>(0.46, 0.27)) + frame.sun.w * 1.8)
+        + 0.35 * sin(p.z * 1.3 - frame.sun.w * 2.5);
+    let bend = wind * uv.y * uv.y * fade;
+    return p + vec3<f32>(0.32 * bend, (fade - 1.0) * uv.y, 0.13 * bend);
+}
+
+fn ground_clip(p: vec4<f32>) -> vec4<f32> {
+    // Bias depth alone to stop coplanar strips fighting the base. Shifting
+    // x or y would sample the wrong ground texture at the shared edge.
+    if (layer.flags.w != -2.0) { return p; }
+    return vec4<f32>(p.xy, p.z - 0.000001 * p.w, p.w);
+}
+
+fn ground_colour(rgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if (layer.flags.w > -2.5) { return rgb; }
+    // Individual blades carry their own hue and height above the root.
+    let tip = mix(vec3<f32>(0.32, 0.43, 0.19), vec3<f32>(0.60, 0.59, 0.32), uv.x);
+    return mix(vec3<f32>(0.16, 0.20, 0.075), tip, smoothstep(0.0, 0.34, uv.y));
+}
+
+fn ground_alpha(a: f32, rel: vec3<f32>) -> f32 {
+    if (layer.flags.w == -2.0) {
+        // Both triangles meet at equal weight. Vary the falloff without
+        // moving the join, so the result stays continuous across the edge.
+        let p = rel.xz + frame.eye.xz;
+        let t = clamp(a, 0.0, 1.0);
+        let noise = sin(p.x * 2.8 + p.y * 1.6) * sin(p.y * 4.2 - p.x);
+        let f = smoothstep(0.0, 1.0, t + 0.65 * noise * t * (1.0 - t));
+        return 0.5 * f * (1.0 - smoothstep(34.0, 58.0, length(rel.xz)));
+    }
+    if (layer.flags.w == -3.0 && dot(rel.xz, rel.xz) >= 900.0) { return 0.0; }
+    return a;
+}
+
+// Darkening of a rain-soaked diffuse surface plus the sky's broad
+// reflection at grazing angles. Avoid adding light to unlit areas.
+fn wet_ground(rgb: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let rain = fract(frame.point_color.w) * 4.0;
+    let kind = layer.flags.w;
+    if (rain <= 0.0 || (kind != -1.0 && kind != -2.0) ||
+        (kind == -1.0 && layer.flags.y > 0.5) || layer.flags.x < 0.5 ||
+        any(layer.emissive.rgb > vec3<f32>(0.0)) || any(layer.uv1.zw != vec2<f32>(0.0))) {
+        return rgb;
+    }
+    let n = normal * inverseSqrt(max(dot(normal, normal), 1e-12));
+    let up = smoothstep(0.25, 0.93, n.y);
+    let v = -rel * inverseSqrt(max(dot(rel, rel), 1e-10));
+    let p = rel.xz + frame.eye.xz;
+    let film = (0.82 + 0.18 * sin(p.x * 1.23 + sin(p.y * 0.8)) * sin(p.y * 1.9 + p.x * 0.38)) * rain * up;
+    let rim = 1.0 - clamp(dot(n, v), 0.0, 1.0);
+    let sky = (frame.ambient.rgb + frame.sun.rgb * 0.45) * vec3<f32>(0.68, 0.81, 1.0);
+    let light = smoothstep(0.0, 0.14, dot(rgb, vec3<f32>(0.25, 0.625, 0.125)));
+    let cloud = select(sky, max(sky, frame.fog_color.rgb * 0.68), frame.fog_color.w > 0.5);
+    let reflection = cloud * light * (0.022 + 0.72 * rim * rim * rim);
+    return rgb * (1.0 - 0.32 * film) + reflection * film;
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
@@ -325,8 +388,9 @@ fn vs_main(v: VsIn) -> VsOut {
     // the world out of it only while the compiler multiplied the matrices
     // first: Mesa's GLSL (GL, and WebGL2 in Firefox on Linux) multiplies
     // `model * pos` first, and the obelisks' glow came through their stone.
+    pos = vec4<f32>(ground_position(pos.xyz, v.uv), pos.w);
     let rel = v.m0.xyz * pos.x + v.m1.xyz * pos.y + v.m2.xyz * pos.z + (v.m3.xyz - frame.eye.xyz);
-    o.clip = frame.view_proj * vec4<f32>(rel, 1.0);
+    o.clip = ground_clip(frame.view_proj * vec4<f32>(rel, 1.0));
     o.fog = clamp((frame.fog.y - o.clip.w) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
     o.depth = o.clip.w;
     o.rel = rel;
@@ -351,7 +415,7 @@ fn vs_main(v: VsIn) -> VsOut {
     }
     let ambient = frame.ambient.rgb + layer.emissive.rgb;
     o.light = clamp(v.color.rgb + ambient + sun + v.static_light.rgb + point, vec3<f32>(0.0), vec3<f32>(1.0));
-    o.fade = 1.0;
+    o.fade = select(1.0, f32(v.bones.x) / 255.0, layer.flags.w == -2.0);
     if (layer.flags.w > 0.5) {
         let k = 0.15;
         var pt = vec3<f32>(0.0);
@@ -383,15 +447,17 @@ fn tinted(t: vec3<f32>) -> vec3<f32> {
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let dx = dpdx(i.uv);
     let dy = dpdy(i.uv);
+    let face = cross(dpdy(i.rel), dpdx(i.rel));
     var texel = vec4<f32>(1.0);
     if (layer.flags.x > 0.5) {
         texel = gs_texel(i.uv, i.depth, dx, dy);
     }
-    let alpha = texel.a * layer.tint.a * i.fade;
+    let alpha = texel.a * layer.tint.a * ground_alpha(i.fade, i.rel);
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    var rgb = tinted(texel.rgb) * i.light;
+    var rgb = ground_colour(tinted(texel.rgb), i.uv) * i.light;
+    rgb = wet_ground(rgb, i.rel, select(face, -face, dot(face, i.rel) > 0.0));
     if (frame.fog_color.w > 0.5) {
         rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
     }

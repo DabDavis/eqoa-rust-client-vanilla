@@ -1330,6 +1330,7 @@ pub fn shot_with(
             weather.frame(&mut walker.scene, None, &walker.eye, &at, 0, game_hour(play.as_ref(), Instant::now()));
         }
         eprintln!("{}", parts.describe());
+        renderer.wetness = weather.wetness();
         eprintln!("{}", weather.describe());
         if let Some(fx) = &fx {
             eprintln!("{}", fx.describe());
@@ -2138,6 +2139,9 @@ fn image_finish(r: &mut render::Renderer, world: bool) {
     render::set_anisotropy(c.texture_filtering);
     render::set_hdr(c.hdr_lighting);
     r.material_detail = world && c.material_detail;
+    if !world || !c.wet_surfaces {
+        r.wetness = 0.0;
+    }
     r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
 }
 
@@ -7845,6 +7849,7 @@ impl App {
                         }
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }
+                    g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
                     mark(perf, 6);
                     let (proj, v) = w.view(g.config.width as f32 / g.config.height as f32);
                     // where the camera looks from, for Traced Light's eye

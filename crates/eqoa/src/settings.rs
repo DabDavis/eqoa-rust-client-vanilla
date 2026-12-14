@@ -757,9 +757,10 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 48] = [
+    pub const GRAPHICS_KEYS: [&str; 51] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
+        "terrain_blending", "procedural_grass", "wet_surfaces",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
@@ -792,6 +793,7 @@ pub mod transfer {
                 lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
+                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
@@ -2147,6 +2149,10 @@ pub struct ClientOptions {
     pub hdr_lighting: bool,
     /// Optional relief and highlights from locally sampled textures.
     pub material_detail: bool,
+    /// Local landscape effects, independent of graphics presets.
+    pub terrain_blending: bool,
+    pub procedural_grass: bool,
+    pub wet_surfaces: bool,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -2620,6 +2626,9 @@ impl Default for ClientOptions {
             glow: render::finish::GlowLook::Off,
             hdr_lighting: false,
             material_detail: false,
+            terrain_blending: false,
+            procedural_grass: false,
+            wet_surfaces: false,
             sun_shadows: false,
             light_shadows: false,
             ray_tracing: false,
@@ -3127,6 +3136,15 @@ impl ClientOptions {
             render::finish::GlowLook::Halo => s.push_str("glow=on\n"),
             render::finish::GlowLook::Full => s.push_str("glow=full\n"),
         }
+        if self.terrain_blending {
+            s.push_str("terrain_blending=on\n");
+        }
+        if self.procedural_grass {
+            s.push_str("procedural_grass=on\n");
+        }
+        if self.wet_surfaces {
+            s.push_str("wet_surfaces=on\n");
+        }
         if self.material_detail {
             s.push_str("material_detail=on\n");
         }
@@ -3593,6 +3611,12 @@ impl ClientOptions {
                 ("glow", "on") => c.glow = render::finish::GlowLook::Halo,
                 ("glow", "full") => c.glow = render::finish::GlowLook::Full,
                 ("glow", "off") => c.glow = render::finish::GlowLook::Off,
+                ("terrain_blending", "on") => c.terrain_blending = true,
+                ("terrain_blending", "off") => c.terrain_blending = false,
+                ("procedural_grass", "on") => c.procedural_grass = true,
+                ("procedural_grass", "off") => c.procedural_grass = false,
+                ("wet_surfaces", "on") => c.wet_surfaces = true,
+                ("wet_surfaces", "off") => c.wet_surfaces = false,
                 ("material_detail", "on") => c.material_detail = true,
                 ("material_detail", "off") => c.material_detail = false,
                 ("hdr_lighting", "on") => c.hdr_lighting = true,
@@ -6068,8 +6092,19 @@ mod tests {
         assert_eq!(ClientOptions::from_text("shadow_distance=1000").shadow_distance, 1000);
     }
 
-    /// Spell Effects, 64 by default and not written then, kept from the
-    /// PS2's 24 to 96; anything else leaves the default.
+    #[test]
+    fn landscape_switches_persist_separately() {
+        let off = ClientOptions::default();
+        assert!(!off.terrain_blending && !off.wet_surfaces && !off.procedural_grass);
+        for key in ["terrain_blending", "procedural_grass", "wet_surfaces"] {
+            let c = ClientOptions::from_text(&format!("{key}=on"));
+            assert_eq!([c.terrain_blending, c.procedural_grass, c.wet_surfaces].into_iter().filter(|x| *x).count(), 1);
+            assert!(!c.material_detail && !c.dynamic_lighting);
+            assert!(ClientOptions::from_text(&c.to_text()) == c);
+            assert!(ClientOptions::from_text(&format!("{key}=on\n{key}=off")) == off);
+        }
+    }
+
     #[test]
     fn image_finish_kept_only_when_on() {
         let original = ClientOptions::default();
@@ -6104,6 +6139,8 @@ mod tests {
         }
     }
 
+    /// Spell Effects, 64 by default and not written then, kept from the
+    /// PS2's 24 to 96; anything else leaves the default.
     #[test]
     fn spell_effects_kept_when_moved() {
         let d = ClientOptions::default();
@@ -8271,6 +8308,7 @@ mod tests {
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
+            terrain_blending: true, procedural_grass: true, wet_surfaces: true,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
