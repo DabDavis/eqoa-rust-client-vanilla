@@ -1624,6 +1624,10 @@ thread_local! {
 /// it: its bones lie inside its skin.
 const PICK_BOX_PAD: f32 = 0.3;
 
+/// How far past each bone's share of a drawn body (`GpuModel::ray_hit`) a
+/// click still meets it: a little, for a cursor on its outline.
+const PICK_SKIN_PAD: f32 = 0.08;
+
 /// The farthest a node may be from its actor and count in its box
 /// (`node_box`): past any body's reach (a dragon's wings are some 20), so a
 /// stray node cannot stretch a box over the world.
@@ -7462,6 +7466,11 @@ impl Play {
         let me = self.self_id32();
         let merc_shown = crate::settings::mercs_shown();
         let mut best: Option<(u32, u8, f32)> = None;
+        // a creature whose drawn body the click's ray meets (its bones'
+        // boxes as posed, `GpuModel::ray_hit`), the nearest along the ray:
+        // over every nearer one only near the click (Heirloom 4592: Healbot
+        // clicked on its body, Ghilan beside it picked by its wide reach)
+        let mut on_body: Option<(u32, u8, f32)> = None;
         // for the bug report: (how far off its upright, a line on it)
         let mut seen: Vec<(f32, String)> = Vec::new();
         for (slot, e) in self.entities.slots.iter().enumerate() {
@@ -7498,7 +7507,19 @@ impl Play {
                     },
                 },
             };
-            seen.push((off_upright, format!("{name} #{}: upright {off_upright:.0}px (reach {reach:.0}), {boxed_how}, depth {depth:.1}", e.id)));
+            let body_t = puppet.filter(|p| p.shown).zip(ray).and_then(|(p, (n, f))| p.gpu.ray_hit(n.to_array(), f.to_array(), PICK_SKIN_PAD));
+            let body_how = match (puppet.is_some_and(|p| p.shown), body_t) {
+                (false, _) => "",
+                (true, Some(_)) => ", body met",
+                (true, None) => ", body missed",
+            };
+            seen.push((off_upright, format!("{name} #{}: upright {off_upright:.0}px (reach {reach:.0}), {boxed_how}{body_how}, depth {depth:.1}", e.id)));
+            let rank = (interact && self.own_side(e)) as u8;
+            if let Some(t) = body_t
+                && on_body.is_none_or(|(_, r, bt)| rank < r || (rank == r && t < bt))
+            {
+                on_body = Some((e.id, rank, t));
+            }
             // its upright, as ever, or (Heirloom 4502: a big creature's
             // clickable part was a fifth of it) anywhere on its body's box
             // the click's ray meets, at the depth of the box's middle (where
@@ -7521,10 +7542,16 @@ impl Play {
                     (None, None) => 0.0,
                 }
             };
-            let rank = (interact && self.own_side(e)) as u8;
             if best.is_none_or(|(_, r, d)| rank < r || (rank == r && depth < d)) {
                 best = Some((e.id, rank, depth));
             }
+        }
+        // a body met is the one clicked, unless the player's own side is all
+        // it met while interacting and the near pick is something else
+        if let Some(b) = on_body
+            && best.is_none_or(|(_, r, _)| b.1 <= r)
+        {
+            best = Some(b);
         }
         seen.sort_by(|x, y| x.0.total_cmp(&y.0));
         let pitch = ray.map_or(f32::NAN, |(n, f)| {

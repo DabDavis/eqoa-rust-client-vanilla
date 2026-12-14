@@ -938,6 +938,69 @@ impl Pose {
         self.found = Some(f);
         f
     }
+
+    /// Where the world segment from `a` to `b` first meets the body as this
+    /// pose draws it (`GpuModel::ray_hit`): each bone's box placed by its
+    /// matrix and the first instance (the box of those no bone weighs by the
+    /// instance alone), every box grown by `pad` world units. The share of
+    /// the way from `a` to `b`, or none where it meets none.
+    fn ray_hit(&self, a: Vec3, b: Vec3, pad: f32) -> Option<f32> {
+        let inst = Mat4::from_cols_array_2d(self.instances.first()?);
+        let mut best: Option<f32> = None;
+        let mut test = |m: Mat4, c: Vec3, e: Vec3| {
+            // the pad in the box's own units: over the matrix's least scale
+            let s = m.x_axis.truncate().length().min(m.y_axis.truncate().length()).min(m.z_axis.truncate().length());
+            let det = m.determinant();
+            if !(s > 1e-6) || !det.is_finite() || det.abs() < 1e-12 {
+                return;
+            }
+            let inv = m.inverse();
+            let e = e + Vec3::splat(pad / s);
+            if let Some(t) = segment_meets_box(inv.transform_point3(a), inv.transform_point3(b), c - e, c + e) {
+                best = Some(best.map_or(t, |x: f32| x.min(t)));
+            }
+        };
+        for &(bone, c, e) in &self.bones {
+            test(inst * self.palette[bone], c, e);
+        }
+        if let Some((lo, hi)) = self.rest {
+            test(inst, (lo + hi) * 0.5, (hi - lo) * 0.5);
+        }
+        best
+    }
+}
+
+/// Where the segment from `a` to `b` first meets box `lo`..`hi` (a slab
+/// test): the share of the way, 0 when `a` is inside it.
+fn segment_meets_box(a: Vec3, b: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for k in 0..3 {
+        if d[k].abs() < 1e-12 {
+            if a[k] < lo[k] || a[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (mut u, mut v) = ((lo[k] - a[k]) / d[k], (hi[k] - a[k]) / d[k]);
+        if u > v {
+            std::mem::swap(&mut u, &mut v);
+        }
+        t0 = t0.max(u);
+        t1 = t1.min(v);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
+}
+
+impl Pose {
+    #[cfg(test)]
+    fn set_palette_for_test(&mut self, palette: &[Mat4]) {
+        self.palette[..palette.len()].copy_from_slice(palette);
+        self.found = None;
+    }
 }
 
 impl GpuModel {
@@ -947,6 +1010,15 @@ impl GpuModel {
     /// is not in it draws nothing there.
     pub(crate) fn posed_box(&self) -> Option<(Vec3, Vec3)> {
         self.pose.as_ref().and_then(|p| p.borrow_mut().world())
+    }
+
+    /// Where the world segment from `a` to `b` (a mouse click's ray) first
+    /// meets this skinned model as its pose as last set draws it, each
+    /// bone's share of the body a box `pad` wider (`Pose::ray_hit`): the
+    /// share of the way from `a`, or none where it misses the body. None for
+    /// a model with no pose (not skinned).
+    pub fn ray_hit(&self, a: [f32; 3], b: [f32; 3], pad: f32) -> Option<f32> {
+        self.pose.as_ref().and_then(|p| p.borrow().ray_hit(Vec3::from(a), Vec3::from(b), pad))
     }
 
     /// Destroys the model's buffers (its vertices, palette, instances,
@@ -4880,6 +4952,41 @@ mod pose_tests {
     /// turned, scaled and moved bones, some vertices weighing a bone past the
     /// palette, some none. The control: the box the bind pose makes misses
     /// vertices once they are posed.
+    /// A click's ray meets a body where its bones place their shares of it
+    /// (`Pose::ray_hit`), not where they sat at rest: an arm raised by its
+    /// bone is met up where it is drawn and missed where it hung, and the
+    /// torso is met in front of the arm's old place; past the body, none.
+    #[test]
+    fn a_click_meets_the_body_where_its_bones_place_it() {
+        let v = |pos: [f32; 3], bone: u8| Vertex { pos, uv: [0.0; 2], normal: [0.0, 1.0, 0.0], color: [1.0; 4], bones: [bone, 255, 255, 255], weights: [255, 0, 0, 0] };
+        // a torso (bone 0) 0.4 wide from 0 to 1.6 up, an arm (bone 1) hanging
+        // at x 0.5..0.6 from 0.8 to 1.4
+        let verts = vec![v([-0.2, 0.0, -0.1], 0), v([0.2, 1.6, 0.1], 0), v([0.5, 0.8, -0.05], 1), v([0.6, 1.4, 0.05], 1)];
+        let at = Vec3::new(100.0, 10.0, 200.0);
+        let mut pose = Pose::of(&verts, &[Mat4::from_translation(at).to_cols_array_2d()]);
+        let ray = |x: f32, y: f32| (at + Vec3::new(x, y, -5.0), at + Vec3::new(x, y, 5.0));
+        let hit = |p: &Pose, x: f32, y: f32| {
+            let (a, b) = ray(x, y);
+            p.ray_hit(a, b, 0.0)
+        };
+        assert!(hit(&pose, 0.0, 1.0).is_some(), "the torso");
+        assert!(hit(&pose, 0.55, 1.0).is_some(), "the arm hanging");
+        assert!(hit(&pose, 1.5, 1.0).is_none(), "beside the body");
+        // the arm's bone lifts it 1.0 up and 0.5 out
+        let mut palette = vec![Mat4::IDENTITY; 2];
+        palette[1] = Mat4::from_translation(Vec3::new(0.5, 1.0, 0.0));
+        pose.set_palette_for_test(&palette);
+        assert!(hit(&pose, 0.55, 1.0).is_none(), "the arm's old place");
+        assert!(hit(&pose, 1.05, 2.0).is_some(), "the arm raised");
+        assert!(hit(&pose, 0.0, 1.0).is_some(), "the torso still");
+        // a pad reaches a cursor just off its outline
+        let (a, b) = ray(0.25, 1.0);
+        assert!(pose.ray_hit(a, b, 0.0).is_none() && pose.ray_hit(a, b, 0.08).is_some(), "the pad");
+        // the share of the way: the torso's front face at z -0.1 of -5..5
+        let t = hit(&pose, 0.0, 1.0).unwrap();
+        assert!((t - 0.49).abs() < 1e-4, "{t}");
+    }
+
     #[test]
     fn a_posed_box_holds_every_vertex_as_skinned() {
         let mut seed = 3u64;

@@ -10,6 +10,10 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · Clicks land on the creature you click
+
+- **Clicking right on a creature's body now targets it**: its head, torso, arms and legs as they are drawn and animated. Before, a click on an arm or the edge of a body could miss, or pick a bigger creature standing beside it.
+
 ## 2026-12-13 · The whole map sharp on big screens
 
 - On a large or wide screen, the edges of the map stayed grainy when zoomed in. It now keeps a sharp picture for every part on screen.
