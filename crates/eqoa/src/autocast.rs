@@ -45,10 +45,13 @@
 //!   is one) and its own mercs is lowest below [`HEAL_PCT`], in the heal's
 //!   range and without the heal's effect on them ([`Mate`]); a group heal
 //!   fires when any of them is; a heal on the caster alone stays the player's.
+//! - Potion: an Alchemist makes another batch when the timer clears and
+//!   there's room for more. Making one never drinks or throws it.
 //!
 //! The order, as the server's mercs choose (`entity/merccast.go`): a heal,
-//! the pet, out of a fight the buffs, the attacks, in a fight the buffs; in a
-//! kind, the bars' order (the player's own). One auto cast at a time, [`GAP_MS`]
+//! the pet, out of a fight the buffs, the attacks, in a fight the buffs,
+//! then potion making. Within a kind, the bars' order (the player's own).
+//! One auto cast at a time, [`GAP_MS`]
 //! apart and never in a cast (its window and the server's 0.4 s after), and
 //! never while dead, invisible (a cast ends it), with a window up (a menu,
 //! a merchant, a trade), or short of the ability's power (it waits). The
@@ -93,6 +96,7 @@ pub enum Kind {
     Pet,
     Buff,
     Attack,
+    Potion,
 }
 
 impl Kind {
@@ -102,6 +106,7 @@ impl Kind {
             Kind::Pet => "pet",
             Kind::Buff => "buff",
             Kind::Attack => "attack",
+            Kind::Potion => "potion",
         }
     }
 
@@ -111,6 +116,7 @@ impl Kind {
             "pet" | "summon" => Kind::Pet,
             "buff" | "buffs" => Kind::Buff,
             "attack" | "nuke" | "dmg" | "damage" | "art" => Kind::Attack,
+            "potion" => Kind::Potion,
             _ => return None,
         })
     }
@@ -135,6 +141,7 @@ impl Kind {
             Kind::Pet => "when you have no pet",
             Kind::Buff => "when its effect is gone from you",
             Kind::Attack => "off its timer in a fight, at your target",
+            Kind::Potion => "when ready until the stack is full",
         }
     }
 }
@@ -218,12 +225,66 @@ fn grows_size(s: &str) -> bool {
     s.match_indices("grow").any(|(i, _)| !s[i + 4..].starts_with('s'))
 }
 
+/// What a self-cast Alchemist recipe puts in the pack. The book gives us
+/// the description, not the created item's id. Some early spells and the
+/// epics describe the use of the potion instead of naming the item.
+fn potion_product(a: &Ability) -> Option<String> {
+    if a.scope != 0 {
+        return None;
+    }
+    let name = a.name.to_ascii_lowercase();
+    let (prefix, recipe) = name.strip_prefix("ascended ").map_or(("", name.as_str()), |n| ("ascended ", n));
+    let desc = a.desc.to_ascii_lowercase();
+    let item = match recipe {
+        "unstable mixture" => "unstable potion",
+        "crude refinement" => "watery draught",
+        "faulty refinement" => "weak draught",
+        "refinement" => "draught",
+        "crude sublimation" => "faulty ethereal potion",
+        "sublimation" => "ethereal potion",
+        "crude quickening" => "faulty alacrity potion",
+        "infusion" => "tonic",
+        "reconstructive" => "reconstructive",
+        "refreshing concoction" => "refreshing concoction",
+        "severupidus' cocktail of death" => "cocktail of death potion",
+        "severupidus' cocktail of torment" => "severupidus' cocktail",
+        _ => {
+            // "SELF Summons Acidic Potion", "Summon Acidic Potion X3",
+            // "CM: Creates 1 Major Corrective", "Makes a Frosty Potion."
+            let line = desc.strip_prefix("ascended (+10%): ").unwrap_or(&desc);
+            let line = line.strip_prefix("self ").or_else(|| line.strip_prefix("cm: ")).unwrap_or(line);
+            let product = ["summon ", "summons ", "creates 1 ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?;
+            let product = product.trim_end_matches('.').trim_end_matches(" x3");
+            let product = product.strip_prefix("self ").unwrap_or(product);
+            match product.split_ascii_whitespace().last()? {
+                "potion" | "draught" | "tonic" | "corrective" | "restorative" | "cocktail" | "vaccine" | "pill" => product,
+                _ => return None,
+            }
+        }
+    };
+    Some(format!("{prefix}{}", item.strip_prefix(prefix).unwrap_or(item)))
+}
+
+/// As in inventory::add_item, a stack can grow even in a full pack, but
+/// once full it won't spill into another slot.
+fn can_brew(a: &Ability, pack: &[net::dump::NetItem]) -> bool {
+    let Some(product) = potion_product(a) else { return false };
+    match pack.iter().find(|it| it.item.name.eq_ignore_ascii_case(&product)) {
+        Some(it) if it.item.max_stack > 1 => it.quantity < it.item.max_stack,
+        Some(it) if it.item.lore != 0 => false,
+        _ => pack.len() < crate::inventory::pack_cap(),
+    }
+}
+
 /// The kind an ability's scope (0 self, 1 a target, 2 the group, 3 the pet)
 /// and its words make it, or none where the client cannot tell when it
 /// would be wanted (a gate, an illusion, invisibility, an item made, a
 /// resurrection, a pet's own spell...): the player may still name one with
 /// `/autocast`.
 pub fn guess(a: &Ability) -> Option<Kind> {
+    if potion_product(a).is_some() {
+        return Some(Kind::Potion);
+    }
     // a summoning first: its words (a wizard's familiar, "Summons Efreeti
     // Lord") would read as a buff or as no kind (petition 1654)
     if summons_pet(a) {
@@ -525,7 +586,7 @@ pub fn reach_extra(npc_flags: u16) -> f32 {
 
 /// What play knows this game frame, for the choice.
 #[derive(Clone, Debug, Default)]
-pub struct Now {
+pub struct Now<'a> {
     /// the session's clock, ms
     pub ms: i64,
     /// dead, or lying as the dead do
@@ -539,6 +600,8 @@ pub struct Now {
     pub hp: i32,
     pub hp_max: i32,
     pub power: i32,
+    /// Only on an Alchemist with a known self target.
+    pub alchemist_pack: Option<&'a [net::dump::NetItem]>,
     pub has_pet: bool,
     /// the pet's id, when there is one
     pub pet: Option<u32>,
@@ -821,6 +884,9 @@ impl AutoCast {
             let seen = match kind {
                 Kind::Buff => Self::shows(a, now),
                 Kind::Pet => now.has_pet,
+                // A recipe has no lasting effect. Its ordinary lockout is
+                // the acknowledgement, and the pack decides the next cast.
+                Kind::Potion => a.lockout > 0,
                 _ => true,
             };
             if seen {
@@ -898,11 +964,12 @@ impl AutoCast {
                     && !t.is_some_and(|t| now.ms - t.sent < (a.cast_time.clamp(0, 30) * 1000).max(0) + SEE_MS)
             }
             Kind::Attack => fighting && now.foe.is_some_and(|f| a.range <= 0.0 || f.distance <= a.range + f.reach),
+            Kind::Potion => now.alchemist_pack.is_some_and(|pack| can_brew(a, pack)),
         };
-        let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack] };
+        let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff, Kind::Potion] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack, Kind::Potion] };
         let (a, kind) = order.iter().find_map(|&k| ready.iter().find(|(a, kk)| *kk == k && wanted(a, k)).copied())?;
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
-        let watch = matches!(kind, Kind::Buff | Kind::Pet).then_some(now.ms + cast_ms + SEE_MS);
+        let watch = matches!(kind, Kind::Buff | Kind::Pet | Kind::Potion).then_some(now.ms + cast_ms + SEE_MS);
         let misses = self.tries.get(&a.id).map_or(0, |t| t.misses);
         self.tries.insert(a.id, Try { next: now.ms + RETRY_MS, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
         // a buff cast again before its end begins again
@@ -1071,7 +1138,9 @@ pub fn command(arg: &str) -> Command {
         Some((w, l)) => (w.trim(), Some(l)),
         None => (arg, None),
     };
-    let kind = last.and_then(|l| if l.eq_ignore_ascii_case("off") { Some(None) } else { Kind::parse(l).map(Some) });
+    // Potion is saved like any kind but only inferred from a recipe. Keep
+    // "Potion" at the end of a spell name part of the name.
+    let kind = last.and_then(|l| if l.eq_ignore_ascii_case("off") { Some(None) } else { Kind::parse(l).filter(|&k| k != Kind::Potion).map(Some) });
     match kind {
         Some(k) => Command::Slot { which: which.to_string(), kind: Some(k) },
         None => Command::Slot { which: arg.to_string(), kind: None },
@@ -1102,12 +1171,104 @@ mod tests {
     }
 
     /// A player alive, in the world, full health, 100 power, out of a fight.
-    fn calm(ms: i64) -> Now {
+    fn calm(ms: i64) -> Now<'static> {
         Now { ms, hp: 100, hp_max: 100, power: 100, has_pet: true, bars: 2, ..Default::default() }
     }
 
     fn auto(on: &[(i64, Kind)]) -> AutoCast {
         AutoCast { on: on.iter().copied().collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_recipe_toggles_and_repeats_on_its_timer_without_a_buff() {
+        let a = ab(4, 0, "Unstable Mixture", "Creates 3 unstable potions, which can be thrown at enemies.", 0);
+        let mut list = book(std::slice::from_ref(&a));
+        let mut c = AutoCast::default();
+        assert!(c.toggle(&a).starts_with("Auto-cast on"));
+        assert_eq!(c.on[&4], Kind::Potion);
+        assert_eq!(kept_of(&with_kept("", 1, "Alc", &c.on), 1, "Alc"), c.on);
+        let mut now = Now { alchemist_pack: Some(&[]), ..calm(10_000) };
+        let cast = Some(Cast { id: 4, kind: Kind::Potion, at_self: true, at: None });
+        assert_eq!(c.choose(&list, &now), cast);
+        now.ms += RETRY_MS;
+        assert_eq!(c.choose(&list, &now), None, "waiting for the server");
+        list.get_mut(&4).unwrap().lockout = 1000;
+        assert_eq!(c.choose(&list, &now), None);
+        now.ms += 1000;
+        list.get_mut(&4).unwrap().lockout = 0;
+        now.power = 0;
+        assert_eq!(c.choose(&list, &now), None);
+        now.power = 100;
+        assert_eq!(c.choose(&list, &now), cast, "no five-minute buff hold");
+        c.toggle(&a);
+        assert!(!c.on.contains_key(&4));
+    }
+
+    #[test]
+    fn a_recipe_waits_for_room_in_its_own_stack() {
+        let a = ab(7, 1, "Acidic Mixtures", "Summons Acidic Potion X3", 0);
+        let mut it = net::dump::NetItem::default();
+        it.item.name = "Acidic Potion".into();
+        it.item.max_stack = 50;
+        it.quantity = 50;
+        assert!(!can_brew(&a, std::slice::from_ref(&it)), "full stack, pack has space");
+        let mut pack = vec![net::dump::NetItem::default(); crate::inventory::pack_cap()];
+        pack[0] = it;
+        pack[0].quantity = 49;
+        assert!(can_brew(&a, &pack), "stack has room in a full pack");
+        pack[0].item.name = "Icy Potion".into();
+        assert!(!can_brew(&a, &pack), "no slot for the new stack");
+    }
+
+    #[test]
+    fn brewing_yields_to_combat_and_backs_off_on_refusals() {
+        let list = book(&[ab(4, 0, "Acidic Mixture", "SELF Summons Acidic Potion", 0), ab(8, 1, "Fire Bolt", "Target, Decrease Hitpoints by 40", 1)]);
+        let mut c = auto(&[(4, Kind::Potion), (8, Kind::Attack)]);
+        let mut now = calm(1000);
+        assert_eq!(c.choose(&list, &now), None, "not an Alchemist");
+        now.alchemist_pack = Some(&[]);
+        now.attacking = true;
+        now.foe = Some(Foe { distance: 2.0, reach: 0.0 });
+        assert_eq!(c.choose(&list, &now).unwrap().id, 8);
+        now.attacking = false;
+        now.foe = None;
+        now.ms += GAP_MS;
+        for miss in 1..=MISSES_OFF {
+            assert_eq!(c.choose(&list, &now).unwrap().id, 4);
+            now.ms += 2000 + SEE_MS;
+            assert_eq!(c.choose(&list, &now), None);
+            now.ms += i64::from(miss) * MISS_WAIT_MS;
+        }
+        assert!(!c.on.contains_key(&4));
+        assert!(c.on.contains_key(&8));
+    }
+
+    #[test]
+    fn potion_making_is_distinct_from_using_a_potion_or_summoning_other_items() {
+        for (name, desc, made) in [
+            ("Crude Sublimation", "Creates 3 faulty ethereal potions, an invisibility potion.", "faulty ethereal potion"),
+            ("Minor Infusion", "SELF Summons Minor Tonic", "minor tonic"),
+            ("Neriak Cocktail", "SELF Summon Grobb Cocktail", "grobb cocktail"),
+            ("Frosty Mixture", "Makes a Frosty Potion.", "frosty potion"),
+            ("Major Distillation", "CM: Creates 1 Major Corrective.", "major corrective"),
+            ("Ascended Freezing Mixture", "Ascended (+10%): SELF Summon Freezing Potion", "ascended freezing potion"),
+        ] {
+            let a = ab(9, 0, name, desc, 0);
+            assert_eq!(potion_product(&a).as_deref(), Some(made));
+            assert_eq!(guess(&a), Some(Kind::Potion));
+        }
+        for (name, desc, scope) in [
+            ("Throw Acidic Potion", "Throw a potion that deals damage.", 1),
+            ("Drink Potion", "Drink a potion to restore health.", 0),
+            ("Alchemic Condensation", "SELF Summon Aqueous Potion (Breath Underwater)", 1),
+            ("Bake", "CM: Creates 1 Halfling Pie.", 0),
+            ("Brew", "CM: Creates 1 Dwarven Brew.", 0),
+            ("Hardening Agent", "Increases the armor class of the caster.", 0),
+            ("Clay Golem", "Summons a clay golem to aid you.", 0),
+        ] {
+            assert_ne!(guess(&ab(9, 0, name, desc, scope)), Some(Kind::Potion), "{name}");
+        }
+        assert_eq!(command("Summon Returning Potion"), Command::Slot { which: "Summon Returning Potion".into(), kind: None });
     }
 
     /// Heirloom petition 3824: the kerran's Claw ("rakes its foe with its
