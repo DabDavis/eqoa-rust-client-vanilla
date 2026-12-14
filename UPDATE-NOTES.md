@@ -10,6 +10,12 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · Walk Through Players
+
+- You can walk through players on your Ignore List even if you typed their names with different capitalization.
+- To walk through everyone, turn on **Walk Through Players** under Extended > Gameplay > Movement & Travel. It starts off.
+- In Heroic Raids you can always walk through other players. Your usual setting applies again when you leave.
+
 ## 2026-12-14 · Auto-Cast for Alchemist potions
 
 - Turn on **Auto-Cast** for a potion recipe by right-clicking its quick-bar slot, long-pressing on touch, holding **○** or **E** for a second, or typing **/autocast** followed by the slot number.

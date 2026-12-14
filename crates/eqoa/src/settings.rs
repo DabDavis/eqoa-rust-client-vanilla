@@ -1887,6 +1887,9 @@ pub struct ClientOptions {
     /// an ignored player's (`Play::place_actors`). On by default; off, the
     /// game's: every creature is solid.
     pub pets_pass: bool,
+    /// Walk Through Players outside heroic raid instances. Inside one the
+    /// server's raid state takes precedence without changing this preference.
+    pub players_pass: bool,
     /// Same Shortcuts on Every Character (Piedpiper's ticket 1987): the
     /// quick-chat menus (L2's, `quickchat`) kept for the account, every
     /// character of it given them at its world entry, an edit on any kept
@@ -2571,6 +2574,7 @@ impl Default for ClientOptions {
             chat_tabs: [0; crate::chat::KINDS],
             chat_tab_names: [['\0'; crate::chat::TAB_NAME_MOST]; crate::chat::TABS],
             pets_pass: true,
+            players_pass: false,
             shared_shortcuts: false,
             auto_save: false,
             profanity_filter: Profanity::High,
@@ -2975,6 +2979,9 @@ impl ClientOptions {
         }
         if !self.pets_pass {
             s.push_str("pets_pass=off\n");
+        }
+        if self.players_pass {
+            s.push_str("players_pass=on\n");
         }
         if self.shared_shortcuts {
             s.push_str("shared_shortcuts=on\n");
@@ -3459,6 +3466,8 @@ impl ClientOptions {
                 }
                 ("pets_pass", "on") => c.pets_pass = true,
                 ("pets_pass", "off") => c.pets_pass = false,
+                ("players_pass", "on") => c.players_pass = true,
+                ("players_pass", "off") => c.players_pass = false,
                 ("shared_shortcuts", "on") => c.shared_shortcuts = true,
                 ("shared_shortcuts", "off") => c.shared_shortcuts = false,
                 ("auto_save_options", "on") => c.auto_save = true,
@@ -7091,6 +7100,16 @@ mod tests {
         assert!(!ClientOptions::from_text(&t).feet_on_slopes, "round trip");
         assert!(ClientOptions::from_text("feet_on_slopes=on").feet_on_slopes);
         assert!(ClientOptions::from_text("feet_on_slopes=maybe").feet_on_slopes, "the default");
+    }
+
+    #[test]
+    fn walk_through_players_is_opt_in_and_independent_of_pets() {
+        let old = ClientOptions::from_text("pets_pass=off\n");
+        assert!(!old.players_pass && !old.pets_pass);
+        assert!(!old.to_text().contains("players_pass"));
+        let on = ClientOptions { players_pass: true, ..old };
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        assert_eq!(ClientOptions::from_text(&(on.to_text() + "players_pass=off\n")), old);
     }
 
     /// The rows of tickets 1951, 1953, 1977 and 1987: kept only when changed,

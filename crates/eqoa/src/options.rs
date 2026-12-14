@@ -1672,6 +1672,7 @@ impl WndOptions {
                     // Pets Pass Through (ticket 1977): every creature's capsule
                     // set again from the next frame (`Play::place_actors`)
                     PETS_PASS => c.pets_pass = !c.pets_pass,
+                    PLAYERS_PASS => c.players_pass = !c.players_pass,
                     // Same Shortcuts on Every Character (ticket 1987): the
                     // account's quick-chat menus from the next frame
                     // (`Play::sync_shortcuts`)
@@ -2640,6 +2641,7 @@ impl WndOptions {
             .to_string());
         }
         match CATEGORIES[c].note {
+            Note::Movement => (self.item == PLAYERS_PASS).then(|| "Always on in Heroic Raids".to_string()),
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
             Note::Scale => match self.item {
@@ -3062,6 +3064,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (101, "System"),
     (SPELL_BAR_OPACITY, "Spell Bar Opacity"),
     (PETS_PASS, "Walk Through Pets"),
+    (PLAYERS_PASS, "Walk Through Players"),
     (SHARED_SHORTCUTS, "Shared Shortcuts"),
     (AUTO_SAVE, "Auto-Save Settings"),
     (MOVE_TOUCH, "Move Controls"),
@@ -3197,6 +3200,7 @@ fn chat_tab_kind(item: i32) -> Option<usize> {
 const SPELL_BAR_OPACITY: i32 = 102;
 /// Pets Pass Through's item (Thorinoak's ticket 1977).
 const PETS_PASS: i32 = 103;
+const PLAYERS_PASS: i32 = 441;
 /// Same Shortcuts on Every Character's item (Piedpiper's ticket 1987).
 const SHARED_SHORTCUTS: i32 = 104;
 /// Auto Save Options' item (a player's ticket 2002).
@@ -3550,6 +3554,7 @@ const SLOW_UNFOCUSED: i32 = 82;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
     None,
+    Movement,
     /// what Character Reflections needs, or does, while it is chosen
     /// (`mirror_note`)
     World,
@@ -3702,7 +3707,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     // Gameplay
     // First Person Body (Heirloom ticket 4021) under Screen Shake
     Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
-    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, COACH_TALK], note: Note::None, folder: F_GAMEPLAY },
+    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
     // Mercenaries (2026-12-09): which mercs are drawn in the world (others',
     // the group's, the raid's: "toggle visibility of other peoples, group,
@@ -4196,6 +4201,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         CHAT_WAKE_ON_MESSAGE => wide(if !c.chat_wake_on_message { "Off" } else if c.chat_wake_any_tab { "Any Tab" } else { "Active Tab" }),
         INLINE_CHAT => on_off(c.inline_chat),
         PETS_PASS => on_off(c.pets_pass),
+        PLAYERS_PASS => on_off(c.players_pass),
         SHARED_SHORTCUTS => on_off(c.shared_shortcuts),
         AUTO_SAVE => on_off(c.auto_save),
         item if chat_tab_kind(item).is_some() => {
@@ -4414,6 +4420,29 @@ fn words(vui: &Vui, ids: &[i32]) -> Vec<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn walk_through_players_toggles_beside_pets() {
+        use crate::pointer::testing::{vui, NullRaster};
+        use crate::settings;
+
+        settings::testing::reset(false);
+        let c = CATEGORIES.iter().position(|c| c.name == "Movement & Travel").unwrap();
+        assert!(category(c).items.windows(2).any(|pair| pair == [PETS_PASS, PLAYERS_PASS]));
+        let vui = vui();
+        let mut window = WndOptions::default();
+        let mut options = GameOptions::default();
+        window.open(&vui, &NullRaster, &options);
+        window.item = PLAYERS_PASS;
+        assert!(window.page_note(c).unwrap().contains("Heroic Raids"));
+        assert!(!settings::client().players_pass);
+        for (step, on) in [(1, true), (-1, false)] {
+            window.change(&mut options, step, &mut Vec::new(), &mut Vec::new());
+            assert_eq!(settings::client().players_pass, on);
+            assert!(settings::client().pets_pass);
+            assert_eq!(value_text(&vui, PLAYERS_PASS), Some(wide(vui.words.get(if on { 551 } else { 552 }, vui.language))));
+        }
+    }
+
     #[test]
     fn item_quickbars_option_is_next_to_the_spell_bar_count() {
         use crate::pointer::testing::{vui, NullRaster};
@@ -6839,7 +6868,7 @@ mod tests {
                 of(&["Gameplay"]),
                 vec![
                     ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
-                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Coach Talk on Arrival"]),
+                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                 ],
                 "Gameplay"
@@ -7371,6 +7400,7 @@ mod tests {
             ("HUD Layout", Note::Hud),
             ("Action Bars", Note::Hud),
             ("Status Windows", Note::Faction),
+            ("Movement & Travel", Note::Movement),
             ("Texture Packs", Note::Textures),
             ("Saving & Sharing", Note::Shortcuts),
             ("Preset", Note::Preset),
@@ -7383,7 +7413,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 19 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 20 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

@@ -438,8 +438,8 @@ pub struct Play {
     self_actor: Option<EntityActor>,
     actors_in: u64,
     refresh_collision: bool,
-    /// Each slot's actor made to pass through as a pet's (Pets Pass Through,
-    /// ticket 1977), as last set (`place_actors`).
+    /// Each actor's pass-through state apart from the ignore list, as last
+    /// set by `place_actors`. A change updates an actor already in view.
     actor_passes: Vec<bool>,
     /// Same Shortcuts on Every Character (ticket 1987): the world entry's
     /// quick-chat menus in, and the account's given to them since
@@ -3000,14 +3000,20 @@ mod entity_actors {
     /// the reference server's blocker: a box of collision, nothing to draw.
     const BLOCKER: u32 = 0x6F412342;
 
+    fn test_disc() -> Option<std::path::PathBuf> {
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso"));
+        if !iso.is_file() {
+            eprintln!("SKIP: set EQOA_ISO or provide run/eqoa.iso");
+            return None;
+        }
+        Some(iso)
+    }
+
     /// TUNARIA's zones round Freeport's open ground and CHAR.ESF, and the
     /// world's file; None without the disc.
     fn freeport_lib(x: f32, z: f32) -> Option<(Library, usize)> {
-        let iso = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
-        if !iso.exists() {
-            eprintln!("SKIP: no run/eqoa.iso");
-            return None;
-        }
+        let iso = test_disc()?;
         let mut lib = Library::new();
         let w = lib.add("TUNARIA.ESF", crate::stream::open_file(&iso, "TUNARIA.ESF").unwrap());
         lib.add("CHAR.ESF", crate::stream::open_file(&iso, "CHAR.ESF").unwrap());
@@ -3116,7 +3122,7 @@ mod entity_actors {
     /// the trigger is tripped.
     #[test]
     fn a_creature_not_heard_is_hushed() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let Some(path) = test_disc() else { return };
         let Some(mut s) = crate::sound::Sound::offline(&path) else {
             eprintln!("SKIP: no run/eqoa.iso");
             return;
@@ -3179,6 +3185,71 @@ mod entity_actors {
         crate::settings::set_client(c);
         p.place_actors(&mut w, &lib);
         assert_eq!((meets(&mut w.scene, x, z), meets(&mut w.scene, x2, z2)), (-2, a4), "on again");
+    }
+
+    #[test]
+    fn walk_through_players_at_freeport() {
+        crate::settings::testing::reset(false);
+        let (x, z) = (25275.115f32, 15766.627f32);
+        let Some((lib, file)) = freeport_lib(x, z) else { return };
+        let mut w = Walker::arrive(World::load(&lib, file).unwrap(), crate::walker::Spawn::ground(x + 40.0, z, 0.0));
+        let mut p = super::commands::play();
+        let at = [x, crate::walker::ground(&mut w.scene, x, z).unwrap(), z];
+        p.entities.slots[3] = Some(net::entity::Entity {
+            id: 0x30, kind: net::entity::TYPE_CREATURE, model: HUMAN, drawn_model: HUMAN, scale: 1.0, pos: at, actor_pos: at,
+            creature: Some(net::entity::Creature { p256: 2, name: "Bravo".into(), ..Default::default() }), ..Default::default()
+        });
+        let sweep = |p: &mut Play, w: &mut Walker| {
+            p.place_actors(w, &lib);
+            meets(&mut w.scene, x, z)
+        };
+        let hit = sweep(&mut p, &mut w);
+        assert_eq!(hit, p.actors[3].unwrap().actor as i32, "solid by default");
+        let row = |name: &str| {
+            let mut r = net::stream::Writer::default();
+            r.string(name.as_bytes()).u32(7);
+            r.data
+        };
+        for name in ["Bravo", "bRAVo"] {
+            p.recv_ignore(0x1003, &row(name));
+            assert_eq!(sweep(&mut p, &mut w), -2, "ignored {name}");
+            p.recv_ignore(0x1004, &7u32.to_le_bytes());
+            assert_eq!(sweep(&mut p, &mut w), hit, "unignored {name}");
+        }
+        let mut list = net::stream::Writer::default();
+        list.signed(1).bytes(&row("bravo"));
+        p.recv_ignore(0x1005, &list.data);
+        assert_eq!(sweep(&mut p, &mut w), -2, "list at login");
+        p.recv_ignore(0x1006, &row("Charlie"));
+        assert_eq!(sweep(&mut p, &mut w), hit, "rename refreshes collision");
+
+        let mut c = crate::settings::client();
+        c.pets_pass = false;
+        crate::settings::set_client(c);
+        let ordinary = net::raid::State { leader: 42, ..Default::default() };
+        let heroic = net::raid::read_state(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16]).unwrap();
+        p.raid_state(ordinary);
+        assert_eq!(sweep(&mut p, &mut w), hit, "a raid group outside");
+        p.raid_state(heroic);
+        assert_eq!(sweep(&mut p, &mut w), -2, "inside even when off and solo");
+        assert!(!crate::settings::client().players_pass);
+        p.raid_state(ordinary);
+        assert_eq!(sweep(&mut p, &mut w), hit, "leaving restores off");
+        c.players_pass = true;
+        crate::settings::set_client(c);
+        assert_eq!(sweep(&mut p, &mut w), -2, "on outside");
+        p.raid_state(heroic);
+        for colour in [0, 3] {
+            p.entities.slots[3].as_mut().unwrap().creature.as_mut().unwrap().p256 = colour;
+            assert_eq!(sweep(&mut p, &mut w), hit, "NPCs and pets stay solid");
+        }
+        p.entities.slots[3].as_mut().unwrap().creature.as_mut().unwrap().p256 = 2;
+        p.raid_state(Default::default());
+        assert_eq!(sweep(&mut p, &mut w), -2, "leaving preserves on");
+        p.recv_ignore(0x1006, &row("bravo"));
+        c.players_pass = false;
+        crate::settings::set_client(c);
+        assert_eq!(sweep(&mut p, &mut w), -2, "turning off still respects ignore");
     }
 
     /// `place_actor` over an entity's time in a slot: made with its first
@@ -5086,12 +5157,7 @@ impl Play {
                     }
                 }
                 Event::Opcode { op: op @ 0x1003..=0x1006, data } => {
-                    self.ignore.recv(op, &data);
-                    // Msg1003Done (not for a rename): every creature's
-                    // collision refreshed against the list
-                    if op != 0x1006 {
-                        self.refresh_collision = true;
-                    }
+                    self.recv_ignore(op, &data);
                 }
                 Event::Opcode { op: op @ (0x03D5 | 0x03D6), data } => {
                     self.buddies.recv(op, &data);
@@ -6164,7 +6230,8 @@ impl Play {
     /// place, turn (a creature with its own walk kept level) and scale, its
     /// copy dead with its sprite; a creature's is a capsule the player's walk
     /// stops at. `RefreshCollision`: a creature new, or every one after the
-    /// ignore list changed, collideable unless the list names it. Pets Pass
+    /// ignore list changed, collideable unless the list names it. Other
+    /// players pass in heroic raids or with Walk Through Players on. Pets Pass
     /// Through (ticket 1977, on by default): a pet's or a merc's capsule (a
     /// player's side's, the plate colour 3, or the player's own pet) as an
     /// ignored player's, solid to no one; set again whenever that changes.
@@ -6180,7 +6247,8 @@ impl Play {
         self.actors_scene(walker);
         let me = self.self_id32();
         let refresh = std::mem::take(&mut self.refresh_collision);
-        let pets_pass = crate::settings::client().pets_pass;
+        let options = crate::settings::client();
+        let players_pass = options.players_pass || self.raid.state.in_heroic_raid();
         let merc_shown = crate::settings::mercs_shown();
         for slot in 0..MAX_SLOTS {
             let e = self.entities.slots[slot].as_ref().filter(|e| Some(e.id) != me);
@@ -6197,7 +6265,7 @@ impl Play {
             });
             let (a, made) = place_actor(&mut walker.scene, lib, self.actors[slot], want);
             self.actors[slot] = a;
-            let passes = pets_pass && e.is_some_and(|e| passes_as_pet(e, self.pet_id));
+            let passes = e.is_some_and(|e| (players_pass && a_player(e)) || (options.pets_pass && passes_as_pet(e, self.pet_id)));
             // the server's walk-ons (`decorlights::walk_on`): a deck walked onto
             // (its sides passed, its top a floor), a team walked through
             let walk_on = e.and_then(|e| e.creature.as_ref()).and_then(|c| crate::decorlights::walk_on(&c.name));
@@ -6215,11 +6283,22 @@ impl Play {
             if let (Some(a), Some(c)) = (a, e.and_then(|e| e.creature.as_ref()))
                 && (made || refresh || self.actor_passes[slot] != passes)
             {
-                let ignored = self.ignore.list.iter().any(|r| r.name == c.name);
+                // Offline ignores keep the spelling typed. Other entries
+                // (e.g. a pet's server-supplied name) keep the exact match.
+                let ignored = self.ignore.list.iter().any(|r| if c.p256 == 2 {
+                    r.name.eq_ignore_ascii_case(&c.name)
+                } else {
+                    r.name == c.name
+                });
                 walker.scene.set_actor_collideable(a.actor, !ignored && !passes);
             }
             self.actor_passes[slot] = passes;
         }
+    }
+
+    fn recv_ignore(&mut self, op: u16, data: &[u8]) {
+        // A rename can affect both the old and new name already in view.
+        self.refresh_collision |= self.ignore.recv(op, data);
     }
 
     /// `VIScene`'s spell effects, a frame: the creatures as their actors (the
