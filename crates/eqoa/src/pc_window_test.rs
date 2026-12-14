@@ -1,4 +1,4 @@
-//! Offline real-disc interaction coverage for PC modal-window geometry.
+//! Offline real-disc interaction coverage for modal windows in both interfaces.
 //! This test never connects to a server and is ignored without the user's disc.
 use super::*;
 
@@ -32,9 +32,15 @@ fn open(p: &mut Play, r: &mut render::Renderer, w: &mut crate::walker::Walker, s
 #[test]
 #[ignore = "manual offline GPU interaction test: requires local disc"]
 fn inventory_and_book_move_resize_zoom_and_restore() {
+    check_windows(false);
+    check_windows(true);
+}
+
+fn check_windows(pc: bool) {
     let (mut lib, source, output) = offline_assets();
     crate::settings::testing::reset(false);
-    crate::settings::set_ui_mode(true).unwrap();
+    crate::hudlayout::testing_reset();
+    crate::settings::set_ui_mode(pc).unwrap();
     let size = (960, 540);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
@@ -59,6 +65,7 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
         assert!(p.hud_release());
     };
     let drag = |p: &mut Play, a: [f32; 2], b: [f32; 2]| {
+        if !pc { return p.test_pad_drag(size, a, b); }
         assert!(p.hud_press(px(a), size), "window drag start {a:?}");
         assert!(p.hud_drag(px(b), size), "window drag move {b:?}");
         assert!(p.hud_release());
@@ -67,7 +74,8 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
         for (command, visible) in [("", false), ("/hud", true), ("/hud lock", false)] {
             if !command.is_empty() { p.chat_line(command); }
             frame(p, r, &walker, size, now);
-            assert_eq!(p.pc_windows.geometry().expect("PC modal").0, mode);
+            assert_eq!(p.pc_windows.geometry().map(|v| v.0), (pc || visible).then_some(mode),
+                "untouched Controller windows stay native outside of /hud");
             let button_drawn = r.ui.as_ref().unwrap().quads.iter().any(|q| q.color == [0.26, 0.23, 0.16, 1.0]);
             assert_eq!(button_drawn, visible, "window {mode} edit buttons");
         }
@@ -127,6 +135,7 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
     let (key, book_before, source_rect, book_zoom) = play.pc_windows.geometry().expect("Spell Book frame");
     assert_eq!(key, 5);
     let capture_book = |lib: &mut esf::Library, name: &str| {
+        if !pc { return; }
         let mut snapshot = fixture_play();
         snapshot.loading.wait = None;
         snapshot.take_modules(None);
@@ -157,7 +166,7 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
         let corner = [book_before[2] - 5., book_before[3] - 5.];
         drag(&mut play, corner, [corner[0] + delta[0], corner[1] + delta[1]]);
         frame(&mut play, &mut renderer, &walker, size, &mut now);
-        assert_eq!(play.pc_windows.scrollbars(), bars);
+        assert_eq!(play.pc_windows.scrollbars(), if pc { bars } else { [false; 2] });
         capture_book(&mut lib, file);
         let bounds = play.pc_windows.geometry().unwrap().1;
         let corner = [bounds[2] - 5., bounds[3] - 5.];
@@ -181,13 +190,25 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
     press(&mut play, [resized[2] - 71.0, resized[1] + 9.0]);
     frame(&mut play, &mut renderer, &walker, size, &mut now);
     let (_, book_saved, _, zoom) = play.pc_windows.geometry().unwrap();
-    assert!(zoom > book_zoom, "Spell Book zoom increased");
-    assert_eq!(play.pc_windows.scrollbars(), [true; 2]);
+    if pc {
+        assert!(zoom > book_zoom, "Spell Book zoom increased");
+    } else {
+        assert!(zoom < book_zoom, "all spell rows stay on screen after shrinking");
+    }
+    assert_eq!(play.pc_windows.scrollbars(), [pc; 2]);
     eprintln!("Spell Book frame: before={book_before:?}, saved={book_saved:?}, zoom={zoom}%");
     play.chat_line("/hud lock");
     frame(&mut play, &mut renderer, &walker, size, &mut now);
-    assert_eq!(play.pc_windows.scrollbars(), [true; 2], "locking keeps needed scrollbars");
+    assert_eq!(play.pc_windows.scrollbars(), [pc; 2], "only PC needs scrollbars");
     assert_eq!(play.pc_windows.geometry().unwrap().3, zoom, "locking keeps the saved zoom");
+    if !pc {
+        let selected = play.book.sel;
+        play.set_key(139, true, &mut walker, 16. / 9.);
+        frame(&mut play, &mut renderer, &walker, size, &mut now);
+        play.set_key(139, false, &mut walker, 16. / 9.);
+        frame(&mut play, &mut renderer, &walker, size, &mut now);
+        assert_ne!(play.book.sel, selected, "D-pad still navigates the resized Spell Book");
+    }
     // Find a real book row via its existing hit test, then send its projected
     // location through Play's normal transformed mouse path.
     let original = play.book.sel;
@@ -229,12 +250,15 @@ fn inventory_and_book_move_resize_zoom_and_restore() {
     let (key, restored, _, restored_zoom) = play.pc_windows.geometry().unwrap();
     assert_eq!(key, 5);
     assert_eq!((restored, restored_zoom), (book_saved, zoom), "Spell Book placement and zoom survive reopening");
-    assert_eq!(play.pc_windows.scrollbars(), [true; 2], "a deliberately smaller saved Book retains its viewport");
+    assert_eq!(play.pc_windows.scrollbars(), [pc; 2], "a smaller saved Book retains the interface fit");
     capture_book(&mut lib, "offline-pc-window-book-small.png");
     press(&mut play, [restored[2] - 15., restored[1] + 9.]);
     frame(&mut play, &mut renderer, &walker, size, &mut now);
     assert_eq!(play.pc_windows.scrollbars(), [false; 2], "Reset returns to auto fit");
     capture_book(&mut lib, "offline-pc-window-book-restored.png");
+    assert!(!crate::settings::window_layout(pc).is_empty());
+    assert!(crate::settings::window_layout(!pc).is_empty());
+    if !pc { return; }
     crate::settings::set_ui_mode(false).unwrap();
     capture_book(&mut lib, "offline-controller-window-book.png");
     crate::settings::set_ui_mode(true).unwrap();

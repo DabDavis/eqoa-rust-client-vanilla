@@ -1,4 +1,4 @@
-//! Real-disc, offline interaction and framebuffer coverage for the PC HUD.
+//! Real-disc, offline interaction and framebuffer coverage for both HUDs.
 use super::*;
 use crate::hudlayout::{self, Beyond, Piece};
 use std::path::Path;
@@ -73,10 +73,14 @@ fn resize(world: &mut World, p: &mut Play, size: Size, piece: Piece) {
         let to = [from[0] + dims[0] * 0.18 * sign[0], from[1] + dims[1] * 0.18 * sign[1]];
         (to[0] >= screen[0] && to[1] >= screen[1] && to[0] < screen[2] && to[1] < screen[3]).then_some((from, to, sign))
     }).unwrap_or_else(|| panic!("no on-screen scaling handle for {piece:?}: {before:?}"));
-    assert!(p.hud_press(pixel(size, from), size), "{piece:?} size handle");
-    assert_eq!(hudlayout::dragged(), Some(piece), "handle must belong to its own piece");
-    assert!(p.hud_drag(pixel(size, to), size));
-    assert!(p.hud_release());
+    if !crate::settings::pc_mode() {
+        p.test_pad_drag(size, from, to);
+    } else {
+        assert!(p.hud_press(pixel(size, from), size), "{piece:?} size handle");
+        assert_eq!(hudlayout::dragged(), Some(piece), "handle must belong to its own piece");
+        assert!(p.hud_drag(pixel(size, to), size));
+        assert!(p.hud_release());
+    }
     world.frame(p, size);
     let painted = rect(piece);
     let after = size_of(painted);
@@ -320,6 +324,64 @@ fn offline_target_of_target_moves_resizes_and_hides() {
         world.frame(&mut p, size);
         assert!(hudlayout::drawn(piece).is_none(), "toggle hides the bar");
     }
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, Controller"]
+fn offline_controller_hud_edits_and_raid_input() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    crate::settings::set_ui_mode(false).unwrap();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let b = Beyond::of(size);
+    p.chat_line("/hud");
+    for _ in 0..8 { world.frame(&mut p, size); }
+    for (piece, at) in hudlayout::drawn_all() {
+        assert!(!hudlayout::scale_grips(piece).is_empty(), "missing Controller grip for {piece:?} at {at:?}");
+    }
+    crate::texpack::write_png(&out.join("offline-controller-move-hud.png"), size.0, size.1, &world.pixels(&p, size)).unwrap();
+    for piece in [Piece::Player, Piece::Target, Piece::Chat, Piece::QuickMenus] {
+        resize(&mut world, &mut p, size, piece);
+        hudlayout::reset();
+        world.frame(&mut p, size);
+    }
+    let chat = rect(Piece::Chat);
+    let grip = [chat[0] + 9., chat[1] + 6.];
+    assert!(p.hud_press(pixel(size, grip), size));
+    assert!(p.hud_drag(pixel(size, [grip[0] + 90., grip[1] - 34.]), size) && p.hud_release());
+    world.frame(&mut p, size);
+    let resized = size_of(rect(Piece::Chat));
+    assert!(resized[0] < size_of(chat)[0] && resized[1] > size_of(chat)[1]);
+    p.fake_roll(1);
+    world.frame(&mut p, size);
+    let piece = Piece::RaidPrompts;
+    let initial = rect(piece);
+    let from = in_rect(initial, 0.5, 0.6);
+    assert!(p.hud_press(pixel(size, from), size));
+    assert_eq!(hudlayout::dragged(), Some(piece));
+    assert!(p.hud_drag(pixel(size, [from[0] - 200., from[1] - 35.]), size) && p.hud_release());
+    world.frame(&mut p, size);
+    assert!(rect(piece)[0] < initial[0] - 190.);
+    resize(&mut world, &mut p, size, piece);
+    let moved = rect(piece);
+    let pin = [moved[2] - 6., moved[1] + 5.];
+    assert!(p.hud_press(pixel(size, pin), size) && p.hud_release());
+    world.frame(&mut p, size);
+    assert!(hudlayout::scale_grips(piece).is_empty());
+    p.chat_line("/hud lock");
+    let saved = hudlayout::layout();
+    crate::settings::set_ui_mode(true).unwrap();
+    assert_eq!(hudlayout::layout(), hudlayout::Layout::default());
+    crate::settings::set_ui_mode(false).unwrap();
+    assert_eq!(hudlayout::layout(), saved);
+    world.frame(&mut p, size);
+    assert_eq!(size_of(rect(Piece::Chat)), resized);
+    assert_eq!(rect(piece), moved);
+    assert!(p.rolls_cover(pixel(size, hudlayout::frame_point(piece, [450., 180.], b)), size));
+    assert!(!p.rolls_cover(pixel(size, [450., 180.]), size));
 }
 
 #[test]

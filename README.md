@@ -89,13 +89,16 @@ or a browser (each described where it lives below):
   one bar. Type `/hud` and drag **Utility Bars** to move both bars together.
   The second bar appears on the PC HUD and with **Stacked Spell Bars**
   in the controller interface. You can bind its slots in **Options → Controls**.
-- **PC HUD layout**. In **Extended → HUD → Size & Sharpness** (the HUD) and **Extended → HUD →
-  Name Plates** (the overhead names), adjust them independently. Type `/hud` to arrange the HUD. Drag a piece
+- **PC and Controller HUD layouts**. Type `/hud` to arrange the visible HUD. Drag a piece
   to move it or drag a gold corner arrow to scale it from **50% to 200%**.
-  Each piece remembers its own size, including the target, minimap, character
-  frame and equipment switch bar. **Extended → HUD → Action Bars → Spell Bar Size**
-  also scales the full stack of spell bars. Click **Pin** to lock a piece against dragging,
+  Each interface keeps its own sizes, positions and pins. The map tooltip stays
+  beside the minimap and has resize grips only. Use **Resize** on Chat to change
+  its width and row count. Click **Pin** to lock a piece against dragging,
   **Unpin** to edit it again, and **Lock** at the top to return to play.
+  In Controller mode press **L3** to toggle the editor cursor, move it with the
+  left stick and hold **X** (the bottom face button) to drag. Press **L3** again
+  to resume ordinary button actions. Mouse and touch also work.
+  **Extended → HUD → Action Bars → Spell Bar Size** also scales the spell stack.
 - **Target of Target**. Turn it on under **Extended → HUD → Target** to
   see the name and health of whoever your selected target is targeting.
   Use **Move HUD** to position the bar and drag a corner to scale it from
@@ -107,7 +110,7 @@ or a browser (each described where it lives below):
   sizes the names over heads from **30% to 200%** (100% by default). The Controller
   interface keeps its own of each (`controller_hud_scale`, petition 2912;
   `controller_nameplate_scale`, petition 2908), so a PC choice never changes it;
-  there the raid prompts and the target info, drawn as windows, keep their size.
+  raid prompts and target details use their own `/hud` sizes in Controller mode.
 - **Number sizes** (petition 3807, `numsize`). On **Extended → Combat → Damage Numbers → Number Sizes**, **Damage Dealt**,
   **Damage Taken**, **Healing Done** and **Healing Taken** size the floating
   numbers from **50% to 200%** by tens (100%, the game's, by default), each on its own,
@@ -115,11 +118,12 @@ or a browser (each described where it lives below):
   so they count as dealt and done, and so does what you do to yourself. Either interface
   uses the same sizes, no server is asked for anything, and the colours
   (**Number Colors**) are as before.
-- **PC windows**. Type `/hud` before opening a window to show its layout
+- **PC and Controller windows**. Type `/hud` before opening a window to show its layout
   controls. Drag the title bar to move the window, or drag its bottom-right
   corner to change its width and height. Use **−** and **+**
-  to zoom the contents. An untouched window fits the display. Narrowing or
-  shortening a window brings up a scrollbar on the axis that needs it.
+  to zoom the contents. Controller windows fit their contents inside the frame
+  so D-pad selections remain visible. On PC, narrowing or shortening a window
+  brings up a scrollbar on the axis that needs it.
   Enlarge the window to hide it again. **Pin** holds its layout, **Unpin** unlocks
   it and **Reset** restores its original size and placement. Inventory, the Spell
   Book, and each of two open item comparisons keep their own settings.
@@ -833,7 +837,7 @@ or a browser (each described where it lives below):
   as a set: `EQS`, a version byte (1) and named entries, the whole raw deflate. It holds the Options window's
   settings (`GameOptions::to_card`, never the login or the home shard), the Extended rows as kept (not the
   server's `qol` mask) less each window's own lines and less every Graphics row (`transfer::GRAPHICS_KEYS`),
-  both interfaces' HUD layouts, the account's `windows-pc`, `interface-pc` and `interface-controller`, the named
+  both interfaces' HUD layouts, the account's `windows-pc`, `windows-controller`, `interface-pc` and `interface-controller`, the named
   HUD layouts and the keys, buttons and macros; never a window's place, the waypoints, the quest guide, the quick
   bars, the auto slots, a server list or a disc's file. Save to Account keeps it on a server that offers it
   (go-eqoa-server's 0x7EB8 at every world entry, `net::session::OP_ACCOUNT_SETTINGS`: up to 4 sets of 12,000
@@ -842,7 +846,7 @@ or a browser (each described where it lives below):
   the three code rows (2026-12-08, `transfer::Kind`) each put one part of it on the clipboard as `EQOA:` and
   base64url (natively `clipboard`, in a page `window.eqoaCopyText`; Android has none): Copy Settings Code the
   options (`game`, `client`), no UI and no keys; Copy UI Code the UI alone (`interface`, the interface played as
-  client.opt keeps it, then the HUD layouts, `windows-pc`, `interface-*` and the named layouts); Copy Keybinds
+  client.opt keeps it, then the HUD layouts, `windows-*`, `interface-*` and the named layouts); Copy Keybinds
   Code the keys, buttons and macros alone. Paste Settings Code reads any of them from the game's edit box; a
   code's `client` keeps the device's interface settings (`ClientOptions::with_interface`), so only a UI code
   changes the UI. Loaded,

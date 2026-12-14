@@ -174,9 +174,8 @@ impl Links {
     /// or a finger's drag over it: its description a page a notch (`pages`).
     /// Whether one was there.
     pub fn wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
-        let pc = crate::settings::pc_mode();
         let frames = &self.frames;
-        let Some(w) = self.windows.iter_mut().rev().find(|w| if pc { frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) }) else { return false };
+        let Some(w) = self.windows.iter_mut().rev().find(|w| if frames[w.slot].frame_body().is_some() { frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) }) else { return false };
         w.wheel(lines);
         true
     }
@@ -185,9 +184,8 @@ impl Links {
     /// its left arrow a page back, its right one on, the middle on and round
     /// to the first (`pages`). Whether it was on one.
     pub fn page_click(&mut self, p: [f32; 2]) -> bool {
-        let pc = crate::settings::pc_mode();
         for w in self.windows.iter_mut().rev() {
-            let local = if pc {
+            let local = if self.frames[w.slot].frame_body().is_some() {
                 let frame = &self.frames[w.slot];
                 if !frame.covers(Self::key(w.slot), p) { continue; }
                 frame.input(Some(Self::key(w.slot)), p)
@@ -217,15 +215,14 @@ impl Links {
 
     /// Whether frame point `p` is on a window (a click there is theirs).
     pub fn covers(&self, p: [f32; 2]) -> bool {
-        self.windows.iter().any(|w| if crate::settings::pc_mode() { self.frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) })
+        self.windows.iter().any(|w| if self.frames[w.slot].frame_body().is_some() { self.frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) })
     }
 
     /// A click at frame point `p`: on a window's X it closes (true); anywhere
     /// else on a window nothing.
     pub fn point(&mut self, p: [f32; 2]) -> bool {
-        let pc = crate::settings::pc_mode();
         let hit = self.windows.iter().enumerate().rev().find_map(|(i, w)| {
-            if pc {
+            if self.frames[w.slot].frame_body().is_some() {
                 let frame = &self.frames[w.slot];
                 if !frame.covers(Self::key(w.slot), p) { return None; }
                 let [x0, y0, x1, y1] = w.pc_x;
@@ -246,7 +243,6 @@ impl Links {
 
     /// Topmost visible comparison owns its frame and prevents click-through.
     pub fn press(&mut self, p: [f32; 2]) -> bool {
-        if !crate::settings::pc_mode() { return false; }
         for w in self.windows.iter().rev() {
             let frame = &mut self.frames[w.slot];
             if frame.covers(Self::key(w.slot), p) { return frame.press(Some(Self::key(w.slot)), p); }
@@ -344,7 +340,13 @@ impl Links {
         (ww, at_of, shown)
     }
 
-    pub fn draw_pc(&mut self, vui: &Vui, r: &mut crate::ui::UiRaster, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
+    /// A pair shares one source layout so opening the second comparison
+    /// cannot move the first. With no edits keep the native Controller band.
+    pub fn use_frames(&mut self) -> bool {
+        self.windows.iter().any(|w| self.frames[w.slot].enabled(Self::key(w.slot)))
+    }
+
+    pub fn draw_framed(&mut self, vui: &Vui, r: &mut crate::ui::UiRaster, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
         // Stable source coordinates prevent an open comparison accumulating
         // a wider content extent when another opens or the screen is resized.
         // The fixed band extension gives both sources their full width.

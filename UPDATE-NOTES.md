@@ -10,6 +10,12 @@ is put on the page by `.github/workflows/notes.yml`.
 
 
 
+## 2026-12-14 · Move and resize the Controller interface
+
+- Type **/hud** or turn on **Move HUD**. Press **L3** to toggle the cursor, move it with the left stick and hold **X** to drag a panel or its corner. Mouse and touch work too. Choose **Lock** when done.
+- Resize visible HUD pieces from 50% to 200%, including the quick bars, chat, target details and raid prompts. Use **Pin** to keep a piece in place. The map tooltip stays beside the minimap.
+- Open Inventory, the Spell Book or an item comparison while editing to move and resize it. Controller windows fit their contents so you can still see your selection. PC and Controller keep separate layouts.
+
 ## 2026-12-14 · Search the Extended options
 
 - **New: Extended > Search...** (the last row of Extended's first menu). Type a few words, like "shadows" or "map", and you get every setting whose name, page or folder has them. Pick one and its page opens with that setting selected. Works with a keyboard, a controller's on-screen keyboard, or touch.
