@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Buff tooltips
+
+- Hovering over a buff now shows its full name, time and controls even when
+  you move the bar to the bottom of the screen. This also fixes clipped
+  effect tooltips on group members and your target.
+
 ## 2026-12-14 · Independent map tooltip
 
 - In both PC and Controller mode, use `/hud` to move, resize or pin **Map Tooltip**

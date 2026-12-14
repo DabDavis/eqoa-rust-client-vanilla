@@ -527,6 +527,22 @@ pub fn draw_icon_stacks(r: &mut UiRaster, stacks: &[([f32; 4], String)]) {
     }
 }
 
+/// Draw a buff tooltip at its bar's position and scale, outside its measured
+/// bounds. The frame clip follows the bar when moved or scaled and can cut
+/// off a box above it. The box already fits `screen_rect`, so clip just
+/// these quads to the display.
+pub(crate) fn draw_effect_tooltip(ui: &mut UiRaster, piece: Piece, draw: impl FnOnce(&mut UiRaster, [i32; 4])) {
+    let m = crate::hudlayout::begin(ui.ui, piece);
+    let m = crate::hudlayout::seal(ui.ui, m);
+    let screen = crate::hudlayout::screen_rect(ui.ui, &m);
+    let from = ui.ui.quads.len();
+    draw(ui, screen);
+    for q in &mut ui.ui.quads[from..] {
+        q.clip = Some(render::ui::WHOLE);
+    }
+    crate::hudlayout::end(ui.ui, m);
+}
+
 /// The name of a member's effect under the mouse (`Hud::member_fx_hover`), as
 /// the buff window names its own (`BuffWnd::draw_info`): its name and its time
 /// left (`buffwnd::time_text`; none with no end) in a box under its tiny icon
@@ -962,11 +978,7 @@ impl Hud {
             let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
             ui.ui.anchor = Anchor::Left;
             ui.ui.vertical = if piece == Piece::Target { Vertical::Bottom } else { Vertical::Top };
-            let m = crate::hudlayout::begin(ui.ui, piece);
-            let m = crate::hudlayout::seal(ui.ui, m);
-            let screen = crate::hudlayout::screen_rect(ui.ui, &m);
-            draw_member_fx_name(vui, ui, cell, &name, left, screen);
-            crate::hudlayout::end(ui.ui, m);
+            draw_effect_tooltip(ui, piece, |ui, screen| draw_member_fx_name(vui, ui, cell, &name, left, screen));
             (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
         }
     }
