@@ -890,10 +890,10 @@ impl Hud {
             let (a, b) = (ui.ui.placed([f[0] as f32, f[1] as f32]), ui.ui.placed([f[2] as f32, f[3] as f32]));
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
             crate::hudlayout::end(ui.ui, m);
-            // its tooltip, drawn on the map's layer too, where it showed
-            // (Move HUD's sample while the HUD moves): sized there
+            // The tooltip has a variable size and an automatic starting
+            // position. Measure its offset from the screen's top left.
             if let Some(r) = crate::map::mini::tip_drawn() {
-                crate::hudlayout::note(Piece::MapTooltip, r, [0.0; 2]);
+                crate::hudlayout::note(Piece::MapTooltip, r, [r[0] + ui.ui.side(), r[1] + ui.ui.top()]);
             }
         }
         // the DPS meter (`dpsmeter`) on the column's bottom, above the chat

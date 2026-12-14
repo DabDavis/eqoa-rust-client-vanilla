@@ -91,8 +91,9 @@ or a browser (each described where it lives below):
   in the controller interface. You can bind its slots in **Options → Controls**.
 - **PC and Controller HUD layouts**. Type `/hud` to arrange the visible HUD. Drag a piece
   to move it or drag a gold corner arrow to scale it from **50% to 200%**.
-  Each interface keeps its own sizes, positions and pins. The map tooltip stays
-  beside the minimap and has resize grips only. Use **Resize** on Chat to change
+  Each interface keeps its own sizes, positions and pins. **Map Tooltip** appears
+  beside the minimap by default. Drag or pin it independently of **Quick Bars**
+  to choose where map details appear. Use **Resize** on Chat to change
   its width and row count. Click **Pin** to lock a piece against dragging,
   **Unpin** to edit it again, and **Lock** at the top to return to play.
   In Controller mode press **L3** to toggle the editor cursor, move it with the

@@ -24,7 +24,7 @@
 //!   a step of the player's own ("?") there or on the rim while farther.
 //!
 //! Every mark is a `Mark` (a kind, a world, a place, its card's lines): the
-//! one under the mouse's pointer shows its card left of the minimap.
+//! one under the pointer shows its card beside the minimap or where placed in /hud.
 //!
 //! Its border is the quick menu's scroll (`draw_scroll`, Extended's Minimap
 //! Scroll Frame, on by default; the owner, 2026-11-13: "make the minimap have
@@ -57,8 +57,8 @@ use render::wgpu;
 pub const FRAME: [i32; 4] = [474, 50, 586, 162];
 
 /// The quick menu's name plate in the HUD's frame (`hudmenu::HudMenu`'s
-/// title bar, placed as `FRAME` is): a tooltip left of the minimap keeps
-/// below it, as the HUD draws over the minimap's pass.
+/// title bar, placed as `FRAME` is). Automatic cards leave space for the
+/// stock title, independently of the player's Quick Bars layout.
 pub const PLATE: [i32; 4] = [430, 25, 592, 44];
 
 /// The frame art's border (`vi::ui::frame_sets`' first, a window's), the
@@ -282,9 +282,7 @@ pub struct MiniView {
     /// (Heirloom petition 3093: "mouse-over a friendly NPC square ... shows
     /// its name")
     pub names: Vec<([f32; 2], String, String)>,
-    /// Move HUD is on (`Play::hud_moving`): with no mark under the pointer a
-    /// sample card shows where the tooltip goes, for its corners to size it
-    /// (`hudlayout::Piece::MapTooltip`)
+    /// Move HUD is on. Keep the sample steady even when dragging across a mark.
     pub sizing_tip: bool,
 }
 
@@ -309,7 +307,24 @@ fn tip_scale() -> f32 {
 
 /// Move HUD's sample of the tooltip, sized as a card is. Move HUD names the
 /// piece over it ("Map Tooltip"), so the card has no title of its own.
-const TIP_SAMPLE: &str = "The card of a mark under the pointer shows here.\nDrag a corner to make it bigger or smaller.";
+const TIP_SAMPLE: &str = "Map details appear here.\nDrag to move or drag a corner to resize.";
+
+/// A saved card uses its top left regardless of the mark or the size of its
+/// text. Clamp against this card's actual bounds, even on the first hover.
+fn tip_rect(b: crate::hudlayout::Beyond, frame: [f32; 2], mark_y: f32, [w, h]: [f32; 2]) -> [f32; 4] {
+    use crate::hudlayout::{self, Piece};
+    let [left, top, right, _] = b.screen();
+    let shift = match hudlayout::layout().get(Piece::MapTooltip) {
+        Some(place) => place.shift(Piece::MapTooltip, b),
+        None => {
+            let x = tip_x(frame, w, [left, right]);
+            let clearance = PLATE[3] as f32 * f32::from(crate::settings::hud_scale_percent()) / 100.0;
+            [x - left, (mark_y - h / 2.0 - top).max(clearance)]
+        }
+    };
+    let [dx, dy] = hudlayout::clamp(shift, [left, top, left + w, top + h], b);
+    [left + dx, top + dy, left + dx + w, top + dy + h]
+}
 
 /// A quest's mark's gold.
 const QUEST: [f32; 4] = [1.0, 0.82, 0.12, 1.0];
@@ -778,11 +793,10 @@ impl Map {
             (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], &text))
         });
         let hovered = self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach)).or_else(|| named.as_ref().map(|(q, m)| (*q, m)));
-        // while Move HUD is on, with none under the pointer, a sample card
-        // level with the minimap's middle, to size (`tip_scale`)
+        // Keep the edit target stable as the cursor crosses the minimap.
         let sample = Mark::text(MarkKind::Camp, cx.world, [0.0; 2], TIP_SAMPLE);
         let middle = pixels.inverse([0.0, (outer[1] + outer[3]) / 2.0]);
-        let hovered = hovered.or_else(|| mv.sizing_tip.then_some((middle, &sample)));
+        let hovered = if mv.sizing_tip { Some((middle, &sample)) } else { hovered };
         if let (Some(vui), Some((q, m))) = (cx.vui, hovered) {
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
@@ -797,16 +811,12 @@ impl Map {
                 let line = vui.font_height(&r) - 1;
                 let (pad, wide) = (6.0, lines.iter().map(|(l, _)| vui.string_width(&r, l)).max().unwrap_or(0) as f32);
                 let (w, hgt) = (wide + pad * 2.0, lines.len() as f32 * line as f32 + pad * 2.0);
-                // at the player's size (`tip_scale`), left of the frame,
-                // level with the mark, below the name plate (the HUD's pass,
-                // after this one, would cover it), in the window
+                // Include the outline in the scaled bounds used by Move HUD.
                 let k = tip_scale();
-                let (ws, hs) = (w * k, hgt * k);
-                let (corner, at) = (f([0.0, 0.0]), f([outer[0], pixels.point(q)[1]]));
-                let plate = crate::hudlayout::frame_point(crate::hudlayout::Piece::QuickMenus, [0.0, PLATE[3] as f32], crate::hudlayout::Beyond::of(size))[1] + 1.0;
-                let (bottom, right) = (f([0.0, size.1 as f32])[1], f([size.0 as f32, 0.0])[0]);
-                let x = tip_x([at[0], f([outer[2], 0.0])[0]], ws, [corner[0] + 1.0, right - 1.0]);
-                let y = (at[1] - hs / 2.0).min(bottom - hs - 1.0).max(plate);
+                let at = f([outer[0], pixels.point(q)[1]]);
+                let frame = [at[0], f([outer[2], 0.0])[0]];
+                let rect = tip_rect(crate::hudlayout::Beyond::of(size), frame, at[1], [(w + 2.0) * k, (hgt + 2.0) * k]);
+                let (x, y) = (rect[0] + 1.0, rect[1] + 1.0);
                 let from = r.ui.quads.len();
                 plain(r.ui, white, corners([x - 1.0, y - 1.0, x + w + 1.0, y + hgt + 1.0]), OUTLINE, None);
                 plain(r.ui, white, corners([x, y, x + w, y + hgt]), CARD_BACK, None);
@@ -816,12 +826,12 @@ impl Map {
                 }
                 // laid out at the card's own size from its corner, then
                 // scaled about it: the box, its border and its text together
-                let grow = render::ui::HudScale { origin: [x.round(), y.round()], factor: k };
+                let grow = render::ui::HudScale { origin: [rect[0], rect[1]], factor: k };
                 for q in &mut r.ui.quads[from..] {
                     grow.quad(q);
                     q.clip = Some(render::ui::WHOLE);
                 }
-                TIP_DRAWN.with(|t| t.set(Some([x - 1.0, y - 1.0, x + ws + 1.0, y + hs + 1.0])));
+                TIP_DRAWN.with(|t| t.set(Some(rect)));
             }
         }
         self.mini.wanted = wanted;
@@ -879,6 +889,44 @@ pub fn dot_radius(size: (u32, u32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_tooltip_uses_its_own_place_and_clamps_each_hover_card() {
+        use crate::hudlayout::{self as hud, Beyond, Piece, Press};
+        crate::settings::testing::reset(false);
+        hud::testing_reset();
+        let b = Beyond::default();
+        let piece = Piece::MapTooltip;
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            crate::settings::save_hud_layout("size maptip 150\n");
+            hud::testing_reset();
+            hud::set_unlocked(true);
+            assert_eq!(tip_scale(), 1.5);
+            let card = || tip_rect(b, [474., 586.], 150., [120., 60.]);
+            let auto = card();
+            assert_eq!(auto, [348., 120., 468., 180.]);
+            let drag = |r: [f32; 4], x: f32, y: f32| {
+                hud::frame_begin();
+                hud::note(piece, r, [r[0], r[1]]);
+                hud::frame_end();
+                assert_eq!(hud::press([r[0] + 10., r[1] + 10.], b), Press::Piece(piece));
+                hud::drag_to([x + 10., y + 10.], b);
+                assert!(hud::release());
+            };
+            drag(auto, 500., 350.);
+            hud::testing_reset();
+            hud::set_unlocked(true);
+            assert_eq!(card(), [500., 350., 620., 410.]);
+            assert_eq!(tip_rect(b, [10., 122.], 22., [70., 30.]), [500., 350., 570., 380.]);
+            assert_eq!(tip_rect(b, [10., 122.], 22., [240., 120.]), [400., 328., 640., 448.]);
+            drag(card(), 0., 0.);
+            assert_eq!(card(), [0., 0., 120., 60.]);
+            hud::reset();
+            assert_eq!(card(), auto);
+            assert_eq!(tip_scale(), 1.);
+        }
+    }
 
     /// The frame sits under the quick menu's name plate (to y 53) and left of
     /// its column of icons (from x 589), in the HUD's right half, and clear
