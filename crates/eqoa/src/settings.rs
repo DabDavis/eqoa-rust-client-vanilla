@@ -363,14 +363,19 @@ pub fn set_hud_scale_percent(v: u8) {
     }
 }
 
-pub(crate) fn pc_window_layout() -> String {
-    read_interface_file("windows-pc").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+fn window_file(pc: bool) -> &'static str {
+    if pc { "windows-pc" } else { "windows-controller" }
 }
 
-pub(crate) fn save_pc_window_layout(text: &str) {
+pub(crate) fn window_layout(pc: bool) -> String {
+    read_interface_file(window_file(pc)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+pub(crate) fn save_window_layout(pc: bool, text: &str) {
+    let file = window_file(pc);
     let bytes = text.as_bytes();
-    if let Err(e) = store::write(&own_file("windows-pc", place()), bytes).and_then(|_| account_write("windows-pc", bytes)) {
-        crate::say(&format!("Could not save PC window positions: {e}"));
+    if let Err(e) = store::write(&own_file(file, place()), bytes).and_then(|_| account_write(file, bytes)) {
+        crate::say(&format!("Could not save window positions: {e}"));
     }
 }
 
@@ -569,7 +574,7 @@ fn migrate(key: &str) {
     if let Some(b) = store::read(&own_file("client", from)) {
         let _ = store::write(&account_file(key, "client"), ClientOptions::from_text(&String::from_utf8_lossy(&b)).rows_text().as_bytes());
     }
-    for name in ["hud", "hud-pc", "windows-pc", "interface-controller", "interface-pc"] {
+    for name in ["hud", "hud-pc", "windows-pc", "windows-controller", "interface-controller", "interface-pc"] {
         if let Some(b) = store::read(&own_file(name, from)) {
             let _ = store::write(&account_file(key, name), &b);
         }
@@ -727,7 +732,7 @@ use account_state::{account_now, bump_generation, generation, noticed, set_accou
 /// Capture Controller, Sound in Background, Update Notices, Slow When Not
 /// Focused), less the graphics (`GRAPHICS_KEYS`) and the Output Device
 /// (`DEVICE_KEYS`); `hud` and `hud-pc`, both
-/// interfaces' HUD layouts (the one played, as it is now); `windows-pc`,
+/// interfaces' HUD layouts (the one played, as it is now); `windows-pc`, `windows-controller`,
 /// `interface-pc` and `interface-controller`, the account's files of those
 /// names; `hud-profiles` and `hud-profiles-pc`, the named HUD layouts; and
 /// `keys`, the keys, buttons and macros now (`binds`). Never a login, the home
@@ -739,7 +744,7 @@ use account_state::{account_now, bump_generation, generation, noticed, set_accou
 /// do its Output Device (`DEVICE_KEYS`) and the lines every window keeps for
 /// itself; the named HUD layouts are
 /// merged by name (the set's win, the others stay). Then everything is read
-/// again (`bump_generation`: the Extended rows, the HUD's layout, the PC's
+/// again (`bump_generation`: the Extended rows, the HUD's layout, the interface's
 /// windows), and the keys are the set's at once (`set_binds`); the game's
 /// options are play's to read again (`Play::options`, `acctplay`).
 pub mod transfer {
@@ -863,7 +868,7 @@ pub mod transfer {
                 out.push((name, b));
             }
         }
-        for name in ["windows-pc", "interface-pc", "interface-controller"] {
+        for name in ["windows-pc", "windows-controller", "interface-pc", "interface-controller"] {
             if let Some(b) = super::read_interface_file(name) {
                 out.push((name, b));
             }
@@ -928,6 +933,7 @@ pub mod transfer {
                 ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
                 ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
+                ("windows-controller", Some(t)) => Some(Keep::Both("windows-controller", crate::pcwindows::kept_text(t))),
                 ("interface-pc", Some(t)) => Some(Keep::Both("interface-pc", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
                 ("interface-controller", Some(t)) => Some(Keep::Both("interface-controller", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
                 (n @ ("hud-profiles" | "hud-profiles-pc"), Some(t)) => {
@@ -978,7 +984,7 @@ pub mod transfer {
     }
 
     /// The entries a set holds, in a set's order.
-    pub const ENTRIES: [&str; 11] = ["game", "client", "interface", "hud", "hud-pc", "windows-pc", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
+    pub const ENTRIES: [&str; 12] = ["game", "client", "interface", "hud", "hud-pc", "windows-pc", "windows-controller", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
 }
 
 // ---- game.opt's home shard (`VIGameOptions::m_homeShard`) ---------------------------
@@ -8303,6 +8309,7 @@ mod tests {
         testing::put(&acct("hud"), b"chat l 1 t 1\n");
         testing::put(&acct("hud-pc"), b"chat r 2 b 3\n");
         testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3\nnot a frame\n");
+        testing::put(&acct("windows-controller"), b"5 0.2 0.75 320 240 125 0 1\nnot a frame\n");
         testing::put(&acct("interface-pc"), b"ui_mode=pc\nhud_scale=90\n");
         testing::put("hud-profiles.opt", b"profile Raid\nchat l 5 t 5\nhudscale 90\nprofile Solo\nchat r 1 b 1\nprofile bad!name\nchat l 9 t 9\n");
         testing::put("waypoints.opt", b"3 10 20\n");
@@ -8310,7 +8317,7 @@ mod tests {
         crate::hudlayout::testing_reset();
         let e = entries(&a, Kind::Account);
         let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
+        assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "windows-controller", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
         assert!(e[0].1[0x10..0x91].iter().all(|&b| b == 0) && e[0].1[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].iter().all(|&b| b == 0), "never the login or the home shard");
         let client_text = String::from_utf8(e[1].1.clone()).unwrap();
         assert!(client_text.lines().all(|l| !GRAPHICS_KEYS.iter().any(|k| l.starts_with(&format!("{k}=")))), "no graphics: {client_text}");
@@ -8340,7 +8347,7 @@ mod tests {
         let after: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
         assert_eq!(before, after, "nothing changed");
         let l = load(&set, false).unwrap();
-        assert_eq!((l.kept.len(), l.unread.len()), (8, 0), "{l:?}");
+        assert_eq!((l.kept.len(), l.unread.len()), (9, 0), "{l:?}");
         // the set's settings
         assert_eq!(GameOptions { compact: 0, ..game_options() }, GameOptions { compact: 0, ..a }, "the game's options");
         let c = client();
@@ -8348,7 +8355,8 @@ mod tests {
         assert_eq!(binds(), keys, "the set's keys");
         assert_eq!(testing::kept(KEYS_FILE), Some(keys.to_text().into_bytes()), "and kept");
         let jib = |what: &str| account_file("eqoaclassic.com+jib", what);
-        for (what, text) in [("hud", "chat l 1 t 1\n"), ("hud-pc", "chat r 2 b 3\n"), ("windows-pc", "3 0.5 0.25 300 200 100 1 3\n")] {
+        for (what, text) in [("hud", "chat l 1 t 1\n"), ("hud-pc", "chat r 2 b 3\n"), ("windows-pc", "3 0.5 0.25 300 200 100 1 3\n"),
+            ("windows-controller", "5 0.2 0.75 320 240 125 0 1\n")] {
             assert_eq!(testing::kept(&jib(what)).as_deref(), Some(text.as_bytes()), "the account's {what}");
             assert_eq!(testing::kept(&format!("{what}.opt")).as_deref(), Some(text.as_bytes()), "the window's {what}");
         }

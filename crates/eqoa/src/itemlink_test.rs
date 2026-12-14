@@ -6,9 +6,15 @@ use render::wgpu;
 #[test]
 #[ignore = "manual offline GPU interaction test: requires local disc"]
 fn two_inspections_move_zoom_pin_and_close_independently() {
+    check_inspections(false);
+    check_inspections(true);
+}
+
+fn check_inspections(pc: bool) {
     let (mut lib, source, output) = offline_assets();
     crate::settings::testing::reset(false);
-    crate::settings::set_ui_mode(true).unwrap();
+    crate::hudlayout::testing_reset();
+    crate::settings::set_ui_mode(pc).unwrap();
     let size = (960, 540);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
@@ -33,6 +39,7 @@ fn two_inspections_move_zoom_pin_and_close_independently() {
     };
     let px = |at| render::ui::window_from_frame(size, at);
     let drag = |p: &mut Play, a, b| {
+        if !pc { return p.test_pad_drag(size, a, b); }
         assert!(p.hud_press(px(a), size));
         assert!(p.hud_drag(px(b), size));
         assert!(p.hud_release());
@@ -68,13 +75,18 @@ fn two_inspections_move_zoom_pin_and_close_independently() {
     let zoomed = p.links.frame_geometry(1).unwrap();
     assert!(zoomed.3 > b.3, "second comparison zooms independently");
     assert_eq!(p.links.frame_geometry(0).unwrap().3, a.3);
-    // Zoom alone expands the frame. Narrow it until it needs a horizontal
-    // scrollbar, then pan that viewport; its fixed X must stay available.
+    // Narrowing a zoomed PC window needs a horizontal scrollbar. The
+    // Controller window instead fits the entire item inside the frame.
     let corner = [zoomed.1[2] - 5., zoomed.1[3] - 5.];
     drag(&mut p, corner, [corner[0] - 48., corner[1]]);
     frame(&mut p, &mut renderer, &mut now);
-    let narrow = p.links.frame_geometry(1).unwrap().1;
-    press(&mut p, [narrow[2] - 20.0, narrow[3] - 5.0]);
+    let (_, narrow, _, fitted_zoom) = p.links.frame_geometry(1).unwrap();
+    if pc {
+        press(&mut p, [narrow[2] - 20.0, narrow[3] - 5.0]);
+        assert_eq!(fitted_zoom, zoomed.3);
+    } else {
+        assert!(fitted_zoom < zoomed.3);
+    }
     frame(&mut p, &mut renderer, &mut now);
     assert!(p.links.slot_covers(1, p.links.close_position(1).unwrap()));
     press(&mut p, [narrow[2] - 45.0, narrow[1] + 9.0]);
@@ -115,8 +127,9 @@ fn two_inspections_move_zoom_pin_and_close_independently() {
     p.open_link(3, "Third item");
     frame(&mut p, &mut renderer, &mut now);
     assert_eq!(p.links.frame_geometry(0).unwrap().1, moved.1, "survivor retains its own placement");
-    assert_eq!(p.links.frame_geometry(1).unwrap().3, zoomed.3, "replacement reuses the second comparison slot");
-    eprintln!("comparison slots moved, zoomed, pinned, overlapped and closed independently; saved {}", crate::settings::pc_window_layout());
+    assert_eq!(p.links.frame_geometry(1).unwrap().3, fitted_zoom, "replacement reuses the second comparison slot");
+    assert!(crate::settings::window_layout(!pc).is_empty());
+    eprintln!("comparison slots moved, zoomed, pinned, overlapped and closed independently; saved {}", crate::settings::window_layout(pc));
     let mut capture = fixture_play();
     for (id, name) in [(1, "First sword"), (2, "Second shield")] {
         capture.open_link(id, name);
@@ -125,6 +138,6 @@ fn two_inspections_move_zoom_pin_and_close_independently() {
         capture.links.record(id, Some(item));
     }
     let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
-    let path = output.join("offline-item-comparison.png");
+    let path = output.join(if pc { "offline-item-comparison.png" } else { "offline-controller-comparison.png" });
     crate::viewer::shot_with(&mut lib, &source, None, Some(script), size, path.to_str().unwrap(), Some(capture)).unwrap();
 }

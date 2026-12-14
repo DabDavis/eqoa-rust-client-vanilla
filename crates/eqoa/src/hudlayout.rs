@@ -15,8 +15,8 @@
 //!   chat box's lines and its selection, the meter's buttons), and a drag
 //!   anywhere is the camera's: a modifier on the mouse would leave a touch
 //!   screen without a way, and a press that both clicks and drags would
-//!   target the player each time it picked up the frame. A controller needs
-//!   none (the pad cannot point).
+//!   target the player each time it picked up the frame. In Controller mode
+//!   L3 toggles the editing cursor (hudpad).
 //! - A piece is kept as a distance from the side of the screen nearest it,
 //!   across and up and down (`Place`: the left, the middle or the right, the
 //!   top, the middle or the bottom, by where its middle lies in thirds of the
@@ -27,9 +27,8 @@
 //!   `hud-<n>.opt`, `settings::hud_layout`; in a page the origin's storage),
 //!   and read at the next start. Reset HUD (Extended, the bar's Reset, `/hud
 //!   reset`) puts every piece back at once and keeps that.
-//! - Sized from a corner's grip while the HUD moves: every piece in the PC
-//!   interface, the minimap alone in the Controller's (Heirloom petition
-//!   3065), each interface's sizes in its own layout (`sizable`).
+//! - Every piece has corner grips in Move HUD. The PC and Controller
+//!   interfaces keep their positions, pins and sizes separately.
 
 use render::ui::{HudScale, SCREEN_H, SCREEN_W, Ui};
 use std::cell::RefCell;
@@ -336,11 +335,14 @@ pub struct Layout {
     pub places: [Option<Place>; N],
     pinned: [bool; N],
     percent: [u16; N],
+    // PC chat dimensions are also edited in Options. Keep the Controller
+    // box in its own HUD file, independent of those existing preferences.
+    chat_size: Option<(u8, u8)>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { places: [None; N], pinned: [false; N], percent: [100; N] }
+        Self { places: [None; N], pinned: [false; N], percent: [100; N], chat_size: None }
     }
 }
 
@@ -349,6 +351,13 @@ fn size_step(percent: u16) -> u16 {
 }
 
 impl Layout {
+    fn pane_size(&self, tab: usize) -> (u8, u8) {
+        if tab == 0 && !crate::settings::pc_mode() && let Some(size) = self.chat_size {
+            return size;
+        }
+        crate::settings::chat_pane_size(tab)
+    }
+
     pub fn get(&self, p: Piece) -> Option<Place> {
         self.places[p.index()]
     }
@@ -360,6 +369,9 @@ impl Layout {
     /// As `hud.opt` keeps it: a line a moved piece, `<piece> <h> <dx> <v> <dy>`.
     pub fn to_text(self) -> String {
         let mut s = String::new();
+        if let Some((width, rows)) = self.chat_size {
+            s.push_str(&format!("chat-size {width} {rows}\n"));
+        }
         for p in PIECES {
             if self.pinned[p.index()] { s.push_str(&format!("pin {}\n", p.key())); }
             if self.percent[p.index()] != 100 {
@@ -378,6 +390,15 @@ impl Layout {
         let mut l = Layout::default();
         for line in s.lines() {
             let mut it = line.split_whitespace();
+            if it.clone().next() == Some("chat-size") {
+                it.next();
+                if let (Some(w), Some(h), None) = (it.next(), it.next(), it.next())
+                    && let (Ok(width @ 50..=125), Ok(rows @ 3..=12)) = (w.parse(), h.parse())
+                {
+                    l.chat_size = Some((width, rows));
+                }
+                continue;
+            }
             if it.clone().next() == Some("size") {
                 it.next();
                 if let (Some(name), Some(value), None) = (it.next(), it.next(), it.next())
@@ -513,16 +534,13 @@ pub fn layout() -> Layout {
     with(|s| s.layout)
 }
 
+pub fn chat_pane_size(tab: usize) -> (u8, u8) {
+    with(|s| s.layout.pane_size(tab))
+}
+
 /// Whether Move HUD is on.
 pub fn unlocked() -> bool {
     with(|s| s.unlocked)
-}
-
-/// Every PC piece can be resized. In Controller mode, the minimap, its
-/// tooltip and the Target of Target bar can be resized. Each interface keeps
-/// its own layout.
-fn sizable(pc: bool, piece: Piece) -> bool {
-    pc || matches!(piece, Piece::Minimap | Piece::MapTooltip | Piece::TargetOfTarget)
 }
 
 /// A piece that is sized while the HUD moves but never moved, pinned or
@@ -532,10 +550,9 @@ pub fn size_only(piece: Piece) -> bool {
     piece == Piece::MapTooltip
 }
 
-/// An individual piece's size relative to the player's global HUD scale
-/// (`sizable`; 100 for one that has none in this interface).
+/// A piece's size in the current interface, relative to its usual scale.
 pub fn piece_scale_percent(piece: Piece) -> u16 {
-    with(|s| if sizable(s.read_for.is_some_and(|(_, pc)| pc), piece) { s.layout.percent[piece.index()] } else { 100 })
+    with(|s| s.layout.percent[piece.index()])
 }
 
 /// Used by the Spell Bar Size option. Its center stays put across edits even
@@ -544,7 +561,7 @@ pub fn set_piece_scale_percent(piece: Piece, percent: u16) {
     let changed = with(|s| {
         let i = piece.index();
         let next = size_step(percent);
-        if !sizable(s.read_for.is_some_and(|(_, pc)| pc), piece) || s.layout.percent[i] == next { return false; }
+        if s.layout.percent[i] == next { return false; }
         if piece == Piece::SpellBars && let Some(pos) = s.layout.places[i].as_mut() {
             let global = crate::settings::client().display_ui().hud_scale as f32 / 100.0;
             pos.dx += (SCREEN_W / 2.0) * global * (f32::from(next) - f32::from(s.layout.percent[i])) / 100.0;
@@ -610,6 +627,8 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         // exactly where the carousel's vertical frame starts (x = 589).
         None if piece == Piece::Minimap && crate::settings::minimap_scroll()
             && s.layout.get(Piece::QuickMenus).is_none() && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
+        // Spell Bar Size can enlarge an unplaced stack without a drag.
+        None if s.layout.percent[piece.index()] != 100 => [0.0; 2],
         None => return [0.0; 2],
     };
     match s.natural[piece.index()] {
@@ -721,13 +740,9 @@ fn anchor(piece: Piece, b: Beyond) -> ([f32; 2], [f32; 2]) {
     ([edge(h, SCREEN_W), edge(v, SCREEN_H)], [h.reference(b.side), v.reference(b.top)])
 }
 
-/// The HUD Scale (Interface Size, either interface; the Controller's since
-/// petition 2912) times the piece's own size (the PC's), about the piece's
-/// own corner. The Controller interface draws the raid prompts and the target
-/// info as windows (the raid prompts outside `begin`, `Play`'s frame; the
-/// target info inside it since Heirloom ticket 3949, moved but not sized), so
-/// they are not scaled there and their hit tests (`local_point`) must not be
-/// either.
+/// Scale about the piece's own corner for both drawing and hit testing.
+/// Controller raid prompts and target details retain their original window
+/// size at 100%, independent of the global HUD Size setting.
 pub fn scale(piece: Piece, b: Beyond) -> HudScale {
     let (corner, offset) = anchor(piece, b);
     let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo) && !crate::settings::pc_mode();
@@ -930,7 +945,7 @@ pub fn press(p: [f32; 2], b: Beyond) -> Press {
             && let Some(tab) = piece.chat_tab()
         {
             let c = crate::settings::client().display_ui();
-            let (w, h) = crate::settings::chat_pane_size(tab);
+            let (w, h) = s.layout.pane_size(tab);
             let initial = [w, h];
             let width = crate::chat::ChatSize::BASE_WIDTH as f32 * c.hud_scale as f32 / 10_000.0
                 * (f32::from(s.layout.percent[piece.index()]) / 100.0);
@@ -1044,11 +1059,13 @@ fn finish_drag(drag: Option<Drag>) {
     let Some(d) = drag else { return };
     if let DragKind::Chat(size) = d.kind {
         if size.initial != size.next {
-            if let Some(place) = size.place {
-                with(|s| s.layout.set(d.piece, Some(place)));
-                keep();
-            }
-            if let Some(tab) = d.piece.chat_tab() {
+            let controller = !crate::settings::pc_mode();
+            with(|s| {
+                if let Some(place) = size.place { s.layout.set(d.piece, Some(place)); }
+                if controller { s.layout.chat_size = Some(size.next.into()); }
+            });
+            if controller || size.place.is_some() { keep(); }
+            if !controller && let Some(tab) = d.piece.chat_tab() {
                 crate::settings::keep_chat_pane_size(tab, size.next[0], size.next[1]);
             }
         }
@@ -1317,8 +1334,7 @@ const BAR: [f32; 4] = [0.0, 0.0, 0.0, 0.7];
 const BUTTON: [f32; 4] = [0.35, 0.3, 0.12, 0.95];
 
 /// The bar's words.
-const BAR_TEXT: &str = "Move HUD: drag a piece or use a corner grip";
-const PC_BAR_TEXT: &str = "Move HUD: drag a piece or resize from a corner";
+const BAR_TEXT: &str = "Move HUD: drag a piece or resize from a corner";
 
 /// Diagonal grips face the screen's center and its opposite corner, so even a
 /// piece flush against two edges has room to grow. Keep clear of title controls.
@@ -1376,7 +1392,6 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
     let mut chat_grips = Vec::new();
     let mut scale_grips = Vec::new();
     let mut buttons = Vec::new();
-    let pc = crate::settings::pc_mode();
     let pins = with(|s| s.layout.pinned);
     for (piece, mut at) in drawn_all() {
         if held == Some(piece) && let Some(Drag { kind: DragKind::Chat(size), .. }) = drag {
@@ -1388,13 +1403,11 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
         for e in [[at[0], at[1], at[2], at[1] + 1.0], [at[0], at[3] - 1.0, at[2], at[3]], [at[0], at[1], at[0] + 1.0, at[3]], [at[2] - 1.0, at[1], at[2], at[3]]] {
             fill(ui, e, EDGE);
         }
-        if pc {
-            // Keep the edit handles readable over a pane's tabs and the
-            // action bar's own icons while the player is arranging the HUD.
-            fill(ui, [at[0] + 1.0, at[1] + 1.0, at[2] - 1.0, (at[1] + TEXT_H + 5.0).min(at[3])], [0.075, 0.065, 0.04, 0.97]);
-        }
+        // Keep the edit handles readable over a pane's tabs and the
+        // action bar's own icons while the player is arranging the HUD.
+        fill(ui, [at[0] + 1.0, at[1] + 1.0, at[2] - 1.0, (at[1] + TEXT_H + 5.0).min(at[3])], [0.075, 0.065, 0.04, 0.97]);
         let mut x = at[0] + 3.0;
-        if pc && piece.chat_tab().is_some() && !pins[piece.index()] {
+        if piece.chat_tab().is_some() && !pins[piece.index()] {
             let right = x + width(ui, "Resize") + 6.0;
             let grip = [at[0], at[1], right, at[1] + TEXT_H + 5.0];
             fill(ui, grip, BUTTON);
@@ -1406,8 +1419,7 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
             x = right + 3.0;
         }
         words(ui, x, at[1] + 2.0, piece.label(), WORDS);
-        // Draw corner grips for pieces that can be resized in this interface.
-        let resizable = if pc && !size_only(piece) {
+        if !size_only(piece) {
             let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
             let w = width(ui, label) + 8.0;
             let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
@@ -1416,11 +1428,8 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
             fill(ui, rect, BUTTON);
             words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
             buttons.push((rect, Button::Pin(piece)));
-            !pins[piece.index()]
-        } else {
-            sizable(pc, piece)
-        };
-        if resizable {
+        }
+        if !pins[piece.index()] {
             for grip in grips(piece, at, b) {
                 let [l, t, r, bottom] = grip.rect;
                 let [dx, dy] = grip.direction;
@@ -1449,7 +1458,7 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
     let title = if let Some(Drag { piece, kind: DragKind::Scale { .. }, .. }) = drag {
         size_label = format!("{}  {}%", piece.label(), piece_scale_percent(piece));
         size_label.as_str()
-    } else if pc { PC_BAR_TEXT } else { BAR_TEXT };
+    } else if crate::settings::pc_mode() { BAR_TEXT } else { "Move HUD   L3 cursor   Hold X to drag or resize" };
     let text_w = width(ui, title);
     let w = pad * 3.0 + text_w + pad * 2.0 + reset_w + pad + lock_w;
     let h = TEXT_H + pad * 2.0;
@@ -1487,7 +1496,20 @@ mod tests {
     fn corner_drags_size_each_piece_keep_the_far_corner_and_restore_the_saved_profile() {
         testing_reset();
         crate::settings::testing::reset(false);
-        crate::settings::set_ui_mode(true).unwrap();
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            size_every_piece();
+            crate::settings::set_ui_mode(!pc).unwrap();
+            assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 100));
+            crate::settings::set_ui_mode(pc).unwrap();
+            assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 125));
+            reset();
+            testing_reset();
+            assert_eq!(layout(), Layout::default());
+        }
+    }
+
+    fn size_every_piece() {
         set_unlocked(true);
         for piece in PIECES {
             let rect = [230.0, 150.0, 330.0, 214.0];
@@ -1513,13 +1535,6 @@ mod tests {
             let after = frame_point(piece, fixed, WIDE);
             assert!((far[0] - after[0]).abs() <= 0.51 && (far[1] - after[1]).abs() <= 0.51, "{piece:?}: {far:?} -> {after:?}");
         }
-        crate::settings::set_ui_mode(false).unwrap();
-        assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 100));
-        crate::settings::set_ui_mode(true).unwrap();
-        assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 125));
-        reset();
-        testing_reset();
-        assert_eq!(layout(), Layout::default());
     }
 
     /// Heirloom ticket 3949: the Controller interface's Target Details card
@@ -1553,48 +1568,6 @@ mod tests {
         testing_reset();
     }
 
-    /// Heirloom petition 3065: the Controller interface's minimap is resized
-    /// from its corner as the PC's pieces are, kept in the Controller's own
-    /// layout; its other pieces keep their native sizes.
-    #[test]
-    fn controller_minimap_resizes_from_its_corner_and_keeps_its_size() {
-        testing_reset();
-        crate::settings::testing::reset(false);
-        crate::settings::set_ui_mode(false).unwrap();
-        set_unlocked(true);
-        assert!(sizable(false, Piece::Minimap) && !sizable(false, Piece::Target) && !sizable(false, Piece::Chat));
-        let piece = Piece::Minimap;
-        let rect = [230.0, 150.0, 330.0, 214.0];
-        with(|s| s.layout.set(piece, Some(Place::of(piece, [0.0; 2], rect, WIDE))));
-        frame_begin();
-        note(piece, rect, [0.0; 2]);
-        frame_end();
-        let grip = grips(piece, rect, WIDE)[0];
-        with(|s| s.scale_grips = vec![grip]);
-        let start = [(grip.rect[0] + grip.rect[2]) * 0.5, (grip.rect[1] + grip.rect[3]) * 0.5];
-        let far = std::array::from_fn(|a| rect[if grip.direction[a] > 0.0 { a } else { a + 2 }]);
-        let fixed = local_point(piece, far, WIDE);
-        assert_eq!(press(start, WIDE), Press::Piece(piece));
-        drag_to([start[0] + 25.0 * grip.direction[0], start[1] + 16.0 * grip.direction[1]], WIDE);
-        assert!(release());
-        assert_eq!(piece_scale_percent(piece), 125);
-        assert_eq!(scale(piece, WIDE).factor, crate::settings::client().display_ui().hud_scale as f32 / 100.0 * 1.25);
-        let after = frame_point(piece, fixed, WIDE);
-        assert!((far[0] - after[0]).abs() <= 0.51 && (far[1] - after[1]).abs() <= 0.51, "{far:?} -> {after:?}");
-        assert!(layout().to_text().contains("size minimap 125\n"));
-        // the Controller's other pieces keep the game's sizes
-        set_piece_scale_percent(Piece::Target, 150);
-        assert_eq!(piece_scale_percent(Piece::Target), 100);
-        // the PC's layout is its own, and the Controller's comes back with its size
-        crate::settings::set_ui_mode(true).unwrap();
-        assert_eq!(piece_scale_percent(piece), 100);
-        crate::settings::set_ui_mode(false).unwrap();
-        assert_eq!(piece_scale_percent(piece), 125);
-        reset();
-        assert_eq!(piece_scale_percent(piece), 100, "Reset HUD puts it back");
-        testing_reset();
-    }
-
     /// The minimap's tooltip (the owner, 2026-12-03) is sized from its corner
     /// while the HUD moves, in either interface, and kept; a press on its
     /// body takes it but never moves it, and a resize gives it no place (it
@@ -1607,7 +1580,7 @@ mod tests {
         crate::settings::set_ui_mode(false).unwrap();
         set_unlocked(true);
         let piece = Piece::MapTooltip;
-        assert!(sizable(false, piece) && sizable(true, piece) && size_only(piece));
+        assert!(size_only(piece));
         assert!(!size_only(Piece::Minimap), "the minimap still moves");
         let rect = [380.0, 100.0, 470.0, 160.0];
         frame_begin();
@@ -1701,6 +1674,33 @@ mod tests {
         crate::settings::set_client(crate::settings::ClientOptions { pc_mode: true, controller_hud_scale: 50, ..legacy });
         assert_eq!(scale(Piece::Player, FOUR).factor, 0.75);
         crate::settings::testing::reset(false);
+    }
+
+    #[test]
+    fn controller_chat_reflows_without_changing_pc_preferences() {
+        use crate::settings;
+        settings::testing::reset(false);
+        testing_reset();
+        settings::set_ui_mode(true).unwrap();
+        settings::keep_chat_pane_size(0, 85, 8);
+        settings::set_ui_mode(false).unwrap();
+        set_unlocked(true);
+        assert_eq!(chat_pane_size(0), (100, 5));
+        with(|s| s.chat_grips.push((Piece::Chat, [200.0, 330.0, 245.0, 347.0], 17.0)));
+        assert_eq!(press([210.0, 338.0], FOUR), Press::Piece(Piece::Chat));
+        drag_to([325.5, 304.0], FOUR);
+        assert_eq!(chat_pane_size(0), (100, 5));
+        assert!(release());
+        assert_eq!(chat_pane_size(0), (75, 7));
+        settings::set_ui_mode(true).unwrap();
+        assert_eq!(chat_pane_size(0), (85, 8));
+        settings::set_ui_mode(false).unwrap();
+        assert_eq!(chat_pane_size(0), (75, 7));
+        reset();
+        assert_eq!(chat_pane_size(0), (100, 5));
+        for bad in ["chat-size 49 5", "chat-size 100 13", "chat-size 100 4 extra"] {
+            assert_eq!(Layout::from_text(bad), Layout::default());
+        }
     }
 
     #[test]

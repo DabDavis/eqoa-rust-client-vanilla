@@ -605,6 +605,9 @@ pub fn shot_with(
                 // the script stands for a controller: the player's own
                 // buttons (`binds`), and a capture's, as the window's
                 let capturing = play.as_ref().is_some_and(|p| p.capturing().is_some());
+                if let Some(p) = play.as_mut() {
+                    p.hud_pad(&mut report, (w, h), t, capturing);
+                }
                 let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, b));
                 report.buttons = f.fields;
                 if let (Some(i), Some(p)) = (f.took, play.as_mut()) {
@@ -3745,6 +3748,9 @@ impl App {
         // pad draws the game's glyphs, and stays as it is.
         let capture = self.play.as_ref().and_then(|p| p.capturing());
         let capturing = capture.is_some();
+        if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) {
+            p.hud_pad(&mut report, (g.config.width, g.config.height), self.clock.elapsed().as_millis() as i64, capturing);
+        }
         let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, b));
         // the macros' triggers read the controllers as they hold them
         let held = crate::macros::Held { buttons: f.held, sticks: report.sticks, triggers: report.triggers };
