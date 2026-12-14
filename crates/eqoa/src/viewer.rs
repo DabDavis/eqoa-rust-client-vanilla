@@ -2137,6 +2137,7 @@ fn image_finish(r: &mut render::Renderer, world: bool) {
     let c = crate::settings::client();
     render::set_anisotropy(c.texture_filtering);
     render::set_hdr(c.hdr_lighting);
+    r.material_detail = world && c.material_detail;
     r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
 }
 

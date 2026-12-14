@@ -1531,6 +1531,9 @@ pub struct Renderer {
     /// the renderer was made, unless set (`shot` sets its script's time, so a
     /// shot is the same picture every run).
     pub scroll_time: Option<f32>,
+    /// Material Detail on opaque world surfaces under Dynamic Lighting.
+    /// Read each frame, without rebuilding models or pipelines.
+    pub material_detail: bool,
     format: wgpu::TextureFormat,
     /// Labels (name plates), once a font is set.
     pub text: Option<text::Text>,
@@ -1953,6 +1956,7 @@ impl Renderer {
             missing_textures: Default::default(),
             start: web_time::Instant::now(),
             scroll_time: None,
+            material_detail: false,
             format,
             text: None,
             ui: None,
@@ -2975,10 +2979,9 @@ impl Renderer {
                 Some((p, r, _)) => p.extend(r).to_array(),
                 None => [0.0; 4],
             },
-            point_color: match view.point {
-                Some((_, _, c)) => c.extend(1.0).to_array(),
-                None => [0.0; 4],
-            },
+            // w was unused. The personal light's presence is point.w.
+            point_color: view.point.map_or(glam::Vec3::ZERO, |(_, _, c)| c)
+                .extend((self.material_detail && rect.is_none()) as i32 as f32).to_array(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniform));
         if let Some(vp) = view.sky_view_proj {

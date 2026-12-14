@@ -467,8 +467,8 @@ struct CascadeUniform {
 
 /// The sun's line of lit.wgsl, and a radial flora plant's return, as the
 /// receivers change them (`receivers_wgsl`).
-const SUN_LINE: &str = "    light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * i.base.w;\n";
-const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * min(i.base.w, sun_shadow(i, n));\n";
+const SUN_LINE: &str = "    light += frame.sun.rgb * sunlight * i.base.w;\n";
+const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * sunlight * min(i.base.w, sun_shadow(i, n));\n";
 const PLANT_RETURN: &str = "        return min(light, vec3<f32>(1.0));\n";
 const PLANT_RETURN_SHADOWED: &str = "        return min(light - frame.sun.rgb * (0.15 * (1.0 - sun_shadow(i, vec3<f32>(0.0, 1.0, 0.0)))), vec3<f32>(1.0));\n";
 

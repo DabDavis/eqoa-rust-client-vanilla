@@ -128,7 +128,115 @@ fn tile_mask(i: LitOut) -> u32 {
     return lights.tiles[k / 4u][k % 4u];
 }
 
-fn shade(i: LitOut, baked: bool) -> vec3<f32> {
+// Material Detail. Recover a small, signed height gradient from the player's
+// current texture, including its UV transform, addressing mode and mip bias.
+// No extra map, vertex attributes, asset IDs or GPU bindings. Keep the mesh
+// normal for shadow bias, rays and visibility; perturb only direct lighting.
+struct SurfaceDetail {
+    slope: vec3<f32>,
+    eye: vec3<f32>,
+    gloss: f32,
+    polish: f32,
+    relief: f32,
+};
+
+fn flat_surface() -> SurfaceDetail {
+    return SurfaceDetail(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0, 1.0);
+}
+
+fn detail_height(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.25, 0.625, 0.125));
+}
+
+fn surface_detail(i: LitOut, center: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>,
+                  px: vec3<f32>, py: vec3<f32>) -> SurfaceDetail {
+    // Only opaque, stationary, textured surfaces. Skip emissive layers,
+    // radial plants, faded edges, invalid normals and degenerate UVs.
+    if (frame.point_color.w < 0.5 || layer.flags.x < 0.5 || layer.flags.y > 0.5 ||
+        layer.flags.w > 0.5 || center.a * layer.tint.a < 0.99 ||
+        any(layer.emissive.rgb > vec3<f32>(0.0)) || any(layer.uv1.zw != vec2<f32>(0.0)) ||
+        dot(i.nrm, i.nrm) < 1e-8 || abs(dx.x * dy.y - dy.x * dx.y) < 1e-13) {
+        return flat_surface();
+    }
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let footprint = max(length(dx * size), length(dy * size));
+    let view = -i.rel * inverseSqrt(max(dot(i.rel, i.rel), 1e-10));
+    let n = normalize(i.nrm);
+    // Fade before undersampling or grazing angles could turn relief into
+    // noise. Distance also bounds the cost on low-resolution textures.
+    let fade = (1.0 - smoothstep(40.0, 120.0, i.misc.y)) *
+        (1.0 - smoothstep(0.85, 2.6, footprint)) * smoothstep(0.06, 0.35, dot(n, view));
+    if (fade <= 0.0) {
+        return flat_surface();
+    }
+    // The reciprocal tangent frame maps texel slopes into world space.
+    // A common scale preserves aspect, the determinant sign handles mirrors.
+    let a = cross(py, n);
+    let b = cross(n, px);
+    let u = (a * dx.x + b * dy.x) * size.x;
+    let v = (a * dx.y + b * dy.y) * size.y;
+    let scale2 = max(dot(u, u), dot(v, v));
+    if (scale2 < 1e-20) {
+        return flat_surface();
+    }
+    let bias = select(0.0, log2(max(i.misc.y, 1e-6)) + layer.flags.z, frame.eye.w >= 0.5);
+    let level = max(max(0.0, bias), log2(max(footprint, 1.0)));
+    let step_uv = exp2(level) / size;
+    let du = vec2<f32>(step_uv.x, 0.0);
+    let dv = vec2<f32>(0.0, step_uv.y);
+    let west = textureSampleLevel(tex, samp, i.uv - du, level);
+    let east = textureSampleLevel(tex, samp, i.uv + du, level);
+    let north = textureSampleLevel(tex, samp, i.uv - dv, level);
+    let south = textureSampleLevel(tex, samp, i.uv + dv, level);
+    let weight = fade * smoothstep(0.92, 0.999, min(min(west.a, east.a), min(north.a, south.a)));
+    let grad = vec2<f32>(detail_height(east.rgb - west.rgb), detail_height(south.rgb - north.rgb));
+    let raw = (u * grad.x + v * grad.y) * (sign(dot(px, a)) * inverseSqrt(scale2));
+    // Soft limit the normal tilt, especially across painted outlines.
+    let slope = -raw * (weight * 2.25 * inverseSqrt(1.0 + 17.0 * dot(raw, raw)));
+    // These layers have no roughness channel. Bright neutral, smooth areas take a small,
+    // tight highlight. Colourful or coarse surfaces stay predominantly matte.
+    // Use the local mean to avoid switching finishes on single painted pixels.
+    let mean = (west.rgb + east.rgb + north.rgb + south.rgb) * 0.25;
+    let c = mean * layer.tint.rgb;
+    let chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    let smoothness = 1.0 - smoothstep(0.004, 0.14, dot(grad, grad));
+    let polish = (1.0 - smoothstep(0.035, 0.22, chroma)) * smoothstep(0.32, 0.8, detail_height(c)) * smoothness;
+    let gloss = weight * mix(0.036, 0.23, polish);
+    // Painted light has no direction to re-evaluate. Use signed local
+    // curvature to retain creases and ridges here, without adding a light
+    // or letting a sharp colour change emboss the whole painted outline.
+    let relief = 1.0 + weight * clamp(detail_height(center.rgb - mean) * 1.2, -0.16, 0.12);
+    return SurfaceDetail(slope, view, gloss, polish, relief);
+}
+
+// A broad satin lobe through to a narrower polished one. Modulate the
+// direct term, so visibility, attenuation, tint and HDR still apply once.
+fn surface_light(s: SurfaceDetail, n: vec3<f32>, l: vec3<f32>, original: f32) -> f32 {
+    if (s.gloss <= 0.0 || original <= 0.0) {
+        return original;
+    }
+    let mapped = normalize(n + s.slope);
+    let h = l + s.eye;
+    let nh = clamp(dot(mapped, h) * inverseSqrt(max(dot(h, h), 1e-8)), 0.0, 1.0);
+    let nh4 = nh * nh * nh * nh;
+    let broad = nh4 * nh4 * nh4;
+    let sharp = broad * broad * broad * broad;
+    let highlight = s.gloss * mix(broad, sharp, s.polish);
+    let diffuse = max(dot(mapped, l), 0.0);
+    return mix(original, diffuse * (1.0 + highlight), smoothstep(0.0, 0.12, original));
+}
+
+fn surface_point(s: SurfaceDetail, l: vec3<f32>, d2: f32, inv_range: f32, n: vec3<f32>) -> f32 {
+    if (s.gloss <= 0.0) {
+        return listed_term(l, d2, inv_range, n);
+    }
+    let inv = inverseSqrt(d2);
+    let cosine = max(dot(l, n) * inv, 0.0);
+    return (1.0 - d2 * inv * inv_range) * surface_light(s, n, l * inv, cosine);
+}
+
+
+fn shade(i: LitOut, baked: bool, surface: SurfaceDetail) -> vec3<f32> {
     var light = i.base.rgb;
     // a baked instance's colour buffers carry the fixed lights: the others
     var mask = tile_mask(i);
@@ -153,7 +261,8 @@ fn shade(i: LitOut, baked: bool) -> vec3<f32> {
     if (len > 0.0) {
         n = i.nrm / len;
     }
-    light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * i.base.w;
+    let sunlight = surface_light(surface, n, -frame.sun_dir.xyz, max(-dot(n, frame.sun_dir.xyz), 0.0));
+    light += frame.sun.rgb * sunlight * i.base.w;
     // HDR Lighting: the light that stays (the vertex's, the sun's) full at
     // most, as ever, and the scene's lights' over it past full (`lit_range`)
     if (hdr_on()) {
@@ -170,7 +279,7 @@ fn shade(i: LitOut, baked: bool) -> vec3<f32> {
         if (d2 >= p.at.w * p.at.w || d2 <= 0.0) {
             continue;
         }
-        light += p.color.rgb * listed_term(l, d2, abs(p.color.w), n);
+        light += p.color.rgb * surface_point(surface, l, d2, abs(p.color.w), n);
         // HDR Lighting: the personal light (the list's first while the
         // frame has one, `lit::listed`) full at most with the rest that
         // stays, as ever; the scene's lights and spells' past it
@@ -195,6 +304,9 @@ fn lit_range(light: vec3<f32>) -> vec3<f32> {
 fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
     let dx = dpdx(i.uv);
     let dy = dpdy(i.uv);
+    // Derivatives must be taken before the alpha discard.
+    let px = dpdx(i.rel);
+    let py = dpdy(i.rel);
     var texel = vec4<f32>(1.0);
     if (layer.flags.x > 0.5) {
         texel = gs_texel(i.uv, i.misc.y, dx, dy);
@@ -203,8 +315,9 @@ fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    let t = tinted(texel.rgb);
-    let light = shade(i, baked);
+    let surface = surface_detail(i, texel, dx, dy, px, py);
+    let t = tinted(texel.rgb) * surface.relief;
+    let light = shade(i, baked, surface);
     var rgb = t * min(light, vec3<f32>(1.0));
     if (hdr_on()) {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));

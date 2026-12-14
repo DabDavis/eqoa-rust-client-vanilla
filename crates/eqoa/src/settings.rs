@@ -757,11 +757,11 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 47] = [
+    pub const GRAPHICS_KEYS: [&str; 48] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
-        "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "glow", "spell_effects", "particles",
+        "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
         "entity_slots", "entity_view", "shadows", "feet_on_slopes",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
@@ -794,7 +794,7 @@ pub mod transfer {
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
-                ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
+                ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
                 entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
@@ -2145,6 +2145,8 @@ pub struct ClientOptions {
     /// lights brighten a surface past its colour and the brightest pixels
     /// roll off softly (`render::set_hdr`). Off by default.
     pub hdr_lighting: bool,
+    /// Optional relief and highlights from locally sampled textures.
+    pub material_detail: bool,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -2617,6 +2619,7 @@ impl Default for ClientOptions {
             edge_smoothing: false,
             glow: render::finish::GlowLook::Off,
             hdr_lighting: false,
+            material_detail: false,
             sun_shadows: false,
             light_shadows: false,
             ray_tracing: false,
@@ -3124,6 +3127,9 @@ impl ClientOptions {
             render::finish::GlowLook::Halo => s.push_str("glow=on\n"),
             render::finish::GlowLook::Full => s.push_str("glow=full\n"),
         }
+        if self.material_detail {
+            s.push_str("material_detail=on\n");
+        }
         if self.hdr_lighting {
             s.push_str("hdr_lighting=on\n");
         }
@@ -3587,6 +3593,8 @@ impl ClientOptions {
                 ("glow", "on") => c.glow = render::finish::GlowLook::Halo,
                 ("glow", "full") => c.glow = render::finish::GlowLook::Full,
                 ("glow", "off") => c.glow = render::finish::GlowLook::Off,
+                ("material_detail", "on") => c.material_detail = true,
+                ("material_detail", "off") => c.material_detail = false,
                 ("hdr_lighting", "on") => c.hdr_lighting = true,
                 ("hdr_lighting", "off") => c.hdr_lighting = false,
                 ("sun_shadows", "on") => c.sun_shadows = true,
@@ -6064,6 +6072,13 @@ mod tests {
     /// PS2's 24 to 96; anything else leaves the default.
     #[test]
     fn image_finish_kept_only_when_on() {
+        let original = ClientOptions::default();
+        assert!(!original.material_detail && !original.to_text().contains("material_detail"));
+        let on = ClientOptions::from_text("material_detail=on");
+        assert!(on.material_detail && !on.dynamic_lighting);
+        assert!(ClientOptions::from_text(&on.to_text()) == on);
+        assert!(!ClientOptions::from_text("material_detail=on\nmaterial_detail=off").material_detail);
+        assert!(!ClientOptions::from_text("material_detail=unknown").material_detail);
         let d = ClientOptions::default();
         assert_eq!((d.texture_filtering, d.edge_smoothing, d.glow, d.hdr_lighting), (1, false, render::finish::GlowLook::Off, false), "all off, the game's picture");
         for key in ["texture_filtering", "edge_smoothing", "glow", "hdr_lighting"] {
@@ -8255,7 +8270,7 @@ mod tests {
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
-            dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, glow: render::finish::GlowLook::Full,
+            dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,

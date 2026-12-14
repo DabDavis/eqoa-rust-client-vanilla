@@ -96,7 +96,7 @@ pub(crate) fn receivers_wgsl(text: &str) -> Option<String> {
         return None;
     }
     let t = text
-        .replace(LINE, "    var rgb = gi_colour(i, t, baked, gi_gn);\n")
+        .replace(LINE, "    var rgb = gi_colour(i, t, baked, gi_gn, surface);\n")
         .replace(BASE, "var light = gi_base(i);")
         .replace(TOP, &format!("{TOP}\n    let gi_gn = cross(dpdx(i.rel), dpdy(i.rel));"));
     Some(format!("{t}\n{}", crate::lf(include_str!("gi.wgsl"))))
@@ -659,6 +659,6 @@ mod tests {
     fn the_receivers_take_traced_light() {
         let text = crate::rt::enabled(&crate::rt::traced_lit(&[include_str!("shader.wgsl"), &crate::sunshadow::shadowed_lit(include_str!("lit.wgsl")).unwrap(), include_str!("sunrt.wgsl")].join("\n")).unwrap());
         let t = receivers_wgsl(&text).expect("the lines are there");
-        assert!(t.contains("var rgb = gi_colour(i, t, baked, gi_gn);") && t.contains("var light = gi_base(i);") && t.contains("fn gi_fetch"));
+        assert!(t.contains("var rgb = gi_colour(i, t, baked, gi_gn, surface);") && t.contains("var light = gi_base(i);") && t.contains("fn gi_fetch"));
     }
 }

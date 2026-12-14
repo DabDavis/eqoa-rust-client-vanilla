@@ -1549,6 +1549,7 @@ impl WndOptions {
                         let at = all.iter().position(|&(k, _)| k == c.glow).unwrap_or(0);
                         c.glow = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()].0;
                     }
+                    MATERIAL_DETAIL => c.material_detail = !c.material_detail,
                     // HDR Lighting: Dynamic Lighting's range from the next
                     // frame (`viewer`, `render::set_hdr`)
                     HDR_LIGHTING => c.hdr_lighting = !c.hdr_lighting,
@@ -2657,6 +2658,10 @@ impl WndOptions {
                 DARK_PLACES => Some(dark_note(&crate::settings::client())),
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
+                MATERIAL_DETAIL => {
+                    let c = crate::settings::client();
+                    Some(if c.material_detail && !c.dynamic_lighting { "Needs Dynamic Lighting" } else { "Relief and highlights" }.to_string())
+                }
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some(glow_note(crate::settings::client().glow).to_string()),
                 PERSONAL_LIGHT => Some(personal_note(crate::settings::client().personal_light).to_string()),
@@ -3162,6 +3167,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (MATERIAL_DETAIL, "Material Detail"),
     (PERSONAL_LIGHT, "Personal Light"),
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
@@ -3313,6 +3319,7 @@ pub(crate) const TEXTURE_FILTERING: i32 = 397;
 pub(crate) const EDGE_SMOOTHING: i32 = 398;
 pub(crate) const GLOW: i32 = 399;
 pub(crate) const HDR_LIGHTING: i32 = 402;
+const MATERIAL_DETAIL: i32 = 489;
 
 /// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
 /// on a card that traces rays (`render::rt`). 403, not the next free: 395
@@ -3655,7 +3662,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     // come, under Glow), Ambient Occlusion last; ray tracing's rows a page of
     // their own after it (`lighting_rows_in_their_places`). Personal Light
     // (2026-12-08) under Dynamic Lighting: a light, lit under every lighting
-    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, MATERIAL_DETAIL, 54], note: Note::Lighting, folder: F_GRAPHICS },
     // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
     // note says so), then what needs it; Dark Places (2026-12-07) under
     // Traced Light, whose Bounce Light it shapes
@@ -4175,6 +4182,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         GLOW if c.glow != render::finish::GlowLook::Off => wide(glow_name(c.glow)),
         GLOW => on_off(false),
         HDR_LIGHTING => on_off(c.hdr_lighting),
+        MATERIAL_DETAIL => on_off(c.material_detail),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
         70 => on_off(c.dps_meter),
@@ -5568,8 +5576,15 @@ mod tests {
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::spell_effects(), 72, "or the eight above");
         settings::set_client(settings::ClientOptions { spell_effects: 64, ..settings::client() });
-        // HDR Lighting after Shadow Distance and Glow at the foot: off, the
-        // game's picture, then on; HDR says it needs Dynamic Lighting
+        // Material Detail can be chosen before Dynamic Lighting is on.
+        goto!(MATERIAL_DETAIL);
+        assert!(!settings::client().material_detail);
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert!(settings::client().material_detail && !settings::client().dynamic_lighting);
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Needs Dynamic Lighting"));
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().material_detail);
+        // HDR Lighting after Shadow Distance, followed by Glow.
         goto!(HDR_LIGHTING);
         assert_eq!(w.item, HDR_LIGHTING, "HDR Lighting");
         assert!(!settings::client().hdr_lighting, "off, the game's picture");
@@ -6773,7 +6788,7 @@ mod tests {
                     ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
-                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
+                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),

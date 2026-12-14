@@ -50,7 +50,7 @@ struct Frame {
     fog_color: vec4<f32>,  // w: on
     fog: vec4<f32>,        // near, far, 0, w: 1 a storm's (storm_fog)
     point: vec4<f32>,      // the point light: xyz, range (0: none)
-    point_color: vec4<f32>,
+    point_color: vec4<f32>, // w: Material Detail in the lit passes
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

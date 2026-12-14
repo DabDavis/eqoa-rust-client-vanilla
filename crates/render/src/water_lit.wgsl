@@ -18,7 +18,7 @@ fn lit_water_fragment(i: LitOut, baked: bool) -> vec4<f32> {
     // the light full at most, and with HDR Lighting what is past full added
     // softly (lit.wgsl's `lit_fragment`)
     let t = tinted(texel.rgb);
-    let light = shade(j, baked);
+    let light = shade(j, baked, flat_surface());
     var rgb = t * min(light, vec3<f32>(1.0));
     if (hdr_on()) {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));

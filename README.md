@@ -365,6 +365,16 @@ or a browser (each described where it lives below):
   as the game is at every login, or Off; told to a server that asks for it
   (go-eqoa-server's 0x7E60), whose filter it is; on any other server nothing is
   sent.
+- **Material Detail** (Extended > Graphics > Lighting & Shadows, off by
+  default, `material_detail=on` in client.opt) works with Dynamic Lighting.
+  The shader samples four neighbours in the player's current texture to
+  generate a normal at each shaded pixel. Angled light picks out ridges and
+  grooves. Smooth, bright, neutral colours take a tighter highlight than
+  coarse or colourful areas. These are visual estimates from the paint.
+  No separate maps are downloaded, written or uploaded. The effect fades
+  with distance and at grazing angles. It skips blended, scrolling and
+  emissive layers, radial plants and Improved Water. Shadow tests use the
+  mesh normal. Graphics presets leave the player's choice alone.
 - **Dynamic Lighting** (the user's of 2026-11-08, phase 1; Extended > Lighting, off
   by default, and off the PS2's light exactly): the strip programs' light worked out
   for every pixel instead of every vertex (the sun and the personal light, the same

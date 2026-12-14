@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Material Detail
+
+- For more texture depth and highlights, open Extended > Graphics > Lighting & Shadows
+  and turn on Dynamic Lighting and Material Detail. Material Detail starts off.
+  Switch it on or off while playing to compare. It uses the textures on your device.
+
 
 
 
