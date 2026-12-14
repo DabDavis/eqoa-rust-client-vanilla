@@ -1549,6 +1549,10 @@ impl WndOptions {
                         let at = all.iter().position(|&(k, _)| k == c.glow).unwrap_or(0);
                         c.glow = all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()].0;
                     }
+                    TERRAIN_BLENDING => c.terrain_blending = !c.terrain_blending,
+                    PROCEDURAL_GRASS => c.procedural_grass = !c.procedural_grass,
+                    WET_SURFACES => c.wet_surfaces = !c.wet_surfaces,
+                    MATERIAL_DETAIL => c.material_detail = !c.material_detail,
                     // HDR Lighting: Dynamic Lighting's range from the next
                     // frame (`viewer`, `render::set_hdr`)
                     HDR_LIGHTING => c.hdr_lighting = !c.hdr_lighting,
@@ -2659,6 +2663,10 @@ impl WndOptions {
                 DARK_PLACES => Some(dark_note(&crate::settings::client())),
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
+                MATERIAL_DETAIL => {
+                    let c = crate::settings::client();
+                    Some(if c.material_detail && !c.dynamic_lighting { "Needs Dynamic Lighting" } else { "Relief and highlights" }.to_string())
+                }
                 HDR_LIGHTING => Some(hdr_note(&crate::settings::client())),
                 GLOW => Some(glow_note(crate::settings::client().glow).to_string()),
                 PERSONAL_LIGHT => Some(personal_note(crate::settings::client().personal_light).to_string()),
@@ -3165,6 +3173,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (EDGE_SMOOTHING, "Edge Smoothing"),
     (GLOW, "Glow"),
     (HDR_LIGHTING, "HDR Lighting"),
+    (MATERIAL_DETAIL, "Material Detail"),
+    (TERRAIN_BLENDING, "Terrain Blending"),
+    (PROCEDURAL_GRASS, "Procedural Grass"),
+    (WET_SURFACES, "Wet Surfaces"),
     (PERSONAL_LIGHT, "Personal Light"),
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
@@ -3317,6 +3329,10 @@ pub(crate) const TEXTURE_FILTERING: i32 = 397;
 pub(crate) const EDGE_SMOOTHING: i32 = 398;
 pub(crate) const GLOW: i32 = 399;
 pub(crate) const HDR_LIGHTING: i32 = 402;
+const MATERIAL_DETAIL: i32 = 489;
+const TERRAIN_BLENDING: i32 = 490;
+const PROCEDURAL_GRASS: i32 = 491;
+const WET_SURFACES: i32 = 492;
 
 /// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
 /// on a card that traces rays (`render::rt`). 403, not the next free: 395
@@ -3660,7 +3676,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     // come, under Glow), Ambient Occlusion last; ray tracing's rows a page of
     // their own after it (`lighting_rows_in_their_places`). Personal Light
     // (2026-12-08) under Dynamic Lighting: a light, lit under every lighting
-    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, 54], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "Lighting & Shadows", items: &[52, PERSONAL_LIGHT, 53, 56, 57, HDR_LIGHTING, GLOW, MATERIAL_DETAIL, 54], note: Note::Lighting, folder: F_GRAPHICS },
     // ray tracing's (2026-12-07): Ray Tracing, which needs Sun Shadows (its
     // note says so), then what needs it; Dark Places (2026-12-07) under
     // Traced Light, whose Bounce Light it shapes
@@ -3669,8 +3685,8 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
-    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25], note: Note::World, folder: F_GRAPHICS },
-    Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS], note: Note::None, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
+    Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS, PROCEDURAL_GRASS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
     // HUD: its layout, its size and sharpness, the spell and utility bars,
@@ -4180,6 +4196,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         GLOW if c.glow != render::finish::GlowLook::Off => wide(glow_name(c.glow)),
         GLOW => on_off(false),
         HDR_LIGHTING => on_off(c.hdr_lighting),
+        TERRAIN_BLENDING => on_off(c.terrain_blending),
+        PROCEDURAL_GRASS => on_off(c.procedural_grass),
+        WET_SURFACES => on_off(c.wet_surfaces),
+        MATERIAL_DETAIL => on_off(c.material_detail),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
         70 => on_off(c.dps_meter),
@@ -5251,6 +5271,8 @@ mod tests {
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::High));
         assert!(settings::client().hdr_lighting && settings::client().entity_slots == 96);
+        let high = settings::client();
+        assert!(high.material_detail && high.terrain_blending && high.wet_surfaces && !high.procedural_grass);
         // a row of the preset's moved by hand: Custom
         settings::set_client(settings::ClientOptions { spell_effects: 40, ..settings::client() });
         assert_eq!((preset_entry(), value_text(&vui, PRESET_HIGH)), ("Graphics: Custom".to_string(), Some(wide("Apply"))));
@@ -5597,8 +5619,26 @@ mod tests {
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!(settings::spell_effects(), 72, "or the eight above");
         settings::set_client(settings::ClientOptions { spell_effects: 64, ..settings::client() });
-        // HDR Lighting after Shadow Distance and Glow at the foot: off, the
-        // game's picture, then on; HDR says it needs Dynamic Lighting
+        for item in [TERRAIN_BLENDING, WET_SURFACES, PROCEDURAL_GRASS] {
+            goto!(item);
+            let before = settings::client();
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            let after = settings::client();
+            assert_eq!(after.terrain_blending, before.terrain_blending ^ (item == TERRAIN_BLENDING));
+            assert_eq!(after.wet_surfaces, before.wet_surfaces ^ (item == WET_SURFACES));
+            assert_eq!(after.procedural_grass, before.procedural_grass ^ (item == PROCEDURAL_GRASS));
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(settings::client(), before);
+        }
+        // Material Detail can be chosen before Dynamic Lighting is on.
+        goto!(MATERIAL_DETAIL);
+        assert!(!settings::client().material_detail);
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
+        assert!(settings::client().material_detail && !settings::client().dynamic_lighting);
+        assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Needs Dynamic Lighting"));
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert!(!settings::client().material_detail);
+        // HDR Lighting after Shadow Distance, followed by Glow.
         goto!(HDR_LIGHTING);
         assert_eq!(w.item, HDR_LIGHTING, "HDR Lighting");
         assert!(!settings::client().hdr_lighting, "off, the game's picture");
@@ -6802,10 +6842,10 @@ mod tests {
                     ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
-                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Ambient Occlusion"]),
+                    ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
-                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art"]),
-                    ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts"]),
+                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
+                    ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
                     ("Texture Packs", textures.clone()),
                 ],

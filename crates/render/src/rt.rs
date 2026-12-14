@@ -499,7 +499,7 @@ pub fn gi_supported(device: &wgpu::Device) -> bool {
 /// lit.wgsl's `lit_fragment` lines that make its colour from the tinted
 /// texel `t` and `shade`'s light (full at most, HDR Lighting's past it
 /// added softly): Traced Light and the look test put theirs in their place.
-pub(crate) const COLOUR: &str = "    let light = shade(i, baked);
+pub(crate) const COLOUR: &str = "    let light = shade(i, baked, surface);
     var rgb = t * min(light, vec3<f32>(1.0));
     if (hdr_on()) {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));

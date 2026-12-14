@@ -124,6 +124,7 @@ pub struct Weather {
     /// how much the roof holds the storm's fog off (0 to 1), eased toward
     /// `roof` (`weather_zones::roofed`), and the scene time it was last eased
     pub roof_share: f32,
+    damp: Option<(i64, f32)>,
     roof_eased: Option<i64>,
     /// the regional weather drawn, before Options' Weather: held from frame to
     /// frame (`weather_zones::hold`), and the caller's time it was (None: the
@@ -208,6 +209,7 @@ impl Weather {
             roof: false,
             upwind_wall: false,
             roof_share: 0.0,
+            damp: None,
             roof_eased: None,
             drawn: Default::default(),
             drawn_at: None,
@@ -240,6 +242,11 @@ impl Weather {
         self.regional = self.drawn.scaled(crate::settings::client().weather);
     }
 
+    pub fn wetness(&self) -> f32 {
+        self.damp.map_or(0.0, |(_, w)| w) * (1.0 - self.roof_share.clamp(0.0, 1.0))
+            * self.outdoors.intensity.0.clamp(0.0, 1.0)
+    }
+
     /// A weather byte off the wire (`VIClient::SetWeather`).
     pub fn set_weather(&mut self, w: u8, instant: bool) {
         self.atm.set_weather(atmosphere::weather_from_wire(w), instant);
@@ -252,6 +259,7 @@ impl Weather {
         // held, nor its roof
         self.drawn_at = None;
         self.roof_eased = None;
+        self.damp = None;
         if let Some(g) = &world.grid {
             self.atm.set_sky(&g.profile_blend(&eye.position), true);
             self.first = false;
@@ -384,6 +392,14 @@ impl Weather {
         let cam = camera(eye);
         let mut voices = Voices(sound, &mut self.silent_handles);
         self.atm.update(&mut Rays(world), &mut voices, &mut self.sys, &cam, time, F::new(hour), o, &mut self.rand);
+        // The weather sample follows the player. Do not carry a wet
+        // surface into a new world or leave a wet sheen under cover.
+        let a = &self.atm;
+        let rain = |kind| match kind { 1 => 0.15, 2 => 0.5, 3 => 1.0, _ => 0.0 };
+        let legacy = rain(a.p5fc) + (rain(a.p600) - rain(a.p5fc)) * a.p608.0.clamp(0.0, 1.0);
+        let amount = crate::settings::client().weather as f32 / crate::settings::SHARE_FULL as f32;
+        let target = r.rain.max(legacy * amount).clamp(0.0, 1.0);
+        self.damp = Some((time, surface_water(self.damp, time, target)));
         // the sand's drops on the sampled sand and wind (none at 0)
         let (e, d) = (eye.position, eye.direction);
         self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
@@ -706,4 +722,23 @@ mod tests {
         assert!(ops.is_empty(), "the control: the world entered, all are taken");
         assert_eq!(w.atm.p604, 0, "the last weather is the next change");
     }
+}
+
+
+// Wet quickly, dry gradually, independent of frame rate. A zone already
+// raining on arrival starts wet.
+fn surface_water(last: Option<(i64, f32)>, now: i64, rain: f32) -> f32 {
+    let Some((then, value)) = last.filter(|&(t, _)| t <= now) else { return rain };
+    let seconds = if rain > value { 2.5 } else { 25.0 };
+    let step = (now - then) as f32 / (seconds * 1000.0);
+    value + (rain - value).clamp(-step, step)
+}
+
+#[test]
+fn wet_ground_drains_slowly_and_resets_across_time_jumps() {
+    assert_eq!(surface_water(None, 0, 1.0), 1.0);
+    assert_eq!(surface_water(Some((0, 0.0)), 1250, 1.0), 0.5);
+    assert_eq!(surface_water(Some((0, 1.0)), 12500, 0.0), 0.5);
+    assert_eq!(surface_water(Some((0, 1.0)), 30000, 0.0), 0.0);
+    assert_eq!(surface_water(Some((10, 1.0)), 0, 0.0), 0.0);
 }

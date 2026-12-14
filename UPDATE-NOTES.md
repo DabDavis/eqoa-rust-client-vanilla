@@ -5,6 +5,20 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-14 · Graphics presets, terrain, rain and material detail
+
+- In Extended > Graphics, Low leaves all four new effects off. Medium adds
+  Terrain Blending and Wet Surfaces. High also enables Material Detail.
+  Ultra adds Procedural Grass.
+- Your saved settings stay in place. Reapply a preset for its new values or
+  adjust individual options. Changing a preset option shows Custom.
+- In World, Terrain Blending softens transitions between ground textures.
+  Wet Surfaces darkens the ground in rain and adds a sheen that fades as it dries.
+- In Lighting & Shadows, Material Detail uses Dynamic Lighting and your
+  local textures to bring out surface detail and highlights.
+- In Foliage, Procedural Grass adds swaying blades on grassy ground.
+  Keep Foliage Shown above zero to see them.
+
 
 
 

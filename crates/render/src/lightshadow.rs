@@ -473,8 +473,8 @@ struct FaceUniform {
 }
 
 /// lit.wgsl's point terms, as the receivers change them (`receivers_wgsl`).
-const POINT_LINE: &str = "        light += p.color.rgb * listed_term(l, d2, abs(p.color.w), n);\n";
-const POINT_LINE_SHADOWED: &str = "        let term = listed_term(l, d2, abs(p.color.w), n);\n        if (term > 0.0) {\n            light += p.color.rgb * (term * light_shadow(j, i, n));\n        }\n";
+const POINT_LINE: &str = "        light += p.color.rgb * surface_point(surface, l, d2, abs(p.color.w), n);\n";
+const POINT_LINE_SHADOWED: &str = "        let term = surface_point(surface, l, d2, abs(p.color.w), n);\n        if (term > 0.0) {\n            light += p.color.rgb * (term * light_shadow(j, i, n));\n        }\n";
 const PLANT_LINE: &str = "            light += p.color.rgb * ((1.0 - min(d * abs(p.color.w), 1.0)) * k);\n";
 const PLANT_LINE_SHADOWED: &str =
     "            let fall = 1.0 - min(d * abs(p.color.w), 1.0);\n            if (fall > 0.0) {\n                light += p.color.rgb * (fall * k * light_shadow(j, i, vec3<f32>(0.0, 1.0, 0.0)));\n            }\n";

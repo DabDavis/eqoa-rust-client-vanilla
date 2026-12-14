@@ -329,7 +329,7 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
 // personal light keeps the game's strength
 // and reach under the torches' boost (`gi_own`), and its outdoor exposure
 // (`gi_own_exposure`).
-fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
+fn gi_points(i: LitOut, n: vec3<f32>, surface: SurfaceDetail) -> vec3<f32> {
     var s = vec3<f32>(0.0);
     var own = vec3<f32>(0.0);
     var lamps = vec3<f32>(0.0);
@@ -353,7 +353,7 @@ fn gi_points(i: LitOut, n: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let d = sqrt(d2);
-        var c = max(dot(l, n) / d, 0.0);
+        var c = surface_light(surface, n, l / d, max(dot(l, n) / d, 0.0));
         if (layer.flags.w > 0.5) {
             c = 0.15;
         }
@@ -466,7 +466,7 @@ fn gi_tone(c: vec3<f32>) -> vec3<f32> {
 // What `lit_fragment` takes in place of `tinted(texel) * shade(i, baked)`
 // (before its fog). `gn_raw`: the triangle's own normal, from the
 // position's derivatives.
-fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec3<f32> {
+fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>, surface: SurfaceDetail) -> vec3<f32> {
     let debug = u32(sun.gi.z);
     if (debug == 2u) {
         // the trace's raw hits (`rtgi.wgsl`'s debug view 2); magenta where
@@ -480,7 +480,7 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
             return select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(gi_open(g)), g.w > 0.75);
         }
         // lit.wgsl's own (`rt::COLOUR`): full at most, HDR's past it softly
-        let light = shade(i, baked);
+        let light = shade(i, baked, surface);
         var rgb = texel * min(light, vec3<f32>(1.0));
         if (hdr_on()) {
             rgb = hdr_add(rgb, texel * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
@@ -518,11 +518,11 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>) -> vec
     let x = i.rel + sun.eye_off.xyz + n * (0.03 + dist * 0.0012);
     var direct = vec3<f32>(0.0);
     let l = -frame.sun_dir.xyz;
-    let c = max(dot(n, l), 0.0);
+    let c = surface_light(surface, n, l, max(dot(n, l), 0.0));
     if (c > 0.0) {
         direct = gi_lin(frame.sun.rgb) * sun.scales.x * (c * gi_sun(i, x, n));
     }
-    direct += gi_points(i, n);
+    direct += gi_points(i, n, surface);
     let fill_on = sun.horizon.w > 0.0;
     let taps = gi_taps(i, n, fill_on || debug == 3u);
     let g = taps.light;
