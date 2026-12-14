@@ -34,7 +34,7 @@ pub const RULE_NEED_BEFORE_GREED: u8 = 1;
 /// go to anyone (Abandon).
 pub const RULE_MASTER_LOOTER: u8 = 2;
 
-/// The raid as the server last told it ([`read_state`]): all zero in no raid.
+/// The party and instance as the server last reported them ([`read_state`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// The leader (0: in no raid), its helper and its main assist (0: none).
@@ -47,6 +47,7 @@ pub struct State {
     /// Bit 0 the raid is in combat (its loot rule cannot change, it cannot be
     /// disbanded), bit 1 this client leads it, bit 2 this client is its helper,
     /// bit 3 ([`GROUP_RULE`]) the state is a plain group's own loot rule.
+    /// Bit 4 is set inside a heroic raid instance, even for a solo visitor.
     pub flags: u8,
 }
 
@@ -58,7 +59,11 @@ pub struct State {
 pub const GROUP_RULE: u8 = 8;
 
 impl State {
-    /// In a raid at all.
+    /// Inside a heroic raid instance, independent of party membership.
+    pub fn in_heroic_raid(&self) -> bool {
+        self.flags & 0x10 != 0
+    }
+    /// In a raid group.
     pub fn in_raid(&self) -> bool {
         self.leader != 0
     }
@@ -280,6 +285,10 @@ mod tests {
         let group = read_state(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, GROUP_RULE | 3]).unwrap();
         assert!(!group.in_raid() && !group.leads() && !group.in_combat(), "no raid");
         assert_eq!((group.group_rule(), group.group_in_combat()), (RULE_NEED_BEFORE_GREED, true));
+        assert!(!s.in_heroic_raid() && !group.in_heroic_raid());
+        let inside = read_state(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, GROUP_RULE | 3 | 16]).unwrap();
+        assert!(inside.in_heroic_raid() && !inside.in_raid());
+        assert_eq!((inside.group_rule(), inside.group_in_combat()), (RULE_NEED_BEFORE_GREED, true));
         // a raid's own rule is not a group's
         assert_eq!(s.group_rule(), RULE_FREE_FOR_ALL);
     }

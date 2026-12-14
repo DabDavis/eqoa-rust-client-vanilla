@@ -177,6 +177,11 @@ or a browser (each described where it lives below):
   Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
+- **Walk Through Players** (Extended > Gameplay > Movement & Travel, off by default).
+  Ignored players always let you pass, even if you entered their name in a different
+  case. Inside a heroic raid the server sets bit 4 of the raid state (0x7E44) for
+  everyone in that instance. Leaving restores the saved choice. Walk Through Pets
+  is independent.
 - **Graphics Preset** (2026-12-08, `presets.rs`; the Graphics folder's first entry and its
   page's title, shown as "Graphics: Medium", or "Graphics: Custom" when the rows are none of
   them, `options::preset_label`): Low, Medium, High
