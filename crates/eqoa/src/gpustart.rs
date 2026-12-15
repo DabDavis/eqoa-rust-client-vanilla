@@ -360,6 +360,30 @@ impl Retry {
     }
 }
 
+/// What `gpu.opt` keeps after Vulkan's swap chain took the game down in
+/// play (`after_swapchain_crash`), or None where nothing changes: on
+/// Windows only, DirectX 12 kept and Ray Tracing's own try of Vulkan marked
+/// as died (`DIED_TRACING`: it tries Vulkan again only when the player turns
+/// Ray Tracing on again).
+fn swapchain_crash_text(windows: bool) -> Option<String> {
+    windows.then(|| kept_text(Backends::DX12, true))
+}
+
+/// Live 6094-6095 (Sable, an RX 6700 XT on Windows, two crashes in 80
+/// seconds, the second 13 s into a login; 23 reports of the family since
+/// 11-24 on Intel, NVIDIA and AMD): wgpu-hal's "Trying to destroy a
+/// SwapchainAcquireSemaphore that is still in use by a SurfaceTexture"
+/// still takes the game down outside the three places `viewer`'s `Gfx`
+/// catches it (Heirloom 4150), and only on Vulkan on Windows. A crash of it
+/// keeps DirectX 12 for the next starts, as a start that died on Vulkan
+/// does (`fallback`), so the player is not crashed again and again.
+/// `WGPU_BACKEND` set by hand still wins.
+pub fn after_swapchain_crash() {
+    if let (Some(text), (_, Some(k))) = (swapchain_crash_text(cfg!(windows)), files()) {
+        let _ = std::fs::write(k, text);
+    }
+}
+
 /// A step of a start, in the log.
 pub fn step(what: &str) {
     eprintln!("graphics: {what}");
@@ -400,6 +424,15 @@ mod tests {
 
     /// The software renderers are told by name or by the driver's device
     /// type; the control: graphics cards are not.
+    #[test]
+    fn a_swap_chain_crash_keeps_directx_12_on_windows() {
+        let t = swapchain_crash_text(true).unwrap();
+        assert_eq!(parse(&t), Backends::DX12, "{t}");
+        assert!(has(&t, DIED_TRACING), "Ray Tracing does not try Vulkan by itself again: {t}");
+        assert_eq!(choose(None, Some(parse(&t))), (Some(Backends::DX12), false), "the next start takes it");
+        assert_eq!(swapchain_crash_text(false), None, "the control: elsewhere nothing changes");
+    }
+
     #[test]
     fn a_software_adapter_is_told_apart() {
         for n in ["llvmpipe (LLVM 15.0.7, 256 bits)", "Microsoft Basic Render Driver", "SwiftShader Device (Subzero)", "Apple Software Renderer"] {

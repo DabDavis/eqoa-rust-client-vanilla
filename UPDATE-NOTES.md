@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Windows graphics crash: DirectX 12 after it
+
+- On Windows with Vulkan, the crash "Trying to destroy a
+  SwapchainAcquireSemaphore that is still in use by a SurfaceTexture" could
+  still happen, for some players again and again. If it happens once, the game
+  now starts on DirectX 12 from then on, where it does not occur. Ray Tracing
+  needs Vulkan: turning it on again in Options tries Vulkan once more.
+
 ## 2026-12-15 · Item comparison at the bank
 
 - At the bank's Bags page, comparing a piece of gear with many stats no longer
