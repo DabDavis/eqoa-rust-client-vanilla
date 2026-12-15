@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Browser play on iPhone and iPad
+
+- In the browser, the game no longer stops on an iPhone or iPad when the camera
+  tries to take the mouse. Those browsers can't lock the pointer, so the camera
+  turns by dragging instead.
+
 ## 2026-12-14 · Mythic Lord Nagafen's Cinder Brand
 
 - On Heirloom, a flame now points to the player carrying Cinder Brand.

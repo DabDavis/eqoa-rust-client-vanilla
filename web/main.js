@@ -100,6 +100,17 @@ for (const ev of ['pointerdown', 'keydown']) {
       if (p && typeof p.catch === 'function') p.catch((e) => console.log(`the pointer lock was refused: ${e && e.message ? e.message : e}`));
       return p;
     };
+  } else {
+    // a browser with no pointer lock at all (Safari on an iPhone or iPad):
+    // winit's call threw "requestPointerLock is not a function" and stopped
+    // the client (Heirloom crash report 4680). No lock is a refused one, as
+    // above: the drag goes on with the cursor.
+    Element.prototype.requestPointerLock = function () {
+      console.log('this browser has no pointer lock');
+    };
+  }
+  if (typeof Document.prototype.exitPointerLock !== 'function') {
+    Document.prototype.exitPointerLock = function () {};
   }
 }
 
