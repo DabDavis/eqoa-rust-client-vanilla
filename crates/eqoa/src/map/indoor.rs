@@ -14,6 +14,13 @@
 //!   facing up hit coming down (a roof, a floor of a storey above), the lowest
 //!   at each point; under one at all five the player is in, and a change in or
 //!   out holds `HOLD` before it counts, so a doorway does not flip it;
+//! - a town: in one (`TOWN_IN` of its middle) the player is in all the while, under
+//!   a roof or the open sky (the owner, 2026-12-15: "the mini map zooms in in
+//!   town which is good, but will pop out randomly lets keep it zoomed in
+//!   inside town"): a street between two roofs, or a window opened and closed
+//!   over it, took it out to the map's pictures and back. With open sky the
+//!   cut is `TOWN_SKY` over the player. Once in, the town is left only
+//!   at `TOWN_OUT`;
 //! - the picture: inside, the zones round the player as the game draws them
 //!   (the streamer's groups, in the game's own renderer), from straight above
 //!   with the eye just under the ceiling (`MARGIN` under it), so the near
@@ -60,6 +67,14 @@ pub const HOLD: f32 = 0.5;
 /// took the minimap out at each one; it holds 5 s, so running through such
 /// ruins keeps the floors (the server owner's call, 2026-12-03).
 pub const HOLD_OUT: f32 = 5.0;
+/// The ceiling taken over a player in a town under the open sky (world units
+/// over the feet): the roofs about the streets mostly under the cut.
+pub const TOWN_SKY: f32 = 40.0;
+/// How far from a town's middle the player is in it, and how far one that was
+/// in it is out of it. Qeynos's merchants go 663 from its middle, the widest of
+/// the towns' (`places::TOWN_RADIUS`, the map's, is 600).
+pub const TOWN_IN: f32 = 700.0;
+pub const TOWN_OUT: f32 = 760.0;
 /// How far under the player floors are drawn, fading out toward it.
 pub const BELOW: f32 = 90.0;
 /// The picture's pixels across.
@@ -193,6 +208,8 @@ pub struct Indoor {
     inside: bool,
     held_ceiling: Option<f32>,
     flip_since: Option<f32>,
+    /// the town the player is in (`place`), which keeps it in
+    town: Option<usize>,
     /// the picture (the map's layer's texture) and its depth buffer
     tex: Option<usize>,
     depth: Option<wgpu::TextureView>,
@@ -238,7 +255,28 @@ impl Indoor {
             self.probed = Some((p, self.clock, c, centre));
         }
         let (found, centre) = self.probed.map_or((None, None), |x| (x.2, x.3));
-        self.take_with(found, centre);
+        if self.town.is_some() {
+            self.take_town(found.or(centre), p[1]);
+        } else {
+            self.take_with(found, centre);
+        }
+    }
+
+    /// The player at `p` (x, z) of world `world`: the town it is in, the one
+    /// it was in until `TOWN_OUT` from its middle.
+    pub fn place(&mut self, world: i32, p: [f32; 2]) {
+        self.town = super::places::town_within(world, p, TOWN_IN).or_else(|| self.town.filter(|&t| super::places::in_town(t, world, p, TOWN_OUT)));
+    }
+
+    /// A probe's answer in a town: in at once, whatever it found; under the
+    /// open sky the cut `TOWN_SKY` over a player at height `y`.
+    fn take_town(&mut self, found: Option<f32>, y: f32) {
+        if !self.inside {
+            crate::say("minimap: in a town: close up");
+        }
+        self.inside = true;
+        self.flip_since = None;
+        self.held_ceiling = Some(found.unwrap_or(y + TOWN_SKY));
     }
 
     /// A probe's answer `found` (the ceiling, none: open sky) taken into the
@@ -328,6 +366,47 @@ impl Indoor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a town the minimap stays in: at once, under a roof and under the
+    /// open sky alike, at the same zoom, and past a window that stopped it
+    /// (`idle`); out a little past the town, held `HOLD_OUT` as ever. The
+    /// control: the same sky outside every town never takes it in.
+    #[test]
+    fn a_town_keeps_the_minimap_close() {
+        let t = &super::super::markers_data::TOWNS[super::super::places::town_at(0, [25296.0, 15755.0]).expect("Freeport")];
+        let mut d = Indoor::default();
+        let go = |d: &mut Indoor, x: f32, found: Option<f32>, dt: f32| {
+            d.clock += dt;
+            d.place(0, [t.at[0] + x, t.at[1]]);
+            if d.town.is_some() { d.take_town(found, 54.0) } else { d.take_with(found, found) }
+        };
+        go(&mut d, 0.0, None, 0.1);
+        assert!(d.inside() && d.held_ceiling == Some(54.0 + TOWN_SKY), "open sky, at once");
+        let scale = d.scale();
+        go(&mut d, 5.0, Some(70.0), 0.1);
+        assert!(d.inside() && d.held_ceiling == Some(70.0));
+        for _ in 0..30 {
+            go(&mut d, 10.0, None, 0.5);
+            assert!(d.inside() && d.scale() == scale, "15 s of street");
+        }
+        d.idle();
+        go(&mut d, 10.0, None, 0.02);
+        assert!(d.inside(), "a window closed: at once again");
+        let far = TOWN_OUT + 30.0;
+        go(&mut d, (TOWN_IN + TOWN_OUT) / 2.0, None, 0.1);
+        assert!(d.town.is_some(), "its edge");
+        go(&mut d, far, None, 0.1);
+        assert!(d.town.is_none());
+        go(&mut d, far, None, HOLD_OUT + 0.1);
+        assert!(!d.inside(), "past it, out");
+        let mut w = Indoor::default();
+        for _ in 0..10 {
+            w.clock += 1.0;
+            w.place(0, [1.0, 1.0]);
+            w.take_with(None, None);
+        }
+        assert!(w.town.is_none() && !w.inside(), "the control: no town");
+    }
 
     /// A change in or out counts only once it has held `HOLD`: a doorway's
     /// flicker (in for a moment) leaves the minimap out; in for longer, it is

@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Minimap in town
+
+- The minimap stays zoomed in the whole time you're in a town, indoors and out.
+  It no longer jumps out to the wide view as you walk between buildings or
+  close a window. It goes back to the wide view once you leave town.
+
 ## 2026-12-15 · Windows graphics crash: DirectX 12 after it
 
 - On Windows with Vulkan, the crash "Trying to destroy a

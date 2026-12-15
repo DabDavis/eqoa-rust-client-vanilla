@@ -12587,6 +12587,7 @@ impl Play {
             return;
         }
         let p = walker.cam.walk.phys.position;
+        self.map.indoor.place(self.world_id(), [p.x.0, p.z.0]); // a town keeps it in
         self.map.indoor.probe(&mut walker.scene, [p.x.0, p.y.0, p.z.0], dt);
     }
 
