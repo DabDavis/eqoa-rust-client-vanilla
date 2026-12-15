@@ -5,6 +5,22 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Pet window and the group
+
+- With Controller settings, a pet window you've moved stays where you put it
+  when you join or leave a group. It no longer gets pushed down by the group
+  window. If you placed it while in a group, it may sit a little higher now:
+  move it once more and it stays. A pet window you haven't moved still goes
+  under the group, unless you've moved the group window away from it.
+
+## 2026-12-15 · Item comparison in your inventory
+
+- In the inventory's Bags view, comparing a piece of gear with many stats no
+  longer covers the item's name. As at the bank, the item keeps its top lines
+  and the stats that change come first.
+- When a comparison is too long to show in full, in your inventory or at the
+  bank, its last line says how many stats were left out.
+
 ## 2026-12-15 · Focus mana, point popups and mercenary stats
 
 - The Focus Target bar shows its mana under its health when your focus is in

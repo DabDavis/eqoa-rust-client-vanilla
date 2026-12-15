@@ -509,6 +509,9 @@ struct State {
     /// Visible chat resize handles and the screen height of one row.
     chat_grips: Vec<(Piece, [f32; 4], f32)>,
     scale_grips: Vec<ScaleGrip>,
+    /// How far the Controller's unplaced pet bar is down for the group over it
+    /// (`stack_pet`), screen pixels.
+    pet_stack: f32,
 }
 
 thread_local! {
@@ -599,6 +602,23 @@ fn keep() {
     crate::settings::save_hud_layout(&text);
 }
 
+/// The Controller's pet bar, at `pet` (drawing coordinates) alone, goes `down`
+/// under what the group's piece draws at `group` (as it lies on the screen).
+/// Only while the player has not placed it: the stacking was in the bar's own
+/// place once, and pushed a placed one down with every member (Heirloom
+/// petition 4717). A group moved clear of it does not push it either.
+pub fn stack_pet(down: i32, pet: [i32; 4], group: [f32; 4], b: Beyond) {
+    let (_, offset) = anchor(Piece::Pet, b);
+    let k = scale(Piece::Pet, b);
+    let at = |x: i32, y: i32| k.point([x as f32 + offset[0], y as f32 + offset[1]]);
+    let (a, z) = (at(pet[0], pet[1]), at(pet[2], pet[3]));
+    with(|s| {
+        let clear = a[0] >= group[2] || z[0] <= group[0] || a[1] >= group[3] || z[1] <= group[1];
+        let moved = s.layout.get(Piece::Group).is_some();
+        s.pet_stack = if moved && clear { 0.0 } else { down as f32 * k.factor };
+    });
+}
+
 /// How far `piece` is drawn from where the game puts it now, on screen `b`:
 /// its place's, kept on the screen by where it was last drawn.
 pub fn shift(piece: Piece, b: Beyond) -> [f32; 2] {
@@ -618,6 +638,8 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         // Keep that gap when the bars move so the map and its card stay put.
         None if piece == Piece::Minimap && crate::settings::minimap_scroll()
             && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
+        // Under the group's bars (`stack_pet`) until the player places it.
+        None if piece == Piece::Pet && s.pet_stack != 0.0 => return [0.0, s.pet_stack],
         // Spell Bar Size can enlarge an unplaced stack without a drag.
         None if s.layout.percent[piece.index()] != 100 => [0.0; 2],
         None => return [0.0; 2],
@@ -1034,7 +1056,9 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
         // The tooltip's zero is the screen corner. None follows the minimap.
-        let place = (to != [0.0; 2] || d.piece == Piece::MapTooltip).then(|| Place::of(d.piece, to, rect, b));
+        // Nor the pet's while it is under the group: none goes back there.
+        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0);
+        let place = (to != [0.0; 2] || kept).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
     });
 }

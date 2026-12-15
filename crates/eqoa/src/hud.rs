@@ -679,8 +679,9 @@ pub enum Pick {
 const GROUP_AT: [i32; 2] = [20, 93];
 pub(crate) const TARGET_AT: [i32; 2] = [20, 348];
 const TARGET_NAMEPLATE_WIDTH: i32 = 174;
-/// The PC pet's fixed origin, matching the old solo position for saved offsets.
-const PC_PET_AT: [i32; 2] = [20, 93];
+/// The pet's fixed origin, its solo position: saved offsets are from it. The
+/// Controller's goes down under the group by `hudlayout::stack_pet`.
+const PET_AT: [i32; 2] = GROUP_AT;
 
 // Leave room below the target's disposition icon in the Controller layout.
 pub(crate) const TARGET_OF_TARGET_AT: [f32; 2] = [46.0, 422.0];
@@ -876,10 +877,14 @@ impl Hud {
             self.raid_panel = Some(([a[0], a[1], c[0], c[1]], self.raid_more));
             b[3] + 2
         };
+        let corner = |x: i32, y: i32| ui.ui.placed([x as f32, y as f32]);
+        let (a, z) = (corner(GROUP_AT[0], GROUP_AT[1]), corner(GROUP_AT[0] + 174, stacked_pet_y));
         crate::hudlayout::end(ui.ui, m);
+        let down = if pc { 0 } else { stacked_pet_y - GROUP_AT[1] };
+        let b = crate::hudlayout::Beyond { side: ui.ui.side(), top: ui.ui.top() };
+        crate::hudlayout::stack_pet(down, [PET_AT[0], PET_AT[1], PET_AT[0] + 174, PET_AT[1] + 46], [a[0], a[1], z[0], z[1]], b);
         let m = crate::hudlayout::begin(ui.ui, Piece::Pet);
-        let pet_at = if pc { PC_PET_AT } else { [GROUP_AT[0], stacked_pet_y] };
-        self.draw_pet(vui, ui, pet_at, s);
+        self.draw_pet(vui, ui, PET_AT, s);
         crate::hudlayout::end(ui.ui, m);
         ui.ui.vertical = Vertical::Bottom;
         let p = [-3, 331];
@@ -1563,6 +1568,79 @@ mod tests {
             assert_eq!(hud.pick(row), want, "{} effects", effects.len());
             assert_eq!(hud.pick([60.0, 100.0]), Some(Pick::Pet), "the bar itself");
         }
+    }
+
+    /// Heirloom petition 4717: the Controller's pet bar, placed by the player,
+    /// was pushed down by every group member. Placed it stays; so it does when
+    /// the group is moved clear of it; dragged off the group's foot it starts
+    /// from where it was. The controls: with neither moved, or the group only
+    /// nudged, it is under the group as ever.
+    #[test]
+    fn the_controllers_pet_bar_stays_where_it_was_put_as_the_group_changes() {
+        use crate::hudlayout::{self, Beyond, Piece};
+
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let vui = strip_vui();
+        let assets = crate::ui::UiAssets::default();
+        let size = (640, 480);
+        let beyond = Beyond::of(size);
+        let mut hud = Hud::new();
+        let mut draw = |hud: &mut Hud, n: i32| {
+            let s = HudState {
+                pet: Some(PetState { name: "Grand Animation".into(), creature: Some((255, false, false)), ..Default::default() }),
+                group_count: if n == 0 { 0 } else { n + 1 },
+                group: (0..n).map(|i| MemberState { id: 100 + i as u32, name: "Mercenary".into(), ..Default::default() }).collect(),
+                ..Default::default()
+            };
+            ui.begin(size);
+            hudlayout::frame_begin();
+            hud.draw(&vui, &mut assets.raster(&mut ui), &s);
+            // the bar's own art is not here: noted where it lies, for the press
+            let (a, z) = (hudlayout::frame_point(Piece::Pet, [20.0, 93.0], beyond), hudlayout::frame_point(Piece::Pet, [194.0, 139.0], beyond));
+            hudlayout::note(Piece::Pet, [a[0], a[1], z[0], z[1]], hudlayout::shift(Piece::Pet, beyond));
+            hudlayout::frame_end();
+        };
+        let pet = || hudlayout::frame_point(Piece::Pet, [40.0, 105.0], beyond);
+        for (layout, stacks) in [
+            ("", true),
+            ("group l 12 t 5\n", true),
+            ("pet l 245 t 125\n", false),
+            ("size pet 75\ngroup l 12 t 25\npet l 245 t 125\n", false),
+            ("group l 300 t 0\n", false),
+        ] {
+            assert!(crate::settings::save_hud_layout(layout));
+            hudlayout::testing_reset();
+            draw(&mut hud, 0);
+            let alone = pet();
+            for n in [1, 3, 1, 0] {
+                draw(&mut hud, n);
+                let down = if stacks { 48.0 * n as f32 } else { 0.0 };
+                assert_eq!(pet(), [alone[0], alone[1] + down], "{n} other members, layout {layout:?}");
+                assert_eq!(hud.pick(pet()), Some(Pick::Pet), "{n} other members, layout {layout:?}");
+            }
+        }
+        // dragged from under a group of three: it goes with the pointer, and
+        // stays there as they leave
+        assert!(crate::settings::save_hud_layout(""));
+        hudlayout::testing_reset();
+        draw(&mut hud, 2);
+        let from = pet();
+        hudlayout::set_unlocked(true);
+        assert_eq!(hudlayout::press(from, beyond), hudlayout::Press::Piece(Piece::Pet));
+        hudlayout::drag_to([from[0] + 200.0, from[1] + 30.0], beyond);
+        assert!(hudlayout::release());
+        hudlayout::set_unlocked(false);
+        for n in [2, 3, 0] {
+            draw(&mut hud, n);
+            assert_eq!(pet(), [from[0] + 200.0, from[1] + 30.0], "{n} other members after the drag");
+        }
+        hudlayout::reset();
     }
 
     #[test]

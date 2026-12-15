@@ -42,6 +42,8 @@ pub struct Compare {
     pub lines: Vec<Line>,
     /// whether the player can wear it (`VIPlayer::CanUse`)
     pub usable: bool,
+    /// how many lines `fit` left out, said in a line of its own
+    pub more: usize,
 }
 
 /// The worn items wearing item `index` would take off (none for an item
@@ -92,7 +94,7 @@ pub fn compare(inv: &ItemList, index: usize, class: i64, race: i64, level: i64) 
     for s in stats {
         lines.push(Line { stat: s, new: stat_sum(std::iter::once(it), s), worn: stat_sum(worn.iter().copied(), s) });
     }
-    Some(Compare { index, replaced, lines, usable: inventory::can_use(it, class, race, level) })
+    Some(Compare { index, replaced, lines, usable: inventory::can_use(it, class, race, level), more: 0 })
 }
 
 /// An item not in the pack (a bank's, petition 3903) against what wearing it
@@ -218,7 +220,28 @@ pub fn height(c: &Compare) -> i32 {
     // each replaced name (or "an empty slot"), the column heads, the lines,
     // the margins
     let names = c.replaced.len().max(1) as i32;
-    ROW * (2 + names + c.lines.len().max(1) as i32) + 10 + if c.usable { 0 } else { ROW }
+    ROW * (2 + names + c.lines.len().max(1) as i32) + 10 + if c.usable { 0 } else { ROW } + if c.more > 0 { ROW } else { 0 }
+}
+
+/// The rows of the item's own text a comparison leaves over it where both
+/// share a column (Heirloom petitions 4686, 4716): its name and first stats.
+pub const MIN_TEXT_ROWS: i32 = 4;
+
+/// `c` trimmed to `room` points high: the lines that change kept before
+/// those that do not, in their order, as many as fit (at least one), and how
+/// many more there are.
+pub fn fit(mut c: Compare, room: i32) -> Compare {
+    if height(&c) <= room {
+        return c;
+    }
+    let mut lines: Vec<_> = c.lines.iter().filter(|l| l.diff() != 0).cloned().collect();
+    lines.extend(c.lines.iter().filter(|l| l.diff() == 0).cloned());
+    c.lines = lines;
+    while c.lines.len() > 1 && height(&c) > room {
+        c.lines.pop();
+        c.more += 1;
+    }
+    c
 }
 
 /// The comparison drawn at `at` (its top left, frame points), `WIDTH` wide:
@@ -291,6 +314,9 @@ pub fn draw_w(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, c: &Compare, inv: &
         right(r, &l.worn.to_string(), x + col_worn, py, grey);
         right(r, &signed(d), x + col_diff, py, colour(d, alpha));
         py += ROW;
+    }
+    if c.more > 0 {
+        text(r, &format!("and {} more", c.more), x + 5, py, grey);
     }
 }
 
