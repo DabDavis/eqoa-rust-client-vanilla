@@ -1555,6 +1555,12 @@ pub struct ClientOptions {
     /// client's own. A server that turns the Buff Window off turns this off
     /// with it.
     pub buff_timers: bool,
+    /// Blood Count (Extended > HUD > Status Windows; Heirloom petition 4730,
+    /// Gainz: "Can we get an icon for vamps to see how many stacks of feed
+    /// they have?"; the owner's yes of 2026-12-15, beside the buffs): a
+    /// character with Feed has its Units of Blood counted on the Buff
+    /// Window's first icon. On by default.
+    pub blood_count: bool,
     /// Stat Window (petition 2925: "a stat box ... health, power, resists,
     /// AC ... HoT and PoT"): the client's own panel of what the stat channel
     /// tells (`statwnd`), shown or hidden by F4, `/stats` and Extended > UI >
@@ -2520,6 +2526,7 @@ impl Default for ClientOptions {
             npc_debuffs: DebuffIcons::Target,
             buff_window: true,
             buff_timers: true,
+            blood_count: true,
             stat_window: false,
             item_icons: true,
             spell_cooldowns: true,
@@ -2771,6 +2778,9 @@ impl ClientOptions {
         }
         if !self.buff_timers {
             s.push_str("buff_timers=off\n");
+        }
+        if !self.blood_count {
+            s.push_str("blood_count=off\n");
         }
         if self.stat_window {
             s.push_str("stat_window=on\n");
@@ -3362,6 +3372,8 @@ impl ClientOptions {
                 ("buff_window", "off") => c.buff_window = false,
                 ("buff_timers", "on") => c.buff_timers = true,
                 ("buff_timers", "off") => c.buff_timers = false,
+                ("blood_count", "on") => c.blood_count = true,
+                ("blood_count", "off") => c.blood_count = false,
                 ("stat_window", "on") => c.stat_window = true,
                 ("stat_window", "off") => c.stat_window = false,
                 ("spell_cooldowns", "on") => c.spell_cooldowns = true,
@@ -4111,7 +4123,7 @@ pub mod qol {
             70..=72 | crate::options::DPS_COLUMNS | crate::options::DPS_SORT | crate::options::DPS_HIDE_MERCS | crate::options::DPS_MERC_ROWS | crate::options::DPS_LINES => DPS_METER,
             64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM | crate::options::COMBAT_TEXT => NUMBER_COLORS,
             86 | crate::options::HEALTH_NUMBERS => POWER_BARS,
-            83 | crate::options::BUFF_TIMERS => BUFF_WINDOW,
+            83 | crate::options::BUFF_TIMERS | crate::options::BLOOD_COUNT => BUFF_WINDOW,
             crate::options::STAT_WINDOW => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
             78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
@@ -4170,7 +4182,7 @@ pub mod qol {
             (c.power_bars, c.health_numbers) = (false, false);
         }
         if off(BUFF_WINDOW) {
-            (c.buff_window, c.buff_timers) = (false, false);
+            (c.buff_window, c.buff_timers, c.blood_count) = (false, false, false);
         }
         if off(PET_EFFECTS) {
             (c.pet_effects, c.group_effects, c.npc_debuffs) = (false, false, super::DebuffIcons::Off);
@@ -4222,7 +4234,7 @@ pub mod qol {
             (v.power_bars, v.health_numbers) = (kept.power_bars, kept.health_numbers);
         }
         if off(BUFF_WINDOW) {
-            (v.buff_window, v.buff_timers) = (kept.buff_window, kept.buff_timers);
+            (v.buff_window, v.buff_timers, v.blood_count) = (kept.buff_window, kept.buff_timers, kept.blood_count);
         }
         if off(PET_EFFECTS) {
             (v.pet_effects, v.group_effects, v.npc_debuffs) = (kept.pet_effects, kept.group_effects, kept.npc_debuffs);
@@ -4454,6 +4466,11 @@ pub fn buff_window() -> bool {
 /// Buff Timers: the Buff Window's icons carry their time left (`buffwnd`).
 pub fn buff_timers() -> bool {
     client().buff_timers
+}
+
+/// Blood Count on (`ClientOptions::blood_count`).
+pub fn blood_count() -> bool {
+    client().blood_count
 }
 
 /// Stat Window: the client's panel of the stat channel (`statwnd`).
@@ -6834,6 +6851,13 @@ mod tests {
     /// Changes in a later window puts it in client.opt (never in its own
     /// file), and window 1 reads it back. The control: this window's own
     /// brightness stays as it read it.
+    #[test]
+    fn blood_count_is_kept_only_when_off() {
+        assert!(ClientOptions::default().blood_count && !ClientOptions::default().to_text().contains("blood_count"), "on by default");
+        let t = ClientOptions { blood_count: false, ..Default::default() }.to_text();
+        assert!(t.contains("blood_count=off\n") && !ClientOptions::from_text(&t).blood_count, "{t}");
+    }
+
     #[test]
     fn point_popups_are_kept_only_when_off() {
         assert!(ClientOptions::default().point_popups && !ClientOptions::default().to_text().contains("point_popups"), "the game's, by default");

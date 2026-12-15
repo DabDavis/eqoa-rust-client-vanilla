@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Blood count for vampires
+
+- If you have Feed, a blood icon now sits first in your buffs with the number
+  of Units of Blood you are carrying. It goes up as you feed, down as you spend
+  it, and shows 0 when you run out.
+- It is on by default. To hide it, turn off Options > Extended > HUD >
+  Status Windows > Blood Count. It needs the Buff Window on.
+
 ## 2026-12-15 · Pet window and the group
 
 - With Controller settings, a pet window you've moved stays where you put it

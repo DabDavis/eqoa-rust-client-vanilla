@@ -212,6 +212,34 @@ fn offline_focus_power_and_merc_stats_png() {
     }
 }
 
+/// A vampire's blood beside the buffs (Heirloom petition 4730), on both UIs:
+/// 12 with two buffs, 0 alone, and no icon without Feed (the control).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_blood_count_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (name, pc, feed, blood, buffs) in [("offline-blood-12.png", true, true, 12, 2), ("offline-blood-0.png", false, true, 0, 0), ("offline-blood-none.png", true, false, 12, 2)] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        p.session.buffs_offer = true;
+        p.session.agree_buffs(true);
+        for i in 0..buffs {
+            let (name, _, icon, ..) = FIXTURE_SPELLS[i];
+            p.session.buffs.push(net::buffs::Line { whose: net::buffs::ON_PLAYER, removable: true, id: 1 + i as u32, icon: icon as u32, left_ms: net::buffs::NO_END, name: name.into(), stacks: 0 });
+        }
+        if feed {
+            p.abilities.insert(900, net::dump::Ability { id: 900, display_index: 90, valid: 1, slot: -1, name: "Feed".into(), ..Default::default() });
+        }
+        if blood > 0 {
+            p.dump.inventory.items.push(net::dump::NetItem { quantity: blood, equip_slot: -1, quick_slot: -1, item: net::dump::Item { name: "Unit of Blood".into(), ..Default::default() }, ..Default::default() });
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
 /// The faction tracker (Heirloom petition 3216) in the Controller's HUD: a
 /// standing below zero (red, the bar to the left) and one above (blue, to the
 /// right), each in Both; Number and Bar alone once each.

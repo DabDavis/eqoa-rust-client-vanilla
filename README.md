@@ -563,7 +563,10 @@ or a browser (each described where it lives below):
   left, while it stays there, unframed (petition 2924, `BuffWnd::hover`). Buff Timers (Extended > UI >
   HUD Extras, on by default; the same petition) puts each of the player's buffs' time left on its icon's
   foot ("45s", "12m", "2h": `buffwnd::short_time`), yellow in its last minute; the pet's half-size row
-  carries none. A server that turns the Buff Window off (`settings::qol::BUFF_WINDOW`) turns both off.
+  carries none. Blood Count (Extended > HUD > Status Windows, on by default; petition 4730): a character
+  with Feed has its Units of Blood, counted over the pack's stacks, on an icon of the client's own, first
+  in the row, 0 too (`buffwnd::blood_line`). A server that turns the Buff Window off
+  (`settings::qol::BUFF_WINDOW`) turns all three off.
   Off, or on any other server, the game's strip (`influence`); a PS2 ignores the offer.
 - **The Stat Window** (petition 2925; `statwnd.rs`, `statplay.rs`): a HUD panel, off by default, shown
   or hidden by F4 (a Controls row), `/stats` or Extended > UI > HUD Extras' Stat Window, kept, its X
