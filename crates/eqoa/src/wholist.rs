@@ -318,6 +318,11 @@ const HEADING: i32 = -10;
 /// The client's word for its sort in the legends (no WORDS.TXT entry).
 pub const SORT: &str = "Sort";
 
+/// The most choices an [`OptionList`] shows at once (ours): CLIENT's own lists
+/// are short and make a row a choice; a longer one (a mail's Attach, a pick of
+/// the whole pack) ran off the screen and now scrolls with its selection.
+pub const OPTION_ROWS: i32 = 10;
+
 /// `VIWndOptionList`: choices under a title, the chosen one ticked.
 #[derive(Default)]
 pub struct OptionList {
@@ -327,6 +332,8 @@ pub struct OptionList {
     width: i32,
     rows: i32,
     pub sel: i32,
+    /// the first choice shown, of more than [`OPTION_ROWS`]
+    top: i32,
     pub visible: bool,
     window: Window,
     /// the choices drawn, for a pointer
@@ -355,8 +362,9 @@ impl OptionList {
             w = w.max(vui.string_width(r, o) + 80);
         }
         self.width = w;
-        self.rows = options.len() as i32 + 3;
+        self.rows = (options.len() as i32).min(OPTION_ROWS) + 3;
         self.options = options;
+        self.top = 0;
         self.window.init(vui, r, center, self.width, self.rows, 0);
         self.window.set_title(Some(title));
         self.sel = 0;
@@ -370,10 +378,12 @@ impl OptionList {
         let t = self.title.clone();
         self.window.set_title(Some(&t));
         self.sel = 0;
+        self.top = 0;
     }
 
     /// `OnKeyDown`: up/down move the tick, Enter and Triangle close it with
-    /// the choice, accepted or not (308).
+    /// the choice, accepted or not (308). Ours: left/right move it a page in
+    /// a list longer than it shows.
     pub fn key(&mut self, key: i32, now: i64, cues: &mut Vec<i32>) -> Option<(i32, bool)> {
         match key {
             19 | 138 => {
@@ -388,6 +398,17 @@ impl OptionList {
             20 | 139 => {
                 if self.sel < self.options.len() as i32 - 1 {
                     self.sel += 1;
+                    self.window.reset_tick_pulse(now);
+                    cues.push(11);
+                } else {
+                    cues.push(9);
+                }
+            }
+            17 | 18 | key::LEFT | key::RIGHT if self.options.len() as i32 > OPTION_ROWS => {
+                let by = if matches!(key, 17 | key::LEFT) { -OPTION_ROWS } else { OPTION_ROWS };
+                let to = (self.sel + by).clamp(0, self.options.len() as i32 - 1);
+                if to != self.sel {
+                    self.sel = to;
                     self.window.reset_tick_pulse(now);
                     cues.push(11);
                 } else {
@@ -415,14 +436,26 @@ impl OptionList {
         self.hits.clear();
         let (tl, br) = (self.window.top_left(), self.window.bottom_right());
         self.hits.push([tl[0], tl[1], br[0], br[1]], -1);
-        for (i, o) in self.options.iter().enumerate() {
-            self.window.text(vui, r, o, 40, i as i32 + 1, UI_COLORS[(self.sel == i as i32) as usize], 0);
-            self.hits.push(rows_rect(&self.window, vui, r, 40, i as i32 + 1, self.width - 80, 1), i as i32);
+        let n = self.options.len() as i32;
+        if n > OPTION_ROWS {
+            self.top = self.top.clamp((self.sel - OPTION_ROWS + 1).max(0), self.sel.max(0)).min(n - OPTION_ROWS);
+            self.window.draw_frame_vscroll(vui, r, 30, 1, self.width - 65, OPTION_ROWS, self.top as f32 / (n - OPTION_ROWS) as f32);
         }
-        self.window.tick_r(vui, r, 36, self.sel + 1, true);
+        for (i, o) in self.options.iter().enumerate().skip(self.top as usize).take(OPTION_ROWS as usize) {
+            let (i, row) = (i as i32, i as i32 - self.top + 1);
+            self.window.text(vui, r, o, 40, row, UI_COLORS[(self.sel == i) as usize], 0);
+            self.hits.push(rows_rect(&self.window, vui, r, 40, row, self.width - 80, 1), i);
+        }
+        self.window.tick_r(vui, r, 36, self.sel - self.top + 1, true);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
         let s = wide(&format!("|x{}   |t{}", w(212), w(213)));
         self.window.text(vui, r, &s, 40, self.rows - 1, UI_COLORS[0], 0);
+        // where in the list: the PC interface draws no scroll bar
+        if n > OPTION_ROWS {
+            let at = wide(&format!("{}/{n}", self.sel + 1));
+            let x = self.width - 40 - vui.string_width(r, &at);
+            self.window.text(vui, r, &at, x, self.rows - 1, UI_COLORS[0], 0);
+        }
     }
 }
 

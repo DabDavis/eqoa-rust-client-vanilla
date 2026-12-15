@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Mail: attaching from a full pack
+
+- The Attach list in Compose Mail no longer runs off the screen when you carry
+  a lot. It shows ten items at a time and scrolls: use the mouse wheel or up
+  and down, or left and right to jump a page. A count such as 25/93 shows where
+  you are in the list.
+
 ## 2026-12-15 · Minimap in town
 
 - The minimap stays zoomed in the whole time you're in a town, indoors and out.

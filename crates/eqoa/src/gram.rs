@@ -2425,6 +2425,27 @@ mod tests {
             c.draw(&vui, &mut r, &g, 16, &mut cues);
         }
         assert!(c.picker.visible, "the pick is up");
+        // a pack longer than the screen (Live petition 6112): the window
+        // stays on it, its last records past the rows until scrolled to
+        let frame = at(&c.picker.hits, 1);
+        assert!(c.picker.hits.middle_of(91).is_none(), "the sandals are below the rows shown");
+        for _ in 0..91 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::DOWN, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert!(c.picker.hits.middle_of(1).is_none());
+        let p = at(&c.picker.hits, 91);
+        assert!(p[1] > frame[1] && p[1] < 360.0, "the last row is on the screen: {p:?}");
+        // and back up by pages, to the top
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::LEFT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert_eq!((c.picker.sel, at(&c.picker.hits, 1)), (0, frame));
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::RIGHT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
         let p = at(&c.picker.hits, 91);
         for k in c.point(p) {
             c.key(&vui, &mut r, &mut g, k, true, 0, &mut cues);
