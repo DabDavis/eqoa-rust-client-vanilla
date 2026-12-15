@@ -172,6 +172,84 @@ fn sky_light_darkens_a_boxs_foot_and_not_the_open_floor() {
     assert!(worst <= 1, "strength 0: Ray Tracing's picture, off by {worst}");
 }
 
+/// A posed model walks away. The patch beside its foot stays in view
+/// throughout, so depth and normal alone cannot invalidate the shadow.
+fn trail(gi: Gi, lamp: bool, follow: bool) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let mut v = view(Vec3::ZERO, if gi.mode == GiMode::Sky { 0.5 } else { 0.22 });
+    if lamp {
+        r.set_light_shadows(&d, true);
+        let light = render::PointLight { at: Vec3::new(-12.0, 8.0, 0.0), range: 32.0, color: Vec3::ONE, fixed: true, over_bake: false, key: 3 };
+        v = View { lights: Some(Lights::new(&[light])), ..view(Vec3::ZERO, 0.0) };
+    }
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let mut body = cube(Vec3::ZERO, 2.0);
+    body.batches[0].layers[0].color = [16, 16, 16, 255];
+    body.bones = vec![[0, 255, 255, 255]; body.pos.len()];
+    body.weights = vec![[255, 0, 0, 0]; body.pos.len()];
+    body.skinned = true;
+    let b = r.upload(&d, &q, &body, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let draws = [Draw::Model(&f), Draw::Model(&b)];
+    let (eye, proj) = (v.eye, v.view_proj);
+    let mut shot = |z, count, rows: i32| {
+        let delta = Vec3::Z * (rows as f32 * (2.0 * HALF / SIZE as f32));
+        v.eye = eye - delta;
+        v.view_proj = proj * Mat4::from_translation(delta);
+        r.set_palette(&q, &b, &[Mat4::from_translation(Vec3::new(0.0, 2.0, z)).to_cols_array_2d()]);
+        frames(&d, &q, &mut r, &v, &draws, count)
+    };
+    let open = shot(-13.0, 24, 0);
+    let still = shot(0.0, 32, 0);
+    // Three screen pixels is one and a half traced texels. Following
+    // the walk exercises interpolation between previous-frame samples.
+    let step = if follow { 3 } else { 0 };
+    for z in 1..=11 {
+        shot(-(z as f32), 1, step * z);
+    }
+    let moved = shot(-12.0, 2, step * 12);
+    // Eight rows across the old contact shadow, farther out for the
+    // shadow thrown by the lamp. Compare with the same floor in the clear.
+    let left = if lamp { 76 } else { 73 };
+    let loss = |frame: &[u8], rows: usize| {
+        let mut sum = 0;
+        for y in 60..68 {
+            for x in left..left + 6 {
+                let i = (y * SIZE as usize + x) * 4;
+                sum += open[i].saturating_sub(frame[i + rows * SIZE as usize * 4]) as u32;
+            }
+        }
+        sum as f32 / 48.0
+    };
+    let (shadow, trail) = (loss(&still, 0), loss(&moved, (step * 12) as usize));
+    eprintln!("{:?} lamp {lamp} follow {follow}: shadow {shadow:.2}, trail {trail:.2}", gi.mode);
+    assert!(shadow >= 5.0, "the body at rest should cast a shadow: {shadow}");
+    assert!(trail <= 2.0, "a shadow remained after the body moved: {trail}");
+}
+
+#[test]
+fn sky_light_leaves_no_trail() {
+    trail(sky(1.0), false, false);
+}
+
+#[test]
+fn sky_light_leaves_no_trail_as_the_camera_follows() {
+    trail(sky(1.0), false, true);
+}
+
+#[test]
+fn bounce_light_leaves_no_trail() {
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    trail(gi, false, false);
+}
+
+#[test]
+fn a_fixed_lamp_leaves_no_trail() {
+    trail(Gi::with(GiMode::Bounce), true, false);
+}
+
 #[test]
 fn bounce_light_carries_a_red_walls_colour_to_the_floor_beside_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

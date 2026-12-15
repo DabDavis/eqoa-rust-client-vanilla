@@ -116,7 +116,8 @@ struct Lights {
 @group(1) @binding(7) var shares: texture_2d<f32>;
 // the light's moments (x its key's mean over the frames gathered, y its
 // square's): temporal reads last frame's and writes this frame's, the blurs
-// read this frame's (`noise`)
+// read this frame's (`noise`). zw track the receiver and the last sample
+// blocked by a nearby posed model (see `temporal`).
 @group(1) @binding(8) var moments: texture_2d<f32>;
 @group(1) @binding(9) var moments_out: texture_storage_2d<rgba16float, write>;
 
@@ -196,9 +197,19 @@ fn basis(n: vec3<f32>) -> mat2x3<f32> {
     return mat2x3<f32>(b1, cross(n, b1));
 }
 
-fn cosine(n: vec3<f32>) -> vec3<f32> {
+// Repeatable so temporal can check the last ray that met a posed body.
+fn light_sample(h: vec2<i32>) -> vec2<f32> {
+    seed = pcg((u32(h.x) * 1973u) ^ pcg((u32(h.y) * 9277u) ^ pcg(u32(u.params.z) * 26699u + 1u)));
+    rand();
+    rand();
     let u1 = rand();
     let u2 = rand();
+    return vec2<f32>(u1, u2);
+}
+
+fn cosine(n: vec3<f32>, sample_uv: vec2<f32>) -> vec3<f32> {
+    let u1 = sample_uv.x;
+    let u2 = sample_uv.y;
     let r = sqrt(u1);
     let phi = 2.0 * PI * u2;
     let b = basis(n);
@@ -227,8 +238,14 @@ fn solid(c: RayIntersection) -> bool {
 
 // Whether anything stands between `tmin` and `tmax` along the ray.
 fn blocked(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> bool {
+    return blocked_in(o, d, tmin, tmax, 0xFFu);
+}
+
+const POSED: u32 = 4u; // rt::POSED
+
+fn blocked_in(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool {
     var rq: ray_query<vertex_return>;
-    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xFFu, tmin, tmax, o, d));
+    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, tmin, tmax, o, d));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
         if (solid(c)) {
@@ -274,6 +291,7 @@ struct Hit {
     n: vec3<f32>,
     albedo: vec3<f32>,
     glow: vec3<f32>,
+    posed: bool,
 };
 
 // The nearest surface along the ray: its normal (from the hit's vertices,
@@ -300,6 +318,7 @@ fn closest(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> Hit {
     if (c.instance_custom_data < 0xFFFFFFu) {
         let g = rt_geo[c.instance_custom_data + c.geometry_index];
         h.albedo = g.color.rgb;
+        h.posed = g.color.w > 0.5;
         h.glow = lin(unpack4x8unorm(g.emissive).rgb);
     }
     var n = -d;
@@ -314,6 +333,10 @@ fn closest(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> Hit {
     h.t = c.t;
     h.n = n;
     return h;
+}
+
+fn posed_hit(c: RayIntersection) -> bool {
+    return c.instance_custom_data < 0xFFFFFFu && rt_geo[c.instance_custom_data + c.geometry_index].color.w > 0.5;
 }
 
 // The surface the frame shows at distance `at` along the eye's ray: the
@@ -346,6 +369,7 @@ fn surface(o: vec3<f32>, d: vec3<f32>, at: f32) -> Hit {
     h.hit = true;
     h.t = c.t;
     h.n = n;
+    h.posed = posed_hit(c);
     return h;
 }
 
@@ -410,7 +434,7 @@ fn pixel_of(h: vec2<i32>) -> vec2<i32> {
 
 // Last frame's light at a point (relative to this eye), where its texel is
 // that point's own surface: rgb, w 1 found.
-fn cached(rel: vec3<f32>) -> vec4<f32> {
+fn cached(rel: vec3<f32>, posed: bool) -> vec4<f32> {
     if (u.moved.w < 0.5) {
         return vec4<f32>(0.0);
     }
@@ -424,7 +448,8 @@ fn cached(rel: vec3<f32>) -> vec4<f32> {
     }
     let t = clamp(vec2<i32>(round(texel_at(uv))), vec2<i32>(0), vec2<i32>(u.size.zw) - vec2<i32>(1));
     let v = textureLoad(ta, t, 0);
-    if (v.w <= 0.0 || abs(v.w - q.w) > 0.03 * q.w + 0.2) {
+    let depth_here = select(v.w, -v.w, posed);
+    if (depth_here <= 0.0 || abs(depth_here - q.w) > 0.03 * q.w + 0.2) {
         return vec4<f32>(0.0);
     }
     return vec4<f32>(v.rgb, 1.0);
@@ -544,12 +569,11 @@ fn sun_at(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return u.sun.rgb * c;
 }
 
-// How far along a ray from `o` toward `d` (as far as `tmax`) the first thing
-// through `mask` stops it, -1 for nothing; as `sunrt.wgsl`'s `rt_lamp`, a hit
+// 0 for clear, 1 for blocked, 2 for blocked by a posed model.
+// As in `sunrt.wgsl`'s `rt_lamp`, a hit
 // within `RT_NEAR` (a thin thing's underside) counting only if something
 // past it stops the ray too.
 fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
-    var t = -1.0;
     var start = 0.01;
     for (var k = 0; k < 2; k++) {
         var rq: ray_query<vertex_return>;
@@ -561,13 +585,15 @@ fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
             }
         }
         let c = rayQueryGetCommittedIntersection(&rq);
-        t = select(c.t, -1.0, c.kind == RAY_QUERY_INTERSECTION_NONE);
-        if (t < 0.0 || t >= RT_NEAR || tmax <= RT_NEAR) {
-            break;
+        if (c.kind == RAY_QUERY_INTERSECTION_NONE) {
+            return 0.0;
+        }
+        if (k == 1 || c.t >= RT_NEAR || tmax <= RT_NEAR) {
+            return select(1.0, 2.0, posed_hit(c));
         }
         start = RT_NEAR;
     }
-    return t;
+    return 0.0;
 }
 
 // The fixed lamps' shadows at `x` (the structure's space) facing `n`, two
@@ -588,7 +614,8 @@ fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
 // and times this (`gi.wgsl`'s `gi_points`): a pool's falloff as sharp as
 // ever. The personal light and the lights of the moment (a spell's, a
 // glowing weapon's: they move) keep their own ray at each fragment. rgb the
-// shares (1 where no fixed lamp reaches), w 1 where one does.
+// shares (1 where no fixed lamp reaches), w 1 where one does, 2 if a
+// posed body stopped either ray.
 fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let k = min(lights.count.x, 16u);
     if (u.lamps.x < 0.5 || k == 0u || u.sun.w <= 0.0) {
@@ -620,6 +647,7 @@ fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         total += share[j];
     }
     var sum = vec3<f32>(0.0);
+    var tag = 1.0;
     for (var ray = 0; ray < 2; ray++) {
         var left = rand() * total;
         var pick = 0u;
@@ -644,14 +672,16 @@ fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         let mask = select(0xFFu, 1u, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
         var seen = 1.0;
         let reach = dist - LAMP_NEAR;
-        if (reach > 0.02 && lamp_hit(x, v / dist, reach, mask) >= 0.0) {
-            seen = 0.0;
+        if (reach > 0.02) {
+            let hit = lamp_hit(x, v / dist, reach, mask);
+            tag = max(tag, hit);
+            seen = select(1.0, 0.0, hit > 0.0);
         }
         // the picked lamp's share of each colour over its chance of the pick
         let c = light[pick] / max(whole, vec3<f32>(1e-6)) * (total / share[pick]);
         sum += select(vec3<f32>(seen), seen * c, some);
     }
-    return vec4<f32>(sum * 0.5, 1.0);
+    return vec4<f32>(sum * 0.5, tag);
 }
 
 @compute @workgroup_size(8, 8)
@@ -686,14 +716,12 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // each texel its own sequence each frame; the first two numbers let go
     // (from this seeding they lean together: a frame's one ray a texel beside
     // a box met it 2% of the time for 20%, and 64 rays after them 20%)
-    seed = pcg((u32(h.x) * 1973u) ^ pcg((u32(h.y) * 9277u) ^ pcg(u32(u.params.z) * 26699u + 1u)));
-    rand();
-    rand();
     let x = c + u.eye_off.xyz + n * (0.02 + w * 0.0006);
-    let dir = cosine(n);
+    let dir = cosine(n, light_sample(h));
     var l = vec3<f32>(0.0);
     // the dark places' bits: 1 ran NEAR clear, 2 up and met nothing, 4 up
-    var bits = 0u;
+    // Bit 3: the light ray met a posed body. Bit 4: the eye saw one.
+    var bits = select(0u, 16u, first.posed);
     let mode = u32(u.params.x) % 10u;
     if (u32(u.params.x) / 10u == 2u) {
         // debug view 2: r the eye's ray found the surface, g a ray toward
@@ -713,11 +741,14 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var open = 1.0;
             if (hit.hit) {
                 open = hit.t / r;
+                bits |= select(0u, 8u, hit.posed);
             }
             l = vec3<f32>(open, 1.0, 0.0);
         }
     } else {
         let hit = closest(x, dir, BOUNCE_REACH);
+        // Distant bounces have little influence and are noisy to reset.
+        bits |= select(0u, 8u, hit.posed && hit.t <= NEAR);
         if (!hit.hit || hit.t > NEAR) {
             bits |= 1u;
         }
@@ -732,7 +763,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var bounce = sun_at(hx, hit.n) + one_point(hx, hit.n);
             // the light already gathered there, last frame, where it was in
             // view: the bounces after this one
-            let k = cached(at - u.eye_off.xyz);
+            let k = cached(at - u.eye_off.xyz, hit.posed);
             if (k.w > 0.0) {
                 bounce += k.rgb;
             }
@@ -777,6 +808,15 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var hist = vec3<f32>(0.0);
     var ohist = vec3<f32>(0.0);
+    let bits = u32(now.w) - 1u;
+    let posed = (bits & 16u) != 0u;
+    // Spare channels of the moments: z negative for a posed receiver,
+    // zero for scenery, positive for scenery with a ray to check. Store
+    // its cosine sample (offset by one in z), never blend directions.
+    var check = vec2<f32>(0.0);
+    // Track the strongest contributing shadow even when the camera
+    // moves half a texel. Ignore slivers to avoid spreading checks.
+    var best = 0.125;
     var mhist = vec2<f32>(0.0);
     var len = 0.0;
     if (u.moved.w > 0.5) {
@@ -802,11 +842,19 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (gp.w <= 0.0 || abs(gp.w - q.w) > 0.02 * q.w + 0.05 || dot(gp.xyz, g.xyz) < 0.8) {
                     continue;
                 }
+                let m = textureLoad(moments, tap, 0);
+                if ((m.z < 0.0) != posed) {
+                    continue;
+                }
                 let near = select(1.0 - t, t, o == vec2<i32>(1));
                 let wt = near.x * near.y;
                 sum += textureLoad(tb, tap, 0) * wt;
                 osum += textureLoad(shares, tap, 0).rgb * wt;
-                msum += textureLoad(moments, tap, 0).xy * wt;
+                msum += m.xy * wt;
+                if (m.z > 0.0 && wt > best) {
+                    best = wt;
+                    check = m.zw;
+                }
                 total += wt;
             }
             if (total > 1e-3) {
@@ -817,6 +865,22 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+    // The floor's depth and normal still match after a character moves.
+    // When this ray misses the body, check the last one that found it.
+    // Discard stale shadow only when that direction has cleared too.
+    if (posed) {
+        check = vec2<f32>(-1.0, 0.0);
+    } else if ((bits & 8u) != 0u) {
+        check = light_sample(h) + vec2<f32>(1.0, 0.0);
+    } else if (check.x > 0.0) {
+        let x = position(pixel_of(h)) + u.eye_off.xyz + g.xyz * (0.02 + g.w * 0.0006);
+        let d = cosine(g.xyz, check - vec2<f32>(1.0, 0.0));
+        let reach = select(NEAR, u.params.y, u32(u.params.x) % 10u == 1u);
+        if (!blocked_in(x, d, 0.0, reach, POSED)) {
+            len = 0.0;
+            check = vec2<f32>(0.0);
+        }
+    }
     len = min(len + 1.0, SHARES_HISTORY);
     // the history is this pass's own, the frames' light as gathered (not the
     // blur's: blurred again each frame, a wall's foot spread over the floor
@@ -824,7 +888,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     // one frame's ray brings (`noise`)
     let a = 1.0 / min(len, HISTORY);
     let y = key_of(cur);
-    textureStore(moments_out, h, vec4<f32>(mix(mhist, vec2<f32>(y, y * y), a), 0.0, 1.0));
+    textureStore(moments_out, h, vec4<f32>(mix(mhist, vec2<f32>(y, y * y), a), check));
     textureStore(out0, h, vec4<f32>(mix(hist, cur, a), len));
     // the dark places' shares gathered the same way; the sky seen overhead
     // (g over b) over more frames. A spot's share of the sky is the place's
@@ -977,7 +1041,13 @@ fn atrous(id: vec3<u32>, step: i32, last: bool) {
     if (raw) {
         oc = omid;
     }
-    textureStore(out0, h, vec4<f32>(select(c, mid.rgb, raw), select(mid.w, g.w, last)));
+    // Only the receivers' depth is signed. A moving silhouette must not
+    // lend its light to the ground it covered last frame.
+    var w = mid.w;
+    if (last) {
+        w = select(g.w, -g.w, textureLoad(moments, h, 0).z < 0.0);
+    }
+    textureStore(out0, h, vec4<f32>(select(c, mid.rgb, raw), w));
     textureStore(out1, h, vec4<f32>(oc, 1.0));
 }
 
@@ -1217,7 +1287,13 @@ fn lamp_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
                 let near = select(1.0 - t, t, o == vec2<i32>(1));
                 let wt = near.x * near.y;
-                sum += textureLoad(tb, tap, 0) * wt;
+                let old = textureLoad(tb, tap, 0);
+                // A negative count marks a character's shadow. Start
+                // fresh at either edge, but let a still shadow settle.
+                if ((old.w < 0.0) != (now.w > 1.5)) {
+                    continue;
+                }
+                sum += vec4<f32>(old.rgb, abs(old.w)) * wt;
                 total += wt;
             }
             if (total > 1e-3) {
@@ -1226,8 +1302,9 @@ fn lamp_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+    let body = now.w > 1.5;
     len = min(len + 1.0, LAMP_HISTORY);
-    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), len));
+    textureStore(out0, h, vec4<f32>(mix(hist, cur, 1.0 / len), select(len, -len, body)));
 }
 
 // The lamps' shares blurred at `step` texels (twice that for a texel of
@@ -1250,7 +1327,7 @@ fn lamp_blur(id: vec3<u32>, step: i32, last: bool) {
     let size = vec2<i32>(u.size.zw);
     // a texel that has gathered few frames (just come into view) is blurred
     // twice as wide: its rays are still few
-    let wide = step * select(1, 2, mid.w < 4.0);
+    let wide = step * select(1, 2, abs(mid.w) < 4.0);
     let tolerance = (0.02 * g.w + 0.05) * f32(wide);
     var sum = vec3<f32>(0.0);
     var total = 0.0;
