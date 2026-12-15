@@ -11,6 +11,12 @@ pub const PORTRAIT: [i32; 4] = [80, 140, 247, 329];
 const PREVIOUS: i32 = 100;
 const NEXT: i32 = 101;
 const BACK: i32 = 102;
+/// The pages: the overview with the portrait, what it fights as, and its
+/// health, power, armour, stats and resists (read only; Heirloom petition
+/// 4694), from a server that sends them.
+pub const OVERVIEW: u8 = 0;
+const BUILD: u8 = 1;
+const STATS: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -25,7 +31,8 @@ pub enum Action {
 #[derive(Default)]
 pub struct MercenaryMenu {
     pub slot: u8,
-    pub build: bool,
+    /// The page up (the fields' own number): the overview, Build or Stats.
+    pub page: u8,
     selected: usize,
     popup: Option<(Field, usize)>,
     window: Window,
@@ -37,14 +44,14 @@ impl MercenaryMenu {
     pub fn open(&mut self) {
         self.slot = self.slot.clamp(1, 3);
         self.selected = 0;
-        self.build = false;
+        self.page = OVERVIEW;
         self.popup = None;
     }
 
     pub fn close_popup(&mut self) { self.popup = None; }
 
     fn fields<'a>(&self, data: Option<&'a Menu>) -> Vec<&'a Field> {
-        data.into_iter().flat_map(|m| &m.fields).filter(|f| f.page == self.build as u8).collect()
+        data.into_iter().flat_map(|m| &m.fields).filter(|f| f.page == self.page).collect()
     }
 
     pub fn key(&mut self, k: i32, down: bool, data: Option<&Menu>, cues: &mut Vec<i32>) -> Option<Action> {
@@ -52,7 +59,7 @@ impl MercenaryMenu {
         if matches!(k, 27 | key::TRIANGLE) {
             cues.push(8);
             if self.popup.take().is_some() { return None; }
-            if self.build { self.build = false; self.selected = 0; return None; }
+            if self.page != OVERVIEW { self.page = OVERVIEW; self.selected = 0; return None; }
             return Some(Action::Close);
         }
         if let Some((field, selected)) = self.popup.as_mut() {
@@ -77,8 +84,9 @@ impl MercenaryMenu {
             cues.push(11);
             return Some(Action::Slot(self.slot));
         }
+        if self.page == STATS { return None; }
         let fields = self.fields(data);
-        let count = fields.len() + if self.build || data.is_none_or(|m| !m.present) { 0 } else { 3 };
+        let count = fields.len() + if self.page != OVERVIEW || data.is_none_or(|m| !m.present) { 0 } else { 4 };
         if count == 0 { return None; }
         self.selected = self.selected.min(count - 1);
         match k {
@@ -95,7 +103,8 @@ impl MercenaryMenu {
                 } else {
                     return match self.selected - fields.len() {
                         0 => Some(Action::Spells),
-                        1 => { self.build = true; self.selected = 0; None }
+                        1 => { self.page = BUILD; self.selected = 0; None }
+                        2 => { self.page = STATS; self.selected = 0; None }
                         _ => Some(Action::Gear),
                     };
                 }
@@ -154,7 +163,20 @@ impl MercenaryMenu {
         }
         let fields = self.fields(data);
         if data.is_some_and(|m| m.present) {
-            if self.build {
+            if self.page == STATS {
+                Self::text(vui, r, "Stats", [80, 133], 150, false);
+                if fields.is_empty() {
+                    let note = if data.is_some_and(|m| m.status == "Active") { "Opening..." } else { "Bring this mercenary out to see its stats." };
+                    Self::text(vui, r, note, [86, 180], 460, false);
+                }
+                for (i, f) in fields.iter().enumerate() {
+                    // two columns of eight
+                    let (x, width, value) = if i < 8 { (86, 98, 186) } else { (340, 160, 506) };
+                    let y = 157 + i as i32 % 8 * 26;
+                    Self::text(vui, r, &f.label, [x, y], width, false);
+                    Self::text(vui, r, &f.value, [value, y], if i < 8 { 148 } else { 50 }, false);
+                }
+            } else if self.page == BUILD {
                 Self::text(vui, r, "Build", [80, 133], 150, false);
                 for (i, f) in fields.iter().enumerate() {
                     let y = 157 + i as i32 * 25;
@@ -183,11 +205,11 @@ impl MercenaryMenu {
                     Self::bar(vui, r, &f.value, [383, y], 171, self.selected == i);
                     self.hits.push([383, y, 554, y + 30], i as i32);
                 }
-                for (i, text) in ["Spellbar", "Build", "Gear"].into_iter().enumerate() {
-                    let y = 260 + i as i32 * 31;
+                for (i, text) in ["Spellbar", "Build", "Stats", "Gear"].into_iter().enumerate() {
+                    let y = 249 + i as i32 * 30;
                     let row = fields.len() + i;
                     Self::bar(vui, r, text, [278, y], 276, self.selected == row);
-                    self.hits.push([278, y, 554, y + 30], row as i32);
+                    self.hits.push([278, y, 554, y + 29], row as i32);
                 }
             }
         } else if data.is_some() {
@@ -241,5 +263,27 @@ mod tests {
         assert_eq!(menu.key(key::CROSS, true, Some(&data), &mut cues), Some(Action::Set(3, "Offensive".into())));
         assert_eq!(menu.key(key::LEFT, true, Some(&data), &mut cues), Some(Action::Slot(1)));
         assert_eq!(menu.key(key::LEFT, true, None, &mut cues), Some(Action::Slot(3)));
+    }
+
+    /// Stats (Heirloom petition 4694): a page of figures, nothing to choose on
+    /// it, one press back to the overview.
+    #[test]
+    fn the_stats_page_is_read_only() {
+        let (vui, mut raster) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let data = Menu { slot: 1, present: true, status: "Active".into(), fields: vec![
+            Field { id: 1, label: "Stance".into(), value: "Assist".into(), options: vec!["Assist".into()], ..Default::default() },
+            Field { id: 20, page: STATS, label: "Health".into(), value: "3281 / 3281".into(), ..Default::default() }], ..Default::default() };
+        let mut menu = MercenaryMenu::default();
+        menu.open();
+        menu.draw(&vui, &mut raster, Some(&data), false);
+        // the overview's third button
+        assert_eq!(menu.point([400.0, 249.0 + 60.0 + 10.0]), [key::CROSS]);
+        let mut cues = Vec::new();
+        assert_eq!(menu.key(key::CROSS, true, Some(&data), &mut cues), None);
+        assert_eq!((menu.page, menu.fields(Some(&data)).len()), (STATS, 1));
+        menu.draw(&vui, &mut raster, Some(&data), false);
+        assert_eq!(menu.key(key::CROSS, true, Some(&data), &mut cues), None);
+        assert_eq!(menu.key(key::TRIANGLE, true, Some(&data), &mut cues), None);
+        assert_eq!(menu.page, OVERVIEW);
     }
 }

@@ -1391,6 +1391,7 @@ impl WndOptions {
                     crate::minimapcolor::SPELLS_SHOWN_ITEM => c.minimap_spells_mine = !c.minimap_spells_mine,
                     // Loading Tips: from the next loading screen (`tips`)
                     84 => c.loading_tips = !c.loading_tips,
+                    POINT_POPUPS => c.point_popups = !c.point_popups,
                     // the Map: the map, the minimap and the waypoints from
                     // the next frame (`Play::map_frame`; off, an open map
                     // closes)
@@ -3090,6 +3091,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SPELL_BAR_LAYOUT, "Spell Bar Layout"),
     (UTILITY_LAYOUT, "Utility Bar Layout"),
     (HEALTH_NUMBERS, "Health Numbers"),
+    (POINT_POPUPS, "Point Popups"),
     (GROUP_EFFECTS, "Group Buffs"),
     (HUD_SCALE, "HUD Size"),
     (NAMEPLATE_SCALE, "Name Plate Size"),
@@ -3289,6 +3291,9 @@ pub(crate) const UTILITY_LAYOUT: i32 = 210;
 /// pets."). 220, as Utility Bar Layout's 210; the server's `qol::POWER_BARS`
 /// turns it off with Power Bars.
 pub(crate) const HEALTH_NUMBERS: i32 = 220;
+/// Point Popups' item (Heirloom petition 4583): the training and mastery
+/// points' windows, or their words in the chat.
+pub(crate) const POINT_POPUPS: i32 = 499;
 /// Group Effects' item (jibrish, 2026-11-22: "add very small / tiny icon
 /// versions for the buffs group members have"). 230, as Health Numbers' 220;
 /// the server's `qol::PET_EFFECTS` turns it off with Pet Effects.
@@ -3695,7 +3700,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
-    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, STAT_WINDOW, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
+    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, STAT_WINDOW, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
     // the pet's buff icons beside the group's: the server turns both off at
     // once (Mercs in Raid List on Mercenaries > Visibility since 2026-12-09)
     Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49], note: Note::None, folder: F_HUD },
@@ -4162,6 +4167,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         300..=306 => wide(crate::numcolor::name(c.minimap_colors[crate::minimapcolor::row_of_item(item)?])),
         crate::minimapcolor::SPELLS_SHOWN_ITEM => wide(if c.minimap_spells_mine { "My Class" } else { "All" }),
         84 => on_off(c.loading_tips),
+        POINT_POPUPS => on_off(c.point_popups),
         50 => on_off(c.texture_packs),
         51 => on_off(c.dump_textures),
         PACK_MEMORY => wide(&pack_memory_text(c.pack_memory)),
@@ -6862,7 +6868,7 @@ mod tests {
                     ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
                     ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
                     ("Action Bars", bars),
-                    ("Status Windows", vec!["Buff Window", "Buff Timers", "Stat Window", "Faction Tracker", "Faction Tracker Style"]),
+                    ("Status Windows", vec!["Buff Window", "Buff Timers", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"]),
                     ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
                     ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
                     ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),

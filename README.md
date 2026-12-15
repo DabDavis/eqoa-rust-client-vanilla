@@ -579,7 +579,9 @@ or a browser (each described where it lives below):
   target cycle does: nothing new goes to a server. While a focus holds, a window above the target box
   (`hudlayout::Piece::Focus`, moved as a piece of the HUD) shows its name in its con colour (the game's
   `TrackTarget` colours, of the target info in force when it was set or while it is the target; white
-  with none), its health (+0x19, as the target box's gauge) and its distance. It goes when the creature
+  with none), its health (+0x19, as the target box's gauge), its power
+  under that for one of the group or raid (`Session::power_of`, the raid roster; Power Bars' setting;
+  petition 4661) and its distance. It goes when the creature
   dies, leaves the entities (out of view, despawned, a world changed) or its id is another's. No
   controller button by default. Not automation, so no server's QoL bit turns it off.
 - **Bags and Compare Gear** (Heirloom petition 3118; `bags.rs`, `compare.rs`, `itemmenu`): Extended > UI

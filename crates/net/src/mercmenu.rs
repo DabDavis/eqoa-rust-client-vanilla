@@ -59,7 +59,7 @@ impl Menu {
             let count = r.u8();
             for _ in 0..count {
                 let (id, page, kind) = (r.u8(), r.u8(), r.u8());
-                if page > 1 || kind > 1 || menu.fields.iter().any(|f: &Field| f.id == id) { return None; }
+                if page > 2 || kind > 1 || menu.fields.iter().any(|f: &Field| f.id == id) { return None; }
                 let mut field = Field { id, page, text: kind == 1, label: string(&mut r), value: string(&mut r), options: Vec::new() };
                 for _ in 0..r.u8() { field.options.push(string(&mut r)); }
                 menu.fields.push(field);

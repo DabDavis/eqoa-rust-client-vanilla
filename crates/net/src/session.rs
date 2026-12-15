@@ -4105,7 +4105,7 @@ impl Session {
                 if r.u8() == 1 && !r.error {
                     self.merc_menu = true;
                     let mut w = Writer::op(crate::mercmenu::OFFER);
-                    w.u8(1);
+                    w.u8(2); // the menu with its stats page (1: without)
                     self.send(&w.data);
                 }
             }

@@ -10,7 +10,10 @@
 //! own message; nothing new goes to a server). While a focus is held a small
 //! window shows it (`draw`, `hudlayout::Piece::Focus`, above the target box):
 //! its name in its con colour, its health as the state channel's +0x19 gives
-//! it (the target box's gauge's, `hud::health_text`), and how far it is.
+//! it (the target box's gauge's, `hud::health_text`), and how far it is. One of
+//! the group or raid shows its power under that (Heirloom petition 4661,
+//! Cucumber: "Add a mana bar to your focus target so mana batteries can pick a
+//! specific target to manage their mana"), where the server tells it.
 //!
 //! The con colour is the game's (`rings::CON_COLORS`, `TrackTarget`'s), which
 //! only a target info (0x0010's answer) tells: the one in force when the focus
@@ -99,6 +102,9 @@ pub struct Shown {
     pub con: Option<u8>,
     /// +0x19, of 255
     pub hp: u8,
+    /// its power of 255, for one of the group or raid the server tells it of
+    /// (Heirloom petition 4661); none, no bar
+    pub power: Option<u8>,
     /// from the player, in the world's units; none while the player's own
     /// place is not known
     pub distance: Option<f32>,
@@ -116,6 +122,7 @@ pub const AT: [i32; 2] = [20, 298];
 pub const WIDTH: i32 = 174;
 pub const ROW_H: i32 = 13;
 const BAR_H: i32 = 8;
+const POWER_H: i32 = 7;
 const TEXT_H: f32 = 10.0;
 /// Its title.
 pub const TITLE: &str = "Focus";
@@ -123,6 +130,13 @@ pub const TITLE: &str = "Focus";
 /// The window's rectangle (frame pixels at its own place).
 pub fn rect() -> [i32; 4] {
     [AT[0], AT[1], AT[0] + WIDTH, AT[1] + 2 * ROW_H + BAR_H + 7]
+}
+
+/// The power bar's, under the health's (clear of the target box's "Target"), and its fill's
+/// right edge for `power` of 255.
+pub fn power_bar(power: u8) -> ([f32; 4], f32) {
+    let (h, fill) = bar(power);
+    ([h[0], h[3] + 1.0, h[2], h[3] + 1.0 + POWER_H as f32], fill)
 }
 
 /// The health bar's rectangle and its fill's right edge for `hp` of 255.
@@ -138,6 +152,7 @@ const LABEL: [f32; 4] = [1.0, 0.86, 0.35, 1.0];
 const BACK: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 const BAR_BACK: [f32; 4] = [0.15, 0.15, 0.15, 0.9];
 const BAR_FILL: [f32; 4] = [0.78, 0.12, 0.10, 1.0];
+const POWER_FILL: [f32; 4] = [0.16, 0.38, 0.92, 1.0];
 const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 
 fn corners(r: [f32; 4]) -> [[f32; 2]; 4] {
@@ -151,12 +166,22 @@ pub fn draw(ui: &mut UiRaster, s: &Shown) {
     let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
     ui.ui.anchor = Anchor::Left;
     ui.ui.vertical = Vertical::Bottom;
-    let r = rect().map(|v| v as f32);
+    let mut r = rect().map(|v| v as f32);
+    if s.power.is_some() {
+        r[3] += (POWER_H + 1) as f32;
+    }
     ui.solid(3, BACK, corners(r));
     let (b, fill) = bar(s.hp);
     ui.solid(3, BAR_BACK, corners(b));
     if fill > b[0] {
         ui.solid(3, BAR_FILL, corners([b[0], b[1], fill, b[3]]));
+    }
+    if let Some(power) = s.power {
+        let (p, fill) = power_bar(power);
+        ui.solid(3, BAR_BACK, corners(p));
+        if fill > p[0] {
+            ui.solid(3, POWER_FILL, corners([p[0], p[1], fill, p[3]]));
+        }
     }
     if let Some(font) = ui.assets.font {
         let scale = TEXT_H / ui.ui.fonts[font].height.max(1) as f32;
@@ -184,6 +209,11 @@ pub fn draw(ui: &mut UiRaster, s: &Shown) {
         let pct = crate::hud::health_text(s.hp);
         let w = width(ui, &wide(&pct));
         text(ui, r[2] - 4.0 - w, b[1] - 1.0, WHITE, &pct);
+        if let Some(power) = s.power {
+            let pct = format!("{}%", (power as u32 * 100 + 127) / 255);
+            let w = width(ui, &wide(&pct));
+            text(ui, r[2] - 4.0 - w, power_bar(power).0[1] - 1.0, WHITE, &pct);
+        }
     }
     (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
 }
@@ -244,6 +274,13 @@ mod tests {
 
     /// The focus holds while its creature is in, by its name, alive and in
     /// this world; each of those gone lets it go.
+    #[test]
+    fn the_power_bar_sits_under_the_healths_and_over_the_target_box() {
+        let (h, p) = (bar(255).0, power_bar(255));
+        assert!(p.0[1] > h[3] && p.1 == p.0[2] && power_bar(0).1 == p.0[0]);
+        assert!((rect()[3] + POWER_H + 1) < 348, "clear of the target box's title");
+    }
+
     #[test]
     fn the_focus_goes_with_its_creature() {
         let f = Focus { id: 7, name: "a gnoll".into(), con: None };

@@ -1405,12 +1405,22 @@ impl Play {
             if flag != 0 {
                 self.cues.push(crate::sound::Cue::Ui(7));
             }
-            if self.mode == 38 {
+            if self.mode == 38 && crate::settings::point_popups() {
                 self.reset_view_on(cam, scene);
             }
             let text = self.words.as_ref().map_or_else(|| "(word 625)".to_string(), |w| w.get(625, 0).to_string());
-            self.show_dialog_b(&vi::ui::wide(&text), false);
+            self.point_notice(text);
             self.trainer_refresh = true;
+        }
+    }
+
+    /// A training or mastery point's words: the game's window, or with Point
+    /// Popups off a chat line (Heirloom petition 4583).
+    fn point_notice(&mut self, text: String) {
+        if crate::settings::point_popups() {
+            self.show_dialog_b(&vi::ui::wide(&text), false);
+        } else {
+            self.add_chat(text, [1.0; 4]);
         }
     }
 
@@ -10257,7 +10267,7 @@ impl Play {
                 Some(crate::classmastery::PartUp::Points(d)) => {
                     let text = self.words.as_ref().map_or_else(String::new, |w| if d > 1 { w.get(1627, 0).replace("%d", &d.to_string()) } else { w.get(1628, 0).to_string() });
                     cues.push(7);
-                    self.show_dialog_b(&vi::ui::wide(&text), false);
+                    self.point_notice(text);
                 }
                 // ShowNode < 0: the node cleared
                 Some(crate::classmastery::PartUp::Node) if !self.cm_wnd.show_node(vui, r, &self.cm, self.mode == 40) => self.cm.node = None,
@@ -14419,7 +14429,18 @@ impl Play {
             let d = [e.actor_pos[0] - me[0], e.actor_pos[1] - me[1], e.actor_pos[2] - me[2]];
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         });
-        Some(crate::focus::Shown { name: f.name.clone(), con: f.con, hp: e.p19, distance })
+        Some(crate::focus::Shown { name: f.name.clone(), con: f.con, hp: e.p19, power: self.focus_power(f.id), distance })
+    }
+
+    /// The focus's power of 255, where the server tells it: one of the
+    /// player's group, its mercs and pets (`Session::power_of`) or of the raid
+    /// (its roster's); with Extended's Power Bars off, or a creature's, none
+    /// (Heirloom petition 4661).
+    fn focus_power(&self, id: u32) -> Option<u8> {
+        if !crate::settings::power_bars() {
+            return None;
+        }
+        self.session.power_of(id).or_else(|| self.group.raid.iter().find(|m| m.id == id).map(|m| m.power))
     }
 
     /// Follow the selected creature's target ID in this session's entity stream.

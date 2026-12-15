@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Focus mana, point popups and mercenary stats
+
+- The Focus Target bar shows its mana under its health when your focus is in
+  your group or raid, so you can keep an eye on one caster. It follows the
+  Power Bars setting.
+- New: Options > Extended > HUD > Status Windows > Point Popups. Turn it off
+  and a new training point or class mastery point is a line in your chat
+  instead of a window to close. It's on by default.
+- The mercenary menu has a Stats page: health, power, armor, stats and resists
+  of a mercenary that is out, on servers that send them.
+
 ## 2026-12-15 · Mail: attaching from a full pack
 
 - The Attach list in Compose Mail no longer runs off the screen when you carry

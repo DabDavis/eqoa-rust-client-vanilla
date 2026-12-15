@@ -177,6 +177,41 @@ fn offline_touch_layout_editor_png() {
     }
 }
 
+/// The focus's power bar over a target box, and the Mercenary menu's overview
+/// and Stats page (Heirloom petitions 4661 and 4694).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_focus_power_and_merc_stats_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    crate::settings::testing::reset(false);
+    let mut fields = vec![
+        net::mercmenu::Field { id: 1, label: "Stance".into(), value: "Assist".into(), options: vec!["Assist".into()], ..Default::default() },
+        net::mercmenu::Field { id: 2, label: "Movement".into(), value: "Follow".into(), options: vec!["Follow".into()], ..Default::default() },
+        net::mercmenu::Field { id: 3, label: "Mode".into(), value: "Area of effect".into(), options: vec!["Area of effect".into()], ..Default::default() },
+    ];
+    for (i, (label, value)) in [("Health", "13281 / 13281"), ("Power", "6992 / 6992"), ("Armor", "1893"), ("Strength", "400"), ("Stamina", "400"),
+        ("Agility", "311"), ("Dexterity", "288"), ("Wisdom", "250"), ("Intelligence", "400"), ("Charisma", "120"), ("Poison resist", "140"),
+        ("Disease resist", "140"), ("Fire resist", "165"), ("Cold resist", "140"), ("Lightning resist", "140"), ("Arcane resist", "245")].into_iter().enumerate()
+    {
+        fields.push(net::mercmenu::Field { id: 20 + i as u8, page: 2, label: label.into(), value: value.into(), ..Default::default() });
+    }
+    let menu = net::mercmenu::Menu { slot: 1, present: true, name: "Kardi".into(), class: "Cleric".into(), race: "Human".into(), status: "Active".into(), level: 60, fields, ..Default::default() };
+    for (name, page) in [("offline-focus-power.png", None), ("offline-merc-menu.png", Some(0)), ("offline-merc-stats.png", Some(2))] {
+        let mut p = fixture_play();
+        p.session.power_bars.push((0x200, 178));
+        p.focus = Some(crate::focus::Focus { id: 0x200, name: "Training Dummy".into(), con: None });
+        if let Some(page) = page {
+            p.session.merc_menu = true;
+            p.open_native_mercenary();
+            p.merc.native.page = page;
+            p.merc.native_data = Some(menu.clone());
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
 /// The faction tracker (Heirloom petition 3216) in the Controller's HUD: a
 /// standing below zero (red, the bar to the left) and one above (blue, to the
 /// right), each in Both; Number and Bar alone once each.

@@ -1623,6 +1623,12 @@ pub struct ClientOptions {
     /// Loading Tips (`tips`; a GM's petition 1778): a tip
     /// line on every loading screen. On by default.
     pub loading_tips: bool,
+    /// Point Popups (Extended > HUD > Status Windows; Heirloom petition 4583,
+    /// Cucumber: "The ability to toggle pop ups for Class mastery
+    /// points/Training Points"): the window the game opens for each training
+    /// point (0x0036) and mastery point earned. Off, the same words in the
+    /// chat, with the sound. On by default, the game's.
+    pub point_popups: bool,
     /// Number Colors (`numcolor`; the server owner's of 2026-11-09: "we can add
     /// the number colors to extended menu"): each row's colour for the floating
     /// numbers of the player's own figures and its pet's, by what made them, on a
@@ -2524,6 +2530,7 @@ impl Default for ClientOptions {
             health_numbers: false,
             raid_mercs: false,
             loading_tips: true,
+            point_popups: true,
             number_colors: crate::numcolor::DEFAULTS,
             number_sizes: [crate::numsize::GAME; crate::numsize::ROWS],
             combat_text: crate::damage::Layout::Classic,
@@ -2793,6 +2800,9 @@ impl ClientOptions {
         // Raid Mercenaries only when Shown
         if self.raid_mercs {
             s.push_str("raid_mercs=shown\n");
+        }
+        if !self.point_popups {
+            s.push_str("point_popups=off\n");
         }
         if !self.loading_tips {
             s.push_str("loading_tips=off\n");
@@ -3370,6 +3380,8 @@ impl ClientOptions {
                 ("health_numbers", "off") => c.health_numbers = false,
                 ("raid_mercs", "shown") => c.raid_mercs = true,
                 ("raid_mercs", "hidden") => c.raid_mercs = false,
+                ("point_popups", "on") => c.point_popups = true,
+                ("point_popups", "off") => c.point_popups = false,
                 ("loading_tips", "on") => c.loading_tips = true,
                 ("loading_tips", "off") => c.loading_tips = false,
                 ("dps_meter", "on") => c.dps_meter = true,
@@ -4633,6 +4645,11 @@ pub fn raid_mercs() -> bool {
 }
 
 /// Loading Tips: a tip on every loading screen (`tips`).
+pub fn point_popups() -> bool {
+    client().point_popups
+}
+
+/// Loading Tips: a line on every loading screen.
 pub fn loading_tips() -> bool {
     client().loading_tips
 }
@@ -6817,6 +6834,13 @@ mod tests {
     /// Changes in a later window puts it in client.opt (never in its own
     /// file), and window 1 reads it back. The control: this window's own
     /// brightness stays as it read it.
+    #[test]
+    fn point_popups_are_kept_only_when_off() {
+        assert!(ClientOptions::default().point_popups && !ClientOptions::default().to_text().contains("point_popups"), "the game's, by default");
+        let t = ClientOptions { point_popups: false, ..Default::default() }.to_text();
+        assert!(t.contains("point_popups=off\n") && !ClientOptions::from_text(&t).point_popups, "{t}");
+    }
+
     #[test]
     fn buff_window_and_loading_tips_are_kept_only_when_off() {
         let d = ClientOptions::default();

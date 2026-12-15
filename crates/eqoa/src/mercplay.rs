@@ -47,8 +47,8 @@ pub enum MercKind {
 pub struct MercPlay {
     menu: Option<bool>,
     native_offer: Option<bool>,
-    native: crate::mercenarymenu::MercenaryMenu,
-    native_data: Option<net::mercmenu::Menu>,
+    pub(crate) native: crate::mercenarymenu::MercenaryMenu,
+    pub(crate) native_data: Option<net::mercmenu::Menu>,
     native_asked: u32,
     native_edit: Option<(net::mercmenu::Menu, u8)>,
     return_native: bool,

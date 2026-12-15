@@ -113,7 +113,7 @@ impl Play {
     }
 
     pub(crate) fn frame_mercenary_portrait(&mut self, lib: &esf::Library, g: &mut super::super::Gpu, now: i64, step: bool) {
-        if self.mode != MODE || self.merc.native.build {
+        if self.mode != MODE || self.merc.native.page != crate::mercenarymenu::OVERVIEW {
             self.merc.portrait = None;
             self.merc.portrait_key = None;
             return;
@@ -143,7 +143,7 @@ impl Play {
     }
 
     pub(crate) fn mercenary_portrait_visible(&self) -> bool {
-        self.mode == MODE && !self.merc.native.build && !crate::hideui::hidden() && !self.loading.up() && self.merc.portrait.is_some()
+        self.mode == MODE && self.merc.native.page == crate::mercenarymenu::OVERVIEW && !crate::hideui::hidden() && !self.loading.up() && self.merc.portrait.is_some()
     }
 
     pub(crate) fn draw_mercenary_portrait(&self, renderer: &render::Renderer, device: &render::wgpu::Device,
