@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Item comparison at the bank
+
+- At the bank's Bags page, comparing a piece of gear with many stats no longer
+  covers the item's name and stats. The item keeps its top lines, and the
+  comparison shows the stats that change first, as many as fit.
+
 ## 2026-12-15 · Browser play on iPhone and iPad
 
 - In the browser, the game no longer stops on an iPhone or iPad when the camera

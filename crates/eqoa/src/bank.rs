@@ -279,6 +279,25 @@ pub const GRIDS: [crate::bags::Grid; 2] = [crate::bags::Grid { origin: [24, 60],
 /// framed panel between the grids, over the text's last rows (frame points:
 /// left, top, right, bottom).
 pub const COMPARE_ROOM: [i32; 4] = [200, 52, 440, 268];
+/// The rows of the item's own text a comparison leaves at Bags (Heirloom
+/// petition 4686): its name and first stats.
+pub const MIN_TEXT_ROWS: i32 = 4;
+
+/// `c` trimmed to `room` points high: the lines that change kept before
+/// those that do not, in their order, as many as fit (at least one).
+pub fn fit_compare(mut c: crate::compare::Compare, room: i32) -> crate::compare::Compare {
+    if crate::compare::height(&c) <= room {
+        return c;
+    }
+    let mut lines: Vec<_> = c.lines.iter().filter(|l| l.diff() != 0).cloned().collect();
+    lines.extend(c.lines.iter().filter(|l| l.diff() == 0).cloned());
+    c.lines = lines;
+    while c.lines.len() > 1 && crate::compare::height(&c) > room {
+        c.lines.pop();
+    }
+    c
+}
+
 /// The Filter button under the text (frame points).
 pub const FILTER_BUTTON: [i32; 4] = [212, 276, 428, 297];
 /// The Sort button under the Filter's (petition 3843), frame points.
@@ -1008,8 +1027,12 @@ impl Bank {
         it.window.init(vui, r, [320, 160], 228, 12, 1);
         let text = wide(&it.text);
         // the comparison takes the panel's foot: the text the rows over it
-        let compare_h = compared.as_ref().map(|(c, _)| crate::compare::height(c).min(COMPARE_ROOM[3] - COMPARE_ROOM[1]));
-        let rows = compare_h.map_or(11, |h| ((COMPARE_ROOM[3] - h - 52) / 18).clamp(2, 11));
+        // (Heirloom petition 4686: a long comparison covered the item's name
+        // and stats; the text keeps MIN_TEXT_ROWS, the comparison what is
+        // left, its lines that change first)
+        let compared = compared.map(|(c, l)| (fit_compare(c, COMPARE_ROOM[3] - 52 - MIN_TEXT_ROWS * 18), l));
+        let compare_h = compared.as_ref().map(|(c, _)| crate::compare::height(c));
+        let rows = compare_h.map_or(11, |h| ((COMPARE_ROOM[3] - h - 52) / 18).clamp(MIN_TEXT_ROWS, 11));
         it.window.text_box(vui, r, &text, 0, 0, 218, rows, [0.0, 0.0, 0.0, 1.0], 2);
         let (gold, dim, white) = ([0.95, 0.82, 0.45, 1.0], [0.7, 0.62, 0.42, 1.0], [1.0; 4]);
         let pulse = 0.55 + 0.45 * ((now % 1000) as f32 / 1000.0 * std::f32::consts::TAU).cos();
@@ -1463,6 +1486,25 @@ mod tests {
         b.draw(&vui, &mut TextRaster::default(), &info, &v, &icon, &can_use, 0, &mut cues);
         assert!(!b.item.text.contains("Iron Helm"), "{}", b.item.text);
         crate::settings::testing::reset(false);
+    }
+
+    /// Heirloom petition 4686: a comparison of many stats covered the
+    /// item's name and stats at Bags. It is trimmed to leave the text
+    /// MIN_TEXT_ROWS, the lines that change kept first; the control: a short
+    /// comparison is left whole, in its order.
+    #[test]
+    fn a_long_comparison_leaves_the_items_name_and_stats() {
+        use crate::compare::{height, Compare, Line};
+        let room = COMPARE_ROOM[3] - 52 - MIN_TEXT_ROWS * 18;
+        let line = |stat, new, worn| Line { stat, new, worn };
+        let long = Compare { index: 0, replaced: vec![1], lines: (0..12).map(|i| line(i, if i % 3 == 0 { 5 } else { 2 }, 2)).collect(), usable: true };
+        assert!(height(&long) > room, "the case: {} over {room}", height(&long));
+        let fit = fit_compare(long.clone(), room);
+        assert!(height(&fit) <= room && !fit.lines.is_empty(), "{} over {room}", height(&fit));
+        assert!(fit.lines.iter().take(4).all(|l| l.diff() != 0), "the changes first: {:?}", fit.lines);
+        assert_eq!(((COMPARE_ROOM[3] - height(&fit) - 52) / 18).clamp(MIN_TEXT_ROWS, 11) * 18 + 52 <= COMPARE_ROOM[3] - height(&fit), true, "the text clear of it");
+        let short = Compare { index: 0, replaced: vec![1], lines: vec![line(1, 2, 2), line(2, 7, 2)], usable: true };
+        assert_eq!(fit_compare(short.clone(), room), short, "the control: whole, in order");
     }
 
     /// The bank's pages (petition 3297): on the item page R1 and L1 turn
