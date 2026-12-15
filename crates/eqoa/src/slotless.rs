@@ -1280,6 +1280,32 @@ pub fn helm_node(lib: &Library, id: u32, cs: &CSprite<Ee>, player: bool) -> i32 
     Human::shell_sources(lib, cs.sex != 0).find(|h| same_skeleton(&h.cs, cs, std::iter::empty())).map_or(own, |h| h.cs.node_ids[8])
 }
 
+/// A player's skeleton (`SHELLED`) keeps the bones its clothes hang on moving as
+/// far from the camera as the body the clothes are from does: each node's level
+/// (`VIHSprite`'s, past which `ProcessPlayList` gives it its rest frame) raised
+/// to the human's, or the troll's under a great skeleton. The disc rests a
+/// skeleton's three skirt bones from 5, for its bare bones wear no skirt; in a
+/// human's robe the skirt then stood still there while the legs walked through it
+/// (petition 4734). Nothing on an NPC, another body, or with the dressing off.
+pub fn keep_shell_moving(lib: &Library, id: u32, cs: &mut CSprite<Ee>, player: bool) {
+    if !player || !enabled() || !SHELLED.contains(&id) {
+        return;
+    }
+    let key = (id, lib.view());
+    let lods = SHELL_LODS.with(|s| s.borrow().get(&key).cloned()).unwrap_or_else(|| {
+        let made: Rc<Vec<i32>> = Rc::new(
+            Human::shell_sources(lib, cs.sex != 0)
+                .find(|h| same_skeleton(&h.cs, cs, std::iter::empty()))
+                .map_or_else(Vec::new, |h| h.cs.h.nodes.iter().map(|n| n.lod).collect()),
+        );
+        SHELL_LODS.with(|s| s.borrow_mut().insert(key, made.clone()));
+        made
+    });
+    for (n, &lod) in cs.h.nodes.iter_mut().zip(lods.iter()) {
+        n.lod = n.lod.max(lod);
+    }
+}
+
 /// The helm body `id` (`cs` its sprite, `player` a player's character) wears
 /// in armour set `set` and where (`SetHelm`): the set's helm sprite (`GetHelm`
 /// by the tables `t`) built in the library's view now, every layer of it in
@@ -1535,6 +1561,9 @@ thread_local! {
     /// Fits made, by body, art, what each slot wears and whether the legs
     /// are in a robe.
     static FITS: Cache<(i32, Era, Art, bool), Fit> = std::cell::RefCell::new(HashMap::new());
+    /// The levels of the body a `SHELLED` body's clothes are from, by body and
+    /// art (`keep_shell_moving`).
+    static SHELL_LODS: std::cell::RefCell<HashMap<(u32, Era), Rc<Vec<i32>>>> = std::cell::RefCell::new(HashMap::new());
     /// Textures' see-through texels, by DictID and art.
     static ALPHAS: Cache<(i32, Era), Alpha> = std::cell::RefCell::new(HashMap::new());
     /// Shells made, by body, art and what each slot wears.
@@ -3497,6 +3526,38 @@ mod tests {
     /// (`era::install`): `$EQOA_2002_ISO`, else the USA disc among
     /// the other disc builds. None (skipped, loudly) without
     /// either disc.
+    /// A skeleton's robe keeps swinging as far off as a human's (petition 4734,
+    /// a player: "skeleton legs clip heavily through robe at farther zoom
+    /// levels"): every bone a robed human's clothes are skinned to rests no
+    /// nearer on the skeleton than on the body the clothes are from. The control:
+    /// as the disc has them the three skirt bones (37 to 39) rest from the first
+    /// level, 5, while the legs' go on.
+    #[test]
+    fn a_skeletons_robe_swings_as_far_as_a_humans() {
+        let Some(lib) = disc() else { return };
+        let load = |id: i32| vi::character::load_csprite(&lib, lib.lookup(id).unwrap(), &mut vi::hsprite::AnimScene::default(), &mut vi::character::AnimCache::new(), &mut Rand(1)).unwrap();
+        let human = load(vi::hash::hash_resource_id("HumanMale") as i32);
+        for &id in SHELLED {
+            let mut cs = load(id as i32);
+            let was: Vec<i32> = cs.h.nodes.iter().map(|n| n.lod).collect();
+            keep_shell_moving(&lib, id, &mut cs, false);
+            assert_eq!(was, cs.h.nodes.iter().map(|n| n.lod).collect::<Vec<_>>(), "{id:08X}: an NPC as the PS2 has it");
+            keep_shell_moving(&lib, id, &mut cs, true);
+            let now: Vec<i32> = cs.h.nodes.iter().map(|n| n.lod).collect();
+            assert!(now.iter().zip(&was).all(|(n, w)| n >= w), "{id:08X}: none rests sooner");
+            if now.len() == human.h.nodes.len() {
+                assert_eq!(was[37..40], [0, 0, 0], "{id:08X}: the control");
+                assert!(now.iter().zip(&human.h.nodes).all(|(n, h)| *n >= h.lod), "{id:08X}: {now:?}");
+            } else {
+                assert_ne!(now, was, "{id:08X}: a great skeleton's, the troll's");
+            }
+        }
+        let mut other = load(NINE[0] as i32);
+        let was: Vec<i32> = other.h.nodes.iter().map(|n| n.lod).collect();
+        keep_shell_moving(&lib, NINE[0], &mut other, true);
+        assert_eq!(was, other.h.nodes.iter().map(|n| n.lod).collect::<Vec<_>>(), "another body's as they were");
+    }
+
     fn disc_2002() -> Option<Library> {
         let mut lib = disc()?;
         let y2002 = std::env::var_os("EQOA_2002_ISO").map(std::path::PathBuf::from).or_else(|| {

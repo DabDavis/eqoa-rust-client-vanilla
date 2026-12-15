@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Skeletons in robes
+
+- A skeleton's robe now keeps swinging with its steps when the camera is
+  farther away. It used to freeze, and the legs walked through it.
+
 ## 2026-12-15 · Blood count for vampires
 
 - If you have Feed, a blood icon now sits first in your buffs with the number

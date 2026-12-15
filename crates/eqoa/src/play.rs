@@ -1995,6 +1995,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     let prop = if sprite.is_none() && crate::decorlights::pet_art(e.drawn_model).is_some() { crate::petart::rig(&mut model) } else { None };
                     if let Some(cs) = sprite.as_mut() {
                         crate::racebody::grant(cs, e.drawn_model, player, races);
+                        crate::slotless::keep_shell_moving(lib, e.drawn_model, cs, player);
                         crate::raceemote::grant(lib, cs, &mut anims, e.drawn_model, player, races);
                         crate::raceemote::grant_moves(lib, cs, &mut anims, e.drawn_model, player, races);
                         crate::raceemote::grant_air(lib, cs, &mut anims, e.drawn_model, player, jumps);
@@ -2396,6 +2397,7 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
         crate::racebody::grant(cs, p.model, player, races);
         let anims = &mut p.anims;
         lib.with_view(p.era, || {
+            crate::slotless::keep_shell_moving(lib, p.model, cs, player);
             crate::raceemote::grant(lib, cs, anims, p.model, player, races);
             crate::raceemote::grant_moves(lib, cs, anims, p.model, player, races);
             crate::raceemote::grant_swim(lib, cs, anims, p.model, player, races);
@@ -4762,6 +4764,7 @@ impl Play {
             crate::racebody::grant(cs, model, true, self.session.creation.as_ref());
             let anims = &mut walker.anims;
             lib.with_view(lib.view_for(model as i32), || {
+                crate::slotless::keep_shell_moving(lib, model, cs, true);
                 crate::raceemote::grant(lib, cs, anims, model, true, self.session.creation.as_ref());
                 // a body with no monk's moves of its own kicks as the human
                 crate::raceemote::grant_moves(lib, cs, anims, model, true, self.session.creation.as_ref());

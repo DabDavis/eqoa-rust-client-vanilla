@@ -1014,7 +1014,9 @@ or a browser (each described where it lives below):
   the armor model formfitting"): it is built on HumanMale's skeleton, so HumanMale's own surfaces for
   each worn slot go on its bones, drawn from inside too (a hollow shell round thin bones: culled as a
   human's skin is, its far side was seen through), and its bones under them are hidden; where nothing
-  is worn they stay bare. Its helm goes on HumanMale's head node where its body names none (the 2002
+  is worn they stay bare. Its bones move as far from the camera as the human's do
+  (`slotless::keep_shell_moving`): the disc rests a skeleton's skirt bones from 5, and a robe stood still
+  there with the legs walking through it. Its helm goes on HumanMale's head node where its body names none (the 2002
   disc's skeleton, on the 2002 HumanMale's skeleton: `slotless::helm_node`), and sits so the skull
   stays inside it (the owner, 2026-11-09: "the skeleton helm has its head clipping out the back
   slightly"; `slotless::helm_fit`): that human's node carries none of the stretch SOE gave Frontiers'
