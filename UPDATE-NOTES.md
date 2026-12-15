@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-15 · Ray-traced shadows in motion
+
+- With Traced Light on, moving characters leave less of a grainy shadow
+  on the ground behind them. This also applies to shadows cast by torches
+  and other fixed lights.
+
 ## 2026-12-15 · Item comparison at the bank
 
 - At the bank's Bags page, comparing a piece of gear with many stats no longer

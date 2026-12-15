@@ -664,6 +664,8 @@ pub(crate) struct Uniform {
 /// (`sunrt.wgsl`'s `rt_lamp`).
 pub(crate) const STILL: u8 = 1;
 pub(crate) const MODELS: u8 = 2;
+/// Traced Light can recheck a shadow against just the posed models.
+const POSED: u8 = 4;
 
 /// An entry of the cutouts' table (`sunrt.wgsl`'s `RtGeo`): in the look
 /// test every geometry has one, for its colour at a bounce.
@@ -678,7 +680,7 @@ struct Geo {
     cut: f32,
     /// the look test's glow (RGB8, `Surface`)
     emissive: u32,
-    /// the look test's colour (linear), w unused
+    /// linear colour, w = 1 for geometry posed by bones (Traced Light)
     color: [f32; 4],
 }
 
@@ -1565,7 +1567,7 @@ impl Rt {
             }
             // the movers, placed already
             if let Some((blas, _)) = movers.blas.as_ref() {
-                put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0), MODELS);
+                put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0), MODELS | POSED);
             }
             for k in n..kept.used {
                 tlas[k as usize] = None;
@@ -1640,7 +1642,11 @@ impl Rt {
                     }
                 }
                 kept.push(b);
-                geos.push(geo.with(m.look.get(b).copied().unwrap_or(GREY)));
+                geo = geo.with(m.look.get(b).copied().unwrap_or(GREY));
+                if m.skinned || m.weighted {
+                    geo.color[3] = 1.0;
+                }
+                geos.push(geo);
             }
         }
         let batches = kept;

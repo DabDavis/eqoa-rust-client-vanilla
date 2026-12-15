@@ -182,7 +182,8 @@ fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
         let o = vec2<i32>(k & 1, k >> 1u);
         let at = clamp(vec2<i32>(b) + o, vec2<i32>(0), last);
         let v = textureLoad(gi_irr, at, 0);
-        if (v.w <= 0.0) {
+        // Negative depth marks a posed body in the previous frame.
+        if (v.w == 0.0 || (v.w < 0.0) != gi_posed(i)) {
             continue;
         }
         var s = vec3<f32>(0.0);
@@ -194,7 +195,7 @@ fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
         any_ += v.rgb * wb;
         any_s += s * wb;
         any_w += wb;
-        let e = abs(v.w - q.w) / tolerance;
+        let e = abs(abs(v.w) - q.w) / tolerance;
         let wd = wb * max(1.0 - e, 0.0);
         own += v.rgb * wd;
         own_s += s * wd;
