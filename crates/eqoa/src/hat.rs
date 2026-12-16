@@ -402,8 +402,47 @@ pub struct AnimalSeat {
     pub lean: f32,
 }
 
-/// The bodies with a seat of their own ([`AnimalSeat`]).
-pub const ANIMAL_SEATS: &[(u32, AnimalSeat)] = &[(PEGASUS, AnimalSeat { back: 0.22, down: 0.2, width: 0.65, tilt: 18.0, lean: 0.0 })];
+/// A wolf's (the druids' wolf forms): between the ears, tipped forward with
+/// the slope of the skull, as every four-legged form's.
+const WOLF: AnimalSeat = AnimalSeat { back: 0.2, down: 0.14, width: 0.72, tilt: 14.0, lean: -18.0 };
+/// The spiked wolf's, whose head is measured to the tips of its mane.
+const DIRE_WOLF: AnimalSeat = AnimalSeat { back: 0.24, down: 0.22, width: 0.75, tilt: 14.0, lean: -22.0 };
+const BEAR: AnimalSeat = AnimalSeat { back: 0.2, down: 0.14, width: 0.65, tilt: 14.0, lean: -22.0 };
+/// A lioness's, a leopard's, a panther's.
+const CAT: AnimalSeat = AnimalSeat { back: 0.25, down: 0.12, width: 0.65, tilt: 14.0, lean: -14.0 };
+const LION: AnimalSeat = AnimalSeat { back: 0.25, down: 0.12, width: 0.7, tilt: 14.0, lean: -25.0 };
+/// A rat's, whose head is measured across its whiskers.
+const RAT: AnimalSeat = AnimalSeat { back: 0.2, down: 0.4, width: 0.36, tilt: 14.0, lean: -8.0 };
+/// The feral gator's: small, behind the eyes on its long flat head.
+const GATOR: AnimalSeat = AnimalSeat { back: 0.16, down: 0.3, width: 0.5, tilt: 14.0, lean: -6.0 };
+
+/// The bodies with a seat of their own ([`AnimalSeat`]): the reindeer and the
+/// spells' four-legged forms (Heirloom ticket 4774, 2026-12-16: the hat
+/// floated over a wolf form).
+pub const ANIMAL_SEATS: &[(u32, AnimalSeat)] = &[
+    (PEGASUS, AnimalSeat { back: 0.22, down: 0.2, width: 0.65, tilt: 18.0, lean: 0.0 }),
+    (0x30F8_E15A, WOLF),
+    (0xAE64_AA61, WOLF),
+    (0xAE64_AA62, WOLF),
+    (0xF23F_517E, WOLF),
+    (0xAE64_AA63, DIRE_WOLF),
+    (0xF23F_517F, DIRE_WOLF),
+    (0x1517_DBC3, BEAR),
+    (0x1517_DBC4, BEAR),
+    (0x87D4_A9A6, BEAR),
+    (0x87D4_A9A7, BEAR),
+    (0x87D4_A9A8, BEAR),
+    (0x87D4_A9A9, BEAR),
+    (0x0614_BF03, CAT),
+    (0x0614_BF04, CAT),
+    (0xAC48_18AA, CAT),
+    (0x125E_78F2, CAT),
+    (0x485A_D952, LION),
+    (0x485A_D953, LION),
+    (0x1138_0781, RAT),
+    (0x8150_E6AF, RAT),
+    (0x3E0E_BFE1, GATOR),
+];
 
 /// The seat body `id` has of its own, if any.
 pub fn animal_seat(id: u32) -> Option<AnimalSeat> {
@@ -1184,6 +1223,27 @@ mod tests {
         assert!(lowest < head.1.y && lowest > head.1.y - 0.4 * (head.1.y - head.0.y), "its rim on the head's top: {lowest} vs {head:?}");
         assert!((hi.x - lo.x) < 1.2 * (head.1.x - head.0.x), "no wider than the head and its lean");
         assert!(hi.z < head.1.z && lo.z > head.0.z - 0.5 * (head.1.z - head.0.z), "between the ears, not over the muzzle: {lo} .. {hi}");
+    }
+
+    /// Every four-legged form with a seat of its own: the hat's rim down on its
+    /// head between the ears, not over it (a wolf form's floated), narrower
+    /// than the head and behind the muzzle's tip.
+    #[test]
+    fn an_animal_form_wears_a_hat_on_its_head() {
+        let Some(lib) = disc_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        for &(id, _) in ANIMAL_SEATS {
+            let (m, cs) = body(&lib, id);
+            let (node, hat) = hat_on_styled(&lib, id, &cs, true, GNOME_CAP, None, STYLE_SANTA).expect("a hat");
+            let head = head_bounds(&m, &cs, &[]).unwrap();
+            let size = head.1 - head.0;
+            let w = bind_world(&cs, node).unwrap();
+            let (lo, hi) = hat.pos.iter().map(|p| w.transform_point3(Vec3::from(*p))).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)));
+            assert!(lo.y < head.1.y - 0.05 * size.y && lo.y > head.0.y + 0.3 * size.y, "{id:08X}: its rim on the head: {lo} .. {hi}, head {head:?}");
+            assert!(hi.x - lo.x < 1.2 * size.x && hi.z < head.1.z, "{id:08X}: between the ears: {lo} .. {hi}, head {head:?}");
+        }
     }
 
     /// `moved`: the middle to the middle, scaled by the widths.

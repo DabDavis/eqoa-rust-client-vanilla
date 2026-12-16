@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Hats on animal forms
+
+- A Santa Hat now sits on your head in wolf, bear, lion, lioness, leopard,
+  panther, rat and feral gator forms. It used to float above it.
+
 ## 2026-12-16 · Heirloom Christmas event
 
 - The named king has a new surprise
