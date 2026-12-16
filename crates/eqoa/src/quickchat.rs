@@ -917,12 +917,12 @@ impl Menu4 {
     /// with none pressed, every other key go to the parent. True when it
     /// passes the key on.
     fn key_down(&mut self, key: i32) -> bool {
-        self.hold = 0;
         if key == key::L3 {
             return true;
         }
         if let Some(d) = direction(key) {
             self.dir = d;
+            self.hold = 0;
         }
         self.dir == -1
     }
@@ -932,7 +932,6 @@ impl Menu4 {
     /// without one) and opens its branch over this menu. True when it
     /// passes the key on (L3's release goes nowhere).
     fn key_up(&mut self, key: i32, sets: &TextSets, ctx: &mut Ctx) -> bool {
-        self.hold = -1;
         if key == key::L3 {
             return false;
         }
@@ -942,6 +941,7 @@ impl Menu4 {
         if direction(key) != Some(self.dir) {
             return true;
         }
+        self.hold = -1;
         let dir = self.dir;
         let pair = self.pair(sets, dir);
         let mut closed = false;
@@ -1528,6 +1528,19 @@ mod tests {
         }
         let ms = opened.expect("the editor opened");
         assert!((480.0..=540.0).contains(&ms), "opened after {ms:.0} ms");
+    }
+
+    #[test]
+    fn quick_chat_hold_survives_releasing_the_open_key() {
+        let mut q = chat();
+        q.open();
+        let mut t = Run::new(q);
+        t.frame(&[(20, true)]); // PC down arrow
+        t.frame(&[(122, false)]); // release Z while still holding Down
+        for _ in 0..14 {
+            t.frame(&[]);
+        }
+        assert_eq!(t.q.active(), Some(Active::Editor(0)));
     }
 
     /// The editor: the name through the edit box, the line made a command
