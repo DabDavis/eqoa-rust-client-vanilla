@@ -35,7 +35,10 @@ struct Known {
 /// The Icetomb arena's "Carol of the Bells (The Black Crown)": Leontovych's
 /// carol arranged for the encounter (VSCO 2 CE's CC0 orchestra and synthesized
 /// bells), 109.227 s, looped whole.
-const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d523f0725674651b9c70232947924f12080fa35e909e11d283250febd5f4e1bb" }];
+const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d523f0725674651b9c70232947924f12080fa35e909e11d283250febd5f4e1bb" },
+    // The victory film shares the pinned fetch/cache, never the looping disc.
+    Known { name: crate::finale::NAME, size: 68_062_024, sha256: "5a7cd1ad22b8394506f6862c0aaada9cb41b5b62b826b3b52730aea1afea8b7a" },
+];
 
 /// The BGM path a track plays under (`play_bgm`'s, the device's request).
 pub fn bgm_path(name: &str) -> String {
@@ -61,6 +64,7 @@ static TRACKS: Mutex<Option<HashMap<String, Arc<LoopTrack>>>> = Mutex::new(None)
 /// it is asked for (None meanwhile, and for a name the client does not know or
 /// whose fetch failed: the battle music plays).
 pub fn want(name: &str) -> Option<String> {
+    if name == crate::finale::NAME { return None; }
     (load(name) == Some(Load::Ready)).then(|| bgm_path(name))
 }
 
@@ -91,10 +95,14 @@ fn done(k: &'static Known, got: Result<Vec<u8>, String>) {
         if hex(&Sha256::digest(&b)) != k.sha256 {
             return Err("not the track this client knows (its SHA-256 differs)".into());
         }
-        LoopTrack::from_spui(&b).map_err(str::to_string)
+        if k.name == crate::finale::NAME {
+            return crate::finale::install(b).map(|_| None);
+        }
+        LoopTrack::from_spui(&b).map(Some).map_err(str::to_string)
     });
     let state = match r {
-        Ok(t) => {
+        Ok(None) => Load::Ready,
+        Ok(Some(t)) => {
             TRACKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(snd::driver::cd_name(&bgm_path(k.name)), Arc::new(t));
             crate::say(&format!("arena music: {} in", k.name));
             Load::Ready

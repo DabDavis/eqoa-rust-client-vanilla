@@ -4947,7 +4947,11 @@ impl Play {
                 // a server's word on a monster with nothing to say
                 // (`world.mob_info`): its name and level, for the info window
                 Event::MobInfo { id, level, name, extra } => self.mob_info_shown(id, level, name, extra, now),
-                Event::RaidRoll(r) => self.raid_roll(r),
+                Event::RaidRoll(r) => {
+                    // Network delay must never hide the first live roll behind a film.
+                    if r.seconds > 0 { self.cutscene.finale.stop(); }
+                    self.raid_roll(r);
+                }
                 Event::ReadyCheck(c) => self.ready_check(c),
                 Event::MasterLoot(m) => self.master_loot(m),
                 Event::GroupInvite { id, name, .. } => {
@@ -5041,7 +5045,13 @@ impl Play {
                 }
                 Event::Opcode { op: crate::cutscene::OP, data } => {
                     let active = self.cutscene.active();
-                    if let Some(b) = self.cutscene.message(&data,game_ms) { self.session.send(&b); }
+                    if data == crate::finale::OFFER {
+                        self.cutscene.finale.offer();
+                    } else if data.first() == Some(&crate::finale::START) {
+                        if !active && !self.loading() {
+                            self.cutscene.finale.start(&data, self.player.world, game_ms, self.options.music_volume.0);
+                        }
+                    } else if let Some(b) = self.cutscene.message(&data,game_ms) { self.session.send(&b); }
                     if data == [0, 1] {
                         self.session.send(crate::cutscene::ANNOUNCEMENT_CAP);
                         self.session.send(crate::cutscene::SACRIFICE_CAP);
@@ -5673,6 +5683,10 @@ impl Play {
                 crate::options::OptionsUp::Apply | crate::options::OptionsUp::Transfer(_) => {}
             }
         }
+        // Preload on entry, including for players running without audio.
+        if self.cutscene.finale.preload(self.player.world) {
+            self.session.send(crate::finale::READY);
+        }
         if let Some(s) = sound.as_deref_mut() {
             s.battle_option = self.options.battle as i32;
             // Start the fetch during loading, before cutscene_ready can reply.
@@ -6189,7 +6203,7 @@ impl Play {
         // the GM's move (MoveToGrid) and DrawPosition's lines (`adminplay`)
         self.admin_frame(walker);
         self.frame_mercenary_portrait(lib, &mut g, game_ms, game_frame);
-        if self.is_dead() { self.end_cutscene(); }
+        if self.is_dead() && !self.cutscene.finale.active() { self.end_cutscene(); }
         let at = walker.eye_position();
         let look = at + glam::Vec3::from(walker.eye.direction.to_array()) * 10.0;
         self.scene_mark = Some((at.to_array(), look.to_array()));

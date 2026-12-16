@@ -96,6 +96,7 @@ mod guild;
 mod bgm;
 // a dungeon's own music, fetched from the game's site (`Sound::battle_music`)
 mod arenamusic;
+mod finale;
 mod bindpage;
 mod binds;
 mod blacksmith;
