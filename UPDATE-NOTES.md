@@ -5,11 +5,9 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-16 · The Named King in Icetomb
+## 2026-12-16 · Heirloom Christmas event
 
-- On Heirloom, the raid gathers for a short scene when the Named King falls.
-  You can skip it without interrupting anyone else. Loot opens for the raid
-  after the scene, with your usual loot rules and the full time to roll.
+- The named king has a new surprise
 
 ## 2026-12-16 · Graphics driver resets on Windows
 

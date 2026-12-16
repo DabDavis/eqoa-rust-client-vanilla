@@ -1350,7 +1350,7 @@ or a browser (each described where it lives below):
 - **Hide UI** (H): everything drawn over the world hidden until H again or a
   window opens.
 - **Dungeon introductions** play on first entry to an instance with an authored camera path. The server holds combat for players still loading or watching. Escape, Start, Triangle and the on-screen Skip control end your own tour. Use `/scenemark` to capture a camera position and look point for the server’s Cutscene Studio.
-- **The Named King** on Heirloom brings the raid back together for a short scene at the end of Icetomb. Skip ends playback only for you. If the movie is unavailable, you can still take part in loot. The usual loot timers start after the raid finishes watching.
+- **Heirloom Christmas event** — The named king has a new surprise
 - **Freecam** (F2, or `/freecam`; the server owner's of 2026-12-08, for videos
   and screenshots; `freecam`): the camera leaves the character and
   flies on its own within 28 of the head in every direction (it clears
