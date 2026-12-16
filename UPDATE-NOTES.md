@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Freecam goes twice as far
+
+- **Freecam** (F2 or /freecam) now flies the camera up to **56 away from your
+  character**, twice as far as before: high enough to look down on Freeport's
+  walls from about 20 bodies over them. It still never goes through a wall, a
+  floor or a roof, your character can still be attacked while the camera is
+  away, and dying, zoning or being moved away still ends it.
+
 ## 2026-12-16 · Hats on animal forms
 
 - A Santa Hat now sits on your head in wolf, bear, lion, lioness, leopard,

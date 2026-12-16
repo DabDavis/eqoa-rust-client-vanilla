@@ -56,12 +56,13 @@ use vi::vect::Vect3;
 /// distance in all directions". A body is 1.8 (the walk's, `m_parm30`).
 /// Freeport's walls stand 21 over its streets (their tops at 75, their
 /// towers to 89; the street by the bank at 54.1: read off the world's
-/// collision along the walls north and south of Banker Cordin), so 28 from
-/// the head (1.68 over the feet) takes the camera 8.8 over the walls' tops
-/// straight up from the street: 4.9 bodies (`over_freeports_walls`), 16
-/// bodies in all. 25 bodies (45) would be 13 bodies over the walls: the
-/// walls' measure is the one taken.
-pub const REACH: f32 = 28.0;
+/// collision along the walls north and south of Banker Cordin). The walls'
+/// measure was taken first, 28; then the owner, 2026-12-16: "double the
+/// range but keep the limitations". So 56 from the head (1.68 over the feet)
+/// takes the camera 36.8 over the walls' tops straight up from the street:
+/// 20.4 bodies (`over_freeports_walls`), 31 bodies in all. The walls, the
+/// character left open to attack and the ends (`Cam::step`) are as before.
+pub const REACH: f32 = 56.0;
 
 /// The camera's sphere: the game camera's `m_collisionRadius`.
 pub const RADIUS: f32 = 0.5;
@@ -527,7 +528,7 @@ mod tests {
         let at = Vec3::new(0.0, 4.0, -8.0);
         let c = Cam::start(&eye(at, Vec3::Z), head, &mut room, -1);
         assert_eq!(c.at, at, "where the follow orbit was");
-        let c = Cam::start(&eye(Vec3::new(0.0, 1.68, -50.0), Vec3::Z), head, &mut room, -1);
+        let c = Cam::start(&eye(Vec3::new(0.0, 1.68, -100.0), Vec3::Z), head, &mut room, -1);
         assert!((c.at.distance(head) - REACH).abs() < 1e-3);
     }
 
@@ -565,7 +566,7 @@ mod tests {
         let mut c = Cam::start(&eye(Vec3::new(x, feet + 4.0, z), Vec3::Z), head, &mut world, -1);
         assert!(run(&mut c, &mut world, head, Input { rise: 1.0, ..Default::default() }, 30 * 10));
         let over = (c.at.y - 75.0) / 1.8;
-        assert!((4.0..=5.0).contains(&over), "{over} bodies over the wall ({:?})", c.at);
+        assert!((20.0..=21.0).contains(&over), "{over} bodies over the wall ({:?})", c.at);
         // north into the wall, 14 up it, under its top
         let (wx, wz) = (x - 40.0, z + 192.0);
         let g = crate::walker::ground(&mut world, wx, wz).expect("the street by the wall");
