@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Sun Shadows on Radeon
+
+- Fixed a crash on some AMD Radeon graphics cards when turning on Sun Shadows
+  with Traced Light enabled or entering the world with both already on.
+
 ## 2026-12-16 · Freecam goes twice as far
 
 - **Freecam** (F2 or /freecam) now flies the camera up to **56 away from your
