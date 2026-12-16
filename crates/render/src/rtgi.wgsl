@@ -544,30 +544,21 @@ fn sun_at(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return u.sun.rgb * c;
 }
 
-// How far along a ray from `o` toward `d` (as far as `tmax`) the first thing
-// through `mask` stops it, -1 for nothing; as `sunrt.wgsl`'s `rt_lamp`, a hit
-// within `RT_NEAR` (a thin thing's underside) counting only if something
-// past it stops the ray too.
-fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
-    var t = -1.0;
-    var start = 0.01;
-    for (var k = 0; k < 2; k++) {
-        var rq: ray_query<vertex_return>;
-        rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, tmax, o, d));
-        while (rayQueryProceed(&rq)) {
-            let c = rayQueryGetCandidateIntersection(&rq);
-            if (solid(c)) {
-                rayQueryConfirmIntersection(&rq);
-            }
+// A lamp ray only needs to know whether it is blocked. The old two-pass
+// query retried a near hit from RT_NEAR, ignoring the near hit unless the
+// ray itself ended within RT_NEAR. Start directly at that same threshold.
+// This avoids a nested ray-query loop in the Vulkan Traced Light shader.
+fn lamp_blocked(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> bool {
+    let start = select(0.01, RT_NEAR, tmax > RT_NEAR);
+    var rq: ray_query<vertex_return>;
+    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (solid(c)) {
+            rayQueryConfirmIntersection(&rq);
         }
-        let c = rayQueryGetCommittedIntersection(&rq);
-        t = select(c.t, -1.0, c.kind == RAY_QUERY_INTERSECTION_NONE);
-        if (t < 0.0 || t >= RT_NEAR || tmax <= RT_NEAR) {
-            break;
-        }
-        start = RT_NEAR;
     }
-    return t;
+    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
 // The fixed lamps' shadows at `x` (the structure's space) facing `n`, two
@@ -644,7 +635,7 @@ fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         let mask = select(0xFFu, 1u, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
         var seen = 1.0;
         let reach = dist - LAMP_NEAR;
-        if (reach > 0.02 && lamp_hit(x, v / dist, reach, mask) >= 0.0) {
+        if (reach > 0.02 && lamp_blocked(x, v / dist, reach, mask)) {
             seen = 0.0;
         }
         // the picked lamp's share of each colour over its chance of the pick
