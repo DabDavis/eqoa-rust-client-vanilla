@@ -5,6 +5,35 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Targeting, groups and fights
+
+- **Auto Target** picks a creature fighting your group member or pet even when
+  only the other player is told of the hits.
+- A fallen group member stays selected for resurrection while attackers hit
+  you, and a selected group member who moves out of view stays selected.
+- After you accept the invitation to rejoin your group, your groupmates' health
+  bars show even when everyone is standing still.
+- Your character stops swinging when its target dies or disappears, with the
+  attack button held too. The corpse stays selected for looting.
+
+## 2026-12-16 · Keys, chat and touch
+
+- A movement key no longer sticks when the system reports its release under
+  another name.
+- In Quick Chat you can let go of the key that opened the menu while you hold an
+  arrow to edit its shortcut.
+- Holding a scroll key at the end of the chat history rings the bell once, not
+  over and over.
+- On a touch screen, the map's own buttons (Quests and the others) work where a
+  virtual controller button lies under them.
+
+## 2026-12-16 · Goldfeather Eyrie and the Mac's first start
+
+- Taking the coach to Goldfeather Eyrie after visiting the Warrens lands you on
+  the ice at the stable instead of dropping you through it.
+- On a Mac, choosing the disc at the first start comes before the game's window
+  opens, where it used to crash.
+
 ## 2026-12-16 · Port spots on the map
 
 - The map and the minimap now mark where **wizard and druid ports** land: a blue
