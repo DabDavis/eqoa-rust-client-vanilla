@@ -19,6 +19,8 @@
 //! - A group casts once relit, and at once when uploaded with them on.
 //! - A model cleared of casting (`GpuModel::casts`: a Wisp's) casts nothing
 //!   and is drawn into no cascade; the control, the same box casting.
+//! - A zone's terrain, cut into chunks a cascade draws only where they can
+//!   land in it, casts byte for byte as the same terrain drawn whole.
 //! Needs a graphics adapter (any backend); without one it says so and passes.
 
 use glam::{Mat4, Vec3};
@@ -587,4 +589,75 @@ fn a_running_box_casts_where_it_is_each_frame() {
 /// Where cascade `c` ends before the camera (`render::sunshadow::ENDS`).
 fn sunshadow_end(c: usize) -> f32 {
     render::sunshadow::ENDS[c]
+}
+
+/// A zone's terrain as the game uploads it (`eqoa::scene`): one model of
+/// one instance, the zone's size, of thousands of triangles in patches;
+/// here a ground of unit cells `half` out each way at y 0 with a ridge along
+/// z at x 3, two high, which shadows the ground beyond it.
+fn terrain(half: i32) -> esf::Model {
+    let mut m = esf::Model::default();
+    let n = 2 * half + 1;
+    for z in -half..=half {
+        for x in -half..=half {
+            let y = if x == 3 { 2.0 } else { 0.0 };
+            m.pos.push([x as f32, y, z as f32]);
+            m.uv.push([0.0, 0.0]);
+            m.normal.push([0.0, 1.0, 0.0]);
+            m.color.push([0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    // in tiles of 8 by 8 cells, as a zone's terrain comes in patches: a
+    // chunk's triangles near one another
+    let mut indices = Vec::new();
+    for tz in (0..n - 1).step_by(8) {
+        for tx in (0..n - 1).step_by(8) {
+            for z in tz..(tz + 8).min(n - 1) {
+                for x in tx..(tx + 8).min(n - 1) {
+                    let k = (z * n + x) as u32;
+                    let (a, b, c, d) = (k, k + n as u32, k + n as u32 + 1, k + 1);
+                    // facing up (the floor's winding)
+                    indices.extend([a, b, c, a, c, d]);
+                }
+            }
+        }
+    }
+    m.batches = vec![esf::Batch { material: 0, layers: vec![layer(0, 0)], indices, lod: None }];
+    m
+}
+
+/// A zone's terrain is cut into chunks of triangles with their own boxes,
+/// and a cascade draws only those that can land in it
+/// (`render::sunshadow`, `Member::chunks`): every frame is byte for byte the
+/// one the same terrain kept whole draws (a second instance, far off, keeps
+/// a member whole), near the origin and out at Freeport's x 25,300, as the
+/// camera moves over it and the sun turns. The ridge's shadow is there in
+/// both.
+#[test]
+fn a_terrain_in_chunks_casts_as_the_whole_of_it() {
+    let Some(g) = gpu() else { return };
+    let none = |_: i32| None;
+    let ground = terrain(120);
+    for origin in [Vec3::ZERO, FREEPORT] {
+        let run = |instances: &[[[f32; 4]; 4]]| {
+            let mut r = renderer(&g, true);
+            let group = r.upload_group(&g.device, &g.queue, &[GroupPart { model: &ground, instances, statics: &[], moves: false, baked: false }], &none);
+            (0..6)
+                .map(|k| {
+                    let sun = Vec3::new(1.0, -1.0 - 0.1 * k as f32, 0.2);
+                    let f = shot(&g, &mut r, &view(origin + Vec3::new(1.5 * k as f32, 0.0, 0.0), sun), &[Draw::Group(&group)]);
+                    let (_, draws) = r.sun_shadow_drawn().unwrap();
+                    assert!(draws > 0, "at {origin}: frame {k} drew into the map");
+                    f
+                })
+                .collect::<Vec<_>>()
+        };
+        let cut = run(&[at(origin, Mat4::IDENTITY)]);
+        let whole = run(&[at(origin, Mat4::IDENTITY), at(origin + Vec3::new(100_000.0, 0.0, 0.0), Mat4::IDENTITY)]);
+        for (k, (a, b)) in cut.iter().zip(&whole).enumerate() {
+            assert!(a == b, "at {origin}: frame {k} as the whole terrain draws it");
+        }
+        let first = &cut[0];
+        assert!(red(first, pixel(4.5, 0.0)) + 0.1 < red(first, pixel(-6.0, 0.0)), "at {origin}: the ridge's shadow: {} against {}", red(first, pixel(4.5, 0.0)), red(first, pixel(-6.0, 0.0)));
+    }
 }

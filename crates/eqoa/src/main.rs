@@ -49,6 +49,8 @@ mod era;
 #[cfg(target_os = "macos")]
 mod macos;
 mod cape;
+// the player's own order of their characters at character select
+mod charorder;
 mod chat;
 mod dialog;
 mod attackclock;
@@ -84,6 +86,7 @@ mod icon_art;
 mod saveicon;
 mod editbox;
 mod clipboard;
+mod focus;
 mod fog;
 mod frames;
 mod group;
@@ -91,15 +94,25 @@ mod guild;
 // the music read whole before it plays: off a page's disc, read
 // asynchronously, and natively on a thread of its own
 mod bgm;
+// a dungeon's own music, fetched from the game's site (`Sound::battle_music`)
+mod arenamusic;
 mod bindpage;
 mod binds;
 mod blacksmith;
 mod bugnote;
 mod crashfile;
+// the settings taken from one device to another: kept on the server by the
+// account (go-eqoa-server's 0x7EB8) or copied as a code (Extended > Other >
+// Settings Transfer)
+mod acctsettings;
 mod gear;
 mod gram;
 mod mailattach;
 mod hideui;
+mod freecam;
+#[cfg(not(target_arch = "wasm32"))]
+mod fpsmeter;
+mod feet;
 mod jump;
 mod livewords;
 mod hud;
@@ -112,11 +125,15 @@ mod rollwnd;
 mod masterloot;
 mod damage;
 mod numcolor;
+mod numsize;
+mod minimapcolor;
 mod autocast;
 mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;
 mod decorlights;
+mod cinderpool;
+mod cutscene;
 mod ride;
 mod npctint;
 mod petart;
@@ -128,6 +145,7 @@ mod hudmenu;
 mod influence;
 mod input;
 mod macropage;
+mod macrogems;
 mod macros;
 // the page's gamepads (the browser build), checked natively by its tests
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -140,11 +158,18 @@ mod groupsearch;
 mod inventory;
 mod hidelook;
 mod itemlink;
+mod mobwnd;
+mod pages;
 mod itemmenu;
+mod itemquickbar;
+mod bags;
+mod compare;
 mod mercwnd;
+mod mercenarymenu;
 mod classmastery;
 mod cs;
 mod faction;
+mod factiontrack;
 mod fishing;
 mod duel;
 mod duelwnd;
@@ -155,6 +180,11 @@ mod loot;
 mod map;
 // the memory the log carries (F3 crash 20261026-220031)
 mod mem;
+/// A page's allocator: the system's, an allocation it refuses remembered
+/// for the crash report (`mem::Watched`, petition 5666).
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static ALLOCATOR: mem::Watched = mem::Watched;
 mod merchant;
 mod modules;
 mod mouse;
@@ -162,35 +192,49 @@ mod multibox;
 mod quantity;
 mod questguide;
 mod questlog;
+mod questtrack;
 mod tracker;
 mod quickchat;
 mod racebody;
 mod raceemote;
 mod seabody;
+mod classlabel;
 mod racelabel;
 mod raceopts;
 mod wisp;
 mod hat;
 mod toys;
 mod record;
+mod bestiary;
+mod memoryboard;
+mod memoryform;
 mod alarm;
 mod startmenu;
 mod textlist;
 mod trade;
 mod trainer;
+mod statwnd;
 mod trails;
 mod options;
 // a web page opened from the game (Station's Forgot Password on our server):
 // the system's browser, a page's new tab, Android's intent
 mod openurl;
+// Graphics Preset: Low, Medium, High, Ultra, and a new install's by its device
+mod presets;
 mod settings;
+// a pack's levels compressed to BC7 (`texcache`); a page and a phone draw
+// no BCn (and Intel's encoder has no x86_64 Android kernel)
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod bc7;
 mod texcache;
 mod texpack;
 mod social;
 mod wholist;
 mod zones;
+mod darkzones;
 mod skyisles;
 mod flora;
+mod ground;
 mod fx;
 mod fxview;
 mod dressview;
@@ -199,6 +243,7 @@ mod particles;
 mod patcher;
 mod play;
 mod pointer;
+mod scrollbar;
 mod pregame;
 mod rings;
 mod scene;
@@ -227,6 +272,7 @@ mod updatewnd;
 mod viewer;
 mod wndlist;
 mod walker;
+mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;
@@ -538,6 +584,33 @@ fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Some("rumble") => input::check_motors(10_000)?,
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        Some("cutscene-preview") => {
+            let [_, file, zone, out, options @ ..] = args else {
+                return Err("usage: cutscene-preview <world file> <zone index> <out.png> [ultra|current] [actor placement.json]".into());
+            };
+            let (preset, actor) = match options {
+                [] => ("ultra", None),
+                [preset] => (preset.as_str(), None),
+                [preset, actor] => (preset.as_str(), Some(std::path::Path::new(actor))),
+                _ => return Err("expected a graphics preset and optional actor placement".into()),
+            };
+            let ultra = match preset {
+                "ultra" => true,
+                "current" => false,
+                _ => return Err("cutscene preview preset must be ultra or current".into()),
+            };
+            let (mut lib, mut source) = source(file, &["walk".into(), zone.clone()])?;
+            let font = "ARIALUI.CSF";
+            lib.add(font, esf::Container::open(disc(None)?.read(font)?)?);
+            if actor.is_some() {
+                let mut iso = disc(None)?;
+                for name in ["ITEM.ESF", "SPELLFX.CSF"] {
+                    lib.add(name, esf::Container::open(iso.read(name)?)?);
+                }
+            }
+            viewer::cutscene_preview::render(&mut lib, &mut source, out, ultra, actor)?;
+        }
         Some("view") | Some("shot") => {
             let shot = args[0] == "shot";
             let usage = "usage: eqoa view <file> [model] [tint=RRGGBBAA] [glow=RRGGBBAA] | eqoa view <world> zone <n> | eqoa shot <same> <out.png> [camera...]";
@@ -557,7 +630,9 @@ fn run(args: &[String]) -> Result<()> {
                     viewer::Source::Walk { .. } => (None, script_args(nums)?),
                     _ => (camera_args(&src, nums)?, None),
                 };
-                viewer::shot(&mut lib, &src, cam, script, (960, 540), out)?;
+                // `EQOA_SHOT_SIZE=WxH`: another size than 960x540
+                let size = std::env::var("EQOA_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 540));
+                viewer::shot(&mut lib, &src, cam, script, size, out)?;
             } else {
                 let (lib, src) = source(file, rest)?;
                 viewer::run(lib, tinted(src, tint)?)?;
@@ -860,14 +935,7 @@ pub fn world_library(player: &net::session::Player) -> Result<(esf::Library, vie
     // A server's patch's own art (`s2`: where CLIENT reads the card's added
     // art, the reference server's S2 reads its ss-art.csf, robes 4 and 5), out of the
     // server's folder.
-    if let Some(path) = s2::get().art_path() {
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| esf::Container::open(b).map_err(|e| format!("{e:?}"))) {
-            Ok(c) => {
-                lib.add(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_uppercase()), c);
-            }
-            Err(e) => eprintln!("s2: {}: {e}", path.display()),
-        }
-    }
+    s2::get().load_patch_art(&mut lib, |message| eprintln!("{message}"));
     // the disc's art that draws everywhere (`discart`: Highpass's papered
     // board), after every file the game reads: it fills only what they lack
     // (a page reads it in its own world loader, `web::disc`)

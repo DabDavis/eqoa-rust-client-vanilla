@@ -35,6 +35,7 @@ pub mod lightning;
 pub mod pad;
 pub mod particle;
 pub mod pick;
+pub mod posemany;
 pub mod quat;
 pub mod scene;
 pub mod textset;

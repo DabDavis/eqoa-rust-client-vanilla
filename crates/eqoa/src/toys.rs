@@ -867,6 +867,58 @@ pub fn iced(auras: &[net::entity::PieceAura; net::entity::AURAS]) -> bool {
 mod tests {
     use super::*;
 
+    /// A bulb a long cape's [`OFF_SHARE`] off it (1.6 high), its glow
+    /// [`BULB_SHARE`] across, the cape seen at 45 degrees from 2 to 11 away
+    /// (as the follow camera zooms), drawn as the game draws a worn string
+    /// (`decorlights::batches_in`): every corner of the glow is in front of
+    /// the cape, it is where it was on the screen and as large (its direction
+    /// from the eye, its size over its depth), and still behind the cord. The
+    /// control: where its bulb is (`decorlights::lifted` by nothing), the cape
+    /// cuts the glow's lower corners.
+    #[test]
+    fn a_glow_lifted_off_the_cape() {
+        let h = 1.6;
+        let (off, size) = (OFF_SHARE * h, BULB_SHARE * h);
+        let n = Vec3::new(0.0, 1.0, 1.0).normalize();
+        let bulb = Vec3::new(25300.0, 50.0, 1300.0);
+        let surface = bulb - n * off;
+        // the glow's corners, turned to the eye (its view's up and side)
+        let corners = |c: Vec3, half: f32, e: Vec3| {
+            let fwd = (c - e).normalize();
+            let side = fwd.cross(Vec3::Y).normalize();
+            let up = side.cross(fwd);
+            [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(a, b): (f32, f32)| c + side * (a * half) + up * (b * half))
+        };
+        let in_front = |p: Vec3| (p - surface).dot(n) > 0.0;
+        let string = net::decor::LightString {
+            anchor: net::decor::Anchor::World(0),
+            effect: net::decor::Effect::Steady,
+            period: PERIOD,
+            size,
+            bright: BRIGHT,
+            cord: CORD,
+            cord_width: CORD_SHARE * h,
+            cord_sag: 0.06,
+            colors: COLORS.to_vec(),
+            bulbs: vec![net::decor::Bulb { at: bulb.to_array(), color: 0, phase: 0 }, net::decor::Bulb { at: (bulb + Vec3::X * 0.1).to_array(), color: 0, phase: 0 }],
+            look: Default::default(),
+        };
+        let d = net::decor::Decor { strings: vec![string], ..Default::default() };
+        for dist in [2.0f32, 4.0, 8.0, 11.0] {
+            let eye = bulb + Vec3::new(0.0, 0.0, 1.0) * dist;
+            let quads: Vec<render::billboard::Quad> = crate::decorlights::batches_in(&d, 0, eye.to_array(), 0).into_iter().flat_map(|b| b.quads).collect();
+            let q = quads.iter().min_by(|a, b| Vec3::from(a.center).distance(bulb).total_cmp(&Vec3::from(b.center).distance(bulb))).unwrap();
+            let half = q.half[0] * dist / (Vec3::from(q.center) - eye).length();
+            assert!(!corners(bulb, half, eye).iter().all(|&p| in_front(p)), "{dist}: the control, at its bulb, cut");
+            assert!(corners(Vec3::from(q.center), q.half[0], eye).iter().all(|&p| in_front(p)), "{dist}: lifted, whole");
+            let cord = crate::decorlights::NUDGE + crate::decorlights::NUDGE_PER * dist;
+            assert!((Vec3::from(q.center) - bulb).length() < cord, "{dist}: behind the cord");
+            assert!((Vec3::from(q.center) - bulb).length() > 0.5 * cord, "{dist}: lifted");
+            let (before, after) = (bulb - eye, Vec3::from(q.center) - eye);
+            assert!(before.normalize().dot(after.normalize()) > 1.0 - 1e-5, "{dist}: where it was on the screen");
+        }
+    }
+
     /// A strip of a cape: a 1 by 2 sheet in the xy plane behind the body
     /// (z -0.2), cut in quads; the bulbs go round its whole outline (its
     /// sides top to bottom, its top and its hem), down its middle and across

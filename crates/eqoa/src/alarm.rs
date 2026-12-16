@@ -63,6 +63,21 @@ pub fn local_time() -> (i32, i32, i32, i32, i32, i32) {
     }
 }
 
+/// The Unix time `secs` in the player's time where the zone is known (a
+/// page's, a Unix's), else UTC, as `local_time` reads the clock (Settings
+/// Transfer's dates, `acctsettings::list_text`).
+pub fn local_at(secs: i64) -> (i32, i32, i32, i32, i32, i32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
+        (d.get_full_year() as i32, d.get_month() as i32 + 1, d.get_date() as i32, d.get_hours() as i32, d.get_minutes() as i32, d.get_seconds() as i32)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        native_local(secs).unwrap_or_else(|| civil(secs))
+    }
+}
+
 /// `localtime_r`'s first nine fields (`struct tm` begins with them on every
 /// libc).
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -84,7 +99,7 @@ fn native_local(_secs: i64) -> Option<(i32, i32, i32, i32, i32, i32)> {
 
 /// UTC from the Unix time, where the zone is not known.
 #[allow(dead_code)]
-fn civil(secs: i64) -> (i32, i32, i32, i32, i32, i32) {
+pub(crate) fn civil(secs: i64) -> (i32, i32, i32, i32, i32, i32) {
     let (days, s) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Howard Hinnant's civil_from_days
     let z = days + 719_468;

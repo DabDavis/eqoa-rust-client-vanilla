@@ -13,6 +13,7 @@
 //! the map's middle while it is open).
 
 use super::cells::{Cells, OVERVIEW, TILE};
+
 use super::picture;
 use super::store::{Got, Store};
 use crate::stream::ZoneSource;
@@ -73,7 +74,7 @@ pub fn tile_view(rect: [f32; 4]) -> render::View {
         clear: Vec3::from(VOID),
         sky_view_proj: None,
         sky_fog: 0.0,
-        storm_fog: false,
+        storm_fog: 0.0,
         // the PS2's light: Dynamic Lighting never on a tile
         lights: None,
     }
@@ -189,7 +190,9 @@ pub struct Builder {
     shot: Option<TileShot>,
     /// overview cells to put on the screen: (zone, `OVERVIEW` across, RGBA)
     pub cells_out: Vec<(usize, Vec<u8>)>,
-    /// tiles to put on the screen: (zone, `TILE` across, RGBA)
+    /// a tile's texels across (`TILE`, or `TILE_HD` with HD Map on)
+    pub tile: u32,
+    /// tiles to put on the screen: (zone, `tile` across, RGBA)
     pub tiles_out: Vec<(usize, Vec<u8>)>,
     /// tiles asked of the cache and not come yet
     tiles_asked: BTreeSet<usize>,
@@ -216,7 +219,7 @@ impl Builder {
             s.list();
         }
         let zones = (0..n).map(|z| if cells.cell_of[z].is_none() { Zone::Failed } else if listed { Zone::Missing } else { Zone::Unknown }).collect();
-        Builder { world, cells, zones, store, listed, source, job: Job::Idle, renderer: None, uploaded: HashSet::new(), shot: None, cells_out: Vec::new(), tiles_out: Vec::new(), tiles_asked: BTreeSet::new(), started: None, stats: Stats::default(), trace: trace(), icon: None, want_icon: false, peek: None }
+        Builder { world, cells, zones, store, listed, source, job: Job::Idle, renderer: None, uploaded: HashSet::new(), shot: None, tile: TILE, cells_out: Vec::new(), tiles_out: Vec::new(), tiles_asked: BTreeSet::new(), started: None, stats: Stats::default(), trace: trace(), icon: None, want_icon: false, peek: None }
     }
 
     /// Whether the zones read from now on are looked through for the stable
@@ -349,7 +352,7 @@ impl Builder {
                         }
                     } else if name.starts_with('t') {
                         self.tiles_asked.remove(&zi);
-                        if let Some(px) = bytes.as_deref().and_then(|b| picture::decode(b, TILE, TILE)) {
+                        if let Some(px) = bytes.as_deref().and_then(|b| picture::decode(b, self.tile, self.tile)) {
                             self.tiles_out.push((zi, px));
                         }
                     }
@@ -475,7 +478,7 @@ impl Builder {
                     return true;
                 }
                 let (Some(r), Some(cell)) = (self.renderer.as_mut(), self.cells.cell_of[zi]) else { return true };
-                let shot = self.shot.get_or_insert_with(|| TileShot::new(g.device, TILE, TILE));
+                let shot = self.shot.get_or_insert_with(|| TileShot::new(g.device, self.tile, self.tile));
                 let items: Vec<render::Draw> = m.parts.iter().map(render::Draw::Model).collect();
                 shot.start(g.device, g.queue, r, &tile_view(self.cells.rect(cell)), &items);
                 // a zone's models and textures are its own: destroyed once the
@@ -510,12 +513,12 @@ impl Builder {
             }
             Job::Keep { zi, tile, cell: false, .. } => {
                 // the overview's cell, and the cache's copy of it
-                let (_, _, cell) = picture::quarter(TILE, TILE, &tile);
+                let cell = picture::overview_cell(self.tile, &tile, OVERVIEW);
                 if let Some(s) = self.store.as_mut() {
                     s.put(&cell_name(zi), picture::encode(OVERVIEW, OVERVIEW, &cell));
                 }
                 self.cells_out.push((zi, cell));
-                let png = self.store.as_ref().and_then(|_| picture::RowEncoder::new(TILE, TILE)).map(Box::new);
+                let png = self.store.as_ref().and_then(|_| picture::RowEncoder::new(self.tile, self.tile)).map(Box::new);
                 self.job = Job::Keep { zi, tile, cell: true, png };
                 true
             }

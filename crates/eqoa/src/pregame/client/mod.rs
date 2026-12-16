@@ -109,8 +109,7 @@ pub struct CharRecord {
     /// The cape it wears, on a server with capes (`cape`: the session's
     /// `cape_list` by its server id, which comes after the list).
     pub cape: Option<net::cape::Cape>,
-    /// Its race's options re-chosen at Customize (a game race's skin shade,
-    /// `raceopts`), sent with 0x002A when it is played; empty, as it was.
+    /// The appearance choices accepted at Customize and sent with 0x002A.
     pub options: Vec<(String, u8)>,
     /// More of it from a server that sends it (`net::selectinfo`, by its server
     /// id, after the list): its own race and the race's name, its mastery
@@ -133,11 +132,18 @@ impl CharRecord {
         self.info.as_ref().map_or(self.race, |i| i.race as i32)
     }
 
-    /// Its sex, by its body (a record has none of its own): 1 for its own
-    /// race's female body where that is not the male's, else 0.
+    /// The stored sex when the server supplies it. Older servers only send the body.
     pub fn sex(&self) -> i32 {
+        if let Some(sex) = self.info.as_ref().and_then(|info| info.sex) {
+            return i32::from(sex);
+        }
         let female = |race: i32| create::tables::model_of(race, 1) == self.model && create::tables::model_of(race, 0) != self.model;
         (female(self.race) || female(self.own_race())) as i32
+    }
+
+    fn preview(&self, choices: &[(String, u8)]) -> (u32, Option<net::raceopts::Look>) {
+        let saved = self.info.as_ref().map_or(&[][..], |info| info.values.as_slice());
+        crate::raceopts::reselected(&self.name, self.own_race(), self.sex(), self.model, choices, saved)
     }
 
     /// `CharacterList`'s read: the zigzags, then the 32 raw bytes (`m_robe`
@@ -260,6 +266,9 @@ pub enum Req {
     Look(usize, [i32; 4], Vec<(String, u8)>),
     /// `Msg0777`: back to the list, quietly
     Msg0777,
+    /// The client's own (`charorder`): the character at the first place
+    /// moved to the second, the selection with it, the order kept
+    Move(usize, usize),
 }
 
 /// The window on top (`m_p2BD44`) and the one with the keys (`m_p2BD40`).
@@ -372,6 +381,9 @@ pub struct Client {
     /// did before the server said.
     held_pick: Option<(net::session::Character, i64)>,
     hold_picks: bool,
+    /// the shard connected to (`ConnectShard`'s, by name): the characters'
+    /// ids are its own, and so is the player's order of them (`charorder`)
+    shard: String,
 }
 
 /// How long a character played waits for the server's worlds (`held_pick`)
@@ -426,6 +438,7 @@ impl Default for Client {
             looks_seen: 0,
             held_pick: None,
             hold_picks: cfg!(target_arch = "wasm32"),
+            shard: String::new(),
         }
     }
 }
@@ -629,6 +642,9 @@ impl Client {
     /// character select up.
     fn character_list(&mut self, list: &[net::session::Character]) {
         let chars: Vec<CharRecord> = list.iter().take(self.char_slots() as usize).map(CharRecord::of).collect();
+        // in the player's order on this shard, where they moved one
+        // (`charorder`; new characters after, in the server's)
+        let chars = crate::charorder::arrive(chars, &self.shard, |c: &CharRecord| c.server_id);
         // the figure follows the list: a list that puts another character (or
         // the same in another look) at the selection has it made again before
         // it is drawn (`CharSelect::list_replaced`)
@@ -843,6 +859,8 @@ impl Client {
         // what the server said creation takes past the game's (`net::creation`),
         // for the create pages and character select's stand-ins
         create::tables::set_offer(s.creation.as_ref());
+        // the class labels (`classlabel`): character select shows them
+        crate::classlabel::take_from(s);
         // the characters' capes, on a server with capes (`cape`); they come
         // after the list, and with every list
         crate::cape::set_offered(s.capes);
@@ -932,6 +950,8 @@ impl Client {
                     }
                 }
                 Req::ConnectShard(ep) => {
+                    // the shard by its name (its endpoint where the list has none)
+                    self.shard = self.shards.iter().find(|s| s.endpoint == ep).map(|s| String::from_utf16_lossy(&s.name)).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("{ep:x}"));
                     self.phase = 2;
                     self.select.connecting();
                     self.state = 20;
@@ -962,6 +982,12 @@ impl Client {
                     if let (Some(c), Some(s)) = (self.chars.get(i), self.session.as_mut()) {
                         s.delete_character(c.server_id);
                     }
+                    // and out of the player's order (`charorder`)
+                    if let Some(id) = self.chars.get(i).map(|c| c.server_id)
+                        && let Some(order) = crate::charorder::saved(&self.shard).filter(|o| o.contains(&id))
+                    {
+                        crate::charorder::keep(&self.shard, &order.into_iter().filter(|&o| o != id).collect::<Vec<_>>());
+                    }
                     if i < self.chars.len() {
                         self.chars.remove(i);
                     }
@@ -971,15 +997,11 @@ impl Client {
                     if self.expansion() & 2 != 0 && i < self.chars.len() && self.chars.len() <= self.char_slots() as usize {
                         let c = &mut self.chars[i];
                         (c.face, c.hair_style, c.hair_length, c.hair_color) = (face, style, length, color);
-                        // the race's options re-chosen: kept for the 0x002A, and
-                        // the character drawn in them here until the server's
-                        // list says (`raceopts`)
-                        if !options.is_empty() {
-                            crate::raceopts::set_look_of(&c.name, crate::raceopts::rechosen_by_name(&c.name, c.own_race(), c.sex(), c.model, &options));
-                            c.options = options;
-                        }
+                        c.options = options;
+                        self.select.relook();
                     }
                 }
+                Req::Move(from, to) => self.move_char(from, to),
                 Req::Msg0777 => {
                     // `Msg0777`: select hidden, a quiet disconnect, the list again
                     self.code = -1;
@@ -988,6 +1010,26 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// The character at `from` moved to `to` (`charorder`): the two swap
+    /// places, the selection goes with it, and the order is kept for this
+    /// account on this shard. Only listed characters move (one being made
+    /// stays last).
+    fn move_char(&mut self, from: usize, to: usize) {
+        let listed = |i: usize| self.chars.get(i).is_some_and(|c| c.server_id != -1);
+        if !listed(from) || !listed(to) || from == to {
+            return;
+        }
+        self.chars.swap(from, to);
+        if self.select.sel == from as i32 {
+            self.select.sel = to as i32;
+        }
+        self.select.reveal(self.chars.len() as i32);
+        let shown = crate::charorder::ids(&self.chars, |c| c.server_id);
+        let order = crate::charorder::merge(&crate::charorder::saved(&self.shard).unwrap_or_default(), &shown);
+        let kept = crate::charorder::keep(&self.shard, &order);
+        crate::say(&format!("character order: {} moved to place {} of {}{}", self.chars[to].name, to + 1, self.chars.len(), if kept { "" } else { " (not kept)" }));
     }
 
     /// The characters character select has slots for: CLIENT's eight, or
@@ -1029,6 +1071,8 @@ impl Client {
     /// A key: to the window that has it.
     pub fn key(&mut self, key: i32, down: bool) {
         let now = self.now;
+        // Shift+Up and Shift+Down are character select's alone (`charorder`)
+        let key = if self.active == Wnd::Select { key } else { select::plain(key) };
         match self.active {
             Wnd::Server => self.server_wnd.key(key, down, now, &self.shards, &mut self.cues, &mut self.reqs),
             Wnd::Select => self.select.key(key, down, now, &self.chars, self.expansion(), &mut self.cues, &mut self.reqs),
@@ -1391,6 +1435,61 @@ mod tests {
     }
 
     /// A session nothing answers (creation's pages send on it).
+    /// The player's order (`charorder`) through the client's own path: a
+    /// move swaps two characters, the selection with it, and is kept for the
+    /// account and the shard; the next list comes in that order with a new
+    /// character after; a delete takes one out of the order. The controls:
+    /// another shard of the same server, and another account, get the
+    /// server's order; the character played is the one selected, by its id.
+    #[test]
+    fn the_players_order_through_the_client() {
+        crate::settings::testing::reset(false);
+        crate::settings::set_account("example.test", "player");
+        let names = |c: &Client| c.chars.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let list = |l: &[(&str, i64)]| l.iter().map(|&(n, id)| character(n, id, vec![0; 32])).collect::<Vec<_>>();
+        let mut c = Client::new();
+        c.shards = [("Heirloom", 77), ("Live", 88)].iter().map(|&(n, e)| ShardEntry::of(&net::session::Shard { name: n.into(), recommended: 0, endpoint: e, language: 0 })).collect();
+        let connect = |c: &mut Client, ep: u64| {
+            c.run(vec![Req::ConnectShard(ep)], &mut Vec::new());
+            assert_eq!(c.phase, 2);
+        };
+        connect(&mut c, 77);
+        assert_eq!(c.shard, "Heirloom");
+        let server = list(&[("Ash", 1), ("Bo", 2), ("Cid", 3), ("Dot", 4)]);
+        c.character_list(&server);
+        assert_eq!(names(&c), ["Ash", "Bo", "Cid", "Dot"], "nothing kept: the server's");
+        // Dot to the top, a place at a time, as the keys ask
+        c.select.sel = 3;
+        for (from, to) in [(3, 2), (2, 1), (1, 0)] {
+            c.run(vec![Req::Move(from, to)], &mut Vec::new());
+        }
+        assert_eq!((names(&c), c.select.sel), (vec!["Dot".to_string(), "Ash".into(), "Bo".into(), "Cid".into()], 0), "the selection went with it");
+        assert_eq!(crate::charorder::saved("Heirloom"), Some(vec![4, 1, 2, 3]));
+        // a move that is not one (a character being made, out of the list): nothing
+        c.run(vec![Req::Move(0, 9)], &mut Vec::new());
+        assert_eq!(names(&c)[0], "Dot");
+        // back to the server list and in again: the server's order, a new one in it
+        connect(&mut c, 77);
+        c.character_list(&list(&[("Cid", 3), ("Eli", 5), ("Ash", 1), ("Bo", 2), ("Dot", 4)]));
+        assert_eq!(names(&c), ["Dot", "Ash", "Bo", "Cid", "Eli"], "kept, the new one last");
+        // the character played is the one selected, by its server id
+        c.select.sel = 0;
+        assert_eq!(c.chars[c.select.sel as usize].character().server_id, 4);
+        // a delete: out of the list and the order
+        c.run(vec![Req::Delete(1)], &mut Vec::new());
+        assert_eq!(crate::charorder::saved("Heirloom"), Some(vec![4, 2, 3, 5]));
+        c.character_list(&list(&[("Cid", 3), ("Eli", 5), ("Bo", 2), ("Dot", 4)]));
+        assert_eq!(names(&c), ["Dot", "Bo", "Cid", "Eli"]);
+        // the controls: another shard (its ids are other characters), another account
+        connect(&mut c, 88);
+        c.character_list(&list(&[("Fay", 1), ("Gus", 4)]));
+        assert_eq!(names(&c), ["Fay", "Gus"], "Live: the server's");
+        crate::settings::set_account("example.test", "other");
+        connect(&mut c, 77);
+        c.character_list(&server);
+        assert_eq!(names(&c), ["Ash", "Bo", "Cid", "Dot"], "another account: the server's");
+    }
+
     fn quiet_session() -> Session {
         struct Nowhere;
         impl net::session::Datagrams for Nowhere {
@@ -1441,7 +1540,7 @@ mod tests {
     #[test]
     fn a_created_character_waits_in_its_chosen_body() {
         let race = net::creation::Race { id: 28, like: 1, city: 0, bonus: [0; 7], class_mask: 0x7FFF, body: [0x4A4D_88FB; 2], name: "Fungusman".into(), short: "FNG".into(), desc: String::new() };
-        create::tables::set_offer(Some(&net::creation::Creation { all_classes: true, races: vec![race] }));
+        create::tables::set_offer(Some(&net::creation::Creation { all_classes: true, classes: vec![], races: vec![race] }));
         crate::raceopts::set_options(Some(&crate::raceopts::tests::fungus_options()));
         let mut form = net::session::NewChar { name: "Spore".into(), race: 28, class: 9, sex: 0, hair_color: 0, hair_length: 0, hair_style: 0, face: 0, city: 0, stats: [0; 7], options: vec![("body".into(), 1)], hardcore: None, og: None };
         let mut c = Client::new();

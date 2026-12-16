@@ -46,12 +46,15 @@ pub struct Line {
     /// ([`NO_END`]: no end kept)
     pub left_ms: u32,
     pub name: String,
+    /// a count the server keeps on it (a Sky Twin's stacks), drawn on its
+    /// icon; 0 for none
+    pub stacks: u8,
 }
 
 /// [`OP_BUFF_WINDOW_DATA`]'s body: a u8 count, then each line's u8 whose, u8
-/// flags (bit 0 removable), u32 id, u32 icon, u32 ms left and its name (a u8
-/// byte count and UTF-8). The player's lines first, then the pet's. None when
-/// short.
+/// flags (bit 0 removable, bits 1-7 its stacks: go-eqoa-server from 2026-12-06,
+/// 0 before), u32 id, u32 icon, u32 ms left and its name (a u8 byte count and
+/// UTF-8). The player's lines first, then the pet's. None when short.
 pub fn read_set(data: &[u8]) -> Option<Vec<Line>> {
     let mut r = Reader::new(data);
     let n = r.u8() as usize;
@@ -62,7 +65,7 @@ pub fn read_set(data: &[u8]) -> Option<Vec<Line>> {
         let (id, icon, left_ms) = (r.u32(), r.u32(), r.u32());
         let len = r.u8() as usize;
         let name = String::from_utf8_lossy(r.bytes(len)).into_owned();
-        out.push(Line { whose, removable: flags & 1 != 0, id, icon, left_ms, name });
+        out.push(Line { whose, removable: flags & 1 != 0, id, icon, left_ms, name, stacks: flags >> 1 });
     }
     (!r.error).then_some(out)
 }
@@ -104,12 +107,32 @@ mod tests {
         body.extend(b"Plague");
         let set = read_set(&body).expect("read");
         assert_eq!(set.len(), 2);
-        assert_eq!(set[0], Line { whose: 0, removable: true, id: 9304, icon: 0xBDD60F04, left_ms: 592_400, name: "Dark Ward".into() });
+        assert_eq!(set[0], Line { whose: 0, removable: true, id: 9304, icon: 0xBDD60F04, left_ms: 592_400, name: "Dark Ward".into(), stacks: 0 });
         assert_eq!((set[1].whose, set[1].removable, set[1].left_ms, set[1].name.as_str()), (ON_PET, false, NO_END, "Plague"));
         assert_eq!(read_set(&body[..body.len() - 1]), None, "a name cut short");
         assert_eq!(read_set(&[0]), Some(Vec::new()), "none");
         assert_eq!(remove(&set[0]), [0x59, 0x7E, 0, 0x58, 0x24, 0, 0, 0x04, 0x0F, 0xD6, 0xBD]);
         assert_eq!(answer(true), [0x57, 0x7E, 1]);
         assert_eq!(answer(false), [0x57, 0x7E, 0]);
+    }
+
+    #[test]
+    fn a_lines_stacks_ride_in_its_flags() {
+        // the server's EncodeBuffWindow of a Sky Twin's line at 3 stacks (flags
+        // 3 << 1), then one removable at 127 (the most), then a server's of
+        // before (bit 0 alone)
+        let mut body = vec![3];
+        for (flags, name) in [(3u8 << 1, &b"Talon on RED: 3 stacks"[..]), ((127 << 1) | 1, b"Most"), (1, b"Dark Ward")] {
+            body.extend([0, flags]);
+            body.extend(0u32.to_le_bytes());
+            body.extend(7u32.to_le_bytes());
+            body.extend(12_000u32.to_le_bytes());
+            body.push(name.len() as u8);
+            body.extend(name);
+        }
+        let set = read_set(&body).expect("read");
+        let got: Vec<(bool, u8)> = set.iter().map(|l| (l.removable, l.stacks)).collect();
+        assert_eq!(got, [(false, 3), (true, 127), (true, 0)]);
+        assert_eq!(set[0].name, "Talon on RED: 3 stacks");
     }
 }

@@ -23,8 +23,9 @@
 //!   emitter of the spell effects, the items in hands (an epic weapon's
 //!   glow) and the creatures' own (a fire creature's flames), at its
 //!   particles' centre and as bright as they are many ([`from_batches`]),
-//!   and each spell bolt ([`from_strips`]); held from frame to frame
-//!   ([`Moment`]), so that none flashes: each frame's own jumped with the
+//!   the decorations' bulbs (with HDR Lighting a string's colours one
+//!   light, [`from_bulbs`]), and each spell bolt ([`from_strips`]); held
+//!   from frame to frame ([`Moment`]), so that none flashes: each frame's own jumped with the
 //!   few particles it was made of, where it was, how bright and what
 //!   colour, up to 18 times a second over metres of floor and wall at night
 //!   (petition 1321), where photosensitivity guidance (WCAG 2.2's 2.3.1)
@@ -37,7 +38,8 @@
 //! Fires and placed lights are fixed (`render::PointLight::fixed`): a
 //! zone's colour buffers were baked with the scene's fixed lights (measured
 //! over Tunaria's baked actors: red 80 of 255 within 4 of a fire, 17 past 40,
-//! blue 36 to 37 at both), so a baked instance is not lit by them again.
+//! blue 36 to 37 at both), so a baked instance is not lit by them again;
+//! but a lantern's blue flame, which they hold little of, is ([`fire`]).
 
 use esf::{Library, Ref};
 use glam::{Mat4, Vec3};
@@ -60,16 +62,42 @@ pub const QUERY_RADIUS: f32 = 500.0;
 pub const FIRE_REACH: f32 = 100.0;
 pub const FIRE_FADE: f32 = 15.0;
 
+/// How far, times its own range, the frame draws a lamp's light: Traced
+/// Light's Dark Places Torches Only stretches the lamps' reach (2.5 times,
+/// a place's own 2 in Klick'Anon and Guk: `render::rt::Torches`, `gi.wgsl`'s
+/// `gi_boost`, `rtgi.wgsl`'s `lamp_at`) as far as the eye is indoors; 1
+/// under every other choice. [`choose`] keeps a lamp by this reach: by its
+/// own, a torch behind the camera that lit the wall before it was left out
+/// as the view turned from its own sphere, and the room went dark in a
+/// frame (jibrish, 2026-12-09, Greyvax's cave).
+pub fn lamp_reach(gi: Option<render::rt::Gi>) -> f32 {
+    gi.and_then(|g| g.torches_knobs()).map_or(1.0, |t| t.reach.max(1.0))
+}
+
+/// How far from the eye a fire casts light with the frame's lamps drawn
+/// out to `reach` times their range ([`lamp_reach`]). Torches Only lights
+/// the dark places with the lamps alone, the painted light that held a far
+/// fire's glow dropped: a fire past `FIRE_REACH` (its flame purged) still
+/// lights the hall it stands in, out to the world's query (`QUERY_RADIUS`),
+/// or the arch at a long hall's end sat black until the player came within
+/// 100 of its torch, then lit (jibrish, 2026-12-09). The game's
+/// `FIRE_REACH` under every other choice, whose paint holds that glow.
+pub fn fire_reach(reach: f32) -> f32 {
+    if reach > 1.0 { QUERY_RADIUS } else { FIRE_REACH }
+}
+
 /// How near an actor's flames are to be one light (`Fixed::lights`).
 pub const MERGE: f32 = 4.0;
 
 /// The light an emitter's flame casts (`fire`): its colour at the centre,
-/// its range, and how far above the nozzle the flame's middle is.
+/// its range, how far above the nozzle the flame's middle is, and whether it
+/// is a lantern's blue flame, lit over the bake (`render::PointLight::over_bake`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fire {
     pub color: Vec3,
     pub range: f32,
     pub rise: f32,
+    pub lantern: bool,
 }
 
 /// A particle definition's light, if it casts one: only an additive one
@@ -82,6 +110,20 @@ pub struct Fire {
 /// lamp's halo, 1 to 2.6 across, Freeport's 0x3F67600E on its post) is a
 /// lamp's: 18 at 0.45, whatever its size. The light sits half the way a
 /// particle rises in its life above the nozzle.
+///
+/// A flame of blue alone (its gradient's red and green none) is a
+/// lantern's: Guk's lanterns, a jungle camp's in Tunaria and the Archons'
+/// in the Rathe (131 placed over the six worlds; the bluish lamps of the
+/// north, Vargilder's and the Freezeblood camp's, have red and green in them
+/// and are not). Lit as a flame, its light came to 0.31 of blue, which the
+/// zones' colour buffers hold little of (Guk's walls: blue 85 of 255 within
+/// 4 of a lantern, 50 at 40 to 80, where a torch's hold red 75 against 27)
+/// and Dynamic Lighting left off them as it leaves a fire's; with Traced
+/// Light's Bounce, which drops the bake and lights by the lamps, 0.31 came
+/// to 0.08 in linear light, and Guk was black round its lanterns (the
+/// owner, 2026-12-08: "they should give off more light in a dark sort of
+/// aura around it", "blue light"). So a lantern's flame lights at its own
+/// hue's full (blue 1), its reach a flame's of its size, and over the bake.
 pub fn fire(d: &Definition<Ee>) -> Option<Fire> {
     if d.blend != 1 {
         return None;
@@ -105,7 +147,11 @@ pub fn fire(d: &Definition<Ee>) -> Option<Fire> {
     let rises = a.velocity.0 > 0.0;
     let (range, strength) = if rises { ((12.0 + 20.0 * size).clamp(14.0, 26.0), (0.4 + 0.25 * size).clamp(0.4, 0.6)) } else { (18.0, 0.45) };
     let rise = (0.5 * a.velocity.0.max(0.0) * a.lifespan.0.max(0.0)).min(1.0);
-    Some(Fire { color: hue / peak * strength * peak.min(1.0), range, rise })
+    // a lantern's: blue alone, at full
+    if hue.x.max(hue.y) <= 0.1 * hue.z {
+        return Some(Fire { color: hue / peak, range, rise, lantern: true });
+    }
+    Some(Fire { color: hue / peak * strength * peak.min(1.0), range, rise, lantern: false })
 }
 
 /// A placed point light's record (0x2B00: an id, the radius, the colour's
@@ -136,6 +182,8 @@ struct Lamp {
     /// A fire's (it flickers, and fades out as its flame is purged); a
     /// placed light's is none.
     fire: Option<f32>,
+    /// Lit over the bake (a lantern's, `render::PointLight::over_bake`).
+    over_bake: bool,
 }
 
 /// The fixed lights of the zones the world has in: every placed point light
@@ -180,17 +228,18 @@ impl Fixed {
 
     /// Makes the lights of the sprites found since the last call, then puts
     /// those that reach the eye at `eye` into `out`, a fire flickering by
-    /// the time `now` (ms).
-    pub fn lights(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, out: &mut Vec<PointLight>) {
+    /// the time `now` (ms), the frame's lamps drawn out to `reach` times
+    /// their range ([`lamp_reach`]: how far a fire casts, [`fire_reach`]).
+    pub fn lights(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, reach: f32, out: &mut Vec<PointLight>) {
         let mut keyed = Vec::new();
-        self.keyed(world, lib, eye, now, &mut keyed);
+        self.keyed(world, lib, eye, now, reach, &mut keyed);
         out.extend(keyed.into_iter().map(|(_, l)| l));
     }
 
     /// `lights`, each with its key (its place in the list, which a zone
     /// coming in only adds to, from 1: 0 is no key's, `render::PointLight::key`):
     /// a `Chooser`'s.
-    pub fn keyed(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, out: &mut Vec<(u64, PointLight)>) {
+    pub fn keyed(&mut self, world: &World<Ee>, lib: &Library, eye: Vec3, now: i64, reach: f32, out: &mut Vec<(u64, PointLight)>) {
         while self.made < self.placed.len() {
             let p = &self.placed[self.made];
             self.made += 1;
@@ -208,13 +257,13 @@ impl Fixed {
                         let body = c.child(def.node, 0xC020)?;
                         fire(&Definition::<Ee>::parse(c.body(body), c.node(body).version as i32)?)
                     });
-                    fire.map(|f| Lamp { actor: p.actor, at: nozzle + Vec3::Y * f.rise, range: f.range, color: f.color, fire: Some(seed(nozzle)) })
+                    fire.map(|f| Lamp { actor: p.actor, at: nozzle + Vec3::Y * f.rise, range: f.range, color: f.color, fire: Some(seed(nozzle)), over_bake: f.lantern })
                 }
                 _ => {
                     let r = world.sprite_refs[p.sprite];
                     let c = lib.file(r.file);
                     // VIPointLight: at the query's matrix, its own radius
-                    (c.node(r.node).ty == 0x2B00).then(|| point_light_record(c, r.node)).flatten().map(|(range, color)| Lamp { actor: p.actor, at: nozzle, range, color, fire: None })
+                    (c.node(r.node).ty == 0x2B00).then(|| point_light_record(c, r.node)).flatten().map(|(range, color)| Lamp { actor: p.actor, at: nozzle, range, color, fire: None, over_bake: false })
                 }
             };
             // one light for an actor's flames close together (a brazier's
@@ -225,24 +274,26 @@ impl Fixed {
                     last.at = (last.at + l.at) * 0.5;
                     last.color = last.color.max(l.color);
                     last.range = last.range.max(l.range);
+                    last.over_bake |= l.over_bake;
                 }
                 (Some(l), _) => self.lamps.push(l),
                 (None, _) => {}
             }
         }
         let t = now as f32 / 1000.0;
+        let far = fire_reach(reach);
         for (key, l) in self.lamps.iter().enumerate() {
             let d = (l.at - eye).length();
             let k = match l.fire {
                 Some(s) => {
-                    let fade = ((FIRE_REACH - d) / FIRE_FADE).clamp(0.0, 1.0);
+                    let fade = ((far - d) / FIRE_FADE).clamp(0.0, 1.0);
                     fade * flicker(t, s)
                 }
                 None if d < QUERY_RADIUS + l.range => 1.0,
                 None => 0.0,
             };
             if k > 0.0 {
-                out.push((key as u64 + 1, PointLight { at: l.at, range: l.range, color: l.color * k, fixed: true, key: key as u64 + 1 }));
+                out.push((key as u64 + 1, PointLight { at: l.at, range: l.range, color: l.color * k, fixed: true, over_bake: l.over_bake, key: key as u64 + 1 }));
             }
         }
     }
@@ -267,25 +318,104 @@ pub fn flicker(t: f32, seed: f32) -> f32 {
 /// few sparks dim, a spell's cloud to 0.9), reaching farther the wider they
 /// are spread.
 pub fn from_batches(batches: &[Batch], out: &mut Vec<PointLight>) {
-    for b in batches.iter().filter(|b| b.blend == 1 && !b.quads.is_empty()) {
-        let (mut w, mut at, mut rgb) = (0.0, Vec3::ZERO, Vec3::ZERO);
-        for q in &b.quads {
-            let k = q.color[3].max(0.0) * (4.0 * q.half[0].abs() * q.half[1].abs());
-            w += k;
-            at += Vec3::from(q.center) * k;
-            rgb += Vec3::new(q.color[0], q.color[1], q.color[2]).max(Vec3::ZERO) * k;
+    out.extend(batches.iter().filter_map(|b| batch_light(b, false)).map(|(l, _)| l));
+}
+
+/// One emitter's light ([`from_batches`]), and the weight it stands at its
+/// place by. With `steady` (a string's bulbs, [`from_bulbs`]) its place and
+/// reach are its bulbs', each counted alike, whatever their brightness or
+/// size, and a colour gone dark is kept, dimmed to nothing: a string's bulbs
+/// twinkle (a server's decorations' in their colour and size, a colour's all
+/// at once: `decorlights::batches_of`), and weighed by brightness or size, or
+/// a dark colour dropped, the light's middle slid and jumped along the string
+/// as they brightened and dimmed, its reach with it, so every shadow it cast
+/// whipped back and forth round it while nothing moved (jibrish, 2026-12-09:
+/// "shadows repeatedly moving a lot in a specific spot"; at Freeport's gate
+/// by night one string's light went 58 m back and forth in 23 s). Its
+/// strength still follows the twinkle, which the string's [`Moment`] eases
+/// to about its average ([`BULBS_TAU`]).
+fn batch_light(b: &Batch, steady: bool) -> Option<(PointLight, f32)> {
+    if b.blend != 1 || b.quads.is_empty() {
+        return None;
+    }
+    let size = |q: &render::billboard::Quad| 4.0 * q.half[0].abs() * q.half[1].abs();
+    let weigh = |q: &render::billboard::Quad| if steady { 1.0 } else { q.color[3].max(0.0) * size(q) };
+    let (mut w, mut ws, mut at, mut rgb) = (0.0, 0.0, Vec3::ZERO, Vec3::ZERO);
+    for q in &b.quads {
+        let k = q.color[3].max(0.0) * size(q);
+        w += k;
+        ws += weigh(q);
+        at += Vec3::from(q.center) * weigh(q);
+        rgb += Vec3::new(q.color[0], q.color[1], q.color[2]).max(Vec3::ZERO) * k;
+    }
+    if w <= 0.0 || ws <= 0.0 {
+        return None;
+    }
+    let (at, hue) = (at / ws, rgb / w);
+    let peak = hue.max_element();
+    // (steady: a colour gone dark keeps its place in its string's light,
+    // dimmed to nothing, so the string's light does not move)
+    if peak < 0.2 && !steady {
+        return None;
+    }
+    let spread = (b.quads.iter().map(|q| weigh(q) * (Vec3::from(q.center) - at).length_squared()).sum::<f32>() / ws).sqrt();
+    let strength = 0.9 * (1.0 - (-(w * peak.min(1.0)) / 2.0).exp());
+    Some((PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak.max(1e-3) * strength, fixed: false, over_bake: false, key: 0 }, ws))
+}
+
+/// With HDR Lighting, how bright the bulbs of a string ([`from_bulbs`]) light
+/// what is round them at most: their brightest channel, a quarter past full.
+/// A pale cloth (0.8) they reach at this comes to about 0.93; at 1.5 it was
+/// 0.97, and at the 3 to 3.6 a string of six colours came to, white.
+pub const BULBS_HDR_MOST: f32 = 1.25;
+
+/// How near one another the lights of a string's colours are taken to be one
+/// ([`from_bulbs`]): a colour's light is at its bulbs' middle, and a string's
+/// colours, one after another along it, have middles up to its spacing
+/// times one fewer than its colours apart (Freeport's six at 0.9: 4.5).
+pub const BULBS_MERGE: f32 = 6.0;
+
+/// The lights the bulbs of a decoration (`decorlights`: a server's strings)
+/// and of a String of Lights worn (`toys`) cast this frame, out of their
+/// batches, a batch a colour a string. Without HDR Lighting as
+/// [`from_batches`]: each colour its own light where its bulbs are, the
+/// shader taking what they come to no further than full. With it, the
+/// colours of a string are one light (those within [`BULBS_MERGE`] of one
+/// another, the strongest first, as [`Moment`] joins a body's lights), their
+/// colours summed and, past [`BULBS_HDR_MOST`], taken down to it: a string
+/// of six colours lit six lights on one spot, three times full and more,
+/// and HDR Lighting took what they reached (the tent by Freeport's bank, a
+/// player wearing a String of Lights) to white (the owner, 2026-12-07: "a
+/// bit too much").
+pub fn from_bulbs(batches: &[Batch], hdr: bool, out: &mut Vec<PointLight>) {
+    let raw = batches.iter().filter_map(|b| batch_light(b, true));
+    if !hdr {
+        out.extend(raw.map(|(l, _)| l));
+        return;
+    }
+    // the colours joined by their bulbs' counts, the most first (by
+    // brightness, a twinkle reordered them and moved the string's light)
+    let mut raw: Vec<(PointLight, f32)> = raw.collect();
+    raw.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.at.x.total_cmp(&b.0.at.x)).then(a.0.at.z.total_cmp(&b.0.at.z)));
+    let mut strings: Vec<(PointLight, f32)> = Vec::new();
+    for (l, w) in raw {
+        match strings.iter_mut().find(|(s, _)| (s.at - l.at).length() < BULBS_MERGE) {
+            Some((s, sw)) if *sw + w > 0.0 => {
+                let all = *sw + w;
+                s.at = (s.at * *sw + l.at * w) / all;
+                s.range = (s.range * *sw + l.range * w) / all;
+                s.color += l.color;
+                *sw = all;
+            }
+            _ => strings.push((l, w)),
         }
-        if w <= 0.0 {
-            continue;
+    }
+    for (mut s, _) in strings {
+        let peak = s.color.max_element();
+        if peak > BULBS_HDR_MOST {
+            s.color *= BULBS_HDR_MOST / peak;
         }
-        let (at, hue) = (at / w, rgb / w);
-        let peak = hue.max_element();
-        if peak < 0.2 {
-            continue;
-        }
-        let spread = (b.quads.iter().map(|q| q.color[3].max(0.0) * (4.0 * q.half[0].abs() * q.half[1].abs()) * (Vec3::from(q.center) - at).length_squared()).sum::<f32>() / w).sqrt();
-        let strength = 0.9 * (1.0 - (-(w * peak.min(1.0)) / 2.0).exp());
-        out.push(PointLight { at, range: (8.0 + 3.0 * spread).clamp(6.0, 20.0), color: hue / peak * strength, fixed: false, key: 0 });
+        out.push(s);
     }
 }
 
@@ -310,7 +440,7 @@ pub fn from_strips(strips: &[Strips], out: &mut Vec<PointLight>) {
         if peak < 0.2 {
             continue;
         }
-        out.push(PointLight { at: at / n, range: 15.0, color: hue / peak * 0.8, fixed: false, key: 0 });
+        out.push(PointLight { at: at / n, range: 15.0, color: hue / peak * 0.8, fixed: false, over_bake: false, key: 0 });
     }
 }
 
@@ -334,6 +464,28 @@ pub const MOMENT_MATCH: f32 = 4.0;
 /// is followed 0.2 s behind.
 pub const MOMENT_TAU: f32 = 0.2;
 pub const MOMENT_TAU_AT: f32 = 0.1;
+
+/// The time constant, in seconds, of each of the two stages the strength of
+/// a string's light goes through ([`Moment::frame_as`] steady, in place of
+/// `MOMENT_TAU`): the bulbs twinkle and their light holds at about their
+/// average. Followed at `MOMENT_TAU`, a string whose bulbs dim and brighten
+/// together every second or two (Freeport's gate wall by night) pulsed the
+/// wall and the ground round it by a fifth of their brightness and more
+/// while nothing moved (jibrish, 2026-12-09: "this looks insanely worse").
+/// A string coming on or going off reaches nine tenths of it in about 4 s.
+pub const BULBS_TAU: f32 = 1.0;
+
+/// How far a light of the moment's eased middle may wander before the light
+/// drawn there follows it (`render::lightshadow::MOMENT_HOLD`'s leash, which
+/// Light Shadows' maps already kept): a glowing weapon swaying in an idle
+/// stance, a spell's particles turning, moved the light a little every frame,
+/// and with Ray Tracing each shadow it cast, traced from where it was drawn,
+/// crawled back and forth round it while nothing moved. It follows as far
+/// behind once it moves on, and within the leash it settles toward the
+/// middle over `MOMENT_SETTLE` seconds (a sway's to-and-fro averaged out, a
+/// light that stopped drawn where it stopped).
+pub const MOMENT_LEASH: f32 = 0.15;
+pub const MOMENT_SETTLE: f32 = 1.0;
 
 /// A light of the moment fainter than this (its brightest channel) is gone.
 const MOMENT_GONE: f32 = 1.0 / 512.0;
@@ -367,6 +519,8 @@ fn eased(c: Vec3) -> Vec3 {
 struct Track {
     key: u32,
     at: [Vec3; 2],
+    /// where it is drawn: `at`'s second stage on a leash (`MOMENT_LEASH`)
+    shown: Vec3,
     range: [f32; 2],
     color: [Vec3; 2],
     target: Option<PointLight>,
@@ -405,14 +559,32 @@ impl Moment {
     /// followed, every one held stepped by the time since the last frame;
     /// those lit put into `out`, each with its own key (`Chooser`).
     pub fn frame(&mut self, raw: &[PointLight], now: i64, out: &mut Vec<(u64, PointLight)>) {
+        self.frame_as(raw, now, out, false, MOMENT_KEY);
+    }
+
+    /// [`frame`](Self::frame) with `steady`: lights whose place and reach
+    /// hold while their strength comes and goes (a string's bulbs twinkling,
+    /// [`from_bulbs`]) merged by their reach, the widest first, not by their
+    /// strength: merged by strength, a cluster's middle and its members went
+    /// with the twinkle, its light slid along the strings and their shadows
+    /// swung. Their strength is eased over [`BULBS_TAU`], so the light holds
+    /// at about the twinkle's average. Keys `base` and up.
+    pub fn frame_as(&mut self, raw: &[PointLight], now: i64, out: &mut Vec<(u64, PointLight)>, steady: bool, base: u64) {
         let dt = self.last.map_or(0.0, |t| ((now - t) as f32 / 1000.0).clamp(0.0, 0.25));
         self.last = Some(now);
-        // the frame's clusters, the strongest first
-        let mut order: Vec<&PointLight> = raw.iter().filter(|l| l.range > 0.0 && l.color.max_element() > 0.0).collect();
-        order.sort_by(|a, b| b.color.max_element().total_cmp(&a.color.max_element()));
+        // the frame's clusters, the strongest first (steady: the widest, then
+        // by where they are)
+        // (steady: a colour gone dark still counted where it is, so the
+        // string's light keeps its place; it lights nothing)
+        let mut order: Vec<&PointLight> = raw.iter().filter(|l| l.range > 0.0 && (steady || l.color.max_element() > 0.0)).collect();
+        if steady {
+            order.sort_by(|a, b| b.range.total_cmp(&a.range).then(a.at.x.total_cmp(&b.at.x)).then(a.at.z.total_cmp(&b.at.z)));
+        } else {
+            order.sort_by(|a, b| b.color.max_element().total_cmp(&a.color.max_element()));
+        }
         let mut clusters: Vec<(PointLight, f32)> = Vec::new();
         for l in order {
-            let w = l.color.max_element();
+            let w = if steady { l.range } else { l.color.max_element() };
             match clusters.iter_mut().find(|(c, _)| (c.at - l.at).length() < MOMENT_MERGE) {
                 Some((c, cw)) => {
                     let all = *cw + w;
@@ -444,12 +616,14 @@ impl Moment {
                 Some((i, _)) => self.tracks[i].target = Some(c),
                 None => {
                     self.next = self.next.wrapping_add(1);
-                    self.tracks.push(Track { key: self.next, at: [c.at; 2], range: [c.range; 2], color: [Vec3::ZERO; 2], target: Some(c) });
+                    self.tracks.push(Track { key: self.next, at: [c.at; 2], shown: c.at, range: [c.range; 2], color: [Vec3::ZERO; 2], target: Some(c) });
                 }
             }
         }
         // eased toward the frame's
-        let (a, b) = (1.0 - (-dt / MOMENT_TAU).exp(), 1.0 - (-dt / MOMENT_TAU_AT).exp());
+        // (steady: a string's strength held at about its twinkle's average)
+        let tau = if steady { BULBS_TAU } else { MOMENT_TAU };
+        let (a, b) = (1.0 - (-dt / tau).exp(), 1.0 - (-dt / MOMENT_TAU_AT).exp());
         for t in &mut self.tracks {
             let (at, range, color) = t.target.map_or((t.at[0], t.range[1], Vec3::ZERO), |c| (c.at, c.range, c.color));
             t.color[0] += (color - t.color[0]) * a;
@@ -458,11 +632,17 @@ impl Moment {
             t.range[1] += (t.range[0] - t.range[1]) * a;
             t.at[0] += (at - t.at[0]) * b;
             t.at[1] += (t.at[0] - t.at[1]) * b;
+            t.shown += (t.at[1] - t.shown) * (1.0 - (-dt / MOMENT_SETTLE).exp());
+            let off = t.at[1] - t.shown;
+            let d = off.length();
+            if d > MOMENT_LEASH {
+                t.shown = t.at[1] - off * (MOMENT_LEASH / d);
+            }
         }
         self.tracks.retain(|t| t.target.is_some() || t.color[0].max_element() > MOMENT_GONE || t.color[1].max_element() > MOMENT_GONE);
         for t in &self.tracks {
             if t.color[1].max_element() > MOMENT_GONE {
-                out.push((MOMENT_KEY | t.key as u64, PointLight { at: t.at[1], range: t.range[1], color: t.color[1], fixed: false, key: MOMENT_KEY | t.key as u64 }));
+                out.push((base | t.key as u64, PointLight { at: t.shown, range: t.range[1], color: t.color[1], fixed: false, over_bake: false, key: base | t.key as u64 }));
             }
         }
     }
@@ -471,6 +651,9 @@ impl Moment {
 /// The keys of the lights of the moment (`Moment`), apart from the fixed
 /// lights' (`Fixed::keyed`, their places in the list).
 pub const MOMENT_KEY: u64 = 1 << 40;
+
+/// The keys of the strings' lights ([`Lighting`]'s `bulbs`), apart from both.
+pub const BULB_KEY: u64 = 1 << 41;
 
 /// How many point lights a frame takes past the personal light, which
 /// `render::lit` puts first: `render::MAX_LIGHTS` in all natively, half that
@@ -484,12 +667,14 @@ pub fn budget() -> usize {
 /// The frame's lights out of `candidates`, as `SetupTimeOfDayLights` would
 /// choose them with more lights to give (`VIEmitterQuery`): of those whose
 /// sphere is in the view (`view_proj`) and within `QUERY_RADIUS` of the eye,
-/// the most by radius over distance from it, `budget()` at most.
+/// the most by radius over distance from it, `budget()` at most; each
+/// sphere as far as the frame draws its light, `reach` times its range
+/// ([`lamp_reach`]).
 /// Where more are in view than are taken, each one taken dims to nothing as
 /// its key comes down to the first one's left out, so a light comes and goes
 /// without a jump as the camera moves.
-pub fn choose(candidates: &[PointLight], eye: Vec3, view_proj: Mat4) -> render::Lights {
-    let chosen: Vec<PointLight> = ranked(candidates.iter().map(|&l| (0, l)), eye, view_proj).into_iter().take(budget()).map(|(_, l, share)| PointLight { color: l.color * share, ..l }).collect();
+pub fn choose(candidates: &[PointLight], eye: Vec3, view_proj: Mat4, reach: f32) -> render::Lights {
+    let chosen: Vec<PointLight> = ranked(candidates.iter().map(|&l| (0, l)), eye, view_proj, reach).into_iter().take(budget()).map(|(_, l, share)| PointLight { color: l.color * share, ..l }).collect();
     render::Lights::new(&chosen)
 }
 
@@ -515,12 +700,12 @@ impl Chooser {
     /// The frame at `now` (ms): `candidates` (each with its own key)
     /// chosen as [`choose`] chooses them, each drawn as much as it was last
     /// frame, moved toward what `choose` would give it by a `BUDGET_FADE`'s
-    /// share of the time since.
-    pub fn choose(&mut self, candidates: &[(u64, PointLight)], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
+    /// share of the time since. `reach` as `choose`'s.
+    pub fn choose(&mut self, candidates: &[(u64, PointLight)], eye: Vec3, view_proj: Mat4, reach: f32, now: i64) -> render::Lights {
         let dt = self.last.map_or(0.0, |t| ((now - t) as f32 / 1000.0).clamp(0.0, 0.25));
         self.last = Some(now);
         let step = dt / BUDGET_FADE;
-        let ranked = ranked(candidates.iter().copied(), eye, view_proj);
+        let ranked = ranked(candidates.iter().copied(), eye, view_proj, reach);
         let most = budget();
         let mut drawn: HashMap<u64, f32> = HashMap::new();
         // those drawn last frame keep their places, eased toward their share
@@ -559,11 +744,17 @@ fn approach(x: f32, to: f32, by: f32) -> f32 {
 /// The candidates (each with its key) in view and within reach, the most
 /// by radius over distance first, each with its share as [`choose`] gives
 /// it: whole well inside the budget, dimmed toward the first left out, none
-/// past it.
-fn ranked(candidates: impl Iterator<Item = (u64, PointLight)>, eye: Vec3, view_proj: Mat4) -> Vec<(u64, PointLight, f32)> {
+/// past it. In view and within reach as far as the frame draws each light,
+/// `reach` times its range; ranked alike (every lamp's reach is stretched
+/// by as much, so the order and the shares are the same).
+fn ranked(candidates: impl Iterator<Item = (u64, PointLight)>, eye: Vec3, view_proj: Mat4, reach: f32) -> Vec<(u64, PointLight, f32)> {
     let planes = crate::particles::frustum(view_proj);
+    let reach = reach.max(1.0);
     let mut keyed: Vec<(f32, u64, PointLight)> = candidates
-        .filter(|(_, l)| l.range > 0.0 && (l.at - eye).length() < QUERY_RADIUS + l.range && planes.iter().all(|p| p.dot(l.at.extend(1.0)) >= -l.range))
+        .filter(|(_, l)| {
+            let r = l.range * reach;
+            l.range > 0.0 && (l.at - eye).length() < QUERY_RADIUS + r && planes.iter().all(|p| p.dot(l.at.extend(1.0)) >= -r)
+        })
         .map(|(key, l)| (l.range / (l.at - eye).length().max(0.01), key, l))
         .collect();
     keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -592,20 +783,28 @@ fn ranked(candidates: impl Iterator<Item = (u64, PointLight)>, eye: Vec3, view_p
 #[derive(Default)]
 pub struct Lighting {
     pub moment: Moment,
+    /// the strings' lights, held as steady ([`Moment::frame_as`])
+    pub bulbs: Moment,
     pub chooser: Chooser,
 }
 
 impl Lighting {
     /// The frame's lights at `now`: `fixed` (`Fixed::keyed`), and the lights
     /// of the moment of `batches` (the spells', the held items', the
-    /// creatures') and `strips` (the spells' bolts), for a camera at `eye`
-    /// seeing through `view_proj`.
-    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, now: i64) -> render::Lights {
+    /// creatures'), `bulbs` (the decorations' and a worn String of Lights',
+    /// [`from_bulbs`]) and `strips` (the spells' bolts), for a camera at
+    /// `eye` seeing through `view_proj`, the lamps drawn out to `reach`
+    /// times their range ([`lamp_reach`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(&mut self, mut fixed: Vec<(u64, PointLight)>, batches: &[Batch], bulbs: &[Batch], strips: &[Strips], eye: Vec3, view_proj: Mat4, reach: f32, now: i64) -> render::Lights {
         let mut raw = Vec::new();
         from_batches(batches, &mut raw);
         from_strips(strips, &mut raw);
         self.moment.frame(&raw, now, &mut fixed);
-        self.chooser.choose(&fixed, eye, view_proj, now)
+        let mut strung = Vec::new();
+        from_bulbs(bulbs, render::hdr(), &mut strung);
+        self.bulbs.frame_as(&strung, now, &mut fixed, true, BULB_KEY);
+        self.chooser.choose(&fixed, eye, view_proj, reach, now)
     }
 }
 
@@ -625,6 +824,221 @@ mod tests {
         d.attrs.velocity = F::new(2.0);
         d.attrs.lifespan = F::new(0.4);
         d
+    }
+
+    /// A string of Freeport's "Christmas lights" (six colours, bright 1.5,
+    /// bulbs 1.1 across, 0.9 apart), eighteen bulbs along x from `x`: a
+    /// batch a colour, as `decorlights` makes them.
+    fn christmas_string(x: f32) -> Vec<Batch> {
+        let colours = [[1.0, 0.16, 0.16], [0.16, 0.88, 0.29], [0.23, 0.47, 1.0], [1.0, 0.76, 0.23], [1.0, 1.0, 1.0], [1.0, 0.31, 0.82]];
+        let mut out: Vec<Batch> = colours.iter().map(|_| Batch { texture: 0, blend: 1, ztest: true, zwrite: false, quads: Vec::new() }).collect();
+        for k in 0..18 {
+            let c = colours[k % 6];
+            out[k % 6].quads.push(Quad { center: [x + 0.9 * k as f32, 60.0, 100.0], half: [0.55, 0.55], frame: 0, color: [c[0] * 1.5, c[1] * 1.5, c[2] * 1.5, 1.0] });
+        }
+        out
+    }
+
+    /// Without HDR Lighting a string's bulbs cast a light a colour as any
+    /// emitter's; with it, a string's colours are one light no brighter than
+    /// `BULBS_HDR_MOST`, where they summed past three times full; a second
+    /// string far off its own; a string of one colour as without.
+    #[test]
+    fn a_strings_colours_light_as_one_under_hdr() {
+        let one = christmas_string(0.0);
+        let (mut plain, mut as_ever) = (Vec::new(), Vec::new());
+        from_bulbs(&one, false, &mut plain);
+        from_batches(&one, &mut as_ever);
+        assert_eq!(plain.len(), as_ever.len(), "without HDR: from_batches' lights");
+        for (a, b) in plain.iter().zip(&as_ever) {
+            assert!((a.at - b.at).length() < 1e-3 && a.range == b.range && (a.color - b.color).length() < 1e-5, "without HDR: from_batches' lights: {a:?} {b:?}");
+        }
+        assert_eq!(plain.len(), 6, "a light a colour");
+        let summed = plain.iter().fold(Vec3::ZERO, |a, l| a + l.color).max_element();
+        assert!(summed > 3.0, "the six on one spot past three times full: {summed}");
+        let mut hdr = Vec::new();
+        from_bulbs(&one, true, &mut hdr);
+        assert_eq!(hdr.len(), 1, "with HDR: one light for the string: {hdr:?}");
+        let l = hdr[0];
+        assert!((l.color.max_element() - BULBS_HDR_MOST).abs() < 1e-4, "taken down to the most: {l:?}");
+        assert!(l.color.min_element() > 0.6 * l.color.max_element(), "the colours mixed, not one of them: {l:?}");
+        assert!((l.at.x - 7.65).abs() < 1.0 && (l.at.y - 60.0).abs() < 1e-3, "at the string's middle: {l:?}");
+        let mut two = christmas_string(0.0);
+        two.extend(christmas_string(40.0));
+        let mut both = Vec::new();
+        from_bulbs(&two, true, &mut both);
+        assert_eq!(both.len(), 2, "two strings far apart: a light each");
+        let red: Vec<Batch> = vec![one[0].clone()];
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        from_bulbs(&red, true, &mut a);
+        from_batches(&red, &mut b);
+        assert!(a.len() == 1 && b.len() == 1 && (a[0].at - b[0].at).length() < 1e-3 && a[0].range == b[0].range && a[0].color == b[0].color, "one colour, under the most: as ever: {a:?} {b:?}");
+    }
+
+    /// A string's bulbs twinkling (each its own alpha from moment to moment):
+    /// its light stays where it is and reaches as far, with HDR Lighting and
+    /// without; only its strength follows the twinkle. Weighed by alpha, the
+    /// light slid along the string and its shadows swung while nothing moved.
+    #[test]
+    fn a_twinkling_string_lights_from_one_place() {
+        let still = christmas_string(0.0);
+        let mut twinkled = still.clone();
+        for (k, q) in twinkled.iter_mut().flat_map(|b| b.quads.iter_mut()).enumerate() {
+            q.color[3] = 0.1 + 0.9 * ((k * 7) % 10) as f32 / 10.0;
+        }
+        for hdr in [false, true] {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            from_bulbs(&still, hdr, &mut a);
+            from_bulbs(&twinkled, hdr, &mut b);
+            assert_eq!(a.len(), b.len(), "hdr {hdr}");
+            for (a, b) in a.iter().zip(&b) {
+                assert!((a.at - b.at).length() < 1e-3 && (a.range - b.range).abs() < 1e-3, "hdr {hdr}: moved with the twinkle: {a:?} against {b:?}");
+            }
+            assert!(a.iter().zip(&b).any(|(a, b)| (a.color - b.color).length() > 1e-3), "hdr {hdr}: the strength follows the twinkle");
+        }
+    }
+
+    /// A held item's glow swaying 3 cm at 0.7 a second in an idle stance: its
+    /// light is drawn from one place (and with Ray Tracing its shadows held
+    /// still); walked on, it follows `MOMENT_LEASH` behind.
+    #[test]
+    fn a_swaying_glow_lights_from_one_place() {
+        let mut m = Moment::default();
+        let glow = |x: f32| PointLight { at: Vec3::new(x, 3.0, 0.0), range: 10.0, color: Vec3::new(0.3, 0.5, 0.9), fixed: false, over_bake: false, key: 0 };
+        let mut drawn = Vec::new();
+        for f in 0..300i64 {
+            let sway = 0.03 * (f as f32 / 60.0 * 0.7 * std::f32::consts::TAU).sin();
+            let mut out = Vec::new();
+            m.frame(&[glow(sway)], f * 16, &mut out);
+            drawn.extend(out.first().map(|o| o.1.at.x));
+        }
+        // after its first seconds: the sway 6 cm from end to end, its light
+        // under a quarter of that, eased (no frame's jump)
+        let settled = &drawn[drawn.len() - 120..];
+        let (lo, hi) = settled.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        let jump = settled.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(hi - lo < 0.015 && jump < 0.001, "the glow's light swayed with it: {lo} to {hi}, a frame's most {jump}");
+        // walked on at 3 a second: its two stages' 0.2 s behind, and the leash
+        let mut out = Vec::new();
+        let mut x = 0.0;
+        for f in 300..360i64 {
+            x += 3.0 / 60.0;
+            out.clear();
+            m.frame(&[glow(x)], f * 16, &mut out);
+        }
+        let behind = x - out[0].1.at.x;
+        assert!(behind > 3.0 * 2.0 * MOMENT_TAU_AT - 0.1 && behind <= 3.0 * 2.0 * MOMENT_TAU_AT + MOMENT_LEASH + 0.05, "walked on: {behind} behind");
+        for f in 360..900i64 {
+            out.clear();
+            m.frame(&[glow(x)], f * 16, &mut out);
+        }
+        assert!((out[0].1.at.x - x).abs() < 0.01, "stopped, drawn where it stopped: {:?} for {x}", out[0].1.at);
+    }
+
+    /// A string twinkling from frame to frame, its colours each a light
+    /// (no HDR) and as one (HDR), held as the window holds them (`Lighting`'s
+    /// `bulbs`): each light stays where it is once come up; only its strength
+    /// moves.
+    #[test]
+    fn a_twinkling_strings_lights_hold_their_place_from_frame_to_frame() {
+        for hdr in [false, true] {
+            let mut m = Moment::default();
+            let mut seen: Vec<Vec<(u64, Vec3)>> = Vec::new();
+            for f in 0..60i64 {
+                let mut batches = christmas_string(0.0);
+                for (k, q) in batches.iter_mut().flat_map(|b| b.quads.iter_mut()).enumerate() {
+                    q.color[3] = 0.55 + 0.45 * ((f as f32 * 0.4 + k as f32 * 1.7).sin());
+                }
+                let mut raw = Vec::new();
+                from_bulbs(&batches, hdr, &mut raw);
+                let mut out = Vec::new();
+                m.frame_as(&raw, f * 16, &mut out, true, BULB_KEY);
+                let mut at: Vec<(u64, Vec3)> = out.iter().map(|(k, l)| (*k, l.at)).collect();
+                at.sort_by_key(|a| a.0);
+                seen.push(at);
+            }
+            let settled = &seen[30];
+            assert!(!settled.is_empty() && settled.iter().all(|(k, _)| k & BULB_KEY != 0), "hdr {hdr}: {settled:?}");
+            for later in &seen[31..] {
+                assert_eq!(later.len(), settled.len(), "hdr {hdr}: as many lights");
+                for ((ka, a), (kb, b)) in settled.iter().zip(later) {
+                    assert!(ka == kb && (*a - *b).length() < 1e-3, "hdr {hdr}: a light moved with the twinkle: {a} to {b}");
+                }
+            }
+        }
+    }
+
+    /// A string twinkling as a server's decorations do
+    /// (`decorlights::batches_of`): each bulb's colour and size follow its
+    /// twinkle, its alpha stays 1, and a colour's bulbs go dark all at once
+    /// for half of each turn. Its light holds its place and reach from frame
+    /// to frame (by brightness or size it slid, and with a dark colour left
+    /// out it jumped, along the string), as many lights as it had.
+    #[test]
+    fn a_strings_light_holds_its_place_as_its_colours_go_dark() {
+        for hdr in [false, true] {
+            let mut m = Moment::default();
+            let mut seen: Vec<Vec<(u64, Vec3, f32)>> = Vec::new();
+            for f in 0..150i64 {
+                let mut batches = christmas_string(0.0);
+                for (ci, b) in batches.iter_mut().enumerate() {
+                    for (k, q) in b.quads.iter_mut().enumerate() {
+                        let lit = (f as f32 * 0.15 + ci as f32 * 1.1).sin().max(0.0) * (0.9 + 0.1 * (f as f32 * 0.4 + k as f32 * 1.7).sin());
+                        for c in &mut q.color[..3] {
+                            *c *= lit;
+                        }
+                        q.half = [0.55 * (0.85 + 0.15 * lit); 2];
+                    }
+                }
+                let mut raw = Vec::new();
+                from_bulbs(&batches, hdr, &mut raw);
+                let mut out = Vec::new();
+                m.frame_as(&raw, f * 16, &mut out, true, BULB_KEY);
+                let mut v: Vec<(u64, Vec3, f32)> = out.iter().map(|(k, l)| (*k, l.at, l.range)).collect();
+                v.sort_by_key(|a| a.0);
+                seen.push(v);
+            }
+            let settled = &seen[60];
+            assert!(!settled.is_empty(), "hdr {hdr}: lights");
+            for (f, later) in seen.iter().enumerate().skip(61) {
+                assert_eq!(later.len(), settled.len(), "hdr {hdr}, frame {f}: as many lights");
+                for (a, b) in settled.iter().zip(later) {
+                    assert!(a.0 == b.0 && (a.1 - b.1).length() < 0.01 && (a.2 - b.2).abs() < 0.01, "hdr {hdr}, frame {f}: a light moved with the twinkle: {a:?} to {b:?}");
+                }
+            }
+        }
+    }
+
+    /// A string whose bulbs all dim and brighten together, every 1.5 s from a
+    /// tenth to full (the gate wall's by night): its light holds within a
+    /// tenth of its average once settled, where followed at `MOMENT_TAU` it
+    /// pulsed with them; and a string coming on still lights in about 4 s.
+    #[test]
+    fn a_pulsing_strings_light_holds_at_its_average() {
+        for hdr in [false, true] {
+            let strength = |m: &mut Moment, f: i64, alpha: f32| {
+                let mut batches = christmas_string(0.0);
+                for q in batches.iter_mut().flat_map(|b| b.quads.iter_mut()) {
+                    q.color[3] = alpha;
+                }
+                let mut raw = Vec::new();
+                from_bulbs(&batches, hdr, &mut raw);
+                let mut out = Vec::new();
+                m.frame_as(&raw, f * 16, &mut out, true, BULB_KEY);
+                out.iter().map(|(_, l)| l.color.max_element()).sum::<f32>()
+            };
+            let mut m = Moment::default();
+            let seen: Vec<f32> = (0..625i64).map(|f| strength(&mut m, f, 0.55 + 0.45 * (f as f32 * 0.016 * std::f32::consts::TAU / 1.5).sin())).collect();
+            let late = &seen[375..];
+            let (lo, hi) = late.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+            let mean = late.iter().sum::<f32>() / late.len() as f32;
+            assert!(mean > 0.0 && (hi - lo) / mean < 0.1, "hdr {hdr}: the light pulsed {lo} to {hi} round {mean}");
+            let mut on = Moment::default();
+            let rise: Vec<f32> = (0..625i64).map(|f| strength(&mut on, f, 0.55)).collect();
+            let full = rise[624];
+            let at = rise.iter().position(|v| *v >= 0.9 * full).unwrap_or(625) as f32 * 0.016;
+            assert!(full > 0.0 && (3.0..=4.5).contains(&at), "hdr {hdr}: nine tenths after {at} s");
+        }
     }
 
     /// A torch's flame (the disc's most placed: orange, 0.36): a warm light
@@ -651,8 +1065,28 @@ mod tests {
         assert_eq!(fire(&definition(1, [1.0, 0.68, 0.0, 0.0], 0.36)), None, "a gradient with no alpha");
     }
 
+    /// A lantern's flame (blue alone, as Guk's, half bright and 0.8 across):
+    /// its own blue at full where a flame of its size and brightness lights
+    /// at 0.58 of it, a flame's reach. The controls: a red flame of the same
+    /// size and brightness, a torch, and the north's bluish lamps (red and
+    /// green in them) light as flames.
+    #[test]
+    fn a_lanterns_blue_flame_lights_at_full() {
+        let lantern = fire(&definition(1, [0.0, 0.0, 0.55, 0.5], 0.8)).expect("a lantern's light");
+        assert!(lantern.lantern && lantern.color == Vec3::Z, "{lantern:?}");
+        let red = fire(&definition(1, [0.55, 0.0, 0.0, 0.5], 0.8)).unwrap();
+        assert!(!red.lantern && (red.color.x - 0.33).abs() < 1e-3, "{red:?}");
+        assert_eq!((lantern.range, lantern.rise), (red.range, red.rise), "a flame's reach and rise");
+        let torch = fire(&definition(1, [1.0, 0.68, 0.0, 0.5], 0.36)).unwrap();
+        assert!(!torch.lantern, "{torch:?}");
+        for north in [[0.36, 0.40, 0.45, 0.5], [0.19, 0.22, 0.46, 0.5]] {
+            let n = fire(&definition(1, north, 0.36)).unwrap();
+            assert!(!n.lantern && n.color.max_element() < 0.6, "{north:?}: {n:?}");
+        }
+    }
+
     fn light(at: Vec3, range: f32) -> PointLight {
-        PointLight { at, range, color: Vec3::ONE, fixed: true, key: 0 }
+        PointLight { at, range, color: Vec3::ONE, fixed: true, over_bake: false, key: 0 }
     }
 
     /// A camera at the origin looking down -z, far plane 1000.
@@ -670,7 +1104,7 @@ mod tests {
         c.push(light(Vec3::new(0.0, 0.0, 40.0), 10.0)); // behind the camera, out of reach of the view
         c.push(light(Vec3::new(0.0, 0.0, 5.0), 10.0)); // behind, but its sphere reaches in front
         c.push(light(Vec3::new(0.0, 0.0, -600.0), 50.0)); // past the query
-        let l = choose(&c, eye, camera());
+        let l = choose(&c, eye, camera(), 1.0);
         let got = l.as_slice();
         assert_eq!(got.len(), budget());
         assert_eq!(got[0].at, Vec3::new(0.0, 0.0, 5.0), "the one behind whose sphere reaches into the view, nearest");
@@ -682,8 +1116,65 @@ mod tests {
         assert!(last.color.x < 0.5, "dimmed near the cut: {last:?}");
         assert_eq!(got[1].color, Vec3::ONE, "well above it: whole");
         // fewer than can be taken: none dimmed
-        let few = choose(&c[..5], eye, camera());
+        let few = choose(&c[..5], eye, camera(), 1.0);
         assert!(few.as_slice().iter().all(|p| p.color == Vec3::ONE));
+    }
+
+    /// Torches Only draws the lamps out to 2.5 times their range (`gi.wgsl`'s
+    /// `gi_boost`): a torch (reach 21) 30 behind the camera lights the floor
+    /// 15 before it (45 from the torch), and one 25 off the view's right edge
+    /// the wall there. Chosen by their own reach they were left out, and the
+    /// room went dark as the view turned from them (jibrish's Greyvax cave,
+    /// 2026-12-09); chosen by the reach drawn they stay, held whole from
+    /// frame to frame. The controls: one 60 behind, past even the stretched
+    /// reach, left out under both; the game's reach (1) as before.
+    #[test]
+    fn a_torch_out_of_view_is_kept_while_its_stretched_reach_lights_the_view() {
+        let eye = Vec3::ZERO;
+        let behind = light(Vec3::new(0.0, 0.0, 30.0), 21.0);
+        let right = light(Vec3::new(45.0, 0.0, -10.0), 21.0);
+        let far = light(Vec3::new(0.0, 0.0, 60.0), 21.0);
+        let c = [behind, right, far];
+        let at = |l: &render::Lights| l.as_slice().iter().map(|p| p.at).collect::<Vec<_>>();
+        assert!(choose(&c, eye, camera(), 1.0).is_empty(), "by their own reach: none");
+        let torches = choose(&c, eye, camera(), 2.5);
+        assert_eq!(at(&torches), vec![behind.at, right.at], "by the reach drawn: the two that light the view");
+        assert!(torches.as_slice().iter().all(|p| p.color == Vec3::ONE), "whole");
+        // the floor 15 before the camera is within the stretched reach of the
+        // one behind, and in view
+        let floor = Vec3::new(0.0, -5.0, -15.0);
+        assert!((floor - behind.at).length() < 21.0 * 2.5 && (floor - behind.at).length() > 21.0);
+        let clip = camera() * floor.extend(1.0);
+        assert!(clip.w > 0.0 && (clip.x / clip.w).abs() < 1.0 && (clip.y / clip.w).abs() < 1.0, "the floor in view");
+        // turning: in view at first, then turned half round from it
+        let ahead = light(Vec3::new(0.0, 0.0, -30.0), 21.0);
+        for (reach, kept) in [(1.0, false), (2.5, true)] {
+            let mut ch = Chooser::default();
+            let first = ch.choose(&[(7, ahead)], eye, camera(), reach, 0);
+            assert_eq!(first.len(), 1, "in view at first");
+            let turned = camera() * Mat4::from_rotation_y(std::f32::consts::PI);
+            let then = ch.choose(&[(7, ahead)], eye, turned, reach, 16);
+            assert_eq!(then.len() == 1 && then.as_slice()[0].color == Vec3::ONE, kept, "reach {reach}: {:?}", then.as_slice());
+        }
+    }
+
+    /// How far the lamps are drawn ([`lamp_reach`]): Torches Only's reach,
+    /// a place's own (Klick'Anon's 2), the game's 1 under Painted Fill, with
+    /// no Dark Places and with no Traced Light; and how far a fire casts
+    /// ([`fire_reach`]): the world's query under Torches Only, the flame's
+    /// 100 under the rest.
+    #[test]
+    fn the_lamps_reach_follows_dark_places() {
+        use render::rt::{Dark, Gi, GiMode, Torches, TORCHES};
+        let bounce = Gi::with(GiMode::Bounce);
+        assert_eq!(lamp_reach(None), 1.0);
+        assert_eq!(lamp_reach(Some(bounce)), 1.0);
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Fill))), 1.0);
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Torches))), TORCHES.reach);
+        let own = Torches { points: 2.0, reach: 2.0, indoor: 3.0, key: 0.035 };
+        assert_eq!(lamp_reach(Some(bounce.dark(Dark::Torches).torches(own))), 2.0);
+        assert_eq!(fire_reach(1.0), FIRE_REACH);
+        assert_eq!(fire_reach(TORCHES.reach), QUERY_RADIUS);
     }
 
     /// Freeport's torches off the disc (SKIPs without it): the row on the
@@ -692,7 +1183,8 @@ mod tests {
     /// the flames' 100 from the eye. The control: from 150 away, none of them.
     #[test]
     fn freeports_torches_light_their_wall() {
-        let iso = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("run/eqoa.iso"));
         if !iso.exists() {
             eprintln!("SKIP: no run/eqoa.iso");
             return;
@@ -707,7 +1199,7 @@ mod tests {
         f.add_from(&world, 0);
         let eye = Vec3::new(x, 60.0, z);
         let mut near = Vec::new();
-        f.lights(&world, &lib, eye, 0, &mut near);
+        f.lights(&world, &lib, eye, 0, 1.0, &mut near);
         let torches: Vec<&PointLight> = near.iter().filter(|l| (l.at.x - 25364.7).abs() < 1.5 && (15520.0..15650.0).contains(&l.at.z) && (l.at.y - 64.4).abs() < 0.3).collect();
         assert!(torches.len() >= 8, "the wall's torches: {torches:?}");
         for t in &torches {
@@ -717,8 +1209,54 @@ mod tests {
         assert!(near.iter().all(|l| (l.at - eye).length() < FIRE_REACH), "none past the flames' reach");
         assert!(f.len() > torches.len(), "the zones' other flames made too");
         let mut far = Vec::new();
-        f.lights(&world, &lib, eye + Vec3::new(150.0, 0.0, 0.0), 0, &mut far);
+        f.lights(&world, &lib, eye + Vec3::new(150.0, 0.0, 0.0), 0, 1.0, &mut far);
         assert!(far.iter().all(|l| (l.at.x - 25364.7).abs() > 1.5 || !(15520.0..15650.0).contains(&l.at.z)), "the control: the wall's torches from 150 away");
+        // Torches Only (the lamps drawn out to 2.5 their range, the paint
+        // that held a far fire's glow dropped): from 150 away the wall's
+        // torches still light it, none past the world's query
+        let mut torches_only = Vec::new();
+        let from = eye + Vec3::new(150.0, 0.0, 0.0);
+        f.lights(&world, &lib, from, 0, 2.5, &mut torches_only);
+        let wall = torches_only.iter().filter(|l| (l.at.x - 25364.7).abs() < 1.5 && (15520.0..15650.0).contains(&l.at.z)).count();
+        assert!(wall >= 8, "Torches Only: the wall's torches from 150 away ({wall})");
+        assert!(torches_only.iter().all(|l| (l.at - from).length() < QUERY_RADIUS), "none past the query");
+    }
+
+    /// Guk's lanterns (SKIPs without the disc): the 20 round the room at
+    /// (24624, 28958), on its walls from 3.6 to 27.6 down, each light at its
+    /// blue at full (flickering within 8%), a flame's reach, fixed and over
+    /// the bake; the control, the torches round it: orange, fixed, and not
+    /// over the bake.
+    #[test]
+    fn guks_lanterns_light_blue_over_the_bake() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("run/eqoa.iso"));
+        if !iso.exists() {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        }
+        let (x, z) = (24624.0, 28958.0);
+        let mut lib = Library::new();
+        let w = lib.add("TUNARIA.ESF", crate::stream::open_file(&iso, "TUNARIA.ESF").unwrap());
+        let mut src = crate::stream::FileZones::open(&iso, "TUNARIA.ESF").unwrap();
+        crate::stream::fill(&mut lib, w, x, z, &mut src);
+        let world = World::<Ee>::load(&lib, w).unwrap();
+        let mut f = Fixed::default();
+        f.add_from(&world, 0);
+        let mut near = Vec::new();
+        f.lights(&world, &lib, Vec3::new(x, -25.0, z), 0, 1.0, &mut near);
+        let room = |l: &&PointLight| (l.at.x - x).abs() < 25.0 && (l.at.z - z).abs() < 25.0;
+        let lanterns: Vec<&PointLight> = near.iter().filter(room).filter(|l| l.color.z > l.color.x).collect();
+        let torches: Vec<&PointLight> = near.iter().filter(|l| l.color.x > l.color.z).collect();
+        assert_eq!(lanterns.len(), 20, "the room's lanterns: {lanterns:?}");
+        for l in &lanterns {
+            assert!(l.fixed && l.over_bake && l.color.x == 0.0 && l.color.y == 0.0 && (0.92..=1.08).contains(&l.color.z), "a lantern's light: {l:?}");
+            assert!((l.range - 26.0).abs() < 1e-3, "a flame's reach: {l:?}");
+        }
+        assert!(!torches.is_empty(), "the torches round it");
+        for t in &torches {
+            assert!(t.fixed && !t.over_bake && t.color.z == 0.0, "a torch's light: {t:?}");
+        }
     }
 
     /// A placed point light's record (0x2B00) read as `ParsePointLightObj`
@@ -923,8 +1461,8 @@ mod tests {
             let batches = cloud(k);
             let mut found = Vec::new();
             from_batches(&batches, &mut found);
-            each.push(choose(&found, eye, vp).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), &batches, &[], eye, vp, now).as_slice().to_vec());
+            each.push(choose(&found, eye, vp, 1.0).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), &batches, &[], &[], eye, vp, 1.0, now).as_slice().to_vec());
         }
         (each, held)
     }
@@ -970,7 +1508,7 @@ mod tests {
     /// do, to nothing over a second or two, then is let go.
     #[test]
     fn a_light_of_the_moment_comes_and_goes_smoothly() {
-        let l = PointLight { at: Vec3::new(1.0, 1.0, 2.0), range: 12.0, color: Vec3::new(0.2, 0.5, 0.9), fixed: false, key: 0 };
+        let l = PointLight { at: Vec3::new(1.0, 1.0, 2.0), range: 12.0, color: Vec3::new(0.2, 0.5, 0.9), fixed: false, over_bake: false, key: 0 };
         let at = |hz: i64, secs: f32, on: f32| {
             let mut m = Moment::default();
             let mut out = Vec::new();
@@ -1003,13 +1541,15 @@ mod tests {
     /// A body's lights of the moment within `MOMENT_MERGE` are one light (the
     /// colours summed, at their middle by strength), a target's 6 off
     /// another; each followed as it moves (a bolt's middle across the
-    /// stage at 20 a second, its two stages' 0.2 s behind), not made anew.
+    /// stage at 20 a second, its two stages' 0.2 s behind and the leash's
+    /// `MOMENT_LEASH`), not made anew; the caster's, still, settled where it
+    /// is (`MOMENT_SETTLE`, after the bolt passing by moved it).
     #[test]
     fn a_bodys_lights_are_one_and_followed() {
-        let light = |x: f32, z: f32, c: Vec3| PointLight { at: Vec3::new(x, 1.0, z), range: 10.0, color: c, fixed: false, key: 0 };
+        let light = |x: f32, z: f32, c: Vec3| PointLight { at: Vec3::new(x, 1.0, z), range: 10.0, color: c, fixed: false, over_bake: false, key: 0 };
         let mut m = Moment::default();
         let mut out = Vec::new();
-        for k in 0..120 {
+        for k in 0..240 {
             out.clear();
             let x = k as f32 * 20.0 / 60.0;
             m.frame(&[light(0.0, 0.0, Vec3::X * 0.3), light(0.0, 1.0, Vec3::Y * 0.6), light(0.0, 6.0, Vec3::Z * 0.5), light(x, 3.0, Vec3::ONE * 0.4)], k * 1000 / 60, &mut out);
@@ -1018,8 +1558,8 @@ mod tests {
         let caster = out.iter().find(|o| o.1.at.z < 1.0).expect("the caster's").1;
         assert!((caster.color - Vec3::new(0.3, 0.6, 0.0)).abs().max_element() < 0.01 && (caster.at.z - 2.0 / 3.0).abs() < 0.01, "{caster:?}");
         let bolt = out.iter().find(|o| (o.1.at.z - 3.0).abs() < 0.1).expect("the bolt's").1;
-        let behind = 119.0 * 20.0 / 60.0 - bolt.at.x;
-        assert!((behind - 20.0 * 2.0 * MOMENT_TAU_AT).abs() < 0.5 && (bolt.color - Vec3::ONE * 0.4).abs().max_element() < 0.01, "followed {behind} behind, its colour its own: {bolt:?}");
+        let behind = 239.0 * 20.0 / 60.0 - bolt.at.x;
+        assert!((behind - 20.0 * 2.0 * MOMENT_TAU_AT - MOMENT_LEASH).abs() < 0.5 && (bolt.color - Vec3::ONE * 0.4).abs().max_element() < 0.01, "followed {behind} behind, its colour its own: {bolt:?}");
         assert!(m.len() == 3, "not made anew as it moves: {} held", m.len());
     }
 
@@ -1051,7 +1591,7 @@ mod tests {
         let mut out = Vec::new();
         for k in 0..120 {
             out.clear();
-            let draws: Vec<PointLight> = (0..12).map(|i| PointLight { at: Vec3::new(0.0, 1.0, 1.0 + i as f32 * 0.3), range: 15.0, color: Vec3::new(0.8, 0.65, 0.0), fixed: false, key: 0 }).collect();
+            let draws: Vec<PointLight> = (0..12).map(|i| PointLight { at: Vec3::new(0.0, 1.0, 1.0 + i as f32 * 0.3), range: 15.0, color: Vec3::new(0.8, 0.65, 0.0), fixed: false, over_bake: false, key: 0 }).collect();
             m.frame(&draws, k * 1000 / 60, &mut out);
         }
         assert!(out.len() == 1 && out[0].1.color.max_element() < MOMENT_MOST, "{out:?}");
@@ -1071,10 +1611,10 @@ mod tests {
     fn the_budget_changes_hands_gradually() {
         let (eye, vp) = (Vec3::ZERO, camera());
         let fire = Vec3::new(0.5, 0.34, 0.0);
-        let fires: Vec<(u64, PointLight)> = (0..20).map(|k| (k, PointLight { at: Vec3::new(0.0, 0.0, -5.0 * 1.2f32.powi(k as i32)), range: 18.0, color: fire, fixed: true, key: k })).collect();
+        let fires: Vec<(u64, PointLight)> = (0..20).map(|k| (k, PointLight { at: Vec3::new(0.0, 0.0, -5.0 * 1.2f32.powi(k as i32)), range: 18.0, color: fire, fixed: true, over_bake: false, key: k })).collect();
         let spell = |k: i64| {
             let up = ((k - 30) as f32 / 20.0).clamp(0.0, 1.0) * ((90 - k) as f32 / 20.0).clamp(0.0, 1.0);
-            (MOMENT_KEY | 1, PointLight { at: Vec3::new(0.0, 0.0, -3.0), range: 12.0, color: Vec3::new(0.2, 0.4, 0.9) * up, fixed: false, key: MOMENT_KEY | 1 })
+            (MOMENT_KEY | 1, PointLight { at: Vec3::new(0.0, 0.0, -3.0), range: 12.0, color: Vec3::new(0.2, 0.4, 0.9) * up, fixed: false, over_bake: false, key: MOMENT_KEY | 1 })
         };
         let lit = |ls: &[PointLight], at: Vec3| ls.iter().find(|l| l.at == at).map_or(Vec3::ZERO, |l| l.color);
         let mut chooser = Chooser::default();
@@ -1087,8 +1627,8 @@ mod tests {
                 all.push(spell(k));
             }
             let plain: Vec<PointLight> = all.iter().map(|a| a.1).collect();
-            let each = choose(&plain, eye, vp).as_slice().to_vec();
-            let held = chooser.choose(&all, eye, vp, now).as_slice().to_vec();
+            let each = choose(&plain, eye, vp, 1.0).as_slice().to_vec();
+            let held = chooser.choose(&all, eye, vp, 1.0, now).as_slice().to_vec();
             assert!(held.len() <= budget(), "the budget passed at frame {k}: {}", held.len());
             if k < 30 {
                 let shown: Vec<PointLight> = each.iter().copied().filter(|l| l.color.max_element() > 0.0).collect();
@@ -1136,8 +1676,8 @@ mod tests {
             let mut found = Vec::new();
             from_batches(stage.batches(), &mut found);
             from_strips(stage.strips(), &mut found);
-            each.push(choose(&found, view.eye, view.view_proj).as_slice().to_vec());
-            held.push(lighting.frame(Vec::new(), stage.batches(), stage.strips(), view.eye, view.view_proj, *clock).as_slice().to_vec());
+            each.push(choose(&found, view.eye, view.view_proj, 1.0).as_slice().to_vec());
+            held.push(lighting.frame(Vec::new(), stage.batches(), &[], stage.strips(), view.eye, view.view_proj, 1.0, *clock).as_slice().to_vec());
         }
         (each, held)
     }

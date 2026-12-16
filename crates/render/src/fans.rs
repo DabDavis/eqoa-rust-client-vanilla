@@ -216,7 +216,7 @@ impl Fans {
                 ],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         }));
     }
 
@@ -259,7 +259,7 @@ impl Fans {
                 targets: &[Some(wgpu::ColorTargetState { format: crate::fog16::COLOURS_FORMAT, blend: Some(wgpu::BlendState { color: add, alpha: add }), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         }));
     }
 
@@ -295,7 +295,7 @@ impl Fans {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(blend), write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         });
     }
@@ -415,7 +415,7 @@ impl Renderer {
             // bias), or the base level's with the mip levels off
             fog: {
                 let [n, fa] = view.fog.map_or([0.0, 1.0], |(n, fa, _)| [n, fa.max(n + 1e-3)]);
-                [n, fa, crate::effects_lod_k(), view.storm_fog as i32 as f32]
+                [n, fa, crate::effects_lod_k(), view.storm_fog.clamp(0.0, 1.0)]
             },
             point: view.point.map_or([0.0; 4], |(p, r, _)| (p - view.eye).extend(r).to_array()),
             point_color: view.point.map_or([0.0; 4], |(_, _, c)| c.extend(1.0).to_array()),

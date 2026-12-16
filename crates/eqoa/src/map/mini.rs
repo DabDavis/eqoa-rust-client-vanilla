@@ -24,7 +24,7 @@
 //!   a step of the player's own ("?") there or on the rim while farther.
 //!
 //! Every mark is a `Mark` (a kind, a world, a place, its card's lines): the
-//! one under the mouse's pointer shows its card left of the minimap.
+//! one under the pointer shows its card beside the minimap or where placed in /hud.
 //!
 //! Its border is the quick menu's scroll (`draw_scroll`, Extended's Minimap
 //! Scroll Frame, on by default; the owner, 2026-11-13: "make the minimap have
@@ -42,7 +42,7 @@
 //! (`render::Renderer::draw_text_around`), so the HUD's pieces over it (the
 //! breath gauge, under water) and every window stay on top.
 
-use super::{Context, Map, NOT_DRAWN, OUTLINE, OUTSIDE, WAYPOINT, view};
+use super::{Context, Map, NOT_DRAWN, OUTLINE, OUTSIDE, WAYPOINT, hidden, view};
 use render::map::MapQuad;
 use render::ui::{Anchor, Quad, Ui, Vertical, frame_from_window, window_from_frame};
 use render::wgpu;
@@ -57,8 +57,8 @@ use render::wgpu;
 pub const FRAME: [i32; 4] = [474, 50, 586, 162];
 
 /// The quick menu's name plate in the HUD's frame (`hudmenu::HudMenu`'s
-/// title bar, placed as `FRAME` is): a tooltip left of the minimap keeps
-/// below it, as the HUD draws over the minimap's pass.
+/// title bar, placed as `FRAME` is). Automatic cards leave space for the
+/// stock title, independently of the player's Quick Bars layout.
 pub const PLATE: [i32; 4] = [430, 25, 592, 44];
 
 /// The frame art's border (`vi::ui::frame_sets`' first, a window's), the
@@ -201,7 +201,7 @@ pub fn map_marks(world: i32) -> Vec<Mark> {
                 super::markers::Marker::Camp(_) => MarkKind::Camp,
                 super::markers::Marker::Coach(_) => MarkKind::Coach,
             };
-            Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false }
+            Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false, later: false }
         })
         .collect()
 }
@@ -249,6 +249,9 @@ pub struct Mark {
     /// a quest's mark of an ability quest (petition 2285): its glyph drawn
     /// green (`quests::ABILITY`) in place of the gold
     pub ability: bool,
+    /// a quest's mark whose quests are all for later (a filter's): faded
+    /// (`quests::LATER`)
+    pub later: bool,
 }
 
 impl Mark {
@@ -256,7 +259,7 @@ impl Mark {
     /// in a title's colour (`TIP_TITLE`), the rest in `TIP_TEXT`.
     pub fn text(kind: MarkKind, world: i32, at: [f32; 2], text: &str) -> Mark {
         let tip = text.lines().enumerate().map(|(i, l)| (l.to_string(), if i == 0 { TIP_TITLE } else { TIP_TEXT })).collect();
-        Mark { kind, world, at, tip, ability: false }
+        Mark { kind, world, at, tip, ability: false, later: false }
     }
 }
 
@@ -274,6 +277,53 @@ pub struct MiniView {
     /// marks of every kind (`Mark`): the XP camps and coach stops, the
     /// quests' (`Play::mini_view` gathers them)
     pub marks: Vec<Mark>,
+    /// the friendly NPCs' dots' names and roles (an empty line for none),
+    /// (x, z) first: the tooltip under the mouse's pointer where no mark is
+    /// (Heirloom petition 3093: "mouse-over a friendly NPC square ... shows
+    /// its name")
+    pub names: Vec<([f32; 2], String, String)>,
+    /// Move HUD is on. Keep the sample steady even when dragging across a mark.
+    pub sizing_tip: bool,
+}
+
+thread_local! {
+    /// Where the minimap's tooltip was drawn last (frame pixels), for the
+    /// HUD's frame to note it (`tip_drawn`).
+    static TIP_DRAWN: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the minimap's tooltip (or Move HUD's sample of it) was drawn in its
+/// last frame, frame pixels: none while it is not shown. The HUD notes it as
+/// `hudlayout::Piece::MapTooltip`, so Move HUD outlines it with its grips.
+pub fn tip_drawn() -> Option<[f32; 4]> {
+    TIP_DRAWN.with(|t| t.get())
+}
+
+/// The tooltip's size (`hudlayout::Piece::MapTooltip`'s, 50 to 200%): the
+/// whole card, its text and its box, scaled about its corner by the minimap.
+fn tip_scale() -> f32 {
+    f32::from(crate::hudlayout::piece_scale_percent(crate::hudlayout::Piece::MapTooltip)) / 100.0
+}
+
+/// Move HUD's sample of the tooltip, sized as a card is. Move HUD names the
+/// piece over it ("Map Tooltip"), so the card has no title of its own.
+const TIP_SAMPLE: &str = "Map details appear here.\nDrag to move or drag a corner to resize.";
+
+/// A saved card uses its top left regardless of the mark or the size of its
+/// text. Clamp against this card's actual bounds, even on the first hover.
+fn tip_rect(b: crate::hudlayout::Beyond, frame: [f32; 2], mark_y: f32, [w, h]: [f32; 2]) -> [f32; 4] {
+    use crate::hudlayout::{self, Piece};
+    let [left, top, right, _] = b.screen();
+    let shift = match hudlayout::layout().get(Piece::MapTooltip) {
+        Some(place) => place.shift(Piece::MapTooltip, b),
+        None => {
+            let x = tip_x(frame, w, [left, right]);
+            let clearance = PLATE[3] as f32 * f32::from(crate::settings::hud_scale_percent()) / 100.0;
+            [x - left, (mark_y - h / 2.0 - top).max(clearance)]
+        }
+    };
+    let [dx, dy] = hudlayout::clamp(shift, [left, top, left + w, top + h], b);
+    [left + dx, top + dy, left + dx + w, top + dy + h]
 }
 
 /// A quest's mark's gold.
@@ -423,6 +473,18 @@ fn place_marks<'a>(marks: &[&'a Mark], world: i32, to_px: &dyn Fn([f32; 2]) -> [
     placed
 }
 
+/// The friendly NPC whose square is nearest window pixel `c`, within `reach`
+/// of it: its place on the minimap (window pixels by `to_px`), name and role.
+fn npc_under<'a>(names: &'a [([f32; 2], String, String)], to_px: &impl Fn([f32; 2]) -> [f32; 2], c: [f32; 2], reach: f32) -> Option<([f32; 2], &'a String, &'a String)> {
+    names
+        .iter()
+        .map(|(at, n, r)| (to_px(*at), n, r))
+        .map(|(q, n, r)| ((q[0] - c[0]).hypot(q[1] - c[1]), q, n, r))
+        .filter(|(d, ..)| *d <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, q, n, r)| (q, n, r))
+}
+
 /// The mark whose tooltip shows with the mouse's pointer at window pixel
 /// `c`: the topmost (the last placed) within `reach` of it.
 fn mark_under<'a>(placed: &[([f32; 2], &'a Mark)], c: [f32; 2], reach: f32) -> Option<([f32; 2], &'a Mark)> {
@@ -468,6 +530,7 @@ impl Map {
     /// nothing composed, its tiles no longer kept for it.
     pub fn mini_off(&mut self) {
         self.mini.up = false;
+        TIP_DRAWN.with(|t| t.set(None));
         self.mini.wanted.clear();
     }
 
@@ -477,6 +540,7 @@ impl Map {
     /// mapped is not the player's (a teleport's first frames).
     pub fn mini_frame(&mut self, cx: &Context, mv: &MiniView) {
         self.mini.up = false;
+        TIP_DRAWN.with(|t| t.set(None));
         if self.mini.map_marks.as_ref().is_none_or(|(world, _)| *world != cx.world) {
             self.mini.map_marks = Some((cx.world, map_marks(cx.world)));
         }
@@ -515,6 +579,9 @@ impl Map {
         // world units a window pixel; the player at the middle, north up;
         // inside at its own zoom (`indoor`)
         let indoors = self.indoor.inside();
+        // in an area the map does not show (`hidden`: Night 4's false
+        // floors), no picture, no marks, the frame and its words alone
+        let hide = hidden::at(cx.world, p[0], p[2]);
         let s = if indoors { self.indoor.scale() } else { self.mini.scale } / k;
         let mid = [(inside[0] + inside[2]) / 2.0, (inside[1] + inside[3]) / 2.0];
         let c = [p[0], p[2]];
@@ -530,7 +597,7 @@ impl Map {
         quads.push(MapQuad::rect(l.white, inside, full, OUTSIDE));
         // inside, the floors under the ceiling (`indoor`) once drawn, in
         // place of the map's pictures
-        let picture = self.indoor.picture().filter(|_| indoors);
+        let picture = self.indoor.picture().filter(|_| indoors && !hide);
         if let Some((tex, rect)) = picture
             && let Some((r, uv)) = clip(rect, shown, to_px)
         {
@@ -542,7 +609,7 @@ impl Map {
         let showing: Vec<(usize, [f32; 4])> = (0..cells.len())
             .filter_map(|cell| {
                 let r = cells.rect(cell);
-                let on = picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1];
+                let on = !hide && picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1];
                 Some((cells.zone_at[cell].filter(|_| on)?, r))
             })
             .collect();
@@ -551,7 +618,7 @@ impl Map {
                 quads.push(MapQuad::rect(l.white, r, full, NOT_DRAWN));
             }
         }
-        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none()).and_then(|_| clip(extent, shown, to_px)) {
+        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none() && !hide).and_then(|_| clip(extent, shown, to_px)) {
             quads.push(MapQuad::rect(w.overview.unwrap_or_default(), r, uv, [1.0; 4]));
         }
         let mut wanted = Vec::new();
@@ -566,6 +633,14 @@ impl Map {
                 }
                 None => {
                     w.builder.want_tile(zi);
+                }
+            }
+        }
+        // over them, a plain square on such an area in view from off it
+        if picture.is_none() && !hide {
+            for rect in hidden::covers(cx.world, shown) {
+                if let Some((r, _)) = clip(rect, shown, to_px) {
+                    quads.push(MapQuad::rect(l.white, r, full, hidden::COVER));
                 }
             }
         }
@@ -586,7 +661,7 @@ impl Map {
         let half = font.map_or(8.0, |fo| ui.fonts[fo].height as f32 / 2.0) * px_line;
         let edge = [inside[0] + half * 0.6, inside[1] + half, inside[2] - half * 0.6, inside[3] - half];
         let own = own_marks(&self.mini.map_marks, cx.world, crate::settings::map_markers());
-        let all: Vec<&Mark> = own.iter().chain(&mv.marks).collect();
+        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).collect() };
         let placed = place_marks(&all, cx.world, &to_px, inside, MARK_REACH * px_line, mid, edge);
         let on = |q: [f32; 2], m: f32| q[0] >= inside[0] - m && q[0] <= inside[2] + m && q[1] >= inside[1] - m && q[1] <= inside[3] + m;
         // the coaches (the stable's horseshoe, the map's: off the disc), then
@@ -606,14 +681,14 @@ impl Map {
         for q in &mut ui.quads[from..] {
             q.clip = cut;
         }
-        for &(at, color) in &mv.dots {
+        for &(at, color) in mv.dots.iter().filter(|_| !hide) {
             let q = to_px(at);
             if on(q, dot + dot_o) {
                 square_dot(ui, white, cut, f(q), dot / px_line, dot_o / px_line, color);
             }
         }
         // the target: a white ring round its dot
-        if let Some(t) = mv.target {
+        if let Some(t) = mv.target.filter(|_| !hide) {
             let q = to_px(t);
             let (r, o) = (dot * 2.4, dot_o.max(0.75));
             if on(q, r + o) {
@@ -626,7 +701,7 @@ impl Map {
             }
         }
         // the group's members, their compass colours, as the map has them
-        for (pos, index) in &cx.group {
+        for (pos, index) in cx.group.iter().filter(|_| !hide) {
             let q = to_px([pos[0], pos[2]]);
             let (r, o) = view::member_radius(size);
             if on(q, r + o) {
@@ -636,7 +711,7 @@ impl Map {
         // the waypoints, on the rim while farther than the minimap shows: the
         // group's (`group_waypoint`) under the player's own
         for (at, color) in [(group_waypoint, super::group_waypoint::COLOR), (waypoint, WAYPOINT)] {
-            let Some(at) = at else { continue };
+            let Some(at) = at.filter(|_| !hide) else { continue };
             let (r, o) = view::waypoint_radius(size);
             let (r, o) = (r * 0.8, o);
             let edge = [inside[0] + r + o, inside[1] + r + o, inside[2] - r - o, inside[3] - r - o];
@@ -660,6 +735,15 @@ impl Map {
             let i = inner();
             let h = vui.font_height(&r);
             vui.draw_centered_string_ex(&mut r, &vi::ui::wide("N"), (i[0] + i[2]) / 2, i[1] + h / 2, [1.0, 1.0, 1.0, 0.85], 3, true);
+            // in an area the map does not show, its words in the middle
+            if hide {
+                let lines = wrap(hidden::WORDS, i[2] - i[0] - 8, |s| vui.string_width(&r, s));
+                let line = h - 1;
+                let top = (i[1] + i[3]) / 2 - line * lines.len() as i32 / 2 + line / 2;
+                for (k, words) in lines.iter().enumerate() {
+                    vui.draw_centered_string_ex(&mut r, words, (i[0] + i[2]) / 2, top + k as i32 * line, [0.85, 0.85, 0.9, 0.9], 3, true);
+                }
+            }
             r.ui.shift = [0.0; 2];
             // the quests' "!" and "?" over the other marks, where they were
             // placed in the window (cut to the pictures as the marks are)
@@ -669,7 +753,13 @@ impl Map {
             for &(q, m) in placed.iter().filter(|(_, m)| m.kind.quest()) {
                 let s = if m.kind == MarkKind::QuestOffer { "!" } else { "?" };
                 let p = f(q);
-                let color = if m.ability { super::quests::ABILITY } else { QUEST };
+                let color = if m.later {
+                    super::quests::LATER
+                } else if m.ability {
+                    super::quests::ABILITY
+                } else {
+                    QUEST
+                };
                 vui.draw_centered_string_ex(&mut r, &vi::ui::wide(s), p[0].round() as i32, p[1].round() as i32, color, 3, true);
             }
             for q in &mut r.ui.quads[from..] {
@@ -679,7 +769,7 @@ impl Map {
         // the player's dart in the middle, over every mark, a little smaller
         // than the map's
         let (dr, o) = view::marker_radius(size);
-        for (rr, color) in [(dr * 0.85 + o, OUTLINE), (dr * 0.85, super::MARKER)] {
+        for (rr, color) in [(dr * 0.85 + o, OUTLINE), (dr * 0.85, super::MARKER)].into_iter().filter(|_| !hide) {
             plain(r.ui, white, view::dart(mid, heading, rr).map(f), color, cut);
         }
         // the card of the mark under the mouse's pointer, left of the frame,
@@ -696,7 +786,18 @@ impl Map {
         let b = pixels.point([outer[2], outer[3]]);
         let outer = [a[0], a[1], b[0], b[1]];
         let reach = (MARK_REACH * px_line).max(half) + px_line;
-        if let (Some(vui), Some((q, m))) = (cx.vui, self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach))) {
+        // a mark's card, else the name of the friendly NPC whose square is
+        // under the pointer
+        let named: Option<([f32; 2], Mark)> = self.mini.cursor.filter(|_| !hide).and_then(|c| npc_under(&mv.names, &to_px, pixels.inverse(c), dot * 2.0 + dot_o + px_line)).map(|(q, n, r)| {
+            let text = if r.is_empty() { n.clone() } else { format!("{n}\n{r}") };
+            (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], &text))
+        });
+        let hovered = self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach)).or_else(|| named.as_ref().map(|(q, m)| (*q, m)));
+        // Keep the edit target stable as the cursor crosses the minimap.
+        let sample = Mark::text(MarkKind::Camp, cx.world, [0.0; 2], TIP_SAMPLE);
+        let middle = pixels.inverse([0.0, (outer[1] + outer[3]) / 2.0]);
+        let hovered = if mv.sizing_tip { Some((middle, &sample)) } else { hovered };
+        if let (Some(vui), Some((q, m))) = (cx.vui, hovered) {
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
             let lines: Vec<(Vec<u16>, [f32; 4])> = m
@@ -710,24 +811,27 @@ impl Map {
                 let line = vui.font_height(&r) - 1;
                 let (pad, wide) = (6.0, lines.iter().map(|(l, _)| vui.string_width(&r, l)).max().unwrap_or(0) as f32);
                 let (w, hgt) = (wide + pad * 2.0, lines.len() as f32 * line as f32 + pad * 2.0);
-                // left of the frame, level with the mark, below the name
-                // plate (the HUD's pass, after this one, would cover it), in
-                // the window
-                let (corner, at) = (f([0.0, 0.0]), f([outer[0], pixels.point(q)[1]]));
-                let plate = crate::hudlayout::frame_point(crate::hudlayout::Piece::QuickMenus, [0.0, PLATE[3] as f32], crate::hudlayout::Beyond::of(size))[1] + 1.0;
-                let bottom = f([0.0, size.1 as f32])[1];
-                let x = (at[0] - 6.0 - w).max(corner[0] + 1.0);
-                let y = (at[1] - hgt / 2.0).min(bottom - hgt - 1.0).max(plate);
+                // Include the outline in the scaled bounds used by Move HUD.
+                let k = tip_scale();
+                let at = f([outer[0], pixels.point(q)[1]]);
+                let frame = [at[0], f([outer[2], 0.0])[0]];
+                let rect = tip_rect(crate::hudlayout::Beyond::of(size), frame, at[1], [(w + 2.0) * k, (hgt + 2.0) * k]);
+                let (x, y) = (rect[0] + 1.0, rect[1] + 1.0);
                 let from = r.ui.quads.len();
                 plain(r.ui, white, corners([x - 1.0, y - 1.0, x + w + 1.0, y + hgt + 1.0]), OUTLINE, None);
                 plain(r.ui, white, corners([x, y, x + w, y + hgt]), CARD_BACK, None);
                 vui.stretch_blit_ex(&mut r, 61, [x.round() as i32, y.round() as i32], [w.round() as i32, hgt.round() as i32], 3, 0.75);
-                for (k, (l, c)) in lines.iter().enumerate() {
-                    vui.draw_string_ex(&mut r, l, (x + pad).round() as i32, (y + pad).round() as i32 + k as i32 * line, *c, true);
+                for (n, (l, c)) in lines.iter().enumerate() {
+                    vui.draw_string_ex(&mut r, l, (x + pad).round() as i32, (y + pad).round() as i32 + n as i32 * line, *c, true);
                 }
+                // laid out at the card's own size from its corner, then
+                // scaled about it: the box, its border and its text together
+                let grow = render::ui::HudScale { origin: [rect[0], rect[1]], factor: k };
                 for q in &mut r.ui.quads[from..] {
+                    grow.quad(q);
                     q.clip = Some(render::ui::WHOLE);
                 }
+                TIP_DRAWN.with(|t| t.set(Some(rect)));
             }
         }
         self.mini.wanted = wanted;
@@ -755,6 +859,25 @@ impl Map {
     }
 }
 
+/// Where a tooltip `w` wide starts across: beside the minimap's frame (`frame`,
+/// its left and right), never over it (Heirloom petition 3148: "the box
+/// covers a large part of the minimap"). Left of it where it fits in the
+/// window (`window`, its first and last column), else right of it where it
+/// fits there, else on the side with more room, kept in the window.
+fn tip_x(frame: [f32; 2], w: f32, window: [f32; 2]) -> f32 {
+    let (left, right) = (frame[0] - 6.0 - w, frame[1] + 6.0);
+    let x = if left >= window[0] {
+        left
+    } else if right + w <= window[1] {
+        right
+    } else if frame[0] - window[0] >= window[1] - frame[1] {
+        left
+    } else {
+        right
+    };
+    x.min(window[1] - w).max(window[0])
+}
+
 /// A creature's or a player's dot on the minimap, its half-width and its
 /// outline's, in window pixels: 1.2 and 0.4 of the frame's lines, half a
 /// group member's (`view::member_radius`, 2.5).
@@ -766,6 +889,44 @@ pub fn dot_radius(size: (u32, u32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_tooltip_uses_its_own_place_and_clamps_each_hover_card() {
+        use crate::hudlayout::{self as hud, Beyond, Piece, Press};
+        crate::settings::testing::reset(false);
+        hud::testing_reset();
+        let b = Beyond::default();
+        let piece = Piece::MapTooltip;
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            crate::settings::save_hud_layout("size maptip 150\n");
+            hud::testing_reset();
+            hud::set_unlocked(true);
+            assert_eq!(tip_scale(), 1.5);
+            let card = || tip_rect(b, [474., 586.], 150., [120., 60.]);
+            let auto = card();
+            assert_eq!(auto, [348., 120., 468., 180.]);
+            let drag = |r: [f32; 4], x: f32, y: f32| {
+                hud::frame_begin();
+                hud::note(piece, r, [r[0], r[1]]);
+                hud::frame_end();
+                assert_eq!(hud::press([r[0] + 10., r[1] + 10.], b), Press::Piece(piece));
+                hud::drag_to([x + 10., y + 10.], b);
+                assert!(hud::release());
+            };
+            drag(auto, 500., 350.);
+            hud::testing_reset();
+            hud::set_unlocked(true);
+            assert_eq!(card(), [500., 350., 620., 410.]);
+            assert_eq!(tip_rect(b, [10., 122.], 22., [70., 30.]), [500., 350., 570., 380.]);
+            assert_eq!(tip_rect(b, [10., 122.], 22., [240., 120.]), [400., 328., 640., 448.]);
+            drag(card(), 0., 0.);
+            assert_eq!(card(), [0., 0., 120., 60.]);
+            hud::reset();
+            assert_eq!(card(), auto);
+            assert_eq!(tip_scale(), 1.);
+        }
+    }
 
     /// The frame sits under the quick menu's name plate (to y 53) and left of
     /// its column of icons (from x 589), in the HUD's right half, and clear
@@ -895,7 +1056,7 @@ mod tests {
     /// on the pictures and a step on them, which stay where they lie.
     #[test]
     fn the_quests_steps_point_the_way_from_the_rim() {
-        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: Vec::new(), ability: false };
+        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: Vec::new(), ability: false, later: false };
         let marks = [
             mark(MarkKind::QuestStep, 0, [1000.0, 0.0]),
             mark(MarkKind::QuestOffer, 0, [-1000.0, 0.0]),
@@ -938,6 +1099,36 @@ mod tests {
         assert!(own_marks(&made, 0, false).is_empty(), "Map Markers off");
         assert!(own_marks(&made, 2, true).is_empty(), "made for another world");
         assert!(own_marks(&None, 0, true).is_empty());
+    }
+
+    /// A friendly NPC's square under the pointer gives its name and role (Heirloom
+    /// petition 3093): the nearest within the reach; none past it (the control).
+    #[test]
+    fn an_npcs_square_under_the_pointer_names_it() {
+        let names = vec![([10.0, 0.0], "Banker Lars".to_string(), "Banker".to_string()), ([14.0, 0.0], "Merchant Perry".to_string(), "Merchant".to_string())];
+        let to_px = |q: [f32; 2]| [q[0] * 2.0, q[1] * 2.0];
+        let got = npc_under(&names, &to_px, [21.0, 1.0], 4.0).map(|(q, n, r)| (q, n.clone(), r.clone()));
+        assert_eq!(got, Some(([20.0, 0.0], "Banker Lars".to_string(), "Banker".to_string())));
+        assert_eq!(npc_under(&names, &to_px, [27.0, 0.0], 4.0).map(|(_, n, _)| n.as_str()), Some("Merchant Perry"), "the nearest");
+        assert!(npc_under(&names, &to_px, [60.0, 0.0], 4.0).is_none(), "none past the reach");
+    }
+
+    /// A tooltip goes beside the minimap, never over it (Heirloom petition
+    /// 3148): left of it where it fits, else right of it (a minimap moved to
+    /// the window's left), else the roomier side, in the window.
+    #[test]
+    fn the_tooltip_goes_beside_the_minimap_never_over_it() {
+        let window = [0.0, 640.0];
+        assert_eq!(tip_x([474.0, 586.0], 100.0, window), 368.0, "the game's place: left of it");
+        assert_eq!(tip_x([10.0, 122.0], 100.0, window), 128.0, "at the window's left: right of it");
+        assert_eq!(tip_x([10.0, 122.0], 100.0, [-80.0, 560.0]), 128.0, "a wide window's frame");
+        // a minimap across most of the window: the roomier side, inside it
+        assert_eq!(tip_x([60.0, 600.0], 100.0, window), 0.0);
+        assert_eq!(tip_x([20.0, 560.0], 100.0, window), 540.0);
+        for (l, r) in [(474.0, 586.0), (10.0, 122.0), (300.0, 412.0)] {
+            let x = tip_x([l, r], 100.0, window);
+            assert!(x + 100.0 <= l || x >= r, "{l}..{r}: {x} overlaps it");
+        }
     }
 
     /// The tooltip is the topmost mark's under the pointer: a quest's over a

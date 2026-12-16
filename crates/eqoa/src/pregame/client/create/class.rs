@@ -44,6 +44,9 @@ pub struct ClassPage {
     window: Window,
     /// the description shown: a word, -1 none (`m_text`)
     text: i32,
+    /// a server's class's own description (`tables::class_desc`), shown when
+    /// `text` is -1
+    text_own: Vec<u16>,
     /// the classes on offer: class, description's word
     pub list: Vec<(i32, i32)>,
     hits: Hits,
@@ -70,6 +73,7 @@ impl Default for ClassPage {
             time: 0,
             window: Window::default(),
             text: -1,
+            text_own: Vec::new(),
             list: Vec::new(),
             hits: Hits::default(),
             class_rows: Vec::new(),
@@ -142,9 +146,13 @@ impl ClassPage {
     /// or the stat's description (page 1).
     fn update_text(&mut self) {
         self.text = -1;
+        self.text_own.clear();
         if self.page == 0 {
             if let Some(&(c, w)) = self.list.get(self.sel as usize) {
                 self.text = w;
+                if w < 0 {
+                    self.text_own = tables::class_desc(c); // a server's class's own words
+                }
                 self.set_base_stats(c);
             }
         } else if self.page == 1 {
@@ -154,9 +162,9 @@ impl ClassPage {
 
     /// `SetBaseStats`: the race's bonus and the class's.
     fn set_base_stats(&mut self, c: i32) {
-        let (race, class) = (tables::bonus(self.race), tables::get_class(c));
+        let (race, class) = (tables::bonus(self.race), tables::class_bonus(c));
         for &(s, _, _) in &tables::STAT_ROWS {
-            self.stats[s] = race[s] + class.bonus[s];
+            self.stats[s] = race[s] + class[s];
         }
     }
 
@@ -214,7 +222,7 @@ impl ClassPage {
             return;
         }
         let s = tables::STAT_ROWS[self.sel.clamp(0, 6) as usize].0;
-        let base = tables::bonus(self.race)[s] + tables::get_class(self.class).bonus[s];
+        let base = tables::bonus(self.race)[s] + tables::class_bonus(self.class)[s];
         if delta < 0 && self.stats[s] == base {
             return;
         }
@@ -242,11 +250,11 @@ impl ClassPage {
                     self.update_text();
                     return Some(Msg::Class(c));
                 }
-                let (race, class) = (tables::bonus(self.race), tables::get_class(self.class));
+                let (race, class) = (tables::bonus(self.race), tables::class_bonus(self.class));
                 let mut c = [0; 7];
                 let mut total = 0;
                 for &(s, _, _) in &tables::STAT_ROWS {
-                    c[s] = self.stats[s] - race[s] - class.bonus[s];
+                    c[s] = self.stats[s] - race[s] - class[s];
                     total += c[s];
                 }
                 if total <= 20 {
@@ -360,7 +368,7 @@ impl ClassPage {
             if !valid {
                 colour = grey;
             }
-            r.draw_centered_string(at, colour, &word(vui, tables::get_class(c).name), 1);
+            r.draw_centered_string(at, colour, &tables::class_name(vui, c), 1);
             let rect = [at[0] - 32, at[1] - fh / 2, at[0] + 200, at[1] + 19 - fh / 2];
             self.class_rows.push(rect);
             if self.page == 0 && valid {
@@ -409,7 +417,7 @@ impl ClassPage {
             num[1] += bar_h;
         }
         self.window.init(vui, r, [455, 328], 340, 7, 1);
-        let text = if self.text >= 0 { word(vui, self.text) } else { Vec::new() };
+        let text = if self.text >= 0 { word(vui, self.text) } else { self.text_own.clone() };
         let ww = self.window.size[0];
         self.window.text_box(vui, r, &text, 20, 0, ww - 40, 7, black, 2);
         // the arrows: down at twice the time, up at three times

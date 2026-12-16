@@ -5,7 +5,7 @@
 //! A child of `play`, for `Play`'s fields.
 
 use super::Play;
-use crate::loot::{Loot, LootOut};
+use crate::loot::{AutoLoot, Loot, LootOut};
 use crate::merchant::{Merchant, MerchantOut, Shop};
 use crate::trade::{Trade, TradeMsg, TradeOut, TradeState};
 use net::dump::ItemList;
@@ -17,6 +17,8 @@ pub struct NpcWindows {
     pub corpse: Option<ItemList>,
     loot: Loot,
     loot_open: bool,
+    /// Auto Loot over the corpse open (`loot::AutoLoot`)
+    auto_loot: AutoLoot,
     /// `m_merchant` and its fields (0x00B7)
     pub shop: Shop,
     merchant: Merchant,
@@ -129,6 +131,7 @@ impl Play {
                 let _ = r.signed();
                 if !r.error {
                     self.msg_0019(slot);
+                    self.npcw.auto_loot.answered();
                 }
             }
             0x0085 => {
@@ -154,6 +157,13 @@ impl Play {
                 if self.mode == 0 {
                     self.npcw.loot_open = true;
                     self.mode = 1;
+                    // Auto Loot (petition 3008): its takes from the next frames
+                    self.npcw.auto_loot = AutoLoot::default();
+                    if crate::settings::auto_loot() {
+                        if self.npcw.corpse.is_some() {
+                            self.npcw.auto_loot.arm();
+                        }
+                    }
                 } else {
                     self.session.send_opcode(0x0016);
                 }
@@ -164,6 +174,7 @@ impl Play {
                     self.mode = 0;
                 }
                 self.npcw.loot.visible = false;
+                self.npcw.auto_loot = AutoLoot::default();
                 self.npcw.corpse = None;
                 self.npcw.loot.ml.set(None);
             }
@@ -290,10 +301,22 @@ impl Play {
     /// `RequestTrade` (0x0B060000): the target must be a player and not the
     /// player; any trade going is cancelled; word 837 in purple, and 0x0057
     /// to the server.
+    ///
+    /// Or the player's own merc (Heirloom petition 3306, a player: "could you
+    /// make it to where you just send a trade to a merc to trade them
+    /// items?", the owner's yes 2026-11-27): a pet-side creature (`m_p256`
+    /// 3) whose hirer the server names as the player (`own_merc`, as □'s
+    /// talk to it), so the trade window hands it items as the merc's own
+    /// window does. CLIENT's `RequestTrade` asks only an `m_p256` 2, so the
+    /// PS2 never asks a merc; go-eqoa-server's `merctrade.go` answers this
+    /// one (the window opens at once, the merc offering nothing and
+    /// accepting) and refuses any other. Another's merc, a pet and an NPC
+    /// are not asked, as before.
     pub fn request_trade(&mut self) {
         let Some(e) = self.entities.slots.iter().flatten().find(|e| e.id == self.target) else { return };
         let Some(c) = &e.creature else { return };
-        if c.p256 != 2 || Some(self.target) == self.self_id32() {
+        let own_merc = c.p256 == 3 && self.own_merc(&c.name);
+        if (c.p256 != 2 && !own_merc) || Some(self.target) == self.self_id32() {
             return;
         }
         let name = c.name.clone();
@@ -434,12 +457,14 @@ impl Play {
                 inv: &self.dump.inventory,
                 hp: [self.stats.stat[7], self.stats.stat[8], self.stats.stat[9], self.stats.stat[10]],
                 base: &self.stats.base,
+                cur: Some(&self.stats.stat),
                 class,
                 level,
                 attack_words: &attack_words,
             };
             let icon = |it: &net::dump::NetItem| crate::inventory::item_icon(it, flags) as i32;
             let can_use = |it: &net::dump::NetItem| crate::inventory::can_use(it, class, race, level);
+            let compare = |it: &net::dump::NetItem| crate::compare::Inspection::new(info.inv, it, class, race, level);
             let w = &mut self.npcw;
             let empty = ItemList::default();
             for (k, down) in std::mem::take(&mut w.keys) {
@@ -449,7 +474,7 @@ impl Play {
                         loot_out.extend(w.loot.key(k, down, w.corpse.as_ref().unwrap_or(&empty), &describe, now, &mut cues));
                     }
                     10 => {
-                        let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon };
+                        let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon, compare: &compare };
                         w.merchant.key(vui, r, &view, k, down, &mut cues, &mut merch_out);
                     }
                     15 | 16 => w.trade.key(vui, r, &w.trade_state, k, down, &mut cues, &mut trade_out),
@@ -461,9 +486,12 @@ impl Play {
                     let corpse = w.corpse.as_ref().unwrap_or(&empty);
                     let inv = &self.dump.inventory;
                     w.loot.draw(vui, r, &info, corpse, &|k| icon(&inv.items[k]), &|k| icon(&corpse.items[k]), now, &mut cues);
+                    // Auto Loot's next take (or the emptied corpse closed)
+                    let ml = w.loot.ml.on() || w.loot.ml.busy();
+                    loot_out.extend(w.auto_loot.step(now, crate::settings::auto_loot(), ml, corpse, inv, crate::inventory::pack_cap()));
                 }
                 10 => {
-                    let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon };
+                    let view = crate::merchant::View { info: &info, shop: &w.shop, coin: self.dump.player.p34 as i32, can_use: &can_use, inv_icon: &icon, compare: &compare };
                     w.merchant.draw(vui, r, &view, &mut cues, &mut merch_out);
                 }
                 15 | 16 => w.trade.draw(vui, r, &w.trade_state, &info, &icon, &can_use, &mut cues),
@@ -642,6 +670,50 @@ mod tests {
         assert!(q.npcw_opcode(0x0019, &[0, 0x02]));
         assert!(q.npcw.corpse.as_ref().unwrap().items.is_empty());
         assert_eq!(ids(&q.dump.inventory), vec![(9, 23)]);
+    }
+
+    /// Trade asks one's own merc (Heirloom petition 3306): 0x0057 with its id,
+    /// as a player is asked, the trade remembered as asked of it. The
+    /// controls: another's merc, a pet and an NPC are not asked (nothing
+    /// sent, as CLIENT's `RequestTrade`), and a player is asked as before.
+    #[test]
+    fn trade_asks_ones_own_merc() {
+        let creature = |id: u32, name: &str, p256: u8| net::entity::Entity {
+            id,
+            creature: Some(net::entity::Creature { name: name.into(), p256, ..Default::default() }),
+            ..Default::default()
+        };
+        let mut p = play();
+        p.player.name = "Jibrish".into();
+        p.entities.slots[0] = Some(creature(0x30, "Jorador", 3));
+        p.entities.slots[1] = Some(creature(0x31, "Haldor", 3));
+        p.entities.slots[2] = Some(creature(0x32, "Fire Elemental", 3));
+        p.entities.slots[3] = Some(creature(0x33, "Merchant Ravnous", 0));
+        p.entities.slots[4] = Some(creature(0x34, "Tmac", 2));
+        p.session.mercs = Some(net::session::Mercs {
+            own: true,
+            names: vec!["Jorador".into(), "Haldor".into()],
+            owners: vec!["Jibrish".into(), "Tmac".into()],
+            ..Default::default()
+        });
+        sent(&mut p);
+        for (id, what) in [(0x31, "another's merc"), (0x32, "a pet"), (0x33, "an NPC")] {
+            p.target = id;
+            p.request_trade();
+            assert!(sent(&mut p).is_empty(), "{what}: asked");
+            assert_eq!(p.npcw.trade_state.with, u32::MAX, "{what}: remembered");
+        }
+        p.target = 0x30;
+        p.request_trade();
+        assert_eq!(sent(&mut p), vec![vec![0x57, 0x00, 0x30, 0, 0, 0]], "one's own merc: asked");
+        assert_eq!(p.npcw.trade_state.with, 0x30);
+        // the control: a player, as before
+        let mut q = play();
+        q.entities.slots[4] = Some(creature(0x34, "Tmac", 2));
+        sent(&mut q);
+        q.target = 0x34;
+        q.request_trade();
+        assert_eq!(sent(&mut q), vec![vec![0x57, 0x00, 0x34, 0, 0, 0]], "a player: asked");
     }
 
     /// `Trade02` puts the start menu away first (`SetMode(0)`): an inventory

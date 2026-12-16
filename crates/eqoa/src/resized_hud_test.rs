@@ -1,4 +1,4 @@
-//! Real-disc, offline interaction and framebuffer coverage for the PC HUD.
+//! Real-disc, offline interaction and framebuffer coverage for both HUDs.
 use super::*;
 use crate::hudlayout::{self, Beyond, Piece};
 use std::path::Path;
@@ -73,10 +73,14 @@ fn resize(world: &mut World, p: &mut Play, size: Size, piece: Piece) {
         let to = [from[0] + dims[0] * 0.18 * sign[0], from[1] + dims[1] * 0.18 * sign[1]];
         (to[0] >= screen[0] && to[1] >= screen[1] && to[0] < screen[2] && to[1] < screen[3]).then_some((from, to, sign))
     }).unwrap_or_else(|| panic!("no on-screen scaling handle for {piece:?}: {before:?}"));
-    assert!(p.hud_press(pixel(size, from), size), "{piece:?} size handle");
-    assert_eq!(hudlayout::dragged(), Some(piece), "handle must belong to its own piece");
-    assert!(p.hud_drag(pixel(size, to), size));
-    assert!(p.hud_release());
+    if !crate::settings::pc_mode() {
+        p.test_pad_drag(size, from, to);
+    } else {
+        assert!(p.hud_press(pixel(size, from), size), "{piece:?} size handle");
+        assert_eq!(hudlayout::dragged(), Some(piece), "handle must belong to its own piece");
+        assert!(p.hud_drag(pixel(size, to), size));
+        assert!(p.hud_release());
+    }
     world.frame(p, size);
     let painted = rect(piece);
     let after = size_of(painted);
@@ -248,6 +252,243 @@ fn fade(world: &mut World, p: &mut Play, size: Size, out: &Path) {
         crate::texpack::write_png(&out.join(format!("offline-pc-chat-{name}.png")), width as u32, height as u32, &rows).unwrap();
     }
     eprintln!("chat elapsed {mid_time}ms midfade, 2120ms fully faded; passive combat and tells stay hidden, optional incoming/hover wake and delay Off restore the relevant panes; no exposed terrain between the tabs and panels at {main:?}, {tells:?}");
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_target_of_target_moves_resizes_and_hides() {
+    use crate::settings;
+
+    let (lib, source, out) = offline_assets();
+    settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    let target = p.target;
+    p.target_info = Some(1);
+    p.entities.slots[1].as_mut().unwrap().creature.as_mut().unwrap().target = 0x100;
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let piece = Piece::TargetOfTarget;
+    let enable = |on| settings::set_client(settings::ClientOptions { target_of_target_bar: on, ..settings::client() });
+
+    for pc in [false, true] {
+        settings::set_ui_mode(pc).unwrap();
+        world.frame(&mut p, size);
+        assert!(hudlayout::drawn(piece).is_none(), "off by default");
+        enable(true);
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let original = rect(piece);
+        assert!(original[1] >= rect(Piece::Target)[3], "bar is below the target, PC={pc}");
+        assert!(original[3] <= Beyond::of(size).screen()[3], "bar fits on screen, PC={pc}");
+        let mode = if pc { "pc" } else { "controller" };
+        let pixels = world.pixels(&p, size);
+        let rgba = pixels.as_chunks::<4>().0;
+        let [left, top] = pixel(size, in_rect(original, 0.0, 0.65)).map(|v| v.floor() as usize);
+        let [right, bottom] = pixel(size, [original[2], original[3]]).map(|v| v.ceil() as usize);
+        assert!((top..bottom).any(|y| {
+            let row = y * size.0 as usize;
+            rgba[row + left..row + right].iter().any(|&[r, g, b, _]| r > 120 && r > g.saturating_add(64) && r > b.saturating_add(64))
+        }), "health fill is visible, PC={pc}");
+        crate::texpack::write_png(&out.join(format!("target-of-target-{mode}.png")), size.0, size.1, &pixels).unwrap();
+
+        // a left click on the bar as drawn targets the creature it shows
+        let [x, y] = pixel(size, in_rect(original, 0.5, 0.5));
+        assert!(p.point(crate::mouse::Click::Target(x.into(), y.into()), size, false), "the bar's click, PC={pc}");
+        assert_eq!(p.target, 0x100, "its creature targeted, PC={pc}");
+        p.target = target;
+        p.target_info = Some(1);
+        world.frame(&mut p, size);
+        assert_eq!(rect(piece), original, "the target back, the bar back, PC={pc}");
+
+        p.target = u32::MAX;
+        world.frame(&mut p, size);
+        assert!(hudlayout::drawn(piece).is_none(), "no target in play");
+        hudlayout::set_unlocked(true);
+        world.frame(&mut p, size);
+        let from = in_rect(rect(piece), 0.5, 0.6);
+        assert!(p.hud_press(pixel(size, from), size));
+        assert_eq!(hudlayout::dragged(), Some(piece));
+        assert!(p.hud_drag(pixel(size, [from[0] + 170.0, from[1] - 12.0]), size) && p.hud_release());
+        world.frame(&mut p, size);
+        assert!(rect(piece)[0] > original[0] + 100.0);
+        resize(&mut world, &mut p, size, piece);
+        let saved = hudlayout::layout();
+
+        hudlayout::set_unlocked(false);
+        hudlayout::testing_reset();
+        assert_eq!(hudlayout::layout(), saved);
+        p.target = target;
+        world.frame(&mut p, size);
+        assert!(rect(piece)[0] > original[0] + 100.0);
+        enable(false);
+        world.frame(&mut p, size);
+        assert!(hudlayout::drawn(piece).is_none(), "toggle hides the bar");
+    }
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_buff_tooltip_above_a_moved_bar() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (1440, 810);
+    p.session.buffs_offer = true;
+    p.session.agree_buffs(true);
+    p.session.buffs_at = p.session.now();
+    p.session.buffs = FIXTURE_SPELLS.iter().enumerate().map(|(i, &(name, _, icon, ..))| net::buffs::Line {
+        id: i as u32 + 1, name: name.into(), icon: icon as u32, whose: net::buffs::ON_PLAYER,
+        left_ms: 240_000, removable: true, stacks: 0,
+    }).collect();
+    let black = p.hud.as_ref().unwrap().1.surface(vi::ui::icon_id("black")).unwrap();
+    for (pc, mode, scale) in [(true, "pc", 100), (false, "controller", 125)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        // Move the stacked spells out of the way so the buff row is visible.
+        assert!(crate::settings::save_hud_layout(&format!("effects l 110 t 378\nsize effects {scale}\nspellbars r -100 b -245\n")));
+        hudlayout::testing_reset();
+        p.spell_hover(None, size);
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let bar = rect(Piece::Effects);
+        let icon = in_rect(bar, 0.56, 0.5);
+        p.spell_hover(Some(pixel(size, icon)), size);
+        world.frame(&mut p, size);
+        assert_eq!(rect(Piece::Effects), bar, "the tooltip must not move or enlarge the bar");
+        crate::texpack::write_png(&out.join(format!("buff-tooltip-{mode}.png")), size.0, size.1, &world.pixels(&p, size)).unwrap();
+        let ui = world.renderer.ui.as_ref().unwrap();
+        let tip = ui.quads.iter().rev().find(|q| q.tex == black && q.color[3] == 0.8
+            && q.pos[0][0] < icon[0] && q.pos[2][0] > icon[0] && (q.pos[2][1] - bar[1]).abs() < 6.)
+            .expect("tooltip backdrop above the hovered buff");
+        let [l, t, r, b] = tip.clip.unwrap_or([0, 0, 640, 448]);
+        assert!(tip.pos.iter().all(|&[x, y]| x >= l as f32 && x <= r as f32 && y >= t as f32 && y <= b as f32),
+            "{mode}: buff tooltip {:?} cut by {:?}", tip.pos, tip.clip);
+    }
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_map_tooltip_and_bars_move_independently() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let tip = Piece::MapTooltip;
+    // Put a friendly NPC at the center of the map for a real hover after Lock.
+    let npc = p.entities.slots[1].as_mut().unwrap();
+    npc.actor_pos = world.walker.cam.walk.phys.position.to_array();
+    npc.creature.as_mut().unwrap().npc_flags |= 0x80;
+    for pc in [false, true] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        p.chat_line("/hud move");
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let drag = |p: &mut Play, piece, from: [f32; 2], delta: [f32; 2]| {
+            let to = [from[0] + delta[0], from[1] + delta[1]];
+            if pc {
+                assert!(p.hud_press(pixel(size, from), size));
+                assert_eq!(hudlayout::dragged(), Some(piece));
+                assert!(p.hud_drag(pixel(size, to), size) && p.hud_release());
+            } else {
+                p.test_pad_drag(size, from, to);
+            }
+        };
+        let bars = if pc { Piece::SpellBars } else { Piece::QuickMenus };
+        assert_eq!(hudlayout::layout().get(tip), None, "the other interface has its own layout");
+        let (auto, original, map) = (rect(tip), rect(bars), rect(Piece::Minimap));
+        drag(&mut p, bars, in_rect(original, 0.15, 0.06), if pc { [55., -55.] } else { [-520., 145.] });
+        for _ in 0..3 { world.frame(&mut p, size); }
+        let moved = rect(bars);
+        assert_ne!(moved, original);
+        assert_eq!(rect(Piece::Minimap), map);
+        assert_eq!(rect(tip), auto, "bars moved the default tooltip");
+        drag(&mut p, tip, in_rect(auto, 0.5, 0.5), [-75., 50.]);
+        world.frame(&mut p, size);
+        assert_eq!(&rect(tip)[..2], &[auto[0] - 75., auto[1] + 50.]);
+        resize(&mut world, &mut p, size, tip);
+        assert_eq!(rect(bars), moved);
+        let placed = rect(tip);
+        let pin = [placed[2] - 6., placed[1] + 5.];
+        assert!(p.hud_press(pixel(size, pin), size) && p.hud_release());
+        p.chat_line("/hud lock");
+        hudlayout::testing_reset();
+        p.map.mini_hover(Some(pixel(size, in_rect(map, 0.5, 0.5))));
+        world.frame(&mut p, size);
+        assert_eq!(&rect(tip)[..2], &placed[..2], "the NPC card uses the saved position");
+        assert_ne!(size_of(rect(tip)), size_of(placed));
+        p.chat_line("/hud move");
+        world.frame(&mut p, size);
+        assert_eq!(rect(tip), placed);
+        assert!(hudlayout::scale_grips(tip).is_empty());
+        assert_eq!(rect(bars), moved);
+        drag(&mut p, bars, in_rect(moved, 0.15, 0.06), if pc { [25., -25.] } else { [-60., 0.] });
+        world.frame(&mut p, size);
+        assert_ne!(rect(bars), moved);
+        assert_eq!(rect(tip), placed, "bars moved a pinned tooltip");
+        let mode = if pc { "pc" } else { "controller" };
+        crate::texpack::write_png(&out.join(format!("map-tooltip-{mode}.png")), size.0, size.1, &world.pixels(&p, size)).unwrap();
+        p.map.mini_hover(None);
+        p.chat_line("/hud lock");
+    }
+}
+
+#[test]
+#[ignore = "manual real-disc offline GPU, Controller"]
+fn offline_controller_hud_edits_and_raid_input() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    crate::settings::set_ui_mode(false).unwrap();
+    let mut p = fixture_play();
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let b = Beyond::of(size);
+    p.chat_line("/hud");
+    for _ in 0..8 { world.frame(&mut p, size); }
+    for (piece, at) in hudlayout::drawn_all() {
+        assert!(!hudlayout::scale_grips(piece).is_empty(), "missing Controller grip for {piece:?} at {at:?}");
+    }
+    crate::texpack::write_png(&out.join("offline-controller-move-hud.png"), size.0, size.1, &world.pixels(&p, size)).unwrap();
+    for piece in [Piece::Player, Piece::Target, Piece::Chat, Piece::QuickMenus] {
+        resize(&mut world, &mut p, size, piece);
+        hudlayout::reset();
+        world.frame(&mut p, size);
+    }
+    let chat = rect(Piece::Chat);
+    let grip = [chat[0] + 9., chat[1] + 6.];
+    assert!(p.hud_press(pixel(size, grip), size));
+    assert!(p.hud_drag(pixel(size, [grip[0] + 90., grip[1] - 34.]), size) && p.hud_release());
+    world.frame(&mut p, size);
+    let resized = size_of(rect(Piece::Chat));
+    assert!(resized[0] < size_of(chat)[0] && resized[1] > size_of(chat)[1]);
+    p.fake_roll(1);
+    world.frame(&mut p, size);
+    let piece = Piece::RaidPrompts;
+    let initial = rect(piece);
+    let from = in_rect(initial, 0.5, 0.6);
+    assert!(p.hud_press(pixel(size, from), size));
+    assert_eq!(hudlayout::dragged(), Some(piece));
+    assert!(p.hud_drag(pixel(size, [from[0] - 200., from[1] - 35.]), size) && p.hud_release());
+    world.frame(&mut p, size);
+    assert!(rect(piece)[0] < initial[0] - 190.);
+    resize(&mut world, &mut p, size, piece);
+    let moved = rect(piece);
+    let pin = [moved[2] - 6., moved[1] + 5.];
+    assert!(p.hud_press(pixel(size, pin), size) && p.hud_release());
+    world.frame(&mut p, size);
+    assert!(hudlayout::scale_grips(piece).is_empty());
+    p.chat_line("/hud lock");
+    let saved = hudlayout::layout();
+    crate::settings::set_ui_mode(true).unwrap();
+    assert_eq!(hudlayout::layout(), hudlayout::Layout::default());
+    crate::settings::set_ui_mode(false).unwrap();
+    assert_eq!(hudlayout::layout(), saved);
+    world.frame(&mut p, size);
+    assert_eq!(size_of(rect(Piece::Chat)), resized);
+    assert_eq!(rect(piece), moved);
+    assert!(p.rolls_cover(pixel(size, hudlayout::frame_point(piece, [450., 180.], b)), size));
+    assert!(!p.rolls_cover(pixel(size, [450., 180.]), size));
 }
 
 #[test]

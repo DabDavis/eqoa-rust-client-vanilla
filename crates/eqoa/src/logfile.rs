@@ -50,6 +50,9 @@ static TERMINAL_BEHIND: AtomicBool = AtomicBool::new(false);
 /// This window, from 1 (`multibox`'s place): the files of its own.
 static WINDOW: AtomicUsize = AtomicUsize::new(1);
 
+/// How many panics this run has kept (`keep_crash`).
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
 /// One of this window's files: `eqoa.log` the first window's,
 /// `eqoa-2.log` the second's.
 fn own(base: &str, ext: &str) -> String {
@@ -147,9 +150,24 @@ fn keep_crash(info: &std::panic::PanicHookInfo, thread: &str, bt: &std::backtrac
     let mut facts = crate::crashfile::facts(format!("{} UTC", stamp(now)));
     facts.push(("thread", thread.to_string()));
     let place = info.location().map_or(String::new(), |l| format!("{}:{}:{}: ", l.file(), l.line(), l.column()));
-    let text = crate::crashfile::compose(&facts, &format!("{place}{}", crate::crashfile::payload_text(info.payload())), &bt.to_string());
+    let message = crate::crashfile::payload_text(info.payload());
+    // Vulkan's swap chain torn down under a held frame: DirectX 12 from the
+    // next start (`gpustart::after_swapchain_crash`, Live 6094)
+    if place.contains("vulkan") && crate::surface::is_swapchain_held(&message) {
+        crate::gpustart::after_swapchain_crash();
+    }
+    let text = crate::crashfile::compose(&facts, &format!("{place}{message}"), &bt.to_string());
     let window = WINDOW.load(Ordering::Relaxed);
-    let name = if window > 1 { format!("{}-w{window}-{when}", stamp(now)) } else { format!("{}-{when}", stamp(now)) };
+    let mut name = if window > 1 { format!("{}-w{window}-{when}", stamp(now)) } else { format!("{}-{when}", stamp(now)) };
+    // a later panic of the run is kept beside the first, never over it: a
+    // panic dropping a frame as it unwinds panics again in the same second
+    // (wgpu-hal's "Trying to destroy a SwapchainAcquireSemaphore that is
+    // still in use by a SurfaceTexture"), and the file the first wrote, the
+    // one that says what went wrong, was written over (Heirloom 3996)
+    let n = PANICS.fetch_add(1, Ordering::Relaxed);
+    if n > 0 {
+        name.push_str(&format!("-p{}", n + 1));
+    }
     if let Some(p) = crate::crashfile::write(&name, &text)
         && let Ok(mut l) = LOG.try_lock()
     {

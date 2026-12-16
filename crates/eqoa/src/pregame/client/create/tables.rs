@@ -146,8 +146,46 @@ pub fn first_look(race: i32, sex: i32) -> Option<net::raceopts::Look> {
     Some(crate::raceopts::look_of_steps(rows, sex, &vec![0; rows.len()], model_of(race, sex)))
 }
 
-/// `IsStatHighlighted`.
+/// The server's class of this id past the game's fifteen, if it told of one
+/// (`net::creation`'s version 2: the Totemcaller).
+pub fn server_class(c: i32) -> Option<net::creation::Class> {
+    if (0..15).contains(&c) {
+        return None;
+    }
+    offer().class(c).cloned()
+}
+
+/// A class's bonuses (STR STA AGI DEX WIS INT CHA): a server's class's, else
+/// s_classes'.
+pub fn class_bonus(c: i32) -> [i32; 7] {
+    server_class(c).map_or(get_class(c).bonus, |s| s.bonus)
+}
+
+/// A class's name, wide: a server's class's own words, else WORDS.TXT's.
+pub fn class_name(vui: &vi::ui::Vui, c: i32) -> Vec<u16> {
+    match server_class(c) {
+        Some(s) => vi::ui::wide(&s.name),
+        None => vi::ui::wide(vui.words.get(get_class(c).name, vui.language)),
+    }
+}
+
+/// A server's class's description, wide; empty for a game class (its row's
+/// word is the page's).
+pub fn class_desc(c: i32) -> Vec<u16> {
+    server_class(c).map_or_else(Vec::new, |s| vi::ui::wide(&s.desc))
+}
+
+/// The game's class a class takes its expansion and archetype from: a server
+/// class's like class, else itself.
+pub fn class_like(c: i32) -> i32 {
+    server_class(c).map_or(c, |s| s.like)
+}
+
+/// `IsStatHighlighted`: a server's class by its own mask.
 pub fn stat_highlighted(c: i32, stat: i32) -> bool {
+    if let Some(s) = server_class(c) {
+        return (0..7).contains(&stat) && (s.stat_mask >> stat) & 1 != 0;
+    }
     (0..7).contains(&stat) && (0..15).contains(&c) && (CLASSES[c as usize].stat_mask >> stat) & 1 != 0
 }
 
@@ -157,6 +195,11 @@ pub fn stat_highlighted(c: i32, stat: i32) -> bool {
 /// own classes, and where the server opens every class to every race any race
 /// it or the game has takes any class.
 pub fn valid_combo(race: i32, c: i32, city: i32) -> bool {
+    // a server's class (the Totemcaller): the races its row names, of the
+    // server's races (the froglok among them) alone
+    if let Some(s) = server_class(c) {
+        return s.has_race(race) && offer().race(race).is_some();
+    }
     if !(0..15).contains(&c) {
         return false;
     }
@@ -192,7 +235,7 @@ pub fn valid_combo_expansion(race: i32, c: i32, city: i32, owned: u32) -> bool {
     if !valid_combo(race, c, city) {
         return false;
     }
-    let need = get_class(c).expansion | get_race(like(race)).expansion;
+    let need = get_class(class_like(c)).expansion | get_race(like(race)).expansion;
     owned & need == need
 }
 
@@ -248,8 +291,19 @@ pub const CLASS_ROWS: [(i32, i32); 15] = [(14, 394), (5, 385), (9, 389), (7, 387
 
 /// `VIWndCharCreateClass::BuildList`: the classes whose expansion is all
 /// owned.
+///
+/// A server's classes past the game's (`offer`) come after the game's, in the
+/// server's order, each with no description word (-1: its own text), as their
+/// like class's expansion allows.
 pub fn class_list(owned: u32) -> Vec<(i32, i32)> {
-    CLASS_ROWS.iter().copied().filter(|&(c, _)| owned & get_class(c).expansion == get_class(c).expansion).collect()
+    let mut out: Vec<(i32, i32)> = CLASS_ROWS.iter().copied().filter(|&(c, _)| owned & get_class(c).expansion == get_class(c).expansion).collect();
+    for s in &offer().classes {
+        let e = get_class(s.like).expansion;
+        if !(0..15).contains(&s.id) && owned & e == e {
+            out.push((s.id, -1));
+        }
+    }
+    out
 }
 
 /// `sStats` (0x00CE3508): each stat with its name's and description's words.
@@ -410,6 +464,7 @@ pub(crate) mod tests {
             desc: format!("{name} folk."),
         };
         Creation {
+            classes: vec![],
             all_classes,
             races: vec![
                 race(10, 0, 1, "Froglok", 0x7E69, [0x141B_FE0C; 2], [5; 7]),
@@ -484,6 +539,33 @@ pub(crate) mod tests {
         set_offer(None);
         assert!(!valid_combo(5, 13, 0) && valid_combo(5, 8, 0), "the control: the game's masks");
         assert_eq!(bonus(11), [0; 7], "no server: an empty slot");
+    }
+
+    /// The Totemcaller as a server's class (version 2 of creation's offer):
+    /// offered to the races its row names that the server has (the froglok, the
+    /// hill giant), after the game's classes with no description word, its own
+    /// bonuses, highlighted stats and name; never a game race's. The controls:
+    /// with no class offered the list is the game's fifteen and class 15 no class.
+    #[test]
+    fn a_servers_class_on_the_class_page() {
+        let mut o = servers_offer(false);
+        o.classes.push(net::creation::Class { id: 15, wire: 8, like: 8, bonus: [-10, 10, 0, -5, 15, -10, 0], stat_mask: 0x12,
+            races: 1 << 10 | ((1u64 << 23) - 1) << 11, name: "Totemcaller".into(), short: "TOT".into(), desc: "Spirits.".into() });
+        set_offer(Some(&o));
+        assert_eq!(class_list(3).last(), Some(&(15, -1)));
+        assert_eq!(class_list(3).len(), 16);
+        assert!(valid_combo(10, 15, 0) && valid_combo(11, 15, 0) && valid_combo(13, 15, 0));
+        assert!(!valid_combo(6, 15, 0) && !valid_combo(0, 15, 1), "never a game race's");
+        assert!(!valid_combo(14, 15, 0), "a race the server did not list (the aviak here)");
+        assert!(valid_combo_expansion(11, 15, 0, 3), "the Shaman's expansion");
+        assert_eq!(class_bonus(15), [-10, 10, 0, -5, 15, -10, 0]);
+        assert!(stat_highlighted(15, 1) && stat_highlighted(15, 4) && !stat_highlighted(15, 0));
+        assert_eq!(String::from_utf16_lossy(&class_desc(15)), "Spirits.");
+        assert_eq!((class_like(15), class_like(3)), (8, 3));
+        assert_eq!(class_bonus(8), get_class(8).bonus, "a game class keeps its own");
+        set_offer(None);
+        assert_eq!(class_list(3).len(), 15, "the control: the game's alone");
+        assert!(!valid_combo(11, 15, 0) && server_class(15).is_none());
     }
 
     #[test]

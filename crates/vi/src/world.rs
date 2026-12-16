@@ -14,7 +14,7 @@ use crate::character::{AnimCache, load_hsprite};
 use crate::clipstack::{Camera, ClipStack};
 use crate::coll::{CollRay, CollSphere, EnvRay};
 use crate::hsprite::{AnimScene, HSprite};
-use crate::collide::{Capsule, Collide, CollBuffer, cull_ray_sphere, cull_sphere};
+use crate::collide::{Capsule, Collide, CollBuffer, cull_ray_sphere, cull_sphere, surely_culled};
 use crate::flora::{Dist, FloraModel, FloraScene, QueryTriList, Set, ZoneFlora};
 use crate::fpu::{F, Model, clamp, f};
 use crate::geom::{BBox, Matrix44, Plane, Sphere};
@@ -216,6 +216,30 @@ static SCENES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// when its bounds come within the inner one and is let go past the outer.
 pub const STREAM_INNER: f32 = 900.0;
 pub const STREAM_OUTER: f32 = 950.0;
+
+/// `VIWorld::StreamLeaf`'s radial rule over the zones' `bounds` at `at`, at
+/// radii of the caller's (the game's [`STREAM_INNER`] and [`STREAM_OUTER`],
+/// or the client's World Distance times as far): which of those not in
+/// `loaded` to load (inside `inner`), nearest first, and which of those in it
+/// to let go (past `outer`, which is no nearer than `inner`).
+pub fn stream_rule<M: Model>(bounds: &[BBox<M>], at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>, inner: f32, outer: f32) -> (Vec<usize>, Vec<usize>) {
+    let (inner, outer) = (F::<M>::new(inner), F::<M>::new(outer.max(inner)));
+    let mut load = Vec::new();
+    let mut release = Vec::new();
+    for (z, b) in bounds.iter().enumerate() {
+        let d = b.distance_squared(at);
+        if loaded.contains(&z) {
+            if outer * outer < d {
+                release.push(z);
+            }
+        } else if d < inner * inner {
+            load.push(z);
+        }
+    }
+    // Nearest first, so a budgeted caller fills in around the player.
+    load.sort_by(|&a, &b| bounds[a].distance_squared(at).0.total_cmp(&bounds[b].distance_squared(at).0));
+    (load, release)
+}
 
 /// The world header's grid (record 0x8220) and the region bytes over it
 /// (0x8240, version 2 up): one terrain-profile index per sub-cell.
@@ -600,22 +624,13 @@ impl<M: Model> World<M> {
     /// those in it to let go (past the outer). Every zone is measured, where
     /// the game measures those its BSP walk reaches within 1,050.
     pub fn stream(&self, at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>) -> (Vec<usize>, Vec<usize>) {
-        let (inner, outer) = (F::<M>::new(STREAM_INNER), F::<M>::new(STREAM_OUTER));
-        let mut load = Vec::new();
-        let mut release = Vec::new();
-        for (z, b) in self.zone_bounds.iter().enumerate() {
-            let d = b.distance_squared(at);
-            if loaded.contains(&z) {
-                if outer * outer < d {
-                    release.push(z);
-                }
-            } else if d < inner * inner {
-                load.push(z);
-            }
-        }
-        // Nearest first, so a budgeted caller fills in around the player.
-        load.sort_by(|&a, &b| self.zone_bounds[a].distance_squared(at).0.total_cmp(&self.zone_bounds[b].distance_squared(at).0));
-        (load, release)
+        self.stream_within(at, loaded, STREAM_INNER, STREAM_OUTER)
+    }
+
+    /// [`World::stream`]'s rule with radii of the caller's (the client's
+    /// World Distance: the game's 900 and 950 times as far): [`stream_rule`].
+    pub fn stream_within(&self, at: &Vect3<M>, loaded: &std::collections::BTreeSet<usize>, inner: f32, outer: f32) -> (Vec<usize>, Vec<usize>) {
+        stream_rule(&self.zone_bounds, at, loaded, inner, outer)
     }
 
     fn zone_base(c: &Container, z: NodeId) -> Zone<M> {
@@ -1373,7 +1388,8 @@ impl<M: Model> World<M> {
             }
             self.actors[i].stamp80 = self.stamp;
             let Some(sprite) = self.actors[i].sprite else { return false };
-            if self.filtered(f, i, sprite) || s.cull(&self.actors[i].bound) {
+            // `surely_culled`: a native look first, the same answer
+            if self.filtered(f, i, sprite) || s.surely_culled(&self.actors[i].bound) || s.cull(&self.actors[i].bound) {
                 return false;
             }
             let m = self.actors[i].object_to_world;
@@ -1385,7 +1401,10 @@ impl<M: Model> World<M> {
             }
             return hit;
         }
-        if !s.cull(&self.actors[i].bound) {
+        // `surely_culled`: a native look first, the same answer (a room of
+        // a town holds a hundred actors, each looked at by every creature's
+        // walk to the ground every frame)
+        if !(s.surely_culled(&self.actors[i].bound) || s.cull(&self.actors[i].bound)) {
             let a = &self.actors[i];
             if a.stamp80 == self.stamp || a.flags & 0x14 != 0 {
                 return false;
@@ -1913,6 +1932,9 @@ pub trait Swept<M: Model> {
     fn hit_point(&self) -> Vect3<M>;
     /// `Cull(.., VISphere &)` against an actor's bound.
     fn cull(&self, b: &Sphere<M>) -> bool;
+    /// True only where `cull` surely answers true (`collide::surely_culled`),
+    /// for a look ahead of it.
+    fn surely_culled(&self, b: &Sphere<M>) -> bool;
     /// `CollideObj` under the collider's world.
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool;
     /// `VICSprite::Collide`'s capsule under the collider's world: a sphere's
@@ -1935,6 +1957,9 @@ impl<M: Model> Swept<M> for CollSphere<M> {
     fn cull(&self, b: &Sphere<M>) -> bool {
         cull_sphere(self, b)
     }
+    fn surely_culled(&self, b: &Sphere<M>) -> bool {
+        surely_culled(&self.ray, self.radius, b)
+    }
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool {
         c.collide_obj(self, buf)
     }
@@ -1956,6 +1981,9 @@ impl<M: Model> Swept<M> for CollRay<M> {
     }
     fn cull(&self, b: &Sphere<M>) -> bool {
         cull_ray_sphere(self, b)
+    }
+    fn surely_culled(&self, b: &Sphere<M>) -> bool {
+        surely_culled(self, F::ZERO, b)
     }
     fn collide_obj(&mut self, c: &mut Collide<M>, buf: &CollBuffer<M>) -> bool {
         c.collide_ray_obj(self, buf)

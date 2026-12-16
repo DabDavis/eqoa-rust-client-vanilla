@@ -23,6 +23,8 @@ const FIXTURE_SPELLS: [(&str, i64, i64, i64, i64, i64, i64, i64); 8] = [
 mod pc_window_test;
 #[path = "resized_hud_test.rs"]
 mod resized_hud_test;
+#[path = "bag_view_test.rs"]
+mod bag_view_test;
 
 struct Nowhere;
 impl net::session::Datagrams for Nowhere {
@@ -113,6 +115,34 @@ pub(super) fn offline_assets() -> (esf::Library, crate::viewer::Source, std::pat
 
 #[test]
 #[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_sacrifice_target_png() {
+    let (mut lib, src, output) = offline_assets();
+    let ui = &lib.files[lib.file_named("UI.CSF").unwrap()].1;
+    let icon = ui.surfaces.iter().find(|s| s.dict_id as u32 == crate::hud::SACRIFICE_ICON).expect("Sacrifice icon");
+    assert!(icon.decode(&ui.data).unwrap().rgba.chunks_exact(4).any(|px| px[3] != 0));
+    crate::settings::testing::reset(false);
+    for (pc, count) in [(true, 15), (false, 1)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        // The mock transport has no peer. Drop its pending login before the
+        // offline render or its timeout correctly clears all dungeon HUD state.
+        p.session.conn = None;
+        p.session.drdp = drdp::Drdp::create_client(drdp::Addr { ip: [127, 0, 0, 1], port: 5000 }, p.session.now());
+        p.entities.slots[1].as_mut().unwrap().creature.as_mut().unwrap().name = "The Named King".into();
+        p.target_info = Some(2);
+        let mut msg = vec![11, 1, 0, 0, 0];
+        msg.extend_from_slice(&p.target.to_le_bytes());
+        msg.extend_from_slice(&[p.player.world as u8, count]);
+        p.cutscene.message(&msg, 0);
+        assert_eq!(p.cutscene.sacrifice_stacks(p.player.world, p.target), count);
+        let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+        let path = output.join(format!("sacrifice-{count}.png"));
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 720), path.to_str().unwrap(), Some(p)).expect("offline target HUD");
+    }
+}
+
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
 fn offline_pc_and_controller_hud_png() {
     let (mut lib, src, output) = offline_assets();
     let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
@@ -131,6 +161,108 @@ fn offline_pc_and_controller_hud_png() {
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, path.to_str().unwrap(), Some(fixture_play())).expect("offline HUD capture");
         eprintln!("{} HUD screen {:?}, pieces {:?}", if pc { "PC" } else { "Controller" },
             crate::hudlayout::Beyond::of(size).screen(), crate::hudlayout::drawn_all());
+    }
+}
+
+#[test]
+#[ignore = "offline touch editor visual check with a local disc and output directory"]
+fn offline_touch_layout_editor_png() {
+    let (mut lib, src, output) = offline_assets();
+    crate::settings::testing::reset(false);
+    for (size, name) in [((844, 390), "touch-landscape.png"), ((390, 844), "touch-portrait.png")] {
+        crate::touch::set_editing(true);
+        let script = crate::viewer::Script { ms: 512, controls: Default::default() };
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch editor capture");
+        crate::touch::set_editing(false);
+    }
+}
+
+/// The focus's power bar over a target box, and the Mercenary menu's overview
+/// and Stats page (Heirloom petitions 4661 and 4694).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_focus_power_and_merc_stats_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    crate::settings::testing::reset(false);
+    let mut fields = vec![
+        net::mercmenu::Field { id: 1, label: "Stance".into(), value: "Assist".into(), options: vec!["Assist".into()], ..Default::default() },
+        net::mercmenu::Field { id: 2, label: "Movement".into(), value: "Follow".into(), options: vec!["Follow".into()], ..Default::default() },
+        net::mercmenu::Field { id: 3, label: "Mode".into(), value: "Area of effect".into(), options: vec!["Area of effect".into()], ..Default::default() },
+    ];
+    for (i, (label, value)) in [("Health", "13281 / 13281"), ("Power", "6992 / 6992"), ("Armor", "1893"), ("Strength", "400"), ("Stamina", "400"),
+        ("Agility", "311"), ("Dexterity", "288"), ("Wisdom", "250"), ("Intelligence", "400"), ("Charisma", "120"), ("Poison resist", "140"),
+        ("Disease resist", "140"), ("Fire resist", "165"), ("Cold resist", "140"), ("Lightning resist", "140"), ("Arcane resist", "245")].into_iter().enumerate()
+    {
+        fields.push(net::mercmenu::Field { id: 20 + i as u8, page: 2, label: label.into(), value: value.into(), ..Default::default() });
+    }
+    let menu = net::mercmenu::Menu { slot: 1, present: true, name: "Kardi".into(), class: "Cleric".into(), race: "Human".into(), status: "Active".into(), level: 60, fields, ..Default::default() };
+    for (name, page) in [("offline-focus-power.png", None), ("offline-merc-menu.png", Some(0)), ("offline-merc-stats.png", Some(2))] {
+        let mut p = fixture_play();
+        p.session.power_bars.push((0x200, 178));
+        p.focus = Some(crate::focus::Focus { id: 0x200, name: "Training Dummy".into(), con: None });
+        if let Some(page) = page {
+            p.session.merc_menu = true;
+            p.open_native_mercenary();
+            p.merc.native.page = page;
+            p.merc.native_data = Some(menu.clone());
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
+/// A vampire's blood beside the buffs (Heirloom petition 4730), on both UIs:
+/// 12 with two buffs, 0 alone, and no icon without Feed (the control).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_blood_count_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (name, pc, feed, blood, buffs) in [("offline-blood-12.png", true, true, 12, 2), ("offline-blood-0.png", false, true, 0, 0), ("offline-blood-none.png", true, false, 12, 2)] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        p.session.buffs_offer = true;
+        p.session.agree_buffs(true);
+        for i in 0..buffs {
+            let (name, _, icon, ..) = FIXTURE_SPELLS[i];
+            p.session.buffs.push(net::buffs::Line { whose: net::buffs::ON_PLAYER, removable: true, id: 1 + i as u32, icon: icon as u32, left_ms: net::buffs::NO_END, name: name.into(), stacks: 0 });
+        }
+        if feed {
+            p.abilities.insert(900, net::dump::Ability { id: 900, display_index: 90, valid: 1, slot: -1, name: "Feed".into(), ..Default::default() });
+        }
+        if blood > 0 {
+            p.dump.inventory.items.push(net::dump::NetItem { quantity: blood, equip_slot: -1, quick_slot: -1, item: net::dump::Item { name: "Unit of Blood".into(), ..Default::default() }, ..Default::default() });
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
+/// The faction tracker (Heirloom petition 3216) in the Controller's HUD: a
+/// standing below zero (red, the bar to the left) and one above (blue, to the
+/// right), each in Both; Number and Bar alone once each.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_faction_tracker_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (name, standing, style) in [
+        ("offline-faction-both-red.png", -480, crate::factiontrack::Style::Both),
+        ("offline-faction-both-blue.png", 820, crate::factiontrack::Style::Both),
+        ("offline-faction-number.png", -49, crate::factiontrack::Style::Number),
+        ("offline-faction-bar.png", 1500, crate::factiontrack::Style::Bar),
+    ] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_client(crate::settings::ClientOptions { faction_track_style: style, ..crate::settings::client() });
+        let mut p = fixture_play();
+        p.session.faction_track_offer = true;
+        p.follow_faction("The Freeport Militia", true);
+        p.faction_track_heard(true, "The Freeport Militia".into(), standing);
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 540), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+        eprintln!("{name}: pieces {:?}", crate::hudlayout::drawn_all());
     }
 }
 
@@ -298,4 +430,24 @@ fn offline_chat_move_resize_pin_reopen_and_hit_test() {
     assert!(crate::settings::client().chat_detached[0]);
     assert_eq!(crate::settings::client().chat_pane_sizes[0], Some([resized_main.0, resized_main.1]));
     eprintln!("independent chat moves, width/height grips, pin and profile reload verified; main {resized_main:?}, pane {resized_pane:?}; screen {:?}", beyond.screen());
+}
+
+/// The Quest Journal with one quest off the tracker (Heirloom petition 3064:
+/// an untracked quest must stay listed, only greyed): a PNG to look at.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_quest_journal_png() {
+    let (mut lib, src, output) = offline_assets();
+    crate::settings::testing::reset(false);
+    let mut p = fixture_play();
+    let names = ["The Orc Pawn", "Gnoll Fangs for the Guard", "A Letter to Freeport"];
+    p.quests.titles = names.iter().map(|n| crate::ui::wide(&format!("{n}: speak to the guard"))).collect();
+    p.session.quest_progress = names.iter().map(|n| net::session::TrackedQuest { name: (*n).into(), goals: Vec::new(), ability: false }).collect();
+    p.quests.untracked.character(p.player.server_id, &p.dump.player.name);
+    assert!(!p.quests.untracked.toggle(names[1]));
+    p.mode = 22;
+    p.quest_open = true;
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    let path = output.join("offline-quest-journal.png");
+    crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 540), path.to_str().unwrap(), Some(p)).expect("journal capture");
 }

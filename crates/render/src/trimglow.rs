@@ -57,12 +57,21 @@ pub struct TrimOf {
 /// One draw of a trim: a run of batches of one mask.
 pub(crate) struct Part {
     pub(crate) bg: wgpu::BindGroup,
-    _uniform: wgpu::Buffer,
+    pub(crate) uniform: wgpu::Buffer,
+    /// its mask's texture id, and the pack's mask it waits for, drawn once
+    /// bound in place of `bg`'s (`Renderer::make_deferred`)
+    pub(crate) mask: i32,
+    pub(crate) upgrade: Option<crate::modeltex::Upgrade>,
     pub(crate) runs: Vec<(Option<u8>, wgpu::Buffer, u32)>,
     pub(crate) dark: bool,
 }
 
 impl Part {
+    /// What it draws with: the pack's mask once bound, else its own.
+    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
+        self.upgrade.as_deref().and_then(|u| u.get()).map_or(&self.bg, |b| &b.bg)
+    }
+
     /// The run drawn at `level`, as `shell::Part::run`.
     pub(crate) fn run(&self, level: Option<u8>) -> Option<&(Option<u8>, wgpu::Buffer, u32)> {
         level.and_then(|l| self.runs.iter().find(|r| r.0 == Some(l))).or_else(|| self.runs.iter().find(|r| r.0.is_none()))
@@ -156,7 +165,7 @@ impl Pipeline {
                     targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         Pipeline { glow: make(crate::blend_state(1)), dark: make(Some(crate::shell::DARK_BLEND)) }
@@ -205,7 +214,7 @@ impl Pipeline {
                     wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
                 ],
             });
-            parts.push(Part { bg, _uniform: uniform, runs, dark: t.dark });
+            parts.push(Part { bg, uniform, mask: id, upgrade: None, runs, dark: t.dark });
         }
         if parts.is_empty() {
             return None;

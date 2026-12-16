@@ -15,6 +15,14 @@
 //! actors and their sprites, the camera effect) and [`System`] (the particle
 //! system, shared with the world's emitters); the random numbers are newlib's
 //! `rand()`, passed in. Generic over the float model.
+//!
+//! The client's own (Spell Effects): more playbacks at once than the game's
+//! [`PLAYBACKS`] (`SpellSystem::set_limit`: the table grows, a handle's low
+//! byte still its place; fewer refuses new ones while that many run, none
+//! cut short). Above the game's, a playback of the player's own finds a place
+//! by stopping the oldest that is not (`SpellSystem::play_ranked`), and the
+//! emitters of those that are not are marked `low` (`System::thin`). At the
+//! game's 24, every playback is the game's.
 
 use crate::csprite::Rand;
 use crate::fpu::{F, Model};
@@ -258,6 +266,8 @@ struct Ctx<'a, M: Model> {
     camera: bool,
     camera_on: bool,
     vibrate: bool,
+    /// the client's own: the playback is not the player's (`EffectDriver::mine`)
+    low: bool,
     /// drivers added this step (`AddSpellEventDriver`), appended after it
     added: Vec<EventDriver<M>>,
     bolts: &'a mut Vec<BoltDraw<M>>,
@@ -267,6 +277,14 @@ impl<M: Model> Ctx<'_, M> {
     fn add_driver(&mut self, list: usize, actor: i32) -> usize {
         self.added.push(EventDriver::new(list, actor));
         self.added.len() - 1
+    }
+
+    /// `VIParticleEmitter::Create`, marked `low` when the playback is not
+    /// the player's (the client's own: `System::thin`).
+    fn create_emitter(&mut self, def: usize) -> usize {
+        let id = self.ps.create_emitter(def);
+        self.ps.emitter(id).low = self.low;
+        id
     }
 }
 
@@ -482,7 +500,7 @@ impl<M: Model> EventDriver<M> {
         let mut e = Active::new(ev);
         e.time = cx.scene.time();
         if ev.id >= 0 {
-            e.emitter0 = Some(cx.ps.create_emitter(ev.id as usize));
+            e.emitter0 = Some(cx.create_emitter(ev.id as usize));
         }
         e.f9c = F::ZERO;
         e.fa0 = F::ZERO;
@@ -654,7 +672,7 @@ impl<M: Model> EventDriver<M> {
                 }
             }
             if ev.id >= 0 {
-                e.emitter0 = Some(cx.ps.create_emitter(ev.id as usize));
+                e.emitter0 = Some(cx.create_emitter(ev.id as usize));
             }
             match (ev.p0c >> 8) & 0xF {
                 1 => {
@@ -710,7 +728,7 @@ impl<M: Model> EventDriver<M> {
                             }
                         }
                         if ev.id >= 0 {
-                            e.emitter1 = Some(cx.ps.create_emitter(ev.id as usize));
+                            e.emitter1 = Some(cx.create_emitter(ev.id as usize));
                         }
                         e.c = e.a;
                     }
@@ -1378,6 +1396,9 @@ pub struct EffectDriver<M: Model> {
     drivers: Vec<EventDriver<M>>,
     player_actor: i32,
     camera_on: bool,
+    /// the client's own: the player was its caster, its target or one of
+    /// its secondaries when it was played (`SpellSystem::mine`)
+    pub mine: bool,
 }
 
 impl<M: Model> EffectDriver<M> {
@@ -1426,14 +1447,22 @@ struct Pbi<M: Model> {
     start: i64,
 }
 
+/// `VISpellEffectSystem`'s twenty-four playbacks: the game's limit, and its
+/// table's size until the client's own `set_limit` grows it.
+pub const PLAYBACKS: usize = 24;
+
 /// `VISpellEffectSystem`: the loaded effects and twenty-four playbacks.
 pub struct SpellSystem<M: Model> {
     pub effects: Vec<SpellEffect<M>>,
-    slots: [Option<usize>; 24],
+    /// by a handle's low byte; the game's [`PLAYBACKS`], more once
+    /// `set_limit` grew them (never fewer: a handle's place stays its own)
+    slots: Vec<Option<usize>>,
     pbis: Vec<Pbi<M>>,
     /// playbacks in list order (`m_active`), and the free ones
     active: Vec<usize>,
     free: std::collections::VecDeque<usize>,
+    /// the client's own: the most running at once (`set_limit`)
+    limit: usize,
     serial: i32,
     pub player_actor: i32,
     /// a vibrate callback and a camera effect are set
@@ -1447,10 +1476,11 @@ impl<M: Model> Default for SpellSystem<M> {
     fn default() -> Self {
         SpellSystem {
             effects: Vec::new(),
-            slots: [None; 24],
-            pbis: (0..24).map(|_| Pbi { effect: 0, handle: 0, driver: None, start: 0 }).collect(),
+            slots: vec![None; PLAYBACKS],
+            pbis: (0..PLAYBACKS).map(|_| Pbi { effect: 0, handle: 0, driver: None, start: 0 }).collect(),
             active: Vec::new(),
-            free: (0..24).collect(),
+            free: (0..PLAYBACKS).collect(),
+            limit: PLAYBACKS,
             serial: 0x16062,
             player_actor: -1,
             vibrate: false,
@@ -1461,9 +1491,33 @@ impl<M: Model> Default for SpellSystem<M> {
 }
 
 impl<M: Model> SpellSystem<M> {
+    /// A handle's place: its low byte, under the table's size (the game's
+    /// `% 24`; a place is never past the table, which only grows).
+    fn slot(&self, handle: i32) -> usize {
+        ((handle & 0xff) % self.slots.len() as i32) as usize
+    }
+
     fn playback(&self, handle: i32) -> Option<usize> {
-        let p = self.slots[((handle & 0xff) % 24) as usize]?;
+        let p = self.slots[self.slot(handle)]?;
         (self.pbis[p].handle == handle).then_some(p)
+    }
+
+    /// The client's own (Spell Effects): at most `n` playbacks at once, 1
+    /// to 255 (a handle's low byte is its place). More than the table holds
+    /// grows it; fewer refuses new ones while `n` or more run, the ones
+    /// running playing out.
+    pub fn set_limit(&mut self, n: usize) {
+        let n = n.clamp(1, 255);
+        while self.slots.len() < n {
+            self.slots.push(None);
+            self.free.push_back(self.pbis.len());
+            self.pbis.push(Pbi { effect: 0, handle: 0, driver: None, start: 0 });
+        }
+        self.limit = n;
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     /// How many playbacks are running (`m_active`'s length).
@@ -1475,15 +1529,27 @@ impl<M: Model> SpellSystem<M> {
         self.playback(handle).is_some()
     }
 
+    /// The client's own: whether a playback of these actors is the
+    /// player's, `player_actor` its caster, its target or one of the
+    /// secondaries `play` keeps.
+    fn mine(&self, caster: i32, target: i32, secondary: &[i32]) -> bool {
+        let me = self.player_actor;
+        me != -1 && (caster == me || target == me || secondary.iter().take(8).take_while(|&&s| s != -1).any(|&s| s == me))
+    }
+
     /// `Play(effect, a, caster, target, secondary)`: a handle, -1 when it
     /// cannot. `a` is the cast time the wait kind 2 measures against.
     pub fn play(&mut self, effect: usize, a: i32, caster: i32, target: i32, secondary: &[i32], scene: &mut dyn SpellScene<M>) -> i32 {
         if caster == -1 || target == -1 || effect >= self.effects.len() {
             return -1;
         }
+        // the client's own limit: at the game's 24 its table is full then
+        if self.active.len() >= self.limit {
+            return -1;
+        }
         let mut handle = -1;
         let mut pb = 0;
-        for i in 0..24 {
+        for i in 0..self.slots.len() {
             if self.slots[i].is_none() {
                 handle = i as i32 | (self.serial.wrapping_shl(8) & 0x7fffff00);
                 self.serial = self.serial.wrapping_add(1);
@@ -1505,7 +1571,8 @@ impl<M: Model> SpellSystem<M> {
             sec.push(s);
         }
         let now = scene.time();
-        let mut d = EffectDriver { caster, target, secondary: sec, trigger_time: 0, arg0: 0, arg1: 0, drivers: Vec::new(), player_actor: self.player_actor, camera_on: false };
+        let mine = self.mine(caster, target, &sec);
+        let mut d = EffectDriver { caster, target, secondary: sec, trigger_time: 0, arg0: 0, arg1: 0, drivers: Vec::new(), player_actor: self.player_actor, camera_on: false, mine };
         // Trigger(a, 10000)
         if d.drivers.is_empty() && d.caster != -1 {
             d.trigger_time = now;
@@ -1517,12 +1584,31 @@ impl<M: Model> SpellSystem<M> {
         handle
     }
 
+    /// The client's own (Spell Effects above the game's 24): `play`, but a
+    /// playback of the player's own (`mine`) that finds `limit` running first
+    /// stops the oldest that is not the player's and takes its place; when
+    /// every one is the player's it is refused, as `play` refuses. At the
+    /// game's 24 or fewer it is `play`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_ranked(&mut self, effect: usize, a: i32, caster: i32, target: i32, secondary: &[i32], scene: &mut dyn SpellScene<M>, ps: &mut System<M>) -> i32 {
+        if self.limit > PLAYBACKS && self.active.len() >= self.limit && caster != -1 && target != -1 && effect < self.effects.len() && self.mine(caster, target, secondary) {
+            // `active` is in the order they were played: the oldest first
+            let oldest = self.active.iter().copied().find(|&p| self.pbis[p].driver.as_ref().is_some_and(|d| !d.mine));
+            if let Some(p) = oldest {
+                let h = self.pbis[p].handle;
+                self.stop(h, scene, ps);
+            }
+        }
+        self.play(effect, a, caster, target, secondary, scene)
+    }
+
     pub fn stop(&mut self, handle: i32, scene: &mut dyn SpellScene<M>, ps: &mut System<M>) {
         let Some(p) = self.playback(handle) else { return };
         if let Some(d) = self.pbis[p].driver.take() {
             d.destroy(scene, ps, self.camera);
         }
-        self.slots[((self.pbis[p].handle & 0xff) % 24) as usize] = None;
+        let i = self.slot(self.pbis[p].handle);
+        self.slots[i] = None;
         self.active.retain(|&x| x != p);
         self.free.push_back(p);
     }
@@ -1604,6 +1690,7 @@ impl<M: Model> SpellSystem<M> {
                 camera,
                 camera_on: d.camera_on,
                 vibrate,
+                low: !d.mine,
                 added: Vec::new(),
                 bolts: &mut *bolts,
             };
@@ -1623,5 +1710,181 @@ impl<M: Model> SpellSystem<M> {
             }
         }
         !d.drivers.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fpu::Ee;
+
+    /// A world of actors that are simple sprites at the origin, its clock
+    /// standing still.
+    struct Still;
+
+    impl SpellScene<Ee> for Still {
+        fn time(&self) -> i64 {
+            1000
+        }
+        fn sprite_type(&self, actor: i32) -> Option<i32> {
+            (actor != -1).then_some(1)
+        }
+        fn actor_transform(&self, _: i32) -> Matrix44<Ee> {
+            Matrix44::identity()
+        }
+        fn actor_location(&self, _: i32) -> Vect3<Ee> {
+            Vect3::default()
+        }
+        fn slot_world_transform(&self, _: i32, _: i32) -> Matrix44<Ee> {
+            Matrix44::identity()
+        }
+        fn set_action(&mut self, _: i32, _: i32) -> i32 {
+            -1
+        }
+        fn set_attack_action(&mut self, _: i32, _: i32, _: bool) -> i32 {
+            -1
+        }
+        fn set_weapon_trail(&mut self, _: i32, _: i32, _: Color<Ee>) {}
+        fn find_trigger(&self, _: i32, _: u32) -> Option<i32> {
+            None
+        }
+        fn reset_trigger(&mut self, _: i32, _: i32) {}
+        fn has_tripped(&self, _: i32, _: i32) -> bool {
+            false
+        }
+        fn is_action_complete(&self, _: i32, _: i32) -> bool {
+            true
+        }
+        fn item_projectile(&self, _: i32, _: usize) -> i32 {
+            -1
+        }
+        fn create_actor(&mut self, _: Vect3<Ee>, _: Vect3<Ee>, _: F<Ee>, _: i32) -> i32 {
+            -1
+        }
+        fn release_actor(&mut self, _: i32) {}
+        fn set_actor_collideable(&mut self, _: i32, _: bool) {}
+        fn set_actor_location(&mut self, _: i32, _: Vect3<Ee>) {}
+        fn set_actor_hpr(&mut self, _: i32, _: Vect3<Ee>) {}
+        fn set_actor_transform(&mut self, _: i32, _: Vect3<Ee>, _: F<Ee>, _: Vect3<Ee>) {}
+        fn sprite_kind(&self, _: i32) -> i32 {
+            1
+        }
+        fn copy_sprite(&mut self, _: i32) -> i32 {
+            -1
+        }
+        fn restart_hsprite(&mut self, _: i32, _: i32) {}
+        fn sound_settings(&mut self, _: i32, _: bool, _: i32) {}
+        fn fade_begin(&mut self, _: i32) -> Option<u8> {
+            None
+        }
+        fn fade_set(&mut self, _: i32, _: u8) {}
+        fn shake(&mut self, _: i32, _: F<Ee>) {}
+        fn shake_terp(&mut self, _: F<Ee>, _: F<Ee>) {}
+        fn camera_reset(&mut self) {}
+        fn vibrate(&mut self, _: u8, _: u8, _: i32) {}
+    }
+
+    fn event(ty: i32, p04: i32, id: i32) -> SpellEvent<Ee> {
+        SpellEvent { ty, p04, id, p0c: 0, p10: 0, f: [F::ZERO; 6] }
+    }
+
+    /// One effect whose caster's list starts an emitter of definition 0 and
+    /// then waits ten seconds (the clock stands still: it runs on), the
+    /// player the actor 7.
+    fn system() -> (SpellSystem<Ee>, System<Ee>) {
+        let mut s = SpellSystem::<Ee>::default();
+        s.effects.push(SpellEffect { id: 1, lists: [vec![event(3, 0, 0), event(1, 1, 10_000)], Vec::new(), Vec::new()] });
+        s.player_actor = 7;
+        let mut ps = System::new(1000, 2000);
+        ps.add_definition(crate::particle::Definition::default());
+        (s, ps)
+    }
+
+    /// The game's 24 (the default): the 25th is refused, the player's too,
+    /// and nothing is stopped for it; each handle's low byte its place.
+    #[test]
+    fn the_games_24_refuse_the_25th_even_the_players() {
+        let (mut s, mut ps) = system();
+        let h: Vec<i32> = (0..24).map(|k| s.play_ranked(0, 0, 100 + k, 200, &[], &mut Still, &mut ps)).collect();
+        assert!(h.iter().enumerate().all(|(i, &h)| h & 0xff == i as i32), "{h:?}");
+        assert_eq!(s.play_ranked(0, 0, 100, 200, &[], &mut Still, &mut ps), -1);
+        assert_eq!(s.play_ranked(0, 0, 7, 200, &[], &mut Still, &mut ps), -1, "the player's: refused as the game refuses");
+        assert_eq!(s.play(0, 0, 7, 200, &[], &mut Still), -1);
+        assert!(h.iter().all(|&h| s.is_playing(h)), "none stopped");
+        s.stop(h[5], &mut Still, &mut ps);
+        let n = s.play(0, 0, 100, 200, &[], &mut Still);
+        assert_eq!((n & 0xff, s.playing()), (5, 24), "a place freed: taken");
+    }
+
+    /// Above the game's: as many as the limit; the player's own (its caster,
+    /// target or a secondary) past it stops the oldest that is not the
+    /// player's; with every one the player's it is refused. The control:
+    /// another's past it is refused, nothing stopped.
+    #[test]
+    fn above_24_the_players_own_stop_the_oldest_other() {
+        let (mut s, mut ps) = system();
+        s.set_limit(32);
+        let mut h: Vec<i32> = (0..32).map(|k| s.play_ranked(0, 0, 100 + k, 200, &[], &mut Still, &mut ps)).collect();
+        assert!(h.iter().all(|&h| h != -1) && h[31] & 0xff == 31, "{h:?}");
+        assert_eq!(s.play_ranked(0, 0, 100, 200, &[], &mut Still, &mut ps), -1, "the control: another's refused");
+        assert!(h.iter().all(|&h| s.is_playing(h)), "the control: none stopped");
+        for (k, (caster, target, sec)) in [(7, 200, &[][..]), (100, 7, &[][..]), (100, 200, &[300, 7][..])].into_iter().enumerate() {
+            let n = s.play_ranked(0, 0, caster, target, sec, &mut Still, &mut ps);
+            assert_ne!(n, -1, "the player's {k}");
+            assert!(!s.is_playing(h[k]), "the oldest other's stopped ({k})");
+            assert!(h[k + 1..].iter().all(|&h| s.is_playing(h)), "only it ({k})");
+            assert_eq!((n & 0xff, s.playing()), (h[k] & 0xff, 32), "its place taken ({k})");
+            h.push(n);
+        }
+        assert_eq!(s.play_ranked(0, 0, 100, 200, &[300, -1, 7], &mut Still, &mut ps), -1, "a secondary past the list's end is not the player's");
+        let mut s2 = system().0;
+        s2.set_limit(32);
+        for _ in 0..32 {
+            assert_ne!(s2.play_ranked(0, 0, 7, 200, &[], &mut Still, &mut ps), -1);
+        }
+        assert_eq!(s2.play_ranked(0, 0, 7, 200, &[], &mut Still, &mut ps), -1, "every one the player's: refused");
+        assert_eq!(s2.playing(), 32);
+    }
+
+    /// Lowered while more run: none cut short, none new until fewer than it
+    /// run, then a place under the new limit; a handle from before the table
+    /// grew is still found.
+    #[test]
+    fn a_lower_limit_lets_the_running_finish() {
+        let (mut s, mut ps) = system();
+        let first = s.play(0, 0, 100, 200, &[], &mut Still);
+        s.set_limit(96);
+        assert!(s.is_playing(first), "a handle of the game's table, the table grown");
+        let h: Vec<i32> = (1..40).map(|k| s.play(0, 0, 100 + k, 200, &[], &mut Still)).collect();
+        assert_eq!((s.playing(), h[38] & 0xff), (40, 39));
+        s.set_limit(24);
+        assert_eq!(s.playing(), 40, "none cut short");
+        assert!(h.iter().all(|&h| s.is_playing(h)));
+        assert_eq!(s.play_ranked(0, 0, 7, 200, &[], &mut Still, &mut ps), -1, "none new, the player's too (no priority at 24)");
+        for &x in &h[..16] {
+            s.stop(x, &mut Still, &mut ps);
+        }
+        assert_eq!(s.playing(), 24);
+        assert_eq!(s.play(0, 0, 100, 200, &[], &mut Still), -1, "24 running: still full");
+        s.stop(h[20], &mut Still, &mut ps);
+        let n = s.play(0, 0, 100, 200, &[], &mut Still);
+        assert!(n != -1 && (n & 0xff) < 24, "a place under the limit: {n:#x}");
+        assert!(s.is_playing(h[38]), "a place past 24 still found");
+    }
+
+    /// The emitters of a playback that is not the player's are `low`; the
+    /// player's own (caster, target, a secondary) are not; none at all when
+    /// there is no player. Process runs the emitter event.
+    #[test]
+    fn only_the_others_emitters_are_low() {
+        let (mut s, mut ps) = system();
+        for (caster, target, sec) in [(7, 200, &[][..]), (100, 7, &[][..]), (100, 200, &[7][..]), (100, 200, &[300][..])] {
+            assert_ne!(s.play(0, 0, caster, target, sec, &mut Still), -1);
+        }
+        s.player_actor = -1;
+        assert_ne!(s.play(0, 0, 100, 200, &[], &mut Still), -1);
+        s.process(&mut Still, &mut ps, &mut Rand(1));
+        let low: Vec<bool> = (0..ps.emitters.len()).map(|i| ps.get(i).unwrap().low).collect();
+        assert_eq!(low, [false, false, false, true, true]);
     }
 }

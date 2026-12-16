@@ -285,6 +285,26 @@ class Page:
         return (r or {}).get("result", {}).get("value")
 
 
+async def oldgpu(a, page, check, base):
+    """A WebGPU with no GPUAdapter.info (before Chrome 121): the client died on
+    it as the disc was read (reports 2026-11-25 on); it draws on WebGL2."""
+    hook = await page.call("Page.addScriptToEvaluateOnNewDocument", source="if (self.GPUAdapter) delete GPUAdapter.prototype.info;")
+    await page.open(base)
+    has = await page.js("!!navigator.gpu && !('info' in GPUAdapter.prototype)")
+    check("the stand-in browser has WebGPU and no adapter info", has is True, str(has))
+    said = await page.until("document.getElementById('gfx-state').textContent")
+    check("the card says WebGL2 and why", "too old" in (said or ""), str(said))
+    if Path(a.iso).exists():
+        await page.pick(a.iso)
+        await page.until("!document.getElementById('go').disabled")
+        await page.gesture("document.getElementById('go').click()")
+        on = await page.until("window.eqoaClientGraphics", 60)
+        check("the client starts, on WebGL2", "WebGL" in (on or "") or "Gl" in (on or ""), str(on))
+        bad = [l for l in page.lines if "reading 'description'" in l]
+        check("nothing read the missing info", not bad, "; ".join(bad[:2]))
+    await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
+
+
 async def gpuguard(page, check, url):
     """gpuguard.js on a real device: Safari's InvalidStateError from a lost
     device's calls (petitions 5074, 5076, 5105, 5106) made by its simulate."""
@@ -404,6 +424,9 @@ async def tests(a, site, base, page):
     if a.only == "gpuguard":
         await gpuguard(page, check, base + "?later=3000")
         return failed
+    if a.only == "oldgpu":
+        await oldgpu(a, page, check, base)
+        return failed
 
     notices = "JSON.stringify([...document.querySelectorAll('#notices .notice')].map(n => n.dataset.key))"
     q = "?later=3000"
@@ -421,15 +444,18 @@ async def tests(a, site, base, page):
     await page.call("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1")
     await page.open(base + q)
     check("on an iPhone they take any file", await page.js(accepts) == "|", str(await page.js(accepts)))
+    check("an iPhone uses the mobile frame-rate default", await page.js("window.eqoaMobile === true"))
     # Android's pickers grey it out too (2026-11-07), and so may any touch device's
     await page.call("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
     await page.open(base + q)
     check("on an Android phone they take any file", await page.js(accepts) == "|", str(await page.js(accepts)))
+    check("an Android phone uses the mobile frame-rate default", await page.js("window.eqoaMobile === true"))
     await page.call("Emulation.setUserAgentOverride", userAgent=ua)
     await page.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
     await page.call("Emulation.setEmitTouchEventsForMouse", enabled=True, configuration="mobile")
     await page.open(base + q)
     check("on any touch-first device they take any file", await page.js(accepts) == "|", str(await page.js(accepts)))
+    check("a touchscreen desktop uses the desktop frame-rate default", await page.js("window.eqoaMobile === false"))
     await page.call("Emulation.setEmitTouchEventsForMouse", enabled=False)
     await page.call("Emulation.setTouchEmulationEnabled", enabled=False)
     await page.open(base + q)
@@ -922,6 +948,19 @@ async def tests(a, site, base, page):
     check("the box gone, the focus is the canvas's again", await page.js("document.activeElement && document.activeElement.id") == "eqoa")
     check("and a touch puts no keyboard up any more", await page.js(touch_up) != "eqoatyped")
 
+    await page.js("""
+        Object.defineProperty(navigator, 'userActivation', {configurable: true, value: {isActive: true}});
+        document.getElementById('eqoa').dispatchEvent(new PointerEvent('pointerdown', {pointerType: 'touch'}));
+        window.eqoaWantText(true, true);
+    """)
+    active = "document.activeElement && document.activeElement.id"
+    check("controller chat leaves focus on the canvas after a recent touch", await page.js(active) == "eqoa")
+    check("a touch outside the controller chat editor keeps the device keyboard closed", await page.js(touch_up) == "eqoa")
+    await page.js("window.eqoaFocusTouchText(); true")
+    check("tapping the controller chat editor can still raise the device keyboard", await page.js(active) == "eqoatyped")
+    await page.js("window.eqoaWantText(false); delete navigator.userActivation; true")
+    check("closing controller chat returns focus to the canvas", await page.js(active) == "eqoa")
+
     # ---- fullscreen: Start puts the page full screen in its own click on a
     # computer whose browser keeps Escape for the page (Keyboard Lock) and on
     # a touch device (CDP's touch emulation: its pointer coarse), where a touch
@@ -1203,7 +1242,7 @@ if __name__ == "__main__":
     ap.add_argument("--other-iso", help="a disc image other than Frontiers, for the disc check's other half")
     ap.add_argument("--iso-2002", help="the EverQuest Online Adventures (USA) disc image, for the 2002 checks")
     ap.add_argument("--serve", action="store_true", help="only serve the site")
-    ap.add_argument("--only", choices=["gpuguard"], help="run one scenario alone")
+    ap.add_argument("--only", choices=["gpuguard", "oldgpu"], help="run one scenario alone")
     ap.add_argument("--http-port", type=int, default=0)
     ap.add_argument("--port", type=int, default=9335)
     ap.add_argument("--profile", default="~/.cache/eqoa-rs-web/pagetest/profile")

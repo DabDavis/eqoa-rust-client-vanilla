@@ -121,8 +121,8 @@ pub fn home_word(form: &NewChar) -> Option<i32> {
 /// The stats the review shows: each the form's points, the race's and the
 /// class's bonuses, over 60.
 pub fn shown_stats(form: &NewChar) -> [i32; 7] {
-    let (race, class) = (tables::bonus(form.race), tables::get_class(form.class));
-    std::array::from_fn(|i| form.stats[i] + race[i] + class.bonus[i] + 60)
+    let (race, class) = (tables::bonus(form.race), tables::class_bonus(form.class));
+    std::array::from_fn(|i| form.stats[i] + race[i] + class[i] + 60)
 }
 
 impl ReviewPage {
@@ -254,7 +254,7 @@ impl ReviewPage {
             tp[1] += 19;
             r.draw_string(tp, black, &tables::race_name(vui, form.race));
             tp[1] += 19;
-            r.draw_string(tp, black, &word(vui, tables::get_class(form.class).name));
+            r.draw_string(tp, black, &tables::class_name(vui, form.class));
             tp[1] += 38;
             for (i, v) in shown_stats(form).iter().enumerate() {
                 r.draw_string(tp, black, &word(vui, 248 + i as i32));

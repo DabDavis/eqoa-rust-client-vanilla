@@ -16,8 +16,13 @@
 // over as many fans, a standard deviation's alpha above the mean and one
 // below, and a standard deviation's colour above the mean and one below, in
 // turn (the count and every sum kept), from the frame before the fog (the
-// copy), under the pixel's own entry d. What it changes the copy by is what
-// the fog changes the frame by.
+// copy), under each of the matrix's four entries, and the four frames are
+// averaged: what a television showed of the console's frame, whose blur
+// spread each 4 by 2 cell of the matrix (every entry twice) over its
+// neighbours. Under the pixel's own entry the PC's sharp pixels showed the
+// matrix itself, a fixed pattern of columns over a swarm, a weapon's glow
+// and the fog (2026-12-08). What it changes the copy by is what the fog
+// changes the frame by.
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var sums: texture_2d<f32>;
@@ -42,39 +47,49 @@ fn gs_step(c: i32, s: i32, a: i32, d: i32) -> i32 {
     return clamp(c + (((s - c) * a) >> 7u) + d, 0, 255) & ~7;
 }
 
-// The frame's level after `n` fans from `c0` under the matrix entry `d`,
-// four kinds in turn: the colours `light` and `dark` each at the alphas `hi`
-// and `lo`. Once a round of the four leaves it where it was, every round
-// after does too: only the fans left over are stepped.
-fn gs_fans(c0: i32, light: i32, dark: i32, hi: i32, lo: i32, n: i32, d: i32) -> i32 {
-    var c = c0;
+// The matrix's four entries, one a lane.
+const ENTRIES = vec4<i32>(0, 1, 2, 3);
+
+// `gs_step` under each of the four entries at once, a lane each.
+fn gs_step4(c: vec4<i32>, s: i32, a: i32) -> vec4<i32> {
+    return clamp(c + (((vec4<i32>(s) - c) * a) >> vec4<u32>(7u)) + ENTRIES, vec4<i32>(0), vec4<i32>(255)) & vec4<i32>(~7);
+}
+
+// The frame's level after `n` fans from `c0` under each of the matrix's
+// four entries (a lane each), four kinds in turn: the colours `light` and
+// `dark` each at the alphas `hi` and `lo`. Once a round of the four leaves
+// every lane where it was, every round after does too: only the fans left
+// over are stepped (a lane that settled sooner is left where it is by the
+// rounds the others take, and its fans left over are as many).
+fn gs_fans(c0: i32, light: i32, dark: i32, hi: i32, lo: i32, n: i32) -> vec4<i32> {
+    var c = vec4<i32>(c0);
     var k = 0;
     loop {
         if (k >= n) {
             break;
         }
         let was = c;
-        c = gs_step(c, light, hi, d);
+        c = gs_step4(c, light, hi);
         if (k + 1 < n) {
-            c = gs_step(c, dark, lo, d);
+            c = gs_step4(c, dark, lo);
         }
         if (k + 2 < n) {
-            c = gs_step(c, dark, hi, d);
+            c = gs_step4(c, dark, hi);
         }
         if (k + 3 < n) {
-            c = gs_step(c, light, lo, d);
+            c = gs_step4(c, light, lo);
         }
         k += 4;
-        if (c == was) {
+        if (all(c == was)) {
             let left = select(0, n - k, k < n) % 4;
             if (left > 0) {
-                c = gs_step(c, light, hi, d);
+                c = gs_step4(c, light, hi);
             }
             if (left > 1) {
-                c = gs_step(c, dark, lo, d);
+                c = gs_step4(c, dark, lo);
             }
             if (left > 2) {
-                c = gs_step(c, dark, hi, d);
+                c = gs_step4(c, dark, hi);
             }
             break;
         }
@@ -120,14 +135,22 @@ fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // the frame before the fog as the PS2's holds it: five bits a channel,
     // the nearest (halves up)
     let c0 = clamp(vec3<i32>(floor(cd * 255.0 / 8.0 + 0.5)) * 8, vec3<i32>(0), vec3<i32>(248));
-    // under the pixel's own matrix entry, as every fan there is on the PS2
-    let d = dither(p);
-    let c = vec3<i32>(gs_fans(c0.x, light.x, dark.x, hi, lo, n, d), gs_fans(c0.y, light.y, dark.y, hi, lo, n, d), gs_fans(c0.z, light.z, dark.z, hi, lo, n, d));
-    return vec4<f32>(clamp(cd + vec3<f32>(c - c0) / 255.0, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    // under each of the matrix's four entries, as every fan is on the PS2's
+    // pixels of that entry, and the four averaged, as a television showed
+    // them: no fixed pattern of the matrix on the screen, and the same
+    // level, over a cell of it, as the console's own pixels
+    let r = gs_fans(c0.x, light.x, dark.x, hi, lo, n);
+    let g = gs_fans(c0.y, light.y, dark.y, hi, lo, n);
+    let b = gs_fans(c0.z, light.z, dark.z, hi, lo, n);
+    let quarter = vec4<f32>(0.25);
+    let c = vec3<f32>(dot(vec4<f32>(r), quarter), dot(vec4<f32>(g), quarter), dot(vec4<f32>(b), quarter));
+    return vec4<f32>(clamp(cd + (c - vec3<f32>(c0)) / 255.0, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 // One fan alone (the sequential reference, `Renderer::set_ps2_sequential`):
-// its step under the pixel's own matrix entry, the GS's arithmetic exactly.
+// its step under the pixel's own matrix entry, the GS's arithmetic exactly
+// (pixel by pixel the console's frame itself; over a cell of the matrix the
+// level `fs_main` draws on every pixel of it).
 @fragment
 fn fs_one(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(at.xy);

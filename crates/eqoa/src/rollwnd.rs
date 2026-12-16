@@ -24,7 +24,9 @@
 //! for a Need or a Greed and says the rolls in raid chat; the server's end of a
 //! roll (0 seconds left: decided, or its corpse gone) closes it too.
 //! Its clock is the session's (ms), not the game's frames: it counts nothing
-//! by frames.
+//! by frames. A death does not take the strips (jibrish, 2026-12-07): while
+//! the player lies dead they are drawn over the death's fade and the pad
+//! reaches them as above (`raidplay::rolls_over_fade`).
 
 use net::dump::NetItem;
 use net::raid::{Choice, Roll};

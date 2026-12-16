@@ -149,3 +149,122 @@ fn a_trim_lights_its_band_and_a_dark_aura_darkens() {
     eprintln!("{darker} pixels darker");
     assert!(darker > 100, "{darker} pixels darker");
 }
+
+/// The plate and its trim's mask with a texture pack in: the mask a recolour
+/// of the pack's plate, four times the game's each way and empty (no trim:
+/// so that which of the two is drawn shows), `derived`, its own key apart
+/// from the game's; the game's own mask under the game's.
+struct PackedPlate(i32);
+
+const SCALE: u32 = 4;
+
+fn scaled(i: &esf::Image, k: u32) -> esf::Image {
+    let (w, h) = (i.width * k, i.height * k);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let at = (((y / k) * i.width + x / k) * 4) as usize;
+            rgba.extend_from_slice(&i.rgba[at..at + 4]);
+        }
+    }
+    esf::Image { width: w, height: h, rgba, alpha: i.alpha }
+}
+
+impl TextureSource for PackedPlate {
+    fn image(&self, id: i32) -> Option<esf::Image> {
+        self.levels(id).into_iter().next()
+    }
+    fn levels(&self, id: i32) -> Vec<esf::Image> {
+        Plate(self.0).image(id).map(|i| if id == self.0 { esf::Image { rgba: vec![0; i.rgba.len() * (SCALE * SCALE) as usize], ..scaled(&i, SCALE) } } else { i }).into_iter().collect()
+    }
+    fn own_levels(&self, id: i32) -> Vec<esf::Image> {
+        Plate(self.0).image(id).into_iter().collect()
+    }
+    fn key(&self, id: i32) -> u64 {
+        id as u32 as u64 | if id == self.0 { 1 << 40 } else { 0 }
+    }
+    fn own_key(&self, id: i32) -> u64 {
+        id as u32 as u64
+    }
+    fn native_size(&self, _: i32) -> Option<(u32, u32)> {
+        Some((64, 64))
+    }
+    fn derived(&self, id: i32) -> bool {
+        id == self.0
+    }
+}
+
+struct OnePack;
+
+impl render::Pack for OnePack {
+    fn levels(&self, _: &esf::Container, _: &esf::Surface, _: esf::Era) -> Option<Vec<esf::Image>> {
+        None
+    }
+    fn replaces(&self, _: u64, _: &esf::Container, _: &esf::Surface, _: esf::Era) -> bool {
+        true
+    }
+    fn generation(&self) -> u64 {
+        1
+    }
+}
+
+/// A trim's mask made from a pack's stand-in waits for the frame's
+/// allowance as a model's dyes do (`Renderer::make_deferred`): the frame
+/// that gives a model its trim makes nothing of the pack's and the band
+/// glows off the game's own mask; the next makes the pack's, the one after
+/// binds it, and the picture is then bit for bit the one the pack's mask
+/// (empty here, so the swap shows) made at once draws (the control: no `make_deferred` running, as in a
+/// viewer that never calls it, made in the frame).
+#[test]
+fn a_trims_mask_from_a_pack_waits_for_the_frames_allowance() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        eprintln!("SKIP: no graphics adapter");
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    render::set_pack(Some(std::sync::Arc::new(OnePack)));
+    let mask = render::recolor::recolored(PLATE, render::recolor::TRIM_MASK << 24, |_| false);
+    let tex = PackedPlate(mask);
+    let body = sphere(PLATE);
+    let n = 64u32;
+    let vp = camera(4.0, 0.9, 1.0);
+    let view = View { eye: glam::Vec3::new(0.0, 0.0, 4.0), clear: glam::Vec3::splat(0.75), ..View::daylight(vp) };
+    let trims = [render::trimglow::TrimOf { color: [255, 190, 60], dark: false, batches: vec![(0, mask)] }];
+    let pack_mask: u64 = (64 * SCALE * 64 * SCALE * 4) as u64;
+    let band = |px: &[u8]| (24..40).map(|x| ((n / 2 * n + x) * 4) as usize).map(|i| px[i] as i32 + px[i + 1] as i32 + px[i + 2] as i32).sum::<i32>();
+
+    // the control: the pack's mask made in the frame that asks
+    let mut c = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    c.scroll_time = Some(1.0);
+    c.take_stand_ins(&device, &queue);
+    let mut cm = c.upload(&device, &queue, &body, &[render::IDENTITY], &tex);
+    let plain = render::capture(&device, &queue, &mut c, n, n, &view, &[Draw::Model(&cm)], None);
+    c.set_trims(&device, &queue, &mut cm, &body, &trims, &tex);
+    assert_eq!(c.stand_in_uploads().0, pack_mask, "the control: the pack's mask in the frame");
+    let at_once = render::capture(&device, &queue, &mut c, n, n, &view, &[Draw::Model(&cm)], None);
+    assert!(band(&at_once) < band(&plain) + 16 * 10, "the control: the pack's empty mask lights nothing");
+
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    r.scroll_time = Some(1.0);
+    r.take_stand_ins(&device, &queue);
+    r.make_deferred(&device, &queue, &tex);
+    let mut m = r.upload(&device, &queue, &body, &[render::IDENTITY], &tex);
+    r.set_trims(&device, &queue, &mut m, &body, &trims, &tex);
+    assert_eq!(r.stand_in_uploads().0, 0, "nothing of the pack's in the frame that asked");
+    assert_eq!(m.trim.as_ref().map(|t| t.parts()), Some(1));
+    let meanwhile = render::capture(&device, &queue, &mut r, n, n, &view, &[Draw::Model(&m)], None);
+    assert!(band(&meanwhile) > band(&plain) + 16 * 60, "the band lit meanwhile, off the game's own mask");
+    // the next frame makes it, the one after binds it
+    r.take_stand_ins(&device, &queue);
+    r.make_deferred(&device, &queue, &tex);
+    assert_eq!(r.stand_in_uploads().0, pack_mask, "made within the next frame's allowance");
+    r.take_stand_ins(&device, &queue);
+    r.make_deferred(&device, &queue, &tex);
+    assert_eq!(r.stand_in_uploads().0, 0, "made once");
+    let after = render::capture(&device, &queue, &mut r, n, n, &view, &[Draw::Model(&m)], None);
+    assert!(after == at_once, "bound: bit for bit as the pack's mask made at once");
+    assert!(band(&after) < band(&meanwhile) - 16 * 60, "the pack's mask drawn now, not the game's");
+    eprintln!("band: plain {}, own mask {}, pack's {}", band(&plain), band(&meanwhile), band(&after));
+    render::set_pack(None);
+}

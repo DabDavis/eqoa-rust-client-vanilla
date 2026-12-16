@@ -47,6 +47,11 @@
 //! The frame cap the Extended page's Frame Rate sets is kept here too
 //! (`frame_due`, `frame_wait`): a page's animation frames and the native
 //! window's redraws both go through it.
+//!
+//! Settings Transfer (`transfer`, `acctsettings`; jibrish, 2026-12-07) takes
+//! these settings to another device or account: a set of them, kept on a
+//! server that offers it or copied as a code, never the login, the home shard
+//! or the device's own graphics, and put in place where each is kept here.
 
 use crate::options::GameOptions;
 use std::cell::Cell;
@@ -169,12 +174,7 @@ pub fn game_options() -> GameOptions {
 /// the keys and buttons when its Controls page changed them. Whether all were
 /// kept; a failure is said and play goes on (the game's `m_saveFailed`).
 pub fn save(o: &GameOptions) -> bool {
-    let mut card = with_login(o.to_card());
-    // the home shard the server list keeps there stays (`set_home_shard`)
-    if let Some(b) = game_card() {
-        card[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].copy_from_slice(&b[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN]);
-    }
-    let game = write_game(&card).and(account_write("game", &o.to_card()));
+    let game = keep_game(o);
     let client = save_client();
     let keys = save_binds();
     for (what, r) in [("the options", &game), ("the client's options", &client), ("the keys and buttons", &keys)] {
@@ -183,6 +183,17 @@ pub fn save(o: &GameOptions) -> bool {
         }
     }
     game.is_ok() && client.is_ok() && keys.is_ok()
+}
+
+/// Save Changes' half for game.opt (`save`; and a set loaded,
+/// `transfer::load`): this window's, the login and the home shard the server
+/// list keeps there staying (`set_home_shard`), and the account's.
+fn keep_game(o: &GameOptions) -> Result<(), String> {
+    let mut card = with_login(o.to_card());
+    if let Some(b) = game_card() {
+        card[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].copy_from_slice(&b[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN]);
+    }
+    write_game(&card).and(account_write("game", &o.to_card()))
 }
 
 /// The Fx and Music Volume kept the moment the Options window changes them
@@ -308,14 +319,63 @@ pub fn save_hud_layout(text: &str) -> bool {
     }
 }
 
-pub(crate) fn pc_window_layout() -> String {
-    read_interface_file("windows-pc").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+/// The named HUD layouts (`hudlayout::save_profile`, Heirloom petition 2947:
+/// "save the UI I have customized and have more than 1 ... ultrawide full
+/// screen vs half screen (dualbox)"): one file an interface, shared by every
+/// window and account (a profile is a screen's, not a character's).
+pub fn hud_profiles() -> String {
+    let file = if pc_mode() { "hud-profiles-pc.opt" } else { "hud-profiles.opt" };
+    store::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
-pub(crate) fn save_pc_window_layout(text: &str) {
+/// Keeps the named HUD layouts (`hud_profiles`): whether they were kept.
+pub fn save_hud_profiles(text: &str) -> bool {
+    let file = if pc_mode() { "hud-profiles-pc.opt" } else { "hud-profiles.opt" };
+    match store::write(file, text.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::say(&format!("the HUD profiles were not kept: {e}"));
+            false
+        }
+    }
+}
+
+/// The interface's HUD Scale % now (the PC's or the Controller's).
+pub fn hud_scale_percent() -> u8 {
+    let c = client();
+    if c.pc_mode { c.hud_scale } else { c.controller_hud_scale }
+}
+
+/// The interface's HUD Scale % set (a HUD profile's, `hudlayout`), kept; out
+/// of its range, nothing.
+pub fn set_hud_scale_percent(v: u8) {
+    if !(HUD_SCALE_MIN..=HUD_SCALE_MAX).contains(&v) {
+        return;
+    }
+    // the kept options (`write_client` writes what Save Changes would)
+    let c = kept_client();
+    let next = if c.pc_mode { ClientOptions { hud_scale: v, ..c } } else { ClientOptions { controller_hud_scale: v, ..c } };
+    if next != c {
+        CLIENT.with(|k| k.set(Some((cache_key(), next))));
+        if let Err(e) = write_client(next) {
+            crate::say(&format!("the HUD Scale was not kept: {e}"));
+        }
+    }
+}
+
+fn window_file(pc: bool) -> &'static str {
+    if pc { "windows-pc" } else { "windows-controller" }
+}
+
+pub(crate) fn window_layout(pc: bool) -> String {
+    read_interface_file(window_file(pc)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+pub(crate) fn save_window_layout(pc: bool, text: &str) {
+    let file = window_file(pc);
     let bytes = text.as_bytes();
-    if let Err(e) = store::write(&own_file("windows-pc", place()), bytes).and_then(|_| account_write("windows-pc", bytes)) {
-        crate::say(&format!("Could not save PC window positions: {e}"));
+    if let Err(e) = store::write(&own_file(file, place()), bytes).and_then(|_| account_write(file, bytes)) {
+        crate::say(&format!("Could not save window positions: {e}"));
     }
 }
 
@@ -365,6 +425,18 @@ pub fn save_dye_recent(text: &str) -> bool {
     }
 }
 
+// ---- the tracked quests (`questtrack`) ----------------------------------------------
+
+/// A file of the config directory's (`questtrack`'s), none when not kept.
+pub fn store_read(name: &str) -> Option<Vec<u8>> {
+    store::read(name)
+}
+
+/// Keeps a file of the config directory's (`questtrack`'s).
+pub fn store_write(name: &str, b: &[u8]) -> Result<(), String> {
+    store::write(name, b)
+}
+
 // ---- the auto slots (`autocast`) --------------------------------------------------
 
 /// The auto slots' file as text (empty when there is none): a line a
@@ -401,7 +473,9 @@ pub fn save_auto_cast_file(text: &str) -> bool {
 /// Controller Focus and the settings every window shares (client.opt), the
 /// window's place and size, the map's waypoints (the window's), and what
 /// is a character's own: its quick bars (the server's), its auto slots and
-/// its quest guide record (a line a character).
+/// its quest guide record (a line a character). The order the player put the
+/// characters in at character select is the account's too (`charorder`,
+/// `acct_<server>+<login>.charorder.opt`, a line a shard).
 ///
 /// A window remembers the account it last logged into (`account.opt`,
 /// window n's `account-<n>.opt`), so the title shows and keeps that
@@ -421,6 +495,33 @@ pub fn account_name(server: &str, user: &str) -> String {
 /// The account's file `what` (`game`, `client`, `hud`).
 fn account_file(key: &str, what: &str) -> String {
     format!("acct_{key}.{what}.opt")
+}
+
+pub fn item_quickbar_file(character: i64, name: &str) -> String {
+    let what = format!("item-quickbar.{}", account_name(&character.to_string(), name));
+    account_key().map_or_else(|| format!("{what}.opt"), |key| account_file(&key, &what))
+}
+
+/// The account's own order of its characters at character select
+/// (`charorder`: a line a shard), as text; empty when none is kept or no
+/// account is known.
+pub fn char_order_text() -> String {
+    account_read("charorder").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// Keeps the account's character order (`charorder`): whether it was kept
+/// (nothing is with no account known).
+pub fn save_char_order_text(text: &str) -> bool {
+    if account_key().is_none() {
+        return false;
+    }
+    match account_write("charorder", text.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::say(&format!("the character order was not kept: {e}"));
+            false
+        }
+    }
 }
 
 /// The account's file `what`, when an account is known and it was kept.
@@ -473,7 +574,7 @@ fn migrate(key: &str) {
     if let Some(b) = store::read(&own_file("client", from)) {
         let _ = store::write(&account_file(key, "client"), ClientOptions::from_text(&String::from_utf8_lossy(&b)).rows_text().as_bytes());
     }
-    for name in ["hud", "hud-pc", "windows-pc", "interface-controller", "interface-pc"] {
+    for name in ["hud", "hud-pc", "windows-pc", "windows-controller", "interface-controller", "interface-pc"] {
         if let Some(b) = store::read(&own_file(name, from)) {
             let _ = store::write(&account_file(key, name), &b);
         }
@@ -495,6 +596,59 @@ pub fn account_notice_due() -> bool {
 pub fn account_notice_seen() {
     set_noticed();
     let _ = store::write(NOTICE_FILE, b"seen\n");
+}
+
+// ---- Graphics Preset by the device (`presets`) ---------------------------------------
+
+/// A new install: window 1 with no options kept, neither its own (client.opt,
+/// game.opt: a login through the server list keeps the home shard there) nor
+/// an account's (a login in this run, before the adapter is made, as `eqoa
+/// play` logs in, names an account that has kept none yet).
+fn new_install() -> bool {
+    place() == 0 && [CLIENT_FILE, GAME_FILE].iter().all(|f| store::read(f).is_none()) && ["client", "game"].iter().all(|w| account_read(w).is_none())
+}
+
+/// The preset a new install takes: `EQOA_PRESET`'s when set (a key, `auto`
+/// for the device's, `off` for none); else the device's, but in a run a
+/// script drives or drawn offscreen (a test's, whose options are its own).
+fn first_preset(device: crate::presets::Preset) -> Option<crate::presets::Preset> {
+    #[cfg(not(target_arch = "wasm32"))]
+    match std::env::var("EQOA_PRESET").ok().as_deref().map(str::trim) {
+        Some("off") => return None,
+        Some("auto") => return Some(device),
+        Some(k) if !k.is_empty() => return crate::presets::Preset::from_key(k).or(Some(device)),
+        _ if !crate::input::from_device() || std::env::var_os("EQOA_OFFSCREEN").is_some() => return None,
+        _ => {}
+    }
+    Some(device)
+}
+
+/// The preset recommended for the device the game draws on (the Preset
+/// page's note); Medium until it is known (`note_device`).
+pub fn recommended() -> crate::presets::Preset {
+    RECOMMENDED.with(|r| r.get()).unwrap_or(crate::presets::Preset::Medium)
+}
+
+/// The device the game draws on, once its graphics adapter is made: its
+/// preset (`presets::recommend`) is the one recommended from now, and on a
+/// new install (`new_install`) the one kept at once, as Save Changes keeps
+/// it; an install that kept options is left as it is. The preset kept, if
+/// one was.
+pub fn note_device(d: &crate::presets::Device) -> Option<crate::presets::Preset> {
+    let device = crate::presets::recommend(d);
+    RECOMMENDED.with(|r| r.set(Some(device)));
+    if !new_install() {
+        return None;
+    }
+    let p = first_preset(device)?;
+    let c = p.apply(ClientOptions::default());
+    if let Err(e) = write_client(c) {
+        crate::say(&format!("options: the {} preset for a new install was not kept: {e}", p.name()));
+        return None;
+    }
+    CLIENT.with(|x| x.set(Some((cache_key(), c))));
+    crate::say(&format!("options: a new install on {:?} ({:?}{}{}{}): {}", d.name, d.chip, if d.page { ", a page" } else { "" }, if d.mobile { ", mobile" } else { "" }, if d.gl { ", GL" } else { "" }, p.name()));
+    Some(p)
 }
 
 /// `client`'s cache key: the window's place and the account's generation
@@ -562,6 +716,279 @@ mod account_state {
 }
 use account_state::{account_now, bump_generation, generation, noticed, set_account_now, set_noticed};
 
+// ---- Settings Transfer's set (`acctsettings`) --------------------------------------
+
+/// Settings Transfer's set (`acctsettings`; jibrish, 2026-12-07: "would it be
+/// possible to give players the option to import UI settings between clients
+/// / characters?", then "Build both"): what a set holds of this device's
+/// settings (`entries`), and a set put in place (`load`), each entry where
+/// Save Changes, a drag, `/hud save` or the Controls page keep it.
+///
+/// A set holds, each only where something is kept: `game`, the Options
+/// window's settings as the game holds them now (`GameOptions::to_card`,
+/// never the saved login or the home shard: it writes neither); `client`, the
+/// Extended rows as kept (`kept_client`, not what the server turns off,
+/// `qol`), less every window's own lines (`rows_text`: Controller Focus,
+/// Capture Controller, Sound in Background, Update Notices, Slow When Not
+/// Focused), less the graphics (`GRAPHICS_KEYS`) and the Output Device
+/// (`DEVICE_KEYS`); `hud` and `hud-pc`, both
+/// interfaces' HUD layouts (the one played, as it is now); `windows-pc`, `windows-controller`,
+/// `interface-pc` and `interface-controller`, the account's files of those
+/// names; `hud-profiles` and `hud-profiles-pc`, the named HUD layouts; and
+/// `keys`, the keys, buttons and macros now (`binds`). Never a login, the home
+/// shard, a window's place or size, `account.opt`, the waypoints, the quest
+/// guide, the quick bars or auto slots, a server list or a disc's file.
+///
+/// Loaded, each entry is read with its own reader first (one that does not
+/// read is left out, the rest kept); the graphics stay this device's, and so
+/// do its Output Device (`DEVICE_KEYS`) and the lines every window keeps for
+/// itself; the named HUD layouts are
+/// merged by name (the set's win, the others stay). Then everything is read
+/// again (`bump_generation`: the Extended rows, the HUD's layout, the interface's
+/// windows), and the keys are the set's at once (`set_binds`); the game's
+/// options are play's to read again (`Play::options`, `acctplay`).
+pub mod transfer {
+    use super::{ClientOptions, GameOptions, own_file, place, store};
+
+    /// The Extended rows of Graphics' categories (`options::CATEGORIES`:
+    /// Video, World, Lighting, Characters, Textures, Weather, Texture Cache,
+    /// Foliage) by the keys `ClientOptions::to_text` writes them under: the
+    /// device's own, never in a set, and kept as they are when one is loaded
+    /// (a phone never gets a gaming PC's shadows, nor a card that cannot
+    /// trace rays another's Ray Tracing). Display is the window's, not
+    /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
+    pub const GRAPHICS_KEYS: [&str; 51] = [
+        "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
+        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
+        "terrain_blending", "procedural_grass", "wet_surfaces",
+        "foliage_density", "foliage_reacts", "foliage_distance",
+        "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
+        "ray_tracing", "traced_light", "dark_places", "traced_reflections",
+        "entity_slots", "entity_view", "shadows", "feet_on_slopes",
+        "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
+    ];
+
+    /// The other rows that name this device's own hardware, kept as they are
+    /// as the graphics are: Output Device (Other > Sound), a sound device by
+    /// its name, which another computer does not have.
+    pub const DEVICE_KEYS: [&str; 1] = ["output"];
+
+    /// A line of `ClientOptions::to_text` that is a graphics row's, or a
+    /// `DEVICE_KEYS` row's.
+    fn graphics_line(line: &str) -> bool {
+        line.split_once('=').is_some_and(|(k, _)| GRAPHICS_KEYS.contains(&k) || DEVICE_KEYS.contains(&k))
+    }
+
+    /// `ClientOptions::to_text`'s text with no graphics row's line (nor a
+    /// `DEVICE_KEYS` row's).
+    pub fn without_graphics(text: &str) -> String {
+        text.lines().filter(|l| !graphics_line(l)).map(|l| format!("{l}\n")).collect()
+    }
+
+    impl ClientOptions {
+        /// These settings with `device`'s graphics: every field a
+        /// `GRAPHICS_KEYS` line is written from, `device`'s.
+        pub(crate) fn with_graphics(self, d: ClientOptions) -> ClientOptions {
+            ClientOptions {
+                lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
+                texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
+                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
+                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces,
+                foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
+                dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
+                ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
+                ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
+                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
+                texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
+                ..self
+            }
+        }
+
+        /// These settings with the lines every window keeps for itself
+        /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
+        fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, output: d.output, ..self }
+        }
+    }
+
+    /// The named HUD layouts' file of entry `hud-profiles` or
+    /// `hud-profiles-pc` (`super::hud_profiles`).
+    fn profiles_file(entry: &str) -> &'static str {
+        if entry == "hud-profiles-pc" { "hud-profiles-pc.opt" } else { "hud-profiles.opt" }
+    }
+
+    /// What a set holds (jibrish, 2026-12-08: "Copy settings code should
+    /// just be default no UI ... and no keybinds", "a second code to copy UI
+    /// specifically, and only UI (No keybinds)", "a third for 'Copy keybinds'
+    /// alone"). Save to Account's holds all of it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// Save to Account's: the options, the UI and the keys
+        Account,
+        /// Copy Settings Code's: the Options window's and the Extended rows,
+        /// no HUD layout, window, interface or key
+        Options,
+        /// Copy UI Code's: the HUD layouts, the PC's windows, both
+        /// interfaces' settings (`ClientOptions::with_interface`) and the
+        /// named HUD layouts, nothing else
+        Ui,
+        /// Copy Keybinds Code's: the keys, buttons and macros alone
+        Keys,
+    }
+
+    /// This device's set's entries now, of `kind`, `o` the Options window's
+    /// settings as the game holds them.
+    pub fn entries(o: &GameOptions, kind: Kind) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        if matches!(kind, Kind::Account | Kind::Options) {
+            out.push(("game", o.to_card().to_vec()));
+            out.push(("client", without_graphics(&super::kept_client().rows_text()).into_bytes()));
+        }
+        if kind == Kind::Keys {
+            // even the defaults' (no text): the code then puts the defaults back
+            out.push(("keys", super::binds().to_text().into_bytes()));
+        }
+        if matches!(kind, Kind::Options | Kind::Keys) {
+            return out;
+        }
+        if kind == Kind::Ui {
+            // the interface played now, as client.opt keeps it (its
+            // interface-* file is the one it had when last left)
+            out.push(("interface", ClientOptions::default().with_interface(super::kept_client()).to_text().into_bytes()));
+        }
+        let pc = super::pc_mode();
+        for (name, played) in [("hud", !pc), ("hud-pc", pc)] {
+            let kept = super::account_read(name).or_else(|| store::read(&own_file(name, place())));
+            // the interface played: its layout as it is, once one is kept or moved
+            let b = if played {
+                let now = crate::hudlayout::layout_text();
+                (kept.is_some() || !now.is_empty()).then(|| now.into_bytes())
+            } else {
+                kept
+            };
+            if let Some(b) = b {
+                out.push((name, b));
+            }
+        }
+        for name in ["windows-pc", "windows-controller", "interface-pc", "interface-controller"] {
+            if let Some(b) = super::read_interface_file(name) {
+                out.push((name, b));
+            }
+        }
+        for name in ["hud-profiles", "hud-profiles-pc"] {
+            if let Some(b) = store::read(profiles_file(name)).filter(|b| !b.is_empty()) {
+                out.push((name, b));
+            }
+        }
+        if kind == Kind::Account {
+            let keys = super::binds().to_text();
+            if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
+                out.push(("keys", keys.into_bytes()));
+            }
+        }
+        out
+    }
+
+    /// This device's set of `kind` now, packed (`acctsettings::pack`).
+    pub fn build(o: &GameOptions, kind: Kind) -> Vec<u8> {
+        crate::acctsettings::pack(&entries(o, kind))
+    }
+
+    /// What a set loaded put in place, and which of its entries did not read.
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Loaded {
+        pub kept: Vec<String>,
+        pub unread: Vec<String>,
+    }
+
+    /// An entry read, to be kept.
+    enum Keep {
+        Game(GameOptions),
+        Client(ClientOptions),
+        /// a file of the window's and of the account's, its text
+        Both(&'static str, String),
+        /// a file of every window's and account's
+        Shared(&'static str, String),
+        Keys(crate::binds::Binds),
+    }
+
+    /// Set `set` put in place of this device's settings: each entry read
+    /// first, then kept where its own path keeps it; the graphics and the
+    /// window's own lines this device's. Nothing changes when the set does
+    /// not read (what to say), nor when not one of its entries does. A
+    /// code's (`code`) Extended rows keep this device's interface settings
+    /// too: only a UI code's `interface` entry changes them.
+    pub fn load(set: &[u8], code: bool) -> Result<Loaded, &'static str> {
+        let entries = crate::acctsettings::unpack(set)?;
+        let device = super::kept_client();
+        let mut loaded = Loaded::default();
+        let mut keeps = Vec::new();
+        for (name, b) in &entries {
+            let text = std::str::from_utf8(b).ok();
+            let keep = match (name.as_str(), text) {
+                ("game", _) => GameOptions::from_card(b).map(Keep::Game),
+                ("client", Some(t)) => {
+                    let c = ClientOptions::from_text(&without_graphics(t)).with_graphics(device).with_window_lines(device);
+                    Some(Keep::Client(if code { c.with_interface(device) } else { c }))
+                }
+                ("interface", Some(t)) => Some(Keep::Client(device.with_interface(ClientOptions::from_text(t)))),
+                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
+                ("windows-controller", Some(t)) => Some(Keep::Both("windows-controller", crate::pcwindows::kept_text(t))),
+                ("interface-pc", Some(t)) => Some(Keep::Both("interface-pc", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
+                ("interface-controller", Some(t)) => Some(Keep::Both("interface-controller", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
+                (n @ ("hud-profiles" | "hud-profiles-pc"), Some(t)) => {
+                    let file = profiles_file(n);
+                    let here = store::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    Some(Keep::Shared(file, crate::hudlayout::merge_profiles(&here, t)))
+                }
+                ("keys", Some(t)) => Some(Keep::Keys(crate::binds::Binds::from_text(t))),
+                // a later client's entry: left as this client cannot read it
+                (n, _) if !ENTRIES.contains(&n) => continue,
+                _ => None,
+            };
+            match keep {
+                Some(k) => {
+                    keeps.push(k);
+                    loaded.kept.push(name.clone());
+                }
+                None => loaded.unread.push(name.clone()),
+            }
+        }
+        if keeps.is_empty() {
+            return Err(crate::acctsettings::UNREADABLE);
+        }
+        let was_pc = super::pc_mode();
+        for k in keeps {
+            let r = match k {
+                Keep::Game(o) => super::keep_game(&o),
+                Keep::Client(c) => super::write_client(c),
+                Keep::Both(name, text) => store::write(&own_file(name, place()), text.as_bytes()).and_then(|_| super::account_write(name, text.as_bytes())),
+                Keep::Shared(file, text) => store::write(file, text.as_bytes()),
+                Keep::Keys(b) => store::write(super::KEYS_FILE, b.to_text().as_bytes()).map(|_| {
+                    super::BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
+                    super::set_binds(b);
+                }),
+            };
+            if let Err(e) = r {
+                crate::say(&format!("settings loaded: not all were kept: {e}"));
+            }
+        }
+        // everything read again: the Extended rows, the HUD, the PC's windows
+        super::bump_generation();
+        #[cfg(target_arch = "wasm32")]
+        if super::pc_mode() != was_pc {
+            crate::web::keyboard_profile(super::pc_mode());
+        }
+        let _ = was_pc;
+        Ok(loaded)
+    }
+
+    /// The entries a set holds, in a set's order.
+    pub const ENTRIES: [&str; 12] = ["game", "client", "interface", "hud", "hud-pc", "windows-pc", "windows-controller", "interface-pc", "interface-controller", "hud-profiles", "hud-profiles-pc", "keys"];
+}
+
 // ---- game.opt's home shard (`VIGameOptions::m_homeShard`) ---------------------------
 
 /// `m_homeShard[64]` at +0x98: the server list's last pick, UTF-16.
@@ -598,6 +1025,51 @@ const SERVER_FILE: &str = "server.opt";
 /// client. apk users reporting they cannot login"): natively alone, as a page
 /// is told its own (`web`'s `server` option) and another site's page must not
 /// be sent here.
+/// Foliage Distance's steps, in percent of the game's 40 units: Retail,
+/// 1.5x, 2x, 3x (`vi::flora::System::distance`).
+pub const FOLIAGE_DISTANCES: [u16; 4] = [vi::flora::DISTANCE_RETAIL, 150, 200, vi::flora::DISTANCE_MOST];
+
+/// The farthest Foliage Distance this build draws: 3x on a computer; 2x in
+/// a page and on a phone (3x there is about 9 times the game's plants to
+/// sort and draw a frame, `world_flora`'s `flora_distance_cost`). A file
+/// kept at 3x elsewhere is drawn at 2x here and kept as it was.
+pub fn foliage_distance_most() -> u16 {
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { vi::flora::DISTANCE_MOST }
+}
+
+/// The Foliage Distance drawn: the option's, held to this build's most.
+pub fn foliage_distance_drawn(c: &ClientOptions) -> u16 {
+    c.foliage_distance.clamp(vi::flora::DISTANCE_RETAIL, foliage_distance_most())
+}
+
+/// World Distance's Retail: the game's own radii, a zone drawn once its
+/// bounds come within 900 of the player and let go past 950
+/// (`vi::world::STREAM_INNER`, `STREAM_OUTER`).
+pub const WORLD_DISTANCE_RETAIL: u16 = 100;
+
+/// World Distance's steps, in percent of the game's radii: Retail, 1.5x, 2x,
+/// 3x (`stream::Streamer::update`).
+pub const WORLD_DISTANCES: [u16; 4] = [WORLD_DISTANCE_RETAIL, 150, 200, 300];
+
+/// The farthest World Distance this build draws: 3x on a computer; 2x in a
+/// page and on a phone, as Foliage Distance (a radius twice as far holds
+/// about four times the zones, each its ground, its trees and its buildings
+/// on the GPU, and a page reads each over the network). A file kept at 3x
+/// elsewhere is drawn at 2x here and kept as it was.
+pub fn world_distance_most() -> u16 {
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { 300 }
+}
+
+/// The World Distance drawn: the option's, held to this build's most.
+pub fn world_distance_drawn(c: &ClientOptions) -> u16 {
+    c.world_distance.clamp(WORLD_DISTANCE_RETAIL, world_distance_most())
+}
+
+/// World Distance now, as a scale of the game's radii (1: the game's).
+pub fn world_distance() -> f32 {
+    world_distance_drawn(&client()) as f32 / WORLD_DISTANCE_RETAIL as f32
+}
+
 pub const DEFAULT_SERVER: &str = "eqoaclassic.com";
 
 /// The server the title's Network Setup keeps (`server.opt`: the address
@@ -696,6 +1168,8 @@ pub fn with_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
                 crate::say(&format!("keys and buttons: {}", b.describe()));
             }
             BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
+            #[cfg(target_arch = "wasm32")]
+            crate::web::mouse_sides(crate::binds::sides_bound(&b));
             b
         });
         f(b)
@@ -724,6 +1198,8 @@ pub fn binds() -> crate::binds::Binds {
 /// Changes them (the Controls page, as it moves them); kept only by Save
 /// Changes (`save`).
 pub fn set_binds(b: crate::binds::Binds) {
+    #[cfg(target_arch = "wasm32")]
+    crate::web::mouse_sides(crate::binds::sides_bound(&b));
     BINDS.with(|c| *c.borrow_mut() = Some(b));
 }
 
@@ -733,6 +1209,16 @@ pub fn set_binds(b: crate::binds::Binds) {
 /// it is drawn.
 pub const BRIGHTNESS_STEPS: u8 = 10;
 pub const BRIGHTNESS_AS_DRAWN: u8 = 5;
+
+/// Nameplate Size's least (Interface Size, petition 2908: "Would you
+/// consider allowing Nameplate scaling down to 30%?"), in percent of the
+/// game's plates; 100 stays the default, 200 the most.
+pub const NAMEPLATE_MIN: u8 = 30;
+
+/// HUD Scale's range in either interface, in percent (Interface Size; the
+/// Controller's since petition 2912).
+pub const HUD_SCALE_MIN: u8 = 50;
+pub const HUD_SCALE_MAX: u8 = 150;
 
 /// The Extended page's Camera Distance: the follow orbit's zoom-out ceiling
 /// (`camstyle`), from the game's 8 to 50 in steps of 3 (15 places on the
@@ -761,6 +1247,11 @@ pub enum FrameRate {
 impl FrameRate {
     /// The row's order, which left and right step through (and round).
     pub const ALL: [FrameRate; 3] = [FrameRate::Thirty, FrameRate::Sixty, FrameRate::Display];
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn browser_default(mobile: bool, webgl: bool, uncapped: bool) -> Self {
+        if (mobile || webgl) && !uncapped { Self::Thirty } else { Self::Display }
+    }
 
     /// The time between two frames it keeps, in ms (0: every frame the
     /// display shows). 30 is the game's own frame (`frames::FRAME_MS`), so
@@ -944,23 +1435,45 @@ pub struct ClientOptions {
     /// Fog, 0 (off) to `fog::STEPS`, the game's at `fog::GAME` (`fog`)
     pub fog: u8,
     /// Frame Rate as chosen; `None` until it is, the platform's
-    /// (`set_platform_rate`: 30 on a page's WebGL2, else the display's)
+    /// (30 on mobile and WebGL2 by default, otherwise the display's rate)
     pub frame_rate: Option<FrameRate>,
-    /// Camera Distance: the follow orbit's ceiling, `CAMERA_MIN` to
-    /// `CAMERA_MAX`
+    /// Show FPS: a page's frames a second on its status line (`web`), a
+    /// window's in the screen's corner (`fpsmeter`).
+    pub show_fps: bool,
+    /// Camera Distance: the follow orbit's ceiling, and the Follow camera's
+    /// (the game options' 3rd Person Camera: Follow, petition 2909),
+    /// `CAMERA_MIN` to `CAMERA_MAX`
     pub camera_distance: u8,
     /// Camera Turn Speed: percent of the game's, `TURN_MIN` to `TURN_MAX`
     pub camera_turn: u16,
     /// Screen Shake: the camera shaken as the game shakes it (the spell
     /// effects' shake events, `camstyle::screen_shake`), or never
     pub screen_shake: bool,
+    /// A/D Keys (petition 2909: "for A/D to be able to set to turn
+    /// left/right instead of strafing"): the keyboard's A and D as J and L,
+    /// the right stick's sideways push (`viewer::controls`): first person and
+    /// the Follow camera turn the body, the orbits swing round; while the
+    /// mouse steers they still sidestep. Off (Strafe) by default, the
+    /// client's A and D as they were. The keyboard's only: a controller's
+    /// left stick is the game's.
+    pub ad_turn: bool,
+    /// First Person Body (Heirloom ticket 4021: "see your arms and
+    /// weapons in first person"): in first person the player's own body
+    /// drawn, its head left out, with what its hands hold
+    /// (`play::fp_body_geometry`); a body that cannot be drawn so is first
+    /// person as the game has it. Off by default.
+    pub first_person_body: bool,
     /// Controller Focus, each window's by its place (`focus`)
     pub controller: [Focus; crate::multibox::PLACES],
-    /// Slow When Not Focused (a GM's petition 1634), each window's
-    /// by its place as Controller Focus is: on, a window the system reports
-    /// covered or minimised takes its frames at the game's 30 a second
-    /// (`viewer`'s `HIDDEN_GAP`); off, the default, at its Frame Rate as in
-    /// front, so a box in the back keeps its pace
+    /// Slow in Background (Slow When Not Focused, a GM's petition 1634), each
+    /// window's by its place as Controller Focus is: on, the default since
+    /// 2026-12-08 (the owner: "cap windows not used at 30"; three boxes at a
+    /// 144 Hz handheld's refresh each pegged its graphics), natively a window
+    /// not in front draws at most the game's 30 a second (`frame_gap`), as
+    /// does one the system reports covered or minimised (`viewer`'s
+    /// `HIDDEN_GAP`): the game's own frame, so a box following steps every
+    /// console frame as before (`viewer::follow_catch_up`); off, at its
+    /// Frame Rate as in front
     pub slow_unfocused: [bool; crate::multibox::PLACES],
     /// Capture Controller, one setting for every window: a Pad that several
     /// windows open share is read only by the one in front (`input::captured`)
@@ -1008,15 +1521,69 @@ pub struct ClientOptions {
     /// effects on each group member as tiny icons beside its bar's gauges
     /// (`hud::member_effects_pieces`), where the server sends them
     /// (`Session::agree_group_effects`, go-eqoa-server's 0x7EC0/0x7EC1); off,
-    /// none, as the game shows another's effects nowhere. On by default; a
+    /// none, as the game shows another's effects nowhere. From a server that
+    /// sends version 2 (petition 2962) each icon's name shows under the mouse
+    /// and, with Buff Timers on, its time left on it. On by default; a
     /// server that turns Pet Effects off turns this off with it.
     pub group_effects: bool,
+    /// Debuff Icons (Extended > UI > Name Plates; Heirloom petition 2997:
+    /// "Debuffs cast on evil NPCs (combat) give an icon under their ID plate
+    /// with remaining time on the debuff (so you know when to refresh)"): the
+    /// harmful effects the player, its pet and its mercs have on a creature as
+    /// small icons, each with its time left while Buff Timers is on, where the
+    /// server sends them (`Session::agree_npc_debuffs`, go-eqoa-server's
+    /// 0x7EC2/0x7EC3). Where (Heirloom petition 3020, Cucumber: "It should be
+    /// moved to their target/con area to align with the group buffs"): the
+    /// target's in the target box beside its con, as the group's bars carry
+    /// their tiny icons (`hud::target_effects_pieces`), by default; or under
+    /// every creature's name plate (`play::debuff_quads`), the first way; or
+    /// none, as the game shows them nowhere. A server that turns Pet Effects
+    /// off turns this off with it.
+    pub npc_debuffs: DebuffIcons,
     /// Buff Window (`buffwnd`; a GM's petition 1761): on a server that
     /// offers it (`Session::agree_buffs`), the player's effects in two rows and
     /// its pet's in a third, each with its name and time left and a beneficial
     /// one taken off by a click or the pad; off, or on any other server, the
     /// game's strip (`influence`). On by default.
     pub buff_window: bool,
+    /// Buff Timers (petition 2924: "On the icons themselves, a number showing
+    /// how long it has remaining"): each of the player's buffs in the Buff
+    /// Window carries its time left on its icon ("45s", "12m", "2h";
+    /// `buffwnd::short_time`), and so does each group member's tiny icon
+    /// where the server sends its time (Group Effects, petition 2962); off,
+    /// the icons alone, as before. On by default: the Buff Window is the
+    /// client's own. A server that turns the Buff Window off turns this off
+    /// with it.
+    pub buff_timers: bool,
+    /// Blood Count (Extended > HUD > Status Windows; Heirloom petition 4730,
+    /// Gainz: "Can we get an icon for vamps to see how many stacks of feed
+    /// they have?"; the owner's yes of 2026-12-15, beside the buffs): a
+    /// character with Feed has its Units of Blood counted on the Buff
+    /// Window's first icon. On by default.
+    pub blood_count: bool,
+    /// Stat Window (petition 2925: "a stat box ... health, power, resists,
+    /// AC ... HoT and PoT"): the client's own panel of what the stat channel
+    /// tells (`statwnd`), shown or hidden by F4, `/stats` and Extended > UI >
+    /// HUD Extras, kept. Off by default. A server that turns Character >
+    /// Summary's stat caps off (`qol::STAT_CAPS`) turns it off with them.
+    pub stat_window: bool,
+    /// Item Slot Icons (petitions 2926, 2928: "can we have the icon change to
+    /// whatever item is mounted"): Item (true), each item quick slot holding
+    /// an item shows that item's own icon (`hudmenu::Entry::art`), on the
+    /// Utility Bars and in the carousel's stack; Slot, the game's gem and
+    /// potion icons for the slot whatever is on it. Item by default. A server
+    /// that turns the spell bars' additions off (`qol::SPELL_BARS`: the game's
+    /// carousel) turns this to Slot.
+    pub item_icons: bool,
+    /// Spell Cooldowns (Heirloom petition 2946: "a raw number on each spell
+    /// icon on our bar representing how long until we can recast, or ...
+    /// darkened with a clock swipe"): an ability's icon on the bars darkened
+    /// by its recast time left (the server's lockout, 0x00CD), a clock's hand
+    /// sweeping it clear, and the seconds left in its middle
+    /// (`hudmenu::Cooldowns`); off, the game's lock badge alone. On by default,
+    /// as Buff Timers. A server that turns the spell bars' additions off
+    /// (`qol::SPELL_BARS`) turns this off with them.
+    pub spell_cooldowns: bool,
     /// Quest Markers over the heads (Extended > UI > Name Plates;
     /// a GM's petition 1813): on a server that sends them
     /// (`Session::agree_head_marks`), a yellow "!" over an NPC with a quest
@@ -1031,6 +1598,8 @@ pub struct ClientOptions {
     /// level after "Target" over its name in the target box; off, or on any
     /// other server, the box the game's. On by default.
     pub target_level: bool,
+    /// Target of Target (Extended > UI > HUD Extras), off by default.
+    pub target_of_target_bar: bool,
     /// Power Bars (Extended > UI > HUD; the server owner's of 2026-11-12, "lets
     /// add power bars to group/raid display"): a thin blue bar of each member's
     /// power under its health in the group's bars (a server's others' power,
@@ -1048,16 +1617,24 @@ pub struct ClientOptions {
     /// invented points; a member whose health is not known shows none. Off by
     /// default; a server that turns Power Bars off turns this off with it.
     pub health_numbers: bool,
-    /// Raid Mercenaries (Extended > UI > Group & Raid; the owner, 2026-11-13:
+    /// Raid Mercenaries (Extended > Mercenaries > Visibility; the owner, 2026-11-13:
     /// "lets hide mercs from raid group display"): false, Hidden (the
     /// default), the raid list draws its players' rows alone; true, Shown, the
     /// raid's mercs' rows too, each with its coin (`raidlist::row_role`), as
-    /// go-eqoa-server's roster sends them (0x7E1A's kind byte). Either way a
-    /// merc is targeted in the world and by L1's group cycle.
+    /// go-eqoa-server's roster sends them (0x7E1A's kind byte). Hidden, L1's
+    /// group cycle passes the other groups' mercs by too (2026-12-08), but
+    /// keeps the player's own group's merc; either way a merc is targeted by
+    /// a click in the world or on its row.
     pub raid_mercs: bool,
     /// Loading Tips (`tips`; a GM's petition 1778): a tip
     /// line on every loading screen. On by default.
     pub loading_tips: bool,
+    /// Point Popups (Extended > HUD > Status Windows; Heirloom petition 4583,
+    /// Cucumber: "The ability to toggle pop ups for Class mastery
+    /// points/Training Points"): the window the game opens for each training
+    /// point (0x0036) and mastery point earned. Off, the same words in the
+    /// chat, with the sound. On by default, the game's.
+    pub point_popups: bool,
     /// Number Colors (`numcolor`; the server owner's of 2026-11-09: "we can add
     /// the number colors to extended menu"): each row's colour for the floating
     /// numbers of the player's own figures and its pet's, by what made them, on a
@@ -1067,6 +1644,13 @@ pub struct ClientOptions {
     /// `numcolor::DEFAULTS`), so only a merc's numbers change until one is
     /// chosen.
     pub number_colors: [crate::numcolor::Choice; crate::numcolor::ROWS],
+    /// The floating numbers' sizes (`numsize`; Heirloom petition 3807, jibrish,
+    /// 2026-12-01: damage and healing, "both outbound and inbound"), in percent
+    /// of the game's, in `numsize::ROWS`' order. 100 by default.
+    pub number_sizes: [u8; crate::numsize::ROWS],
+    /// Combat Text (`damage::Layout`; jibrish, 2026-12-11): the game's numbers
+    /// over creatures, or Split Rows beside the player. Classic by default.
+    pub combat_text: crate::damage::Layout,
     /// DPS Meter (`dpsmeter`; the server owner's of 2026-11-10: "lets add dps
     /// meters, will work solo, group, raid"): the HUD's damage meter of the
     /// player's group, where the server keeps one (go-eqoa-server's offer,
@@ -1076,6 +1660,29 @@ pub struct ClientOptions {
     /// DPS Meter Shows: the fight (under way, or the last) or Overall, every
     /// fight since the login; a click on the panel's title or `/dps` turns it.
     pub dps_view: crate::dpsmeter::View,
+    /// DPS Meter Columns (Heirloom petition 3030): the DPS alone (the
+    /// default), with the HPS, or with the HPS and the power given a second, on
+    /// a server that counts them (layout 2).
+    pub dps_columns: crate::dpsmeter::Columns,
+    /// DPS Meter Sort: what the lines are ranked and the bars drawn by, one
+    /// of the columns shown (damage by default).
+    pub dps_sort: crate::dpsmeter::Metric,
+    pub dps_hide_mercenary: bool,
+    /// Mercs as Own Rows (Heirloom petition 3136): each merc a row of its own
+    /// on the DPS meter (a server of layout 5), not a share of its owner's.
+    /// Off by default.
+    pub dps_merc_rows: bool,
+    /// DPS Meter Lines (Heirloom petition 3397): the most rows the panel
+    /// shows, 0 (All, the default) as many as fit (`dpsmeter::LINES`).
+    pub dps_lines: usize,
+    /// Faction Tracker (`factiontrack`, Heirloom petition 3216): one faction's
+    /// standing on the HUD, the one picked in the faction window or by `/track
+    /// faction` (kept by name a character, `factiontrack::FILE`), where the
+    /// server offers it. Off by default; picking a faction turns it on.
+    pub faction_track: bool,
+    /// Faction Tracker Shows: its standing as a number, a bar, or both (the
+    /// default).
+    pub faction_track_style: crate::factiontrack::Style,
     /// Item Links (`itemlink`; a GM's petition 1463: "This should be
     /// off by default for ps2 players and a toggle option. If toggled off for
     /// players, they should just see a plain text item name if linked"): links
@@ -1093,27 +1700,159 @@ pub struct ClientOptions {
     /// target or a dead one, the nearest creature fighting the player (else
     /// its pet or group) targeted. Off by default.
     pub auto_target: bool,
+    /// Auto-Cast Group Heals (Heirloom petition 3915, Mightyeagle: a cleric's
+    /// auto Celestial Healing never fired for the group; the server owner's
+    /// call of 2026-12-03): an auto heal cast at a target goes to the lowest of
+    /// the player, its group and its mercs below half health, for a cleric, a
+    /// druid or a shaman (`autocast::heals_group`; every other class keeps its
+    /// heals its own). On by default.
+    pub auto_heal_group: bool,
+    /// Auto Target Swap (Heirloom petition 3921, Abe: "Auto-target doesn't
+    /// swap to hostile attacking me if I was currently targetting merc"; the
+    /// server owner's call of 2026-12-03): with Auto Target on, a friendly
+    /// target (a merc, a group member, a friendly NPC) is left for the nearest
+    /// creature hitting the player. Off by default: a healer keeps its friend.
+    pub auto_target_swap: bool,
+    /// Mouseover Casting (Heirloom petition 2960): in the PC interface, a heal,
+    /// buff or friend's utility spell (petition 3350) cast at a target goes to the friend under the mouse (the
+    /// player's pet, group or their mercs) without targeting it: Mouseover
+    /// First, or Target First (only when the target is no friend). Off by
+    /// default (`Play::mouseover_target`). A server that turns auto-cast off
+    /// (`qol::AUTO_CAST`) turns this off with it.
+    pub mouseover_cast: MouseoverCast,
+    /// Inventory Style (Heirloom petition 3118, Mythilles: "The inventory
+    /// system is just awful. A huge list and you cannot compare gear. A bag
+    /// system more like EQ or a typical MMO would be preferred"): the game's
+    /// tabbed list (Retail List, the default) or the pack as a grid of its
+    /// icons (Bags, `bags`), with the same actions.
+    pub inventory_bags: bool,
+    /// Bag Sort: the order the Bags grid lays the pack out in (`bags::Sort`).
+    pub bag_sort: crate::bags::Sort,
+    /// Bank Sort (petition 3843): the order the bank's Bags grid lays the
+    /// bank out in (`bank::Sort`), turned by its own Sort button.
+    pub bank_sort: crate::bank::Sort,
+    /// Compare Gear (petition 3118): an equippable item beside what it would
+    /// replace (`compare`): in the Bags grid only (the default), with the
+    /// Retail List too, or never.
+    pub compare_gear: CompareGear,
     /// Weapon Swap Back (a GM, 2026-11-16, work board 1581): a weapon set
     /// used from the HUD asks the server to put back what it took off when
     /// pressed again (0x0022's swap-back byte, `gear::use_message`). Off by
     /// default.
     pub weapon_swap_back: bool,
+    /// Auto Weapon Swap (jibrish, 2026-12-07: "automatically equip a weapon of
+    /// the type required by the ability, if its on one of their ... equipment
+    /// hot bars"): an ability used asks the server to take up the first weapon
+    /// set that holds the weapon it needs when the hands do not (0x0032's Auto
+    /// Weapon Swap byte, `Play::use_skill_tail`; go-eqoa-server's `gearauto.go`).
+    /// Off by default.
+    pub auto_weapon_swap: bool,
+    /// Auto Loot (Heirloom petition 3008, Cucumber: "when you open the loot
+    /// window and auto loot is selected it auto loots everything. Probably
+    /// have it not auto loot NO TRADE stuff"): a corpse opened takes each of
+    /// its items but the NO TRADE ones (and a Lore one already held) with the
+    /// window's own take, one `LootOne` an item (`loot::auto_takes`). Off by
+    /// default. A server that turns auto-cast off (`qol::AUTO_CAST`: the
+    /// game's own UI, an [OG] account) turns this off with it.
+    pub auto_loot: bool,
+    /// Attack With Abilities (Heirloom petition 3015, Cucumber: "an option
+    /// that if you use an attack skill as tank/melee, it auto starts your
+    /// regular attack/auto attack"): an attack ability (`autocast::Kind::
+    /// Attack` at a target: a taunt, a kick, a bash, a strike, a nuke) the
+    /// server takes (its lockout, 0x00CD) on a hostile target starts the
+    /// auto-attack as the attack button does (`Play::attack_with_ability`).
+    /// Off by default. A server that turns auto-cast off (`qol::AUTO_CAST`)
+    /// turns this off with it.
+    pub attack_abilities: bool,
     /// Chat Always Shown (a player's ticket 1914: "allows your chat box to stay
     /// fully visible without auto collapse"): the chat box open at its five
     /// rows with the last lines in it, never sliding away (`chat::WndChat::
     /// always`). Off by default, the game's box.
     pub chat_always: bool,
+    /// Own Name Plate (Heirloom petition 3081: "see my own nameplate as an
+    /// on/off option"): the player's name over its own character, drawn as
+    /// the others' plates are (`Play::plates`). Off by default: the game
+    /// draws none.
+    pub own_plate: bool,
+    /// Mercenary Names (Mercenaries > Visibility): whose mercs' plates are drawn
+    /// (`Play::plates`): every one's (the default), the player's own only, or
+    /// none.
+    pub merc_names: MercNames,
+    /// Extended > Mercenaries > Visibility (jibrish, 2026-12-09: "toggle
+    /// visibility of other peoples, group, raid mercenary's"): whether the
+    /// mercs of each kind are drawn in the world (`Play::merc_hidden`):
+    /// others' (hired by no one in the player's group or raid), the group's
+    /// and the raid's other groups'; the player's own merc is always drawn.
+    /// Others' is go-eqoa-server's /hide mercs (`Play::agree_hide_mercs`),
+    /// Hidden by default as the server has it (the owner, 2026-11-13: "lets
+    /// make /hidemerc on by default"); the group's and the raid's Shown.
+    pub merc_others: bool,
+    pub merc_group: bool,
+    pub merc_raid: bool,
+    /// Coach Talk on Arrival (Heirloom petition 3091): set down by a coach,
+    /// the player talks to the coachman there at once, his menu open
+    /// (`Play::coach_talk_frame`). Off by default; the server's
+    /// `qol::AUTO_CAST` (the client's automation) turns it off.
+    pub coach_talk: bool,
+    /// Strafe Speed (Live petition 5633: "a way to increase strafe speed? It
+    /// is super slow"): Retail, the game's sidestep at the walk's pace unless
+    /// running forward too; Match Forward (true), a sidestep at the pace
+    /// forward would go (`walker::move_stick_matched`). Off by default; the
+    /// server's `qol::AUTO_CAST` turns it off with the automation.
+    pub strafe_match: bool,
+    /// Minimap Colors (Heirloom petition 3092, `minimapcolor`): each role's
+    /// square colour, `numcolor::PALETTE`'s place from 1, 0 the name's
+    /// colour; `minimapcolor::DEFAULTS` until chosen.
+    pub minimap_colors: [crate::numcolor::Choice; crate::minimapcolor::ROLES],
+    /// Spell Merchants Shown: All (false) or My Class (true), the others'
+    /// squares the Merchants' colour.
+    pub minimap_spells_mine: bool,
     /// Interface sizes and chat background opacity, in percent of the original
     /// sizes and of full opacity. Chat height is a count of visible rows.
     pub hud_scale: u8,
     pub nameplate_scale: u8,
+    /// The Controller interface's HUD Scale (petition 2912: "adjust the size
+    /// of the user interface, such as scaling it down by 50% or so ... but
+    /// not necessarily have to hide the UI"), in percent, `HUD_SCALE_MIN` to
+    /// `HUD_SCALE_MAX`: what `display_ui` gives as `hud_scale` there, each
+    /// piece scaled about its own corner (`hudlayout::scale`). Its own key,
+    /// not `hud_scale`, which an older settings file may hold from before
+    /// the two interfaces and which stays the PC's. 100 by default: the
+    /// game's HUD, every quad where it was.
+    pub controller_hud_scale: u8,
+    /// The Controller interface's Nameplate Size (petition 2908, the owner's
+    /// of 2026-11-24: in both interfaces), in percent, `NAMEPLATE_MIN` to
+    /// 200: what `display_ui` gives as `nameplate_scale` there. Its own key,
+    /// as `controller_hud_scale`: an older file's `nameplate_scale` stays the
+    /// PC's. 100 by default, the game's plates.
+    pub controller_nameplate_scale: u8,
     pub chat_width: u8,
     pub chat_rows: u8,
+    /// Chat Text Size (the client's own): the chat windows' text height in
+    /// frame pixels, `CHAT_TEXT_MIN` to `CHAT_TEXT_MAX` a step of one,
+    /// `CHAT_TEXT_GAME` (the game's font as it is) by default. One size for
+    /// every chat window, Main and the detached tabs, in both interfaces.
+    pub chat_text_size: u8,
+    /// Hotkey Label Size % (Heirloom petition 2945: "The hotkey label for the
+    /// spells/spellbar are quite large compared to the icons. Could the
+    /// size/scale be an option"): the most of the font the PC bars' key names
+    /// are drawn at, 40 to 100, 100 (as large as fits) by default.
+    pub hotkey_label_scale: u8,
     pub chat_opacity: u8,
     /// PC chat idle fade delay in seconds; zero leaves chat visible.
     pub chat_fade_seconds: u8,
     /// Let newly received chat wake its PC pane; otherwise only interaction does.
     pub chat_wake_on_message: bool,
+    /// Wake on New Chat's Any Tab (Heirloom petition 2953: "chat 'wakes up'
+    /// when any tab gets a new entry ... Make it wake only when the active
+    /// tab gets a new entry"): off, a line for a tab not shown marks the tab
+    /// and wakes nothing; on, it wakes Main as it did before.
+    pub chat_wake_any_tab: bool,
+    /// Inline Keyboard Chat: on a computer Enter types into the chat box
+    /// itself, the HUD kept (on by default since Heirloom petition 2943: "if
+    /// I press Enter most of my UI disappears. I am in the PC mode"); off,
+    /// the game's Text Entry window, which hides the HUD as a console did.
+    /// The Controller interface keeps the game's window either way.
     pub inline_chat: bool,
     /// R2 Channel Switch (the server owner, 2026-11-18: "for switching chat
     /// channels hold r2 then dpad left/right can switch channels if players
@@ -1129,6 +1868,7 @@ pub struct ClientOptions {
     /// (`hudmenu::Stacked`, `binds`' bar rows). Off by default, the game's
     /// carousel; a controller or a touch screen keeps the carousel.
     pub stacked_bars: bool,
+    pub second_item_bar: bool,
     /// Spell Bar Opacity (a player's ticket 1953: "the horizontal spell bars need
     /// opacity as a setting for the non spell icon portion of the bar"): the
     /// stacked bars' cell frames drawn at this percent (0 to 100 in tens), the
@@ -1161,6 +1901,9 @@ pub struct ClientOptions {
     /// an ignored player's (`Play::place_actors`). On by default; off, the
     /// game's: every creature is solid.
     pub pets_pass: bool,
+    /// Walk Through Players outside heroic raid instances. Inside one the
+    /// server's raid state takes precedence without changing this preference.
+    pub players_pass: bool,
     /// Same Shortcuts on Every Character (Piedpiper's ticket 1987): the
     /// quick-chat menus (L2's, `quickchat`) kept for the account, every
     /// character of it given them at its world entry, an edit on any kept
@@ -1183,6 +1926,12 @@ pub struct ClientOptions {
     /// Interface. Three tiers since a GM's petition 1625: Off,
     /// Medium (only racial slurs) and High (every word, the old On).
     pub profanity_filter: Profanity,
+    /// Mercenary Numbers (jibrish, 2026-11-28: a toggle "to display mercenary
+    /// damage and healing numbers on your screen or not"): the floating
+    /// numbers mercenaries make; off, they are not drawn and nothing else
+    /// changes (the DPS meter, the fight). Options > Game, under Damage
+    /// Numbers, on a server with mercenaries. On by default.
+    pub merc_numbers: bool,
     /// Map (the user, 2026-11-09: "also add the map and quest helper we had
     /// in a former update"; on by default): the client's own map (M, the
     /// compass's click, `map`), the minimap, the waypoints on the compass and
@@ -1228,6 +1977,11 @@ pub struct ClientOptions {
     /// map too", `map::markers`): the map's own key (T, Select) turns them,
     /// kept as Map Markers is; on by default.
     pub map_towns: bool,
+    /// Town Map First (Live petition 5650: "pressing M in a city should open
+    /// that city's map"): M inside a town (`map::places::town_at`) opens the
+    /// map close in on the town, the world's view a press of M (✕ on a pad)
+    /// away; on by default. Off, M opens the world's view as it did.
+    pub town_map: bool,
     /// Quest Helper (the user, 2026-11-09; on by default): the quest marks on
     /// the map and the minimap (a "!" at each giver of a quest the player may
     /// take, a "?" where a step is to be done) and the quest tracker on the
@@ -1239,6 +1993,10 @@ pub struct ClientOptions {
     /// Quest Markers (under the Quest Helper, on by default): the map's and
     /// the minimap's quest marks; the map's own key (J, R3) turns it.
     pub quest_markers: bool,
+    /// The map's quest filter (its Quests list, `map::quests::Filter`; every
+    /// quest by default), told to a server that takes one; kept as
+    /// `quest_filter=<key>` when not every quest.
+    pub quest_filter: crate::map::quests::Filter,
     /// Quest Tracker (under the Quest Helper, on by default): the HUD's list
     /// of the quests under way under the minimap, each step's objectives
     /// counted ("Bat Eye 0/3"); off, none.
@@ -1260,11 +2018,12 @@ pub struct ClientOptions {
     /// is told again at each login (`Play::tell_shouts`) and any shout it
     /// still sends is dropped (`chat::is_shout`). Each window its own.
     pub shouts: bool,
-    /// Update Notices, one setting for every window: on, the game asks in
-    /// its own window to restart into a newer build once one is in place
-    /// (`update::Offer`); off, it never asks, and the newer build starts the
-    /// next time the game does (`update`'s check before the title, as ever).
-    /// A page's Reload notice the same (`web/main.js`).
+    /// Update Notices, one setting for every window: on, the game tells the
+    /// player in a notice at the top of the screen once a newer build is in
+    /// place, Restart now or Later (`update::Offer`); off, it never does, and
+    /// the newer build starts the next time the game does (`update`'s check
+    /// before the title, as ever). A page's Reload notice the same
+    /// (`web/main.js`).
     pub update_notices: bool,
     /// Mipmaps: on, the textures' mip levels sampled as the GS samples them
     /// (`render::gs_lod_k`: the level by depth, blended), which is how the
@@ -1283,6 +2042,15 @@ pub struct ClientOptions {
     /// (`vi::shadow`, `shadows`: within 50 of the eye, on the ground and the
     /// props under each); off, none.
     pub shadows: bool,
+    /// Feet on Slopes: on (the owner's of 2026-11-26, "on by default, because it
+    /// is a bug"), a biped's legs fitted to the ground under each foot as drawn
+    /// (`feet`); off, the game's: the body on the one floor point under it, the
+    /// uphill foot in the hill.
+    pub feet_on_slopes: bool,
+    /// HD Map (Heirloom 4576: the map grainy on a 3440x1440 screen): each
+    /// zone's map picture drawn and kept at twice the detail (`map::cells`
+    /// TILE_HD), off by default; from the next world's map.
+    pub map_hd: bool,
     /// Environment: how much of the effect volumes placed in the world
     /// (ground fog, dust, falling leaves, light shafts, the flocks of birds:
     /// `fx`) is drawn, 0 to 100 in tens: 100, the game's, as it draws them;
@@ -1295,6 +2063,56 @@ pub struct ClientOptions {
     /// game's. The weather itself (its sky, its sound, its lightning) is the
     /// server's as ever.
     pub weather: u8,
+    /// Foliage Density (Heirloom petition 3197, 2026-11-26): 1, Retail, the
+    /// radial flora as the game grows it; 2 or 3, the game's plants and as
+    /// many again a pass more, grown by the same rule off seeds of their own
+    /// (`vi::flora::System::density`), and that many more drawn.
+    pub foliage_density: u8,
+    /// Foliage Reacts (petition 3197): off, the game's still plants; on, the
+    /// plants round a player or a creature lean away from it and ease back
+    /// once it has passed (`flora::React`).
+    pub foliage_reacts: bool,
+    /// Improved Water (the owner's, 2026-12-07; Graphics > World): off, the
+    /// game's water; on, its surfaces rippled, glinting, reflecting the sky
+    /// and what stands by them, and fading at the shore (`render::water`,
+    /// `water_surfaces`). Off by default.
+    pub improved_water: bool,
+    /// Character Reflections (the owner's, 2026-12-08; Graphics > World, with
+    /// Improved Water): off, Improved Water as it was; on, its water shaded
+    /// as real-time water usually is (one reflection, of the sky, the scene
+    /// and the characters near the water, weighed by the angle alone and laid
+    /// over the light through the water; the ripples distort it), the
+    /// characters near the water at the player drawn mirrored under its plane
+    /// for it (`render::Renderer::set_character_reflections`). Off by default;
+    /// natively only (a page draws Improved Water as before).
+    pub character_reflections: bool,
+    /// Improved Sky (the owner's, 2026-12-08; Graphics > World): off, the
+    /// game's sky; on, the game's sky shaded: deeper overhead and paler by
+    /// the horizon, warmer low on the sun's side at sunrise and sunset, the
+    /// distance fog in the sky's colour by the horizon, a nearer layer of the
+    /// dome's own clouds, and by night more stars, a halo round the moon and
+    /// a faint band of far stars (`render::skyglow`, `sky::improved`). Its
+    /// textures, colours, sun, moon and stars stay the game's. Off by default.
+    pub improved_sky: bool,
+    /// Foliage Distance (Heirloom petition 3356, 2026-11-27): 100, Retail,
+    /// the game's 40 units round the camera; 150, 200 or 300 (one of
+    /// `FOLIAGE_DISTANCES`), the plants drawn that many times as far, the
+    /// field growing in over its outer quarter (`vi::flora::System::distance`),
+    /// held to `foliage_distance_most` on a page and a phone.
+    pub foliage_distance: u16,
+    /// World Distance (jibrish, 2026-12-08: "the world itself kinda loads in
+    /// at a visible distance on my settings, i'd like to increase it - the
+    /// floor, the trees etc"; Graphics > World): 100, Retail, the game's
+    /// radii, a zone (its ground and everything placed on it, the trees, the
+    /// rocks, the buildings) drawn once its bounds come within 900 of the
+    /// player; 150, 200 or 300 (one of `WORLD_DISTANCES`), that many times as
+    /// far (`stream::Streamer::update`), held to `world_distance_most` on a
+    /// page and a phone. Seen past the fog with Fog turned down (`fog`).
+    pub world_distance: u16,
+    /// Master Volume (Heirloom petition 3261: "the game's sound is loud even
+    /// at the lowest setting"): the whole output, in percent of the game's,
+    /// one of `MASTER_VOLUMES` (`audio::set_master`); 100, the game's.
+    pub master_volume: u8,
     /// Ground Fog: PS2, the effect volumes' fog blended as the GS blends it
     /// into the PS2's 16-bit frame, dithered and cut to five bits a channel
     /// (`render::fog16`: a low, dim band, as the game shows it); Exact, blended
@@ -1307,13 +2125,49 @@ pub struct ClientOptions {
     /// five bits a channel (`render::Renderer::set_ps2_particles`: many faint
     /// puffs stop short of their colour, each its own, as the game shows
     /// them); Exact, blended at eight bits a channel (they pile up into a
-    /// darker mass). PS2 by default, the game's look, as Ground Fog's.
+    /// darker mass). PS2 by default, the game's look, as Ground Fog's. Both
+    /// average the dither's four entries, as a television showed them: no
+    /// pattern of columns on the screen (`render::fog16`, 2026-12-08).
     pub ps2_particles: bool,
+    /// Spell Effects (Extended > Graphics > Lighting, jibrish 2026-12-06:
+    /// "make this adjustable ... default PC is 64 but they can turn it down to
+    /// 24 and maybe increase it to 96"): how many spell visuals play at once,
+    /// `SPELL_FX_GAME` (the PS2's own 24 playbacks and 2,000 particles, every
+    /// one as the game plays it) to `SPELL_FX_MAX` in `SPELL_FX_STEP`s, the
+    /// particles in step (`spells::particles_for`); above the PS2's the
+    /// player's own come first (`spells::Spells::set_limit`), and a server
+    /// that offers it is told (`Session::agree_spell_effects`) and may send
+    /// more. `SPELL_FX_DEFAULT` by default.
+    pub spell_effects: u8,
     /// Ambient Occlusion (the user's of 2026-11-08, "lets add ambient
     /// occlusion"): off, the picture as the game draws it; on, the opaque
     /// scene's creases, corners and contacts darkened per pixel
     /// (`render::ao`). Off by default.
     pub ambient_occlusion: bool,
+    /// Texture Filtering (Extended > Graphics > Video; the owner's of
+    /// 2026-12-07, "build all ... as optional toggles"): how many samples a
+    /// texel of a surface seen at a slant takes along it, one of
+    /// `render::ANISOTROPY_STEPS`; 1, Off (the GS's one), by default
+    /// (`render::set_anisotropy`).
+    pub texture_filtering: u8,
+    /// Edge Smoothing (Video, the same day's): the scene's jagged edges
+    /// smoothed in one pass a frame (`render::finish`). Off by default.
+    pub edge_smoothing: bool,
+    /// Glow (Lighting, the same day's): the scene's brightest pixels give
+    /// off a soft light (`render::finish`): Off by default, Halo (round
+    /// bright things, `glow=on`) or Full (over them too, as Glow was first
+    /// made, `glow=full`).
+    pub glow: render::finish::GlowLook,
+    /// HDR Lighting (Lighting, the same day's): with Dynamic Lighting, its
+    /// lights brighten a surface past its colour and the brightest pixels
+    /// roll off softly (`render::set_hdr`). Off by default.
+    pub hdr_lighting: bool,
+    /// Optional relief and highlights from locally sampled textures.
+    pub material_detail: bool,
+    /// Each landscape effect can be changed after applying a graphics preset.
+    pub terrain_blending: bool,
+    pub procedural_grass: bool,
+    pub wet_surfaces: bool,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -1327,6 +2181,34 @@ pub struct ClientOptions {
     /// Shadows stop the sun's (`render::lightshadow`); off, those lights
     /// light through everything. Off by default.
     pub light_shadows: bool,
+    /// Ray Tracing (Extended > Lighting, 2026-12-07, the user's "build
+    /// raytracing for EQOA and optimize it to reduce draw on GPU"): on, and
+    /// with Sun Shadows and Dynamic Lighting on, on a graphics card that
+    /// traces rays, the sun's shadows traced instead of drawn into a map
+    /// (`render::rt`: no cascade drawn a frame); off, or on a card that
+    /// cannot, the map as before. Off by default.
+    pub ray_tracing: bool,
+    /// Traced Light (Extended > Lighting, 2026-12-07, the user's "Make it
+    /// happen" after the path-tracing look test): with Ray Tracing on, the
+    /// light that fills a scene traced too (`render::rt::Gi`, `render::rtgi`):
+    /// 1 Sky Light (the PS2's light kept, its painted part darkened where the
+    /// sky is hidden), 2 Bounce Light (the PS2's light replaced by the sun,
+    /// the sky and their bounce traced); 0 off, the default.
+    pub traced_light: u8,
+    /// Dark Places (Extended > Lighting, 2026-12-07, the user's "Can we add
+    /// a toggle for both in game? Let the players choose", shown the look
+    /// test's two ways): how Traced Light's Bounce Light draws the places the
+    /// sky does not light (`render::rt::Dark`): 0 Painted Fill, the default
+    /// (the PS2's painted light kept as a fill there, the lamps traced over
+    /// it); 1 Torches Only (the lamps alone, stronger, the eye adjusting
+    /// indoors). Sky Light keeps the painted light everywhere.
+    pub dark_places: u8,
+    /// Traced Reflections (Extended > Lighting, 2026-12-07): with Ray
+    /// Tracing and Improved Water on, the water's reflection a ray through
+    /// the world (`render::rt::reflect`, `waterrt.wgsl`) in place of its
+    /// short one across the screen: what stands off the screen or behind
+    /// something shows in it too. Off by default.
+    pub traced_reflections: bool,
     /// Shadow Distance (Extended > Lighting, 2026-11-09, the user's "the light
     /// shadows need a slider to raise to a greater distance"): how far out
     /// Sun Shadows and Light Shadows reach, from the game's
@@ -1335,12 +2217,40 @@ pub struct ClientOptions {
     /// every light Dynamic Lighting draws) in `SHADOW_DISTANCE_STEP`s
     /// (`render::Renderer::set_shadow_distance`).
     pub shadow_distance: u16,
+    /// Field of View (Extended > Graphics > Video, Heirloom petition 3336,
+    /// the owner's of 2026-11-27): the world's view up the picture's height in
+    /// a 4:3 window, in degrees, `FOV_MIN` to `FOV_MAX` in `FOV_STEP`s; the
+    /// game's `FOV_GAME` (`VICamera::Init`'s 55, `walker::FOV`) by default.
+    /// Wider windows keep it up the height and see more at the sides (Hor+),
+    /// narrower ones keep its width (`walker::projection_at`).
+    pub fov: u8,
+    /// Max Brightness (Extended > Graphics > Display, Heirloom ticket 4338,
+    /// a player: "max nits brightness"): the world's white at this percent of
+    /// the display's, `MAX_BRIGHTNESS_MIN` to `MAX_BRIGHTNESS_MAX`, every
+    /// level scaled with it after Brightness's curve (`levels`). The client
+    /// draws a standard (SDR) picture, so it cannot name nits: on an HDR
+    /// display the display's SDR white (Windows' "SDR content brightness")
+    /// is the 100, and this dims from there.
+    pub max_brightness: u8,
+    /// Saturation (Extended > Graphics > Display, Heirloom ticket 4338): the
+    /// world's colours moved from their grey by this percent,
+    /// `SATURATION_MIN` to `SATURATION_MAX` a point at a time
+    /// (`render::curve::Curve::set_saturation`); 100 none.
+    pub saturation: u8,
     /// Dynamic Lighting (the user's of 2026-11-08, phase 1): off, the
     /// PS2's, the strip programs' light per vertex with the personal light
     /// the one point light; on, the light per fragment and the scene's fires,
     /// placed lights, spells and glowing weapons lighting what is round them
     /// (`lights`, `render::lit`). Off by default.
     pub dynamic_lighting: bool,
+    /// Personal Light (Extended > Graphics > Lighting & Shadows, 2026-12-08,
+    /// players' tickets: "toggle the player's natural lantern light on and
+    /// off", "blinding when in a snow biome"): on, the game's light round
+    /// the player's own character (`vi::tod::PersonalLight`, the view's
+    /// `point`) as ever; off, none, under every lighting (the PS2's, Dynamic
+    /// Lighting, Traced Light), the other lights as they are
+    /// (`Play::point_light`). On by default.
+    pub personal_light: bool,
     /// Loading Screens: Longer, a long trip (Return Home, a coach, a port of
     /// 200 or more with zones a PS2 would read, another world) keeps the
     /// loading screen up at least a second, as a PS2's disc read would
@@ -1353,13 +2263,6 @@ pub struct ClientOptions {
     /// PS2's own filtering (F3 20261024-200725: "smooth out the text as per
     /// live").
     pub text: render::ui::TextFilter,
-    /// Render Scale (`render::scale`; the user, 2026-10-27: "render scale
-    /// x2, x4"): the whole frame, the world and the 2D layer over it, drawn 1
-    /// (as ever), 2 or 4 times the window's size each way and averaged down to
-    /// it, which smooths every edge, cut-out and thin thing and changes
-    /// nothing else; at less where the window is too large for it
-    /// (`render::scale::fit`).
-    pub render_scale: u8,
     /// HUD: how the 2D layer's textures other than the fonts are drawn scaled
     /// to the window (`render::ui::HudFilter`): Nearest, as the GS samples
     /// them, by default (the user, 2026-10-28: "make nearest the default ...
@@ -1397,8 +2300,10 @@ pub struct ClientOptions {
     /// right side and middle, each across and down, thousandths of the
     /// window's shorter side, `TOUCH_MOVE_MOST` at most either way (the
     /// server owner's of 2026-11-14: "the apk client cant resize or move touch
-    /// pad display"). Kept the moment a drag or a pinch ends.
+    /// pad display"). Older group moves remain the base layout.
     pub touch_moves: [[i16; 2]; 3],
+    /// Individual button and stick placements, written by the editor's Save.
+    pub touch_positions: crate::touch::Positions,
     /// Button Layout: Bottom (Select and Start low between the sticks,
     /// `touch::Opts::low_start`; a GM's petition 2084), or Classic.
     pub touch_low_start: bool,
@@ -1419,7 +2324,11 @@ pub struct ClientOptions {
     /// are let go and, past what is drawn, made smaller
     /// (`render::packmem`); 0, Auto, the device's (`render::PackLimits`:
     /// 256 MB on an integrated chip, a third of a card's memory from 1 to 4
-    /// GB). One of `PACK_MEMORIES`.
+    /// GB). One of `PACK_MEMORIES`: 8 GB (a player's ask of 2026-12-09, Auto
+    /// kept "for the uncs with old cards"; the owner: "make sure to flag it
+    /// that its gpu intensive / memory intensive") shown as
+    /// Heavy; a size set by hand held within the card's room where its
+    /// memory is known (`render::pack_room`).
     pub pack_memory: u16,
     /// Precache Textures (the owner's of 2026-11-18, "lets look at PCSX2 how
     /// they do texture packs like precaching and we can make a better
@@ -1427,17 +2336,14 @@ pub struct ClientOptions {
     /// read, within its budget (`texcache`), the zones' and what is drawn
     /// first. Off by default, as PCSX2's.
     pub pack_precache: bool,
-    /// Pack Compression: 0 Auto (a pack larger than the card's budget kept
-    /// as BC3), 1 Off, 2 On; only ever on a card that draws BCn
-    /// (`texcache`).
+    /// Pack Compression: 0 Auto (a pack larger than the card's budget, 4 GB
+    /// at most, kept as BC7: `texpack::auto_compresses`), 1 Off, 2 On; only
+    /// ever on a card that draws BCn (`texcache`).
     pub pack_compress: u8,
 }
 
 /// Texture Pack Memory's steps in MB, Auto (0) first.
-pub const PACK_MEMORIES: [u16; 5] = [0, 512, 1024, 2048, 4096];
-
-/// Render Scale's steps, the first the game's picture as drawn.
-pub const RENDER_SCALES: [u8; 3] = [1, 2, 4];
+pub const PACK_MEMORIES: [u16; 6] = [0, 512, 1024, 2048, 4096, 8192];
 
 /// Touch Stick Size's and Touch Button Size's range (percent of the pad as
 /// it was, `TOUCH_SIZE_WAS`: `touch::layout`) and their step.
@@ -1457,10 +2363,48 @@ pub const TOUCH_EDGE_STEP: u8 = 1;
 /// Move Touch Pad's farthest move, in thousandths (`touch::MOVE_MOST`).
 pub const TOUCH_MOVE_MOST: i16 = (crate::touch::MOVE_MOST * 1000.0) as i16;
 
+/// Spell Effects' ends, step and default (`ClientOptions::spell_effects`):
+/// the PS2's 24 (`vi::spell::PLAYBACKS`) to 96 in eights, 64 by default.
+pub const SPELL_FX_GAME: u8 = vi::spell::PLAYBACKS as u8;
+pub const SPELL_FX_MAX: u8 = 96;
+pub const SPELL_FX_STEP: u8 = 8;
+pub const SPELL_FX_DEFAULT: u8 = 64;
+
+/// Spell Effects now: how many spell visuals play at once
+/// (`spells::Spells::set_limit`, `Play::agree_spell_effects`).
+pub fn spell_effects() -> usize {
+    client().spell_effects as usize
+}
+
 /// Shadow Distance's ends and step (`ClientOptions::shadow_distance`).
 pub const SHADOW_DISTANCE_GAME: u16 = 250;
 pub const SHADOW_DISTANCE_MAX: u16 = 1000;
 pub const SHADOW_DISTANCE_STEP: u16 = 125;
+
+/// Field of View's ends, step and the game's (`ClientOptions::fov`).
+pub const FOV_GAME: u8 = 55;
+pub const FOV_MIN: u8 = 45;
+pub const FOV_MAX: u8 = 95;
+pub const FOV_STEP: u8 = 5;
+
+/// Max Brightness' ends and step (`ClientOptions::max_brightness`), in
+/// percent of the display's own white: 100, the picture as drawn, by default.
+pub const MAX_BRIGHTNESS_MIN: u8 = 50;
+pub const MAX_BRIGHTNESS_MAX: u8 = 100;
+pub const MAX_BRIGHTNESS_STEP: u8 = 1;
+
+/// Saturation's ends and step (`ClientOptions::saturation`), in percent: 0
+/// grey, 100 the colours as drawn (the default), 200 twice as far from grey,
+/// a point at a time (the request's "reasonably minute options").
+pub const SATURATION_MIN: u8 = 0;
+pub const SATURATION_MAX: u8 = 200;
+pub const SATURATION_DEFAULT: u8 = 100;
+pub const SATURATION_STEP: u8 = 1;
+
+/// Field of View now, in degrees up a 4:3 picture's height (`walker::Walker::view`).
+pub fn fov() -> u8 {
+    client().fov
+}
 
 /// Shadow Distance as the renderer takes it: times the game's.
 pub fn shadow_scale() -> f32 {
@@ -1479,7 +2423,7 @@ impl ClientOptions {
     pub fn touch_opts(&self) -> crate::touch::Opts {
         let share = |v: u8| v as f32 / 100.0;
         let moves = self.touch_moves.map(|m| m.map(|v| v as f32 / 1000.0));
-        crate::touch::Opts { stick: share(self.touch_stick), buttons: share(self.touch_buttons), opacity: share(self.touch_opacity), edge: share(self.touch_edge), moves, low_start: self.touch_low_start }
+        crate::touch::Opts { stick: share(self.touch_stick), buttons: share(self.touch_buttons), opacity: share(self.touch_opacity), edge: share(self.touch_edge), moves, positions: self.touch_positions, low_start: self.touch_low_start }
     }
 
     /// The touch rows as `o` has them (Move Touch Pad's edit): the sizes to
@@ -1490,18 +2434,18 @@ impl ClientOptions {
         let size = |v: f32| ((v * 100.0 / TOUCH_SIZE_STEP as f32).round() * TOUCH_SIZE_STEP as f32).clamp(TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32) as u8;
         let edge = (o.edge * 100.0).round().clamp(0.0, TOUCH_EDGE_MAX as f32) as u8;
         let moves = o.moves.map(|m| m.map(|v| if v.is_nan() { 0 } else { (v * 1000.0).round().clamp(-TOUCH_MOVE_MOST as f32, TOUCH_MOVE_MOST as f32) as i16 }));
-        ClientOptions { touch_stick: size(o.stick), touch_buttons: size(o.buttons), touch_edge: edge, touch_moves: moves, ..self }
+        ClientOptions { touch_stick: size(o.stick), touch_buttons: size(o.buttons), touch_edge: edge, touch_moves: moves, touch_positions: o.positions, ..self }
     }
 }
 
-/// Keeps the touch pad as Move Touch Pad's edit left it (`TouchPad::take_edited`):
-/// this window's settings changed so and written at once, as Move HUD keeps
-/// a drag (outside the menu, so nothing else of it is pending). Whether it
-/// was kept.
+/// Commit only the touch editor's changes to the existing settings. Keep
+/// the previous in-memory layout until storage accepts the new one.
 pub fn keep_touch_options(o: &crate::touch::Opts) -> bool {
-    set_client(client().with_touch_opts(o));
-    match save_client() {
-        Ok(()) => true,
+    match write_client(read_client().with_touch_opts(o)) {
+        Ok(()) => {
+            set_client(kept_client().with_touch_opts(o));
+            true
+        }
         Err(e) => {
             crate::say(&format!("the touch pad's place was not kept: {e}"));
             false
@@ -1561,11 +2505,14 @@ impl Default for ClientOptions {
             brightness: BRIGHTNESS_AS_DRAWN,
             fog: crate::fog::GAME,
             frame_rate: None,
+            show_fps: false,
             camera_distance: crate::camstyle::FOLLOW_MAX_DISTANCE as u8,
             camera_turn: TURN_GAME,
             screen_shake: true,
+            ad_turn: false,
+            first_person_body: false,
             controller: [Focus::Auto; crate::multibox::PLACES],
-            slow_unfocused: [false; crate::multibox::PLACES],
+            slow_unfocused: [true; crate::multibox::PLACES],
             capture: false,
             background_sound: true,
             ability_bars: ABILITY_BARS_GAME,
@@ -1576,40 +2523,84 @@ impl Default for ClientOptions {
             raid_list: true,
             pet_effects: true,
             group_effects: true,
+            npc_debuffs: DebuffIcons::Target,
             buff_window: true,
+            buff_timers: true,
+            blood_count: true,
+            stat_window: false,
+            item_icons: true,
+            spell_cooldowns: true,
             head_marks: true,
             target_level: true,
+            target_of_target_bar: false,
             power_bars: true,
             health_numbers: false,
             raid_mercs: false,
             loading_tips: true,
+            point_popups: true,
             number_colors: crate::numcolor::DEFAULTS,
+            number_sizes: [crate::numsize::GAME; crate::numsize::ROWS],
+            combat_text: crate::damage::Layout::Classic,
             dps_meter: false,
             dps_view: crate::dpsmeter::View::Fight,
+            dps_columns: crate::dpsmeter::Columns::Dps,
+            dps_sort: crate::dpsmeter::Metric::Damage,
+            dps_hide_mercenary: false,
+            dps_merc_rows: false,
+            dps_lines: 0,
+            faction_track: false,
+            faction_track_style: crate::factiontrack::Style::Both,
             item_links: true,
             auto_cast: true,
             auto_target: false,
+            auto_heal_group: true,
+            auto_target_swap: false,
+            mouseover_cast: MouseoverCast::Off,
+            inventory_bags: false,
+            bag_sort: crate::bags::Sort::Pack,
+            bank_sort: crate::bank::Sort::Bank,
+            compare_gear: CompareGear::Bags,
             weapon_swap_back: false,
+            auto_weapon_swap: false,
+            auto_loot: false,
+            attack_abilities: false,
             chat_always: false,
+            own_plate: false,
+            merc_names: MercNames::Show,
+            merc_others: false,
+            merc_group: true,
+            merc_raid: true,
+            coach_talk: false,
+            strafe_match: false,
+            minimap_colors: crate::minimapcolor::DEFAULTS,
+            minimap_spells_mine: false,
             hud_scale: 100,
             nameplate_scale: 100,
+            controller_hud_scale: 100,
+            controller_nameplate_scale: 100,
             chat_width: 100,
             chat_rows: 5,
+            chat_text_size: CHAT_TEXT_GAME,
+            hotkey_label_scale: 100,
             chat_opacity: 75,
             chat_fade_seconds: 0,
             chat_wake_on_message: false,
-            inline_chat: false,
+            chat_wake_any_tab: false,
+            inline_chat: true,
             r2_channels: false,
             stacked_bars: false,
+            second_item_bar: false,
             spell_bar_opacity: 100,
             spell_bar_layout: crate::hudmenu::Layout::Stacked,
             utility_layout: crate::hudmenu::UtilityLayout::UpperLeft,
             chat_tabs: [0; crate::chat::KINDS],
             chat_tab_names: [['\0'; crate::chat::TAB_NAME_MOST]; crate::chat::TABS],
             pets_pass: true,
+            players_pass: false,
             shared_shortcuts: false,
             auto_save: false,
             profanity_filter: Profanity::High,
+            merc_numbers: true,
             map: true,
             minimap: true,
             map_here: false,
@@ -1619,8 +2610,10 @@ impl Default for ClientOptions {
             map_pointer: crate::map::Pointer::Facing,
             map_markers: true,
             map_towns: true,
+            town_map: true,
             quest_helper: true,
             quest_markers: true,
+            quest_filter: crate::map::quests::Filter::All,
             quest_tracker: true,
             art: esf::Era::Frontiers,
             vsync: true,
@@ -1630,17 +2623,43 @@ impl Default for ClientOptions {
             mipmaps: true,
             flora: SHARE_FULL,
             shadows: true,
+            feet_on_slopes: true,
+            map_hd: false,
             environment: SHARE_FULL,
             weather: SHARE_FULL,
+            foliage_density: 1,
+            foliage_reacts: false,
+            improved_water: false,
+            character_reflections: false,
+            improved_sky: false,
+            foliage_distance: vi::flora::DISTANCE_RETAIL,
+            world_distance: WORLD_DISTANCE_RETAIL,
+            master_volume: 100,
             ps2_fog: true,
             ps2_particles: true,
+            spell_effects: SPELL_FX_DEFAULT,
             ambient_occlusion: false,
+            texture_filtering: 1,
+            edge_smoothing: false,
+            glow: render::finish::GlowLook::Off,
+            hdr_lighting: false,
+            material_detail: false,
+            terrain_blending: false,
+            procedural_grass: false,
+            wet_surfaces: false,
             sun_shadows: false,
             light_shadows: false,
+            ray_tracing: false,
+            traced_light: 0,
+            dark_places: 0,
+            traced_reflections: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
+            fov: FOV_GAME,
+            max_brightness: MAX_BRIGHTNESS_MAX,
+            saturation: SATURATION_DEFAULT,
             dynamic_lighting: false,
+            personal_light: true,
             loading_longer: true,
-            render_scale: 1,
             hud: render::ui::HudFilter::Nearest,
             output: None,
             touch_stick: TOUCH_SIZE_WAS,
@@ -1648,6 +2667,7 @@ impl Default for ClientOptions {
             touch_opacity: TOUCH_OPACITY_WAS,
             touch_edge: 0,
             touch_moves: [[0; 2]; 3],
+            touch_positions: [None; 18],
             touch_low_start: false,
             texture_packs: false,
             dump_textures: false,
@@ -1662,8 +2682,10 @@ impl ClientOptions {
     /// `client.opt`: a line a setting, `name=value`; Camera Turn Speed and
     /// Fog only when they are not the game's, Screen Shake only when off, a
     /// window's Controller Focus as `controller.<window>` (from 1) only when
-    /// it is not Auto, a window's Slow When Not Focused as
-    /// `slow_unfocused.<window>=on` only when on, Capture Controller only when on, Sound in Background
+    /// it is not Auto, a window's Slow in Background as
+    /// `slow_unfocused.<window>=off` only when off (the builds before
+    /// 2026-12-08, off by default, wrote `=on` only when on: read as ever),
+    /// Capture Controller only when on, Sound in Background
     /// only when off, Ability Bars, NPC/PC Display, NPC/PC Distance and
     /// Name Distance only when not the game's, Overlapping Names only when
     /// Show, each Number Colors row only when not Default
@@ -1671,8 +2693,7 @@ impl ClientOptions {
     /// shows only when Overall, the Map, Minimap, Map Markers, the map's town names, the Quest
     /// Helper, Quest Markers and Quest Tracker only when off, Art only when it
     /// is the 2002 disc's, VSync, Shouts and Update
-    /// Notices only when off, Text only when Smooth, Render Scale only above
-    /// 1, HUD only when Nearest, Output Device only when a device is
+    /// Notices only when off, Text only when Smooth, HUD only when Nearest, Output Device only when a device is
     /// chosen (by its name), Touch Stick Size, Touch Button Size, Touch
     /// Opacity and Touch Edge only when not the pad as it was (no Touch Pad
     /// Size, which they took over), and Texture Packs and Dump Textures only
@@ -1691,6 +2712,9 @@ impl ClientOptions {
         if let Some(r) = self.frame_rate {
             s.push_str(&format!("frame_rate={}\n", r.key()));
         }
+        if self.show_fps {
+            s.push_str("show_fps=on\n");
+        }
         if self.camera_turn != TURN_GAME {
             s.push_str(&format!("camera_turn={}\n", self.camera_turn));
         }
@@ -1700,11 +2724,18 @@ impl ClientOptions {
         if !self.screen_shake {
             s.push_str("screen_shake=off\n");
         }
+        // A/D Keys only when Turn
+        if self.ad_turn {
+            s.push_str("ad_keys=turn\n");
+        }
+        if self.first_person_body {
+            s.push_str("first_person_body=on\n");
+        }
         for (k, f) in self.controller.iter().enumerate().filter(|(_, f)| **f != Focus::Auto) {
             s.push_str(&format!("controller.{}={}\n", k + 1, f.key()));
         }
-        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| **on) {
-            s.push_str(&format!("slow_unfocused.{}=on\n", k + 1));
+        for (k, _) in self.slow_unfocused.iter().enumerate().filter(|(_, on)| !**on) {
+            s.push_str(&format!("slow_unfocused.{}=off\n", k + 1));
         }
         if self.capture {
             s.push_str("capture_controller=on\n");
@@ -1736,14 +2767,38 @@ impl ClientOptions {
         if !self.group_effects {
             s.push_str("group_effects=off\n");
         }
+        // Target Window, the default, unwritten (as "on" was before it)
+        match self.npc_debuffs {
+            DebuffIcons::Target => {}
+            DebuffIcons::Plate => s.push_str("npc_debuffs=plate\n"),
+            DebuffIcons::Off => s.push_str("npc_debuffs=off\n"),
+        }
         if !self.buff_window {
             s.push_str("buff_window=off\n");
+        }
+        if !self.buff_timers {
+            s.push_str("buff_timers=off\n");
+        }
+        if !self.blood_count {
+            s.push_str("blood_count=off\n");
+        }
+        if self.stat_window {
+            s.push_str("stat_window=on\n");
+        }
+        if !self.spell_cooldowns {
+            s.push_str("spell_cooldowns=off\n");
+        }
+        if !self.item_icons {
+            s.push_str("item_icons=slot\n");
         }
         if !self.head_marks {
             s.push_str("head_marks=off\n");
         }
         if !self.target_level {
             s.push_str("target_level=off\n");
+        }
+        if self.target_of_target_bar {
+            s.push_str("target_of_target_bar=on\n");
         }
         if !self.power_bars {
             s.push_str("power_bars=off\n");
@@ -1756,6 +2811,9 @@ impl ClientOptions {
         if self.raid_mercs {
             s.push_str("raid_mercs=shown\n");
         }
+        if !self.point_popups {
+            s.push_str("point_popups=off\n");
+        }
         if !self.loading_tips {
             s.push_str("loading_tips=off\n");
         }
@@ -1767,6 +2825,16 @@ impl ClientOptions {
                 s.push_str(&format!("number_color.{key}={}\n", crate::numcolor::paint(c).map_or("default", |p| p.key)));
             }
         }
+        // the numbers' sizes only where one is not the game's
+        for (key, &n) in crate::numsize::KEYS.iter().zip(&self.number_sizes) {
+            if n != crate::numsize::GAME {
+                s.push_str(&format!("number_size.{key}={n}\n"));
+            }
+        }
+        // Combat Text only when not the game's
+        if self.combat_text != crate::damage::Layout::Classic {
+            s.push_str(&format!("combat_text={}\n", self.combat_text.key()));
+        }
         // the DPS Meter only when on, what it shows only when Overall
         if self.dps_meter {
             s.push_str("dps_meter=on\n");
@@ -1774,17 +2842,80 @@ impl ClientOptions {
         if self.dps_view != crate::dpsmeter::View::Fight {
             s.push_str(&format!("dps_meter_shows={}\n", self.dps_view.key()));
         }
+        // its columns and sort only when not the DPS alone, by damage
+        if self.dps_columns != crate::dpsmeter::Columns::Dps {
+            s.push_str(&format!("dps_meter_columns={}\n", self.dps_columns.key()));
+        }
+        if self.dps_sort != crate::dpsmeter::Metric::Damage {
+            s.push_str(&format!("dps_meter_sort={}\n", self.dps_sort.key()));
+        }
+        if self.dps_lines != 0 {
+            s.push_str(&format!("dps_meter_lines={}\n", self.dps_lines));
+        }
+        if self.dps_merc_rows {
+            s.push_str("dps_merc_rows=on\n");
+        }
+        if self.dps_hide_mercenary {
+            s.push_str("dps_hide_mercenary=on\n");
+        }
+        // the Faction Tracker only when on, its style only when not Both
+        if self.faction_track {
+            s.push_str("faction_track=on\n");
+        }
+        if self.faction_track_style != crate::factiontrack::Style::Both {
+            s.push_str(&format!("faction_track_shows={}\n", self.faction_track_style.key()));
+        }
         // Item Links only when off
         // Auto-Cast only when off, Auto Target only when on
         if !self.auto_cast {
             s.push_str("auto_cast=off\n");
         }
+        match self.mouseover_cast {
+            MouseoverCast::Off => {}
+            MouseoverCast::MouseoverFirst => s.push_str("mouseover_cast=mouseover\n"),
+            MouseoverCast::TargetFirst => s.push_str("mouseover_cast=target\n"),
+        }
+        // Inventory Style, Bag Sort and Compare Gear only when not the default
+        if self.inventory_bags {
+            s.push_str("inventory_style=bags\n");
+        }
+        if self.bag_sort != crate::bags::Sort::Pack {
+            s.push_str(&format!("bag_sort={}\n", self.bag_sort.key()));
+        }
+        if self.bank_sort != crate::bank::Sort::Bank {
+            s.push_str(&format!("bank_sort={}\n", self.bank_sort.key()));
+        }
+        match self.compare_gear {
+            CompareGear::Bags => {}
+            CompareGear::Always => s.push_str("compare_gear=always\n"),
+            CompareGear::Off => s.push_str("compare_gear=off\n"),
+        }
         if self.auto_target {
             s.push_str("auto_target=on\n");
+        }
+        // Auto-Cast Group Heals only when off
+        if !self.auto_heal_group {
+            s.push_str("auto_heal_group=off\n");
+        }
+        // Auto Target Swap only when on
+        if self.auto_target_swap {
+            s.push_str("auto_target_swap=on\n");
         }
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
             s.push_str("weapon_swap_back=on\n");
+        }
+        // Auto Weapon Swap only when on
+        if self.auto_weapon_swap {
+            s.push_str("auto_weapon_swap=on\n");
+        }
+        // Auto Loot only when on
+        if self.auto_loot {
+            s.push_str("auto_loot=on\n");
+        }
+        // Attack With Abilities only when on
+        if self.attack_abilities {
+            s.push_str("attack_abilities=on\n");
         }
         // R2 Channel Switch only when on
         if self.r2_channels {
@@ -1794,23 +2925,67 @@ impl ClientOptions {
         if self.chat_always {
             s.push_str("chat_always=on\n");
         }
+        // Own Name Plate, Coach Talk on Arrival, Strafe Speed's Match Forward
+        // and Spell Merchants Shown's My Class only when on; a Minimap Colors
+        // row only when not as it came
+        if self.own_plate {
+            s.push_str("own_name_plate=on\n");
+        }
+        // Mercenary Names only when not Show
+        match self.merc_names {
+            MercNames::Show => {}
+            MercNames::Others => s.push_str("merc_names=others\n"),
+            MercNames::All => s.push_str("merc_names=hide\n"),
+        }
+        // the mercs drawn (Mercenaries > Visibility) only when not their
+        // default: others' when Shown, the group's and the raid's when Hidden
+        if self.merc_others {
+            s.push_str("merc_others=shown\n");
+        }
+        for (shown, key) in [(self.merc_group, "merc_group"), (self.merc_raid, "merc_raid")] {
+            if !shown {
+                s.push_str(key);
+                s.push_str("=hidden\n");
+            }
+        }
+        if self.coach_talk {
+            s.push_str("coach_talk=on\n");
+        }
+        if self.strafe_match {
+            s.push_str("strafe_speed=forward\n");
+        }
+        if self.minimap_spells_mine {
+            s.push_str("minimap_spells=mine\n");
+        }
+        for ((key, &c), d) in crate::minimapcolor::KEYS.iter().zip(&self.minimap_colors).zip(crate::minimapcolor::DEFAULTS) {
+            if c != d {
+                s.push_str(&format!("minimap_color.{key}={}\n", crate::numcolor::paint(c).map_or("default", |p| p.key)));
+            }
+        }
         if self.chat_fade_seconds != 0 {
             s.push_str(&format!("chat_fade_seconds={}\n", self.chat_fade_seconds));
         }
         if self.chat_wake_on_message { s.push_str("chat_wake_on_message=on\n"); }
+        if self.chat_wake_any_tab { s.push_str("chat_wake_any_tab=on\n"); }
         for (key, value, default) in [
-            ("hud_scale", self.hud_scale, 100), ("nameplate_scale", self.nameplate_scale, 100),
+            ("hud_scale", self.hud_scale, 100), ("nameplate_scale", self.nameplate_scale, 100), ("controller_hud_scale", self.controller_hud_scale, 100), ("controller_nameplate_scale", self.controller_nameplate_scale, 100),
             ("chat_width", self.chat_width, 100), ("chat_rows", self.chat_rows, 5), ("chat_opacity", self.chat_opacity, 75),
+            ("hotkey_label_scale", self.hotkey_label_scale, 100), ("chat_text_size", self.chat_text_size, CHAT_TEXT_GAME),
         ] {
             if value != default {
                 s.push_str(&format!("{key}={value}\n"));
             }
         }
-        if self.inline_chat {
-            s.push_str("inline_chat=on\n");
+        // on by default since Heirloom petition 2943 (a computer's Enter
+        // hid the HUD behind the game's Text Entry window): only Off is kept
+        if !self.inline_chat {
+            s.push_str("inline_chat=off\n");
         }
         if self.stacked_bars {
             s.push_str("stacked_bars=on\n");
+        }
+        if self.second_item_bar {
+            s.push_str("second_item_bar=on\n");
         }
         if self.spell_bar_opacity != 100 {
             s.push_str(&format!("spell_bar_opacity={}\n", self.spell_bar_opacity));
@@ -1837,6 +3012,9 @@ impl ClientOptions {
         if !self.pets_pass {
             s.push_str("pets_pass=off\n");
         }
+        if self.players_pass {
+            s.push_str("players_pass=on\n");
+        }
         if self.shared_shortcuts {
             s.push_str("shared_shortcuts=on\n");
         }
@@ -1851,6 +3029,10 @@ impl ClientOptions {
         if self.profanity_filter != Profanity::High {
             s.push_str(&format!("profanity_filter={}\n", self.profanity_filter.key()));
         }
+        // Mercenary Numbers only when off
+        if !self.merc_numbers {
+            s.push_str("merc_numbers=off\n");
+        }
         // the map's and the quests' only when off
         for (on, key) in [
             (self.map, "map"),
@@ -1858,6 +3040,7 @@ impl ClientOptions {
             (self.minimap_scroll, "minimap_scroll"),
             (self.map_markers, "map_markers"),
             (self.map_towns, "map_towns"),
+            (self.town_map, "town_map"),
             (self.quest_helper, "quest_helper"),
             (self.quest_markers, "quest_markers"),
             (self.quest_tracker, "quest_tracker"),
@@ -1871,6 +3054,11 @@ impl ClientOptions {
             if on {
                 s.push_str(&format!("{key}=on\n"));
             }
+        }
+        // the map's quest filter only when not every quest
+        if self.quest_filter != crate::map::quests::Filter::All {
+            s.push_str(&format!("quest_filter={}
+", self.quest_filter.key()));
         }
         // Map Pointer only when Camera
         if self.map_pointer != crate::map::Pointer::Facing {
@@ -1904,8 +3092,45 @@ impl ClientOptions {
         if !self.shadows {
             s.push_str("shadows=off\n");
         }
+        // Feet on Slopes only when off
+        if !self.feet_on_slopes {
+            s.push_str("feet_on_slopes=off\n");
+        }
         if let Some(v) = share_text(self.environment) {
             s.push_str(&format!("environment={v}\n"));
+        }
+        // Foliage Density and Foliage Reacts only when not the game's
+        if self.foliage_density > 1 {
+            s.push_str(&format!("foliage_density={}\n", self.foliage_density.min(vi::flora::DENSITY_MOST)));
+        }
+        if self.foliage_reacts {
+            s.push_str("foliage_reacts=on\n");
+        }
+        // Improved Water only when on
+        if self.improved_water {
+            s.push_str("improved_water=on\n");
+        }
+        // Character Reflections only when on
+        if self.character_reflections {
+            s.push_str("character_reflections=on\n");
+        }
+        // Improved Sky only when on
+        if self.map_hd {
+            s.push_str("map_hd=on\n");
+        }
+        if self.improved_sky {
+            s.push_str("improved_sky=on\n");
+        }
+        if self.foliage_distance != vi::flora::DISTANCE_RETAIL && FOLIAGE_DISTANCES.contains(&self.foliage_distance) {
+            s.push_str(&format!("foliage_distance={}\n", self.foliage_distance));
+        }
+        // World Distance only when farther than the game's
+        if self.world_distance != WORLD_DISTANCE_RETAIL && WORLD_DISTANCES.contains(&self.world_distance) {
+            s.push_str(&format!("world_distance={}\n", self.world_distance));
+        }
+        // Master Volume only when turned down
+        if self.master_volume < 100 {
+            s.push_str(&format!("master_volume={}\n", self.master_volume));
         }
         if let Some(v) = share_text(self.weather) {
             s.push_str(&format!("weather={v}\n"));
@@ -1918,9 +3143,40 @@ impl ClientOptions {
         if !self.ps2_particles {
             s.push_str("particles=exact\n");
         }
+        // Spell Effects only when not the default
+        if self.spell_effects != SPELL_FX_DEFAULT {
+            s.push_str(&format!("spell_effects={}\n", self.spell_effects));
+        }
         // Ambient Occlusion only when on
         if self.ambient_occlusion {
             s.push_str("ambient_occlusion=on\n");
+        }
+        // Texture Filtering, Edge Smoothing, Glow and HDR Lighting only when on
+        if self.texture_filtering > 1 {
+            s.push_str(&format!("texture_filtering={}\n", self.texture_filtering));
+        }
+        if self.edge_smoothing {
+            s.push_str("edge_smoothing=on\n");
+        }
+        match self.glow {
+            render::finish::GlowLook::Off => {}
+            render::finish::GlowLook::Halo => s.push_str("glow=on\n"),
+            render::finish::GlowLook::Full => s.push_str("glow=full\n"),
+        }
+        if self.terrain_blending {
+            s.push_str("terrain_blending=on\n");
+        }
+        if self.procedural_grass {
+            s.push_str("procedural_grass=on\n");
+        }
+        if self.wet_surfaces {
+            s.push_str("wet_surfaces=on\n");
+        }
+        if self.material_detail {
+            s.push_str("material_detail=on\n");
+        }
+        if self.hdr_lighting {
+            s.push_str("hdr_lighting=on\n");
         }
         // Sun Shadows only when on
         if self.sun_shadows {
@@ -1930,22 +3186,52 @@ impl ClientOptions {
         if self.light_shadows {
             s.push_str("light_shadows=on\n");
         }
+        // Ray Tracing only when on
+        if self.ray_tracing {
+            s.push_str("ray_tracing=on\n");
+        }
+        // Traced Light only when on
+        match self.traced_light {
+            1 => s.push_str("traced_light=sky\n"),
+            2 => s.push_str("traced_light=bounce\n"),
+            _ => {}
+        }
+        // Dark Places only when not the default's (Painted Fill)
+        if self.dark_places == 1 {
+            s.push_str("dark_places=torches\n");
+        }
+        // Traced Reflections only when on
+        if self.traced_reflections {
+            s.push_str("traced_reflections=on\n");
+        }
         // Shadow Distance only when not the game's
         if self.shadow_distance != SHADOW_DISTANCE_GAME {
             s.push_str(&format!("shadow_distance={}\n", self.shadow_distance));
+        }
+        // Field of View only when not the game's
+        if self.fov != FOV_GAME {
+            s.push_str(&format!("fov={}\n", self.fov));
+        }
+        // Max Brightness and Saturation only when they change the picture
+        if self.max_brightness != MAX_BRIGHTNESS_MAX {
+            s.push_str(&format!("max_brightness={}\n", self.max_brightness));
+        }
+        if self.saturation != SATURATION_DEFAULT {
+            s.push_str(&format!("saturation={}\n", self.saturation));
         }
         // Dynamic Lighting only when on
         if self.dynamic_lighting {
             s.push_str("dynamic_lighting=on\n");
         }
+        // Personal Light only when off
+        if !self.personal_light {
+            s.push_str("personal_light=off\n");
+        }
         // Loading Screens only when Instant
         if !self.loading_longer {
             s.push_str("loading=instant\n");
         }
-        // Render Scale only above 1, HUD only when Sharp
-        if self.render_scale != 1 {
-            s.push_str(&format!("render_scale={}\n", self.render_scale));
-        }
+        // HUD only when Sharp
         if self.hud == render::ui::HudFilter::Sharp {
             s.push_str("hud=sharp\n");
         }
@@ -1968,6 +3254,11 @@ impl ClientOptions {
         if self.touch_moves != [[0; 2]; 3] {
             let m: Vec<String> = self.touch_moves.iter().flatten().map(|v| v.to_string()).collect();
             s.push_str(&format!("touch_moves={}\n", m.join(",")));
+        }
+        for control in crate::touch::Control::all() {
+            if let Some([x, y]) = self.touch_positions[control.index()] {
+                s.push_str(&format!("touch_pos.{}={x},{y}\n", control.name()));
+            }
         }
         if self.touch_low_start {
             s.push_str("touch_layout=bottom\n");
@@ -2030,6 +3321,8 @@ impl ClientOptions {
                     }
                 }
                 ("frame_rate", v) => c.frame_rate = FrameRate::ALL.into_iter().find(|r| r.key() == v).or(c.frame_rate),
+                ("show_fps", "on") => c.show_fps = true,
+                ("show_fps", "off") => c.show_fps = false,
                 ("camera_distance", v) => {
                     if let Some(d) = v.parse::<u8>().ok().filter(|d| (CAMERA_MIN..=CAMERA_MAX).contains(d)) {
                         c.camera_distance = d;
@@ -2047,6 +3340,11 @@ impl ClientOptions {
                 }
                 ("screen_shake", "on") => c.screen_shake = true,
                 ("screen_shake", "off") => c.screen_shake = false,
+                ("ad_keys", "turn") => c.ad_turn = true,
+                ("ad_keys", "strafe") => c.ad_turn = false,
+                ("first_person_body", "on") => c.first_person_body = true,
+                ("combat_text", v) if crate::damage::Layout::from_key(v).is_some() => c.combat_text = crate::damage::Layout::from_key(v).unwrap_or_default(),
+                ("first_person_body", "off") => c.first_person_body = false,
                 ("capture_controller", "on") => c.capture = true,
                 ("capture_controller", "off") => c.capture = false,
                 ("art", "2002") => c.art = esf::Era::Y2002,
@@ -2065,46 +3363,127 @@ impl ClientOptions {
                 ("pet_effects", "off") => c.pet_effects = false,
                 ("group_effects", "on") => c.group_effects = true,
                 ("group_effects", "off") => c.group_effects = false,
+                // "on" was the plates' (petition 2997), never written as the
+                // default: on now reads as the new default, the target box
+                ("npc_debuffs", "on" | "target") => c.npc_debuffs = DebuffIcons::Target,
+                ("npc_debuffs", "plate") => c.npc_debuffs = DebuffIcons::Plate,
+                ("npc_debuffs", "off") => c.npc_debuffs = DebuffIcons::Off,
                 ("buff_window", "on") => c.buff_window = true,
                 ("buff_window", "off") => c.buff_window = false,
+                ("buff_timers", "on") => c.buff_timers = true,
+                ("buff_timers", "off") => c.buff_timers = false,
+                ("blood_count", "on") => c.blood_count = true,
+                ("blood_count", "off") => c.blood_count = false,
+                ("stat_window", "on") => c.stat_window = true,
+                ("stat_window", "off") => c.stat_window = false,
+                ("spell_cooldowns", "on") => c.spell_cooldowns = true,
+                ("spell_cooldowns", "off") => c.spell_cooldowns = false,
+                ("item_icons", "item") => c.item_icons = true,
+                ("item_icons", "slot") => c.item_icons = false,
                 ("head_marks", "on") => c.head_marks = true,
                 ("head_marks", "off") => c.head_marks = false,
                 ("target_level", "on") => c.target_level = true,
                 ("target_level", "off") => c.target_level = false,
+                ("target_of_target_bar", "on") => c.target_of_target_bar = true,
+                ("target_of_target_bar", "off") => c.target_of_target_bar = false,
                 ("power_bars", "on") => c.power_bars = true,
                 ("power_bars", "off") => c.power_bars = false,
                 ("health_numbers", "on") => c.health_numbers = true,
                 ("health_numbers", "off") => c.health_numbers = false,
                 ("raid_mercs", "shown") => c.raid_mercs = true,
                 ("raid_mercs", "hidden") => c.raid_mercs = false,
+                ("point_popups", "on") => c.point_popups = true,
+                ("point_popups", "off") => c.point_popups = false,
                 ("loading_tips", "on") => c.loading_tips = true,
                 ("loading_tips", "off") => c.loading_tips = false,
                 ("dps_meter", "on") => c.dps_meter = true,
                 ("dps_meter", "off") => c.dps_meter = false,
                 ("dps_meter_shows", "fight") => c.dps_view = crate::dpsmeter::View::Fight,
                 ("dps_meter_shows", "overall") => c.dps_view = crate::dpsmeter::View::Overall,
+                ("dps_meter_columns", "dps") => c.dps_columns = crate::dpsmeter::Columns::Dps,
+                ("dps_meter_columns", "hps") => c.dps_columns = crate::dpsmeter::Columns::Hps,
+                ("dps_meter_columns", "all") => c.dps_columns = crate::dpsmeter::Columns::All,
+                ("dps_meter_columns", "taken") => c.dps_columns = crate::dpsmeter::Columns::Taken,
+                ("dps_meter_sort", "taken") => c.dps_sort = crate::dpsmeter::Metric::Taken,
+                ("dps_meter_lines", n) if n.parse::<usize>().is_ok_and(|n| crate::dpsmeter::LINES.contains(&n)) => c.dps_lines = n.parse().unwrap_or(0),
+                ("dps_meter_sort", "dps") => c.dps_sort = crate::dpsmeter::Metric::Damage,
+                ("dps_meter_sort", "hps") => c.dps_sort = crate::dpsmeter::Metric::Healing,
+                ("dps_meter_sort", "power") => c.dps_sort = crate::dpsmeter::Metric::Power,
+                ("dps_hide_mercenary", "on") => c.dps_hide_mercenary = true,
+                ("dps_hide_mercenary", "off") => c.dps_hide_mercenary = false,
+                ("dps_merc_rows", "on") => c.dps_merc_rows = true,
+                ("dps_merc_rows", "off") => c.dps_merc_rows = false,
+                ("faction_track", "on") => c.faction_track = true,
+                ("faction_track", "off") => c.faction_track = false,
+                ("faction_track_shows", v) => {
+                    if let Some(st) = crate::factiontrack::Style::from_key(v) {
+                        c.faction_track_style = st;
+                    }
+                }
                 ("item_links", "on") => c.item_links = true,
                 ("item_links", "off") => c.item_links = false,
                 ("auto_cast", "on") => c.auto_cast = true,
                 ("auto_cast", "off") => c.auto_cast = false,
+                ("mouseover_cast", "off") => c.mouseover_cast = MouseoverCast::Off,
+                ("mouseover_cast", "mouseover") => c.mouseover_cast = MouseoverCast::MouseoverFirst,
+                ("mouseover_cast", "target") => c.mouseover_cast = MouseoverCast::TargetFirst,
+                ("inventory_style", "bags") => c.inventory_bags = true,
+                ("inventory_style", "list") => c.inventory_bags = false,
+                ("bag_sort", v) if crate::bags::Sort::from_key(v).is_some() => c.bag_sort = crate::bags::Sort::from_key(v).unwrap_or_default(),
+                ("bank_sort", v) if crate::bank::Sort::from_key(v).is_some() => c.bank_sort = crate::bank::Sort::from_key(v).unwrap_or_default(),
+                ("compare_gear", "bags") => c.compare_gear = CompareGear::Bags,
+                ("compare_gear", "always") => c.compare_gear = CompareGear::Always,
+                ("compare_gear", "off") => c.compare_gear = CompareGear::Off,
                 ("auto_target", "on") => c.auto_target = true,
                 ("auto_target", "off") => c.auto_target = false,
+                ("auto_heal_group", "on") => c.auto_heal_group = true,
+                ("auto_heal_group", "off") => c.auto_heal_group = false,
+                ("auto_target_swap", "on") => c.auto_target_swap = true,
+                ("auto_target_swap", "off") => c.auto_target_swap = false,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
+                ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,
+                ("auto_weapon_swap", "off") => c.auto_weapon_swap = false,
+                ("auto_loot", "on") => c.auto_loot = true,
+                ("auto_loot", "off") => c.auto_loot = false,
+                ("attack_abilities", "on") => c.attack_abilities = true,
+                ("attack_abilities", "off") => c.attack_abilities = false,
                 ("chat_always", "on") => c.chat_always = true,
+                ("own_name_plate", v) => c.own_plate = v == "on",
+                ("merc_names", "show") => c.merc_names = MercNames::Show,
+                ("merc_names", "others") => c.merc_names = MercNames::Others,
+                ("merc_names", "hide") => c.merc_names = MercNames::All,
+                ("merc_others", v @ ("shown" | "hidden")) => c.merc_others = v == "shown",
+                ("merc_group", v @ ("shown" | "hidden")) => c.merc_group = v == "shown",
+                ("merc_raid", v @ ("shown" | "hidden")) => c.merc_raid = v == "shown",
+                ("coach_talk", v) => c.coach_talk = v == "on",
+                ("strafe_speed", v) => c.strafe_match = v == "forward",
+                ("minimap_spells", v) => c.minimap_spells_mine = v == "mine",
+                (k, v) if k.starts_with("minimap_color.") => {
+                    let row = crate::minimapcolor::KEYS.iter().position(|&r| r == &k["minimap_color.".len()..]);
+                    if let (Some(row), Some(choice)) = (row, crate::numcolor::from_key(v)) {
+                        c.minimap_colors[row] = choice;
+                    }
+                }
                 ("chat_fade_seconds", v) => {
                     if let Ok(n) = v.parse::<u8>() && n <= 120 { c.chat_fade_seconds = n; }
                 }
                 ("chat_wake_on_message", "on") => c.chat_wake_on_message = true,
                 ("chat_wake_on_message", "off") => c.chat_wake_on_message = false,
+                ("chat_wake_any_tab", "on") => c.chat_wake_any_tab = true,
+                ("chat_wake_any_tab", "off") => c.chat_wake_any_tab = false,
                 ("inline_chat", "on") => c.inline_chat = true,
                 ("inline_chat", "off") => c.inline_chat = false,
-                (key @ ("hud_scale" | "nameplate_scale" | "chat_width" | "chat_rows" | "chat_opacity"), v) => {
+                (key @ ("hud_scale" | "nameplate_scale" | "controller_hud_scale" | "controller_nameplate_scale" | "chat_width" | "chat_rows" | "chat_opacity" | "hotkey_label_scale" | "chat_text_size"), v) => {
                     let (field, range) = match key {
-                        "hud_scale" => (&mut c.hud_scale, 50..=150),
-                        "nameplate_scale" => (&mut c.nameplate_scale, 50..=200),
+                        "hud_scale" => (&mut c.hud_scale, HUD_SCALE_MIN..=HUD_SCALE_MAX),
+                        "controller_hud_scale" => (&mut c.controller_hud_scale, HUD_SCALE_MIN..=HUD_SCALE_MAX),
+                        "controller_nameplate_scale" => (&mut c.controller_nameplate_scale, NAMEPLATE_MIN..=200),
+                        "nameplate_scale" => (&mut c.nameplate_scale, NAMEPLATE_MIN..=200),
                         "chat_width" => (&mut c.chat_width, 50..=125),
                         "chat_rows" => (&mut c.chat_rows, 3..=12),
+                        "hotkey_label_scale" => (&mut c.hotkey_label_scale, HOTKEY_LABEL_MIN..=100),
+                        "chat_text_size" => (&mut c.chat_text_size, CHAT_TEXT_MIN..=CHAT_TEXT_MAX),
                         _ => (&mut c.chat_opacity, 0..=100),
                     };
                     if let Some(n) = v.parse::<u8>().ok().filter(|n| range.contains(n)) {
@@ -2116,6 +3495,8 @@ impl ClientOptions {
                 ("chat_always", "off") => c.chat_always = false,
                 ("stacked_bars", "on") => c.stacked_bars = true,
                 ("stacked_bars", "off") => c.stacked_bars = false,
+                ("second_item_bar", "on") => c.second_item_bar = true,
+                ("second_item_bar", "off") => c.second_item_bar = false,
                 ("spell_bar_opacity", v) => {
                     if let Some(o) = v.parse::<u8>().ok().filter(|o| *o <= 100 && o % 10 == 0) {
                         c.spell_bar_opacity = o;
@@ -2133,6 +3514,8 @@ impl ClientOptions {
                 }
                 ("pets_pass", "on") => c.pets_pass = true,
                 ("pets_pass", "off") => c.pets_pass = false,
+                ("players_pass", "on") => c.players_pass = true,
+                ("players_pass", "off") => c.players_pass = false,
                 ("shared_shortcuts", "on") => c.shared_shortcuts = true,
                 ("shared_shortcuts", "off") => c.shared_shortcuts = false,
                 ("auto_save_options", "on") => c.auto_save = true,
@@ -2153,6 +3536,8 @@ impl ClientOptions {
                         c.profanity_filter = p;
                     }
                 }
+                ("merc_numbers", "on") => c.merc_numbers = true,
+                ("merc_numbers", "off") => c.merc_numbers = false,
                 ("map", "on") => c.map = true,
                 ("map", "off") => c.map = false,
                 ("minimap", "on") => c.minimap = true,
@@ -2173,11 +3558,14 @@ impl ClientOptions {
                 ("map_markers", "on") => c.map_markers = true,
                 ("map_markers", "off") => c.map_markers = false,
                 ("map_towns", "on") => c.map_towns = true,
+                ("town_map", "on") => c.town_map = true,
+                ("town_map", "off") => c.town_map = false,
                 ("map_towns", "off") => c.map_towns = false,
                 ("quest_helper", "on") => c.quest_helper = true,
                 ("quest_helper", "off") => c.quest_helper = false,
                 ("quest_markers", "on") => c.quest_markers = true,
                 ("quest_markers", "off") => c.quest_markers = false,
+                ("quest_filter", v) => c.quest_filter = crate::map::quests::Filter::from_key(v),
                 ("quest_tracker", "on") => c.quest_tracker = true,
                 ("quest_tracker", "off") => c.quest_tracker = false,
                 ("overlapping_names", "show") => c.overlapping_names = true,
@@ -2191,8 +3579,40 @@ impl ClientOptions {
                         c.flora = v;
                     }
                 }
+                ("foliage_density", v) => {
+                    if let Ok(v @ 1..=vi::flora::DENSITY_MOST) = v.parse::<u8>() {
+                        c.foliage_density = v;
+                    }
+                }
+                ("foliage_reacts", "on") => c.foliage_reacts = true,
+                ("foliage_distance", v) => {
+                    if let Some(v) = v.parse::<u16>().ok().filter(|v| FOLIAGE_DISTANCES.contains(v)) {
+                        c.foliage_distance = v;
+                    }
+                }
+                ("world_distance", v) => {
+                    if let Some(v) = v.parse::<u16>().ok().filter(|v| WORLD_DISTANCES.contains(v)) {
+                        c.world_distance = v;
+                    }
+                }
+                ("master_volume", v) => {
+                    if let Ok(v @ 0..=100) = v.parse::<u8>() {
+                        c.master_volume = v;
+                    }
+                }
+                ("foliage_reacts", "off") => c.foliage_reacts = false,
+                ("improved_water", "on") => c.improved_water = true,
+                ("improved_water", "off") => c.improved_water = false,
+                ("character_reflections", "on") => c.character_reflections = true,
+                ("character_reflections", "off") => c.character_reflections = false,
+                ("map_hd", "on") => c.map_hd = true,
+                ("map_hd", "off") => c.map_hd = false,
+                ("improved_sky", "on") => c.improved_sky = true,
+                ("improved_sky", "off") => c.improved_sky = false,
                 ("shadows", "on") => c.shadows = true,
                 ("shadows", "off") => c.shadows = false,
+                ("feet_on_slopes", "on") => c.feet_on_slopes = true,
+                ("feet_on_slopes", "off") => c.feet_on_slopes = false,
                 ("environment", v) => {
                     if let Some(v) = share_of(v) {
                         c.environment = v;
@@ -2207,26 +3627,75 @@ impl ClientOptions {
                 ("ground_fog", "exact") => c.ps2_fog = false,
                 ("particles", "ps2") => c.ps2_particles = true,
                 ("particles", "exact") => c.ps2_particles = false,
+                ("spell_effects", v) => {
+                    if let Some(n) = v.parse::<u8>().ok().filter(|n| (SPELL_FX_GAME..=SPELL_FX_MAX).contains(n)) {
+                        c.spell_effects = n;
+                    }
+                }
                 ("ambient_occlusion", "on") => c.ambient_occlusion = true,
                 ("ambient_occlusion", "off") => c.ambient_occlusion = false,
+                ("texture_filtering", v) => {
+                    if let Some(n) = v.parse::<u8>().ok().filter(|n| render::ANISOTROPY_STEPS.contains(n)) {
+                        c.texture_filtering = n;
+                    }
+                }
+                ("edge_smoothing", "on") => c.edge_smoothing = true,
+                ("edge_smoothing", "off") => c.edge_smoothing = false,
+                ("glow", "on") => c.glow = render::finish::GlowLook::Halo,
+                ("glow", "full") => c.glow = render::finish::GlowLook::Full,
+                ("glow", "off") => c.glow = render::finish::GlowLook::Off,
+                ("terrain_blending", "on") => c.terrain_blending = true,
+                ("terrain_blending", "off") => c.terrain_blending = false,
+                ("procedural_grass", "on") => c.procedural_grass = true,
+                ("procedural_grass", "off") => c.procedural_grass = false,
+                ("wet_surfaces", "on") => c.wet_surfaces = true,
+                ("wet_surfaces", "off") => c.wet_surfaces = false,
+                ("material_detail", "on") => c.material_detail = true,
+                ("material_detail", "off") => c.material_detail = false,
+                ("hdr_lighting", "on") => c.hdr_lighting = true,
+                ("hdr_lighting", "off") => c.hdr_lighting = false,
                 ("sun_shadows", "on") => c.sun_shadows = true,
                 ("sun_shadows", "off") => c.sun_shadows = false,
                 ("light_shadows", "on") => c.light_shadows = true,
                 ("light_shadows", "off") => c.light_shadows = false,
+                ("ray_tracing", "on") => c.ray_tracing = true,
+                ("ray_tracing", "off") => c.ray_tracing = false,
+                ("traced_light", "sky") => c.traced_light = 1,
+                ("traced_light", "bounce") => c.traced_light = 2,
+                ("traced_light", "off") => c.traced_light = 0,
+                ("dark_places", "fill") => c.dark_places = 0,
+                ("dark_places", "torches") => c.dark_places = 1,
+                ("traced_reflections", "on") => c.traced_reflections = true,
+                ("traced_reflections", "off") => c.traced_reflections = false,
                 ("shadow_distance", v) => {
                     if let Some(d) = v.parse::<u16>().ok().filter(|d| (SHADOW_DISTANCE_GAME..=SHADOW_DISTANCE_MAX).contains(d)) {
                         c.shadow_distance = d;
                     }
                 }
-                ("dynamic_lighting", "on") => c.dynamic_lighting = true,
-                ("dynamic_lighting", "off") => c.dynamic_lighting = false,
-                ("loading", "longer") => c.loading_longer = true,
-                ("loading", "instant") => c.loading_longer = false,
-                ("render_scale", v) => {
-                    if let Some(k) = v.parse::<u8>().ok().filter(|k| RENDER_SCALES.contains(k)) {
-                        c.render_scale = k;
+                ("fov", v) => {
+                    if let Some(f) = v.parse::<u8>().ok().filter(|f| (FOV_MIN..=FOV_MAX).contains(f)) {
+                        c.fov = f;
                     }
                 }
+                ("max_brightness", v) => {
+                    if let Some(b) = v.parse::<u8>().ok().filter(|b| (MAX_BRIGHTNESS_MIN..=MAX_BRIGHTNESS_MAX).contains(b)) {
+                        c.max_brightness = b;
+                    }
+                }
+                ("saturation", v) => {
+                    if let Some(s) = v.parse::<u8>().ok().filter(|s| (SATURATION_MIN..=SATURATION_MAX).contains(s)) {
+                        c.saturation = s;
+                    }
+                }
+                ("dynamic_lighting", "on") => c.dynamic_lighting = true,
+                ("dynamic_lighting", "off") => c.dynamic_lighting = false,
+                ("personal_light", "on") => c.personal_light = true,
+                ("personal_light", "off") => c.personal_light = false,
+                ("loading", "longer") => c.loading_longer = true,
+                ("loading", "instant") => c.loading_longer = false,
+                // Render Scale (x2, x4) was taken out on 2026-12-08, too
+                // heavy: a kept line is read and the frame drawn at x1
+                ("render_scale", _) => {}
                 ("texture_packs", "on") => c.texture_packs = true,
                 ("texture_packs", "off") => c.texture_packs = false,
                 ("dump_textures", "on") => c.dump_textures = true,
@@ -2279,9 +3748,18 @@ impl ClientOptions {
                     }
                 }
                 ("touch_moves", v) => {
-                    let m: Vec<i16> = v.split(',').filter_map(|n| n.trim().parse::<i16>().ok().filter(|n| n.abs() <= TOUCH_MOVE_MOST)).collect();
+                    let m: Vec<i16> = v.split(',').filter_map(|n| n.trim().parse::<i16>().ok().filter(|n| (-TOUCH_MOVE_MOST..=TOUCH_MOVE_MOST).contains(n))).collect();
                     if m.len() == 6 && v.split(',').count() == 6 {
                         c.touch_moves = [[m[0], m[1]], [m[2], m[3]], [m[4], m[5]]];
+                    }
+                }
+                (k, v) if k.starts_with("touch_pos.") => {
+                    let axis = |s: &str| s.trim().parse::<u16>().ok().filter(|n| *n <= crate::touch::POSITION_MAX);
+                    if let Some(control) = crate::touch::Control::all().find(|c| c.name() == &k["touch_pos.".len()..])
+                        && let Some((x, y)) = v.split_once(',')
+                        && let (Some(x), Some(y)) = (axis(x), axis(y))
+                    {
+                        c.touch_positions[control.index()] = Some([x, y]);
                     }
                 }
                 ("touch_layout", "bottom") => c.touch_low_start = true,
@@ -2290,6 +3768,12 @@ impl ClientOptions {
                     let row = crate::numcolor::KEYS.iter().position(|&r| r == &k["number_color.".len()..]);
                     if let (Some(row), Some(choice)) = (row, crate::numcolor::from_key(v)) {
                         c.number_colors[row] = choice;
+                    }
+                }
+                (k, v) if k.starts_with("number_size.") => {
+                    let row = crate::numsize::KEYS.iter().position(|&r| r == &k["number_size.".len()..]);
+                    if let (Some(row), Some(n)) = (row, crate::numsize::from_key(v)) {
+                        c.number_sizes[row] = n;
                     }
                 }
                 (k, v) if k.starts_with("controller.") => {
@@ -2323,7 +3807,7 @@ impl ClientOptions {
     /// the lines the windows share (Controller Focus, Capture Controller,
     /// Sound in Background, Update Notices) left to client.opt.
     fn rows_text(self) -> String {
-        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [false; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
+        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
     }
 }
 
@@ -2361,16 +3845,17 @@ impl ClientOptions {
     /// those choices available when the player first selects the PC interface.
     pub(crate) fn display_ui(self) -> Self {
         if self.pc_mode { return self; }
-        Self { hud_scale: 100, nameplate_scale: 100, chat_width: 100, chat_rows: 5,
-            chat_opacity: 75, chat_fade_seconds: 0, chat_wake_on_message: false, inline_chat: false, chat_detached: [false; crate::chat::TABS], ..self }
+        Self { hud_scale: self.controller_hud_scale, nameplate_scale: self.controller_nameplate_scale, chat_width: 100, chat_rows: 5,
+            chat_opacity: 75, chat_fade_seconds: 0, chat_wake_on_message: false, chat_wake_any_tab: false, inline_chat: false, chat_detached: [false; crate::chat::TABS], ..self }
     }
 
     pub(crate) fn with_interface(self, ui: Self) -> Self {
         Self {
             pc_mode: ui.pc_mode, pc_action_rows: ui.pc_action_rows, ability_bars: ui.ability_bars, stacked_bars: ui.stacked_bars,
+            second_item_bar: ui.second_item_bar,
             spell_bar_opacity: ui.spell_bar_opacity, spell_bar_layout: ui.spell_bar_layout, utility_layout: ui.utility_layout,
             hud_scale: ui.hud_scale, nameplate_scale: ui.nameplate_scale,
-            chat_always: ui.chat_always, chat_width: ui.chat_width, chat_rows: ui.chat_rows, chat_opacity: ui.chat_opacity, chat_fade_seconds: ui.chat_fade_seconds, chat_wake_on_message: ui.chat_wake_on_message,
+            chat_always: ui.chat_always, chat_width: ui.chat_width, chat_rows: ui.chat_rows, chat_opacity: ui.chat_opacity, chat_fade_seconds: ui.chat_fade_seconds, chat_wake_on_message: ui.chat_wake_on_message, chat_wake_any_tab: ui.chat_wake_any_tab,
             inline_chat: ui.inline_chat, chat_tabs: ui.chat_tabs, chat_tab_names: ui.chat_tab_names, chat_detached: ui.chat_detached,
             chat_pane_sizes: ui.chat_pane_sizes,
             health_numbers: ui.health_numbers, ..self
@@ -2496,10 +3981,14 @@ thread_local! {
     static CLIENT: Cell<Option<(usize, ClientOptions)>> = const { Cell::new(None) };
     /// The frame rate when none was chosen (`set_platform_rate`).
     static PLATFORM_RATE: Cell<FrameRate> = const { Cell::new(FrameRate::Display) };
+    /// The device's preset (`note_device`), none before its adapter is made.
+    static RECOMMENDED: Cell<Option<crate::presets::Preset>> = const { Cell::new(None) };
     /// When the next capped frame is due (`now_ms`'s clock).
     static FRAME_DUE: Cell<f64> = const { Cell::new(0.0) };
     /// The display's refresh, in ms (`set_display_refresh`).
     static DISPLAY_GAP: Cell<f64> = const { Cell::new(1000.0 / 60.0) };
+    /// Whether this window is not the one in front (`set_in_back`, natively).
+    static IN_BACK: Cell<bool> = const { Cell::new(false) };
     /// What the windows share as `client.opt` last had it (`look_shared`):
     /// Capture Controller, Sound in Background and Update Notices.
     static FILE_SHARED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
@@ -2561,29 +4050,32 @@ pub mod qol {
     /// The Quest Helper: the guide, the tracker, the map's and the minimap's
     /// quest marks and the marks over quest NPCs' heads.
     pub const QUEST_HELPER: u32 = 1 << 1;
-    /// A target's level in the target box (Target Level).
+    /// Extra target information (Target Level and Target of Target).
     pub const TARGET_LEVEL: u32 = 1 << 2;
     /// The DPS meter.
     pub const DPS_METER: u32 = 1 << 3;
     /// Number Colors and Merc Colors: every number the game's colour.
     pub const NUMBER_COLORS: u32 = 1 << 4;
     /// Character > Summary's stat caps ("346/435"): the value alone and the
-    /// game's column widths (`trainer`).
+    /// game's column widths (`trainer`); and the Stat Window (`statwnd`).
     pub const STAT_CAPS: u32 = 1 << 5;
     /// Others' power under their health (Power Bars), and the health numbers
     /// over the bars (Health Numbers).
     pub const POWER_BARS: u32 = 1 << 6;
-    /// The buff window: the game's effects strip.
+    /// The buff window: the game's effects strip (and its Buff Timers).
     pub const BUFF_WINDOW: u32 = 1 << 7;
     /// The pet's effects under its bar (Pet Effects).
     pub const PET_EFFECTS: u32 = 1 << 8;
-    /// Auto-cast on the quick bars and Auto Target.
+    /// Auto-cast on the quick bars and Auto Target (and Mouseover Casting,
+    /// Auto Loot and Attack With Abilities, the client's other automation;
+    /// Coach Talk on Arrival, and Strafe Speed's Match Forward, a change to
+    /// the walk the game's own UI keeps out: Live petition 5633).
     pub const AUTO_CAST: u32 = 1 << 9;
     /// Item links in chat (Item Links) OFF BY DEFAULT, not locked: read from
     /// `item_links_here`, the player's to turn there (plain names until then).
     pub const ITEM_LINKS: u32 = 1 << 10;
     /// Ability Bars 3 and 4 and Stacked Spell Bars: the game's two bars, its
-    /// carousel.
+    /// carousel (and its slots' own icons: Item Slot Icons at Slot).
     pub const SPELL_BARS: u32 = 1 << 11;
     /// An [OG] account's (go-eqoa-server's `world.og_accounts`; the owner,
     /// 2026-11-18: "[OG] tag shows players you opt-out of the QoL changes to
@@ -2627,13 +4119,15 @@ pub mod qol {
     pub fn of_item(item: i32) -> Option<u32> {
         Some(match item {
             44 | 45 | 85 => QUEST_HELPER,
-            70..=72 => DPS_METER,
-            64..=69 | 80 | 81 => NUMBER_COLORS,
+            crate::options::TARGET_OF_TARGET => TARGET_LEVEL,
+            70..=72 | crate::options::DPS_COLUMNS | crate::options::DPS_SORT | crate::options::DPS_HIDE_MERCS | crate::options::DPS_MERC_ROWS | crate::options::DPS_LINES => DPS_METER,
+            64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM | crate::options::COMBAT_TEXT => NUMBER_COLORS,
             86 | crate::options::HEALTH_NUMBERS => POWER_BARS,
-            83 => BUFF_WINDOW,
-            58 | crate::options::GROUP_EFFECTS => PET_EFFECTS,
-            78 | 79 => AUTO_CAST,
-            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE => SPELL_BARS,
+            83 | crate::options::BUFF_TIMERS | crate::options::BLOOD_COUNT => BUFF_WINDOW,
+            crate::options::STAT_WINDOW => STAT_CAPS,
+            58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
+            78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
+            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
             _ => return None,
         })
     }
@@ -2653,6 +4147,10 @@ pub mod qol {
         if off(LOCKED) && ((off(MAP) && matches!(item, 41 | 42)) || (off(ITEM_LINKS) && item == 73)) {
             return true;
         }
+        // the Bags grid and Compare Gear: the game's list on an [OG] account
+        if off(LOCKED) && matches!(item, crate::options::INVENTORY_STYLE | crate::options::BAG_SORT | crate::options::COMPARE_GEAR) {
+            return true;
+        }
         of_item(item).is_some_and(off)
     }
 
@@ -2666,30 +4164,41 @@ pub mod qol {
         }
         if off(TARGET_LEVEL) {
             c.target_level = false;
+            c.target_of_target_bar = false;
+        }
+        if off(STAT_CAPS) {
+            c.stat_window = false;
         }
         if off(DPS_METER) {
             c.dps_meter = false;
+            c.dps_hide_mercenary = false;
+            c.dps_merc_rows = false;
         }
         if off(NUMBER_COLORS) {
             c.number_colors = [0; crate::numcolor::ROWS];
+            c.combat_text = crate::damage::Layout::Classic;
         }
         if off(POWER_BARS) {
             (c.power_bars, c.health_numbers) = (false, false);
         }
         if off(BUFF_WINDOW) {
-            c.buff_window = false;
+            (c.buff_window, c.buff_timers, c.blood_count) = (false, false, false);
         }
         if off(PET_EFFECTS) {
-            (c.pet_effects, c.group_effects) = (false, false);
+            (c.pet_effects, c.group_effects, c.npc_debuffs) = (false, false, super::DebuffIcons::Off);
         }
         if off(AUTO_CAST) {
-            (c.auto_cast, c.auto_target) = (false, false);
+            (c.auto_cast, c.auto_target, c.mouseover_cast, c.auto_loot, c.attack_abilities) = (false, false, super::MouseoverCast::Off, false, false);
+            c.auto_heal_group = false;
+            c.auto_target_swap = false;
+            (c.coach_talk, c.strafe_match) = (false, false);
         }
         if off(ITEM_LINKS) {
             c.item_links = c.item_links_here && !off(LOCKED);
         }
         if off(SPELL_BARS) {
             (c.ability_bars, c.stacked_bars, c.spell_bar_layout, c.utility_layout) = (super::ABILITY_BARS_GAME, false, crate::hudmenu::Layout::Stacked, crate::hudmenu::UtilityLayout::UpperLeft);
+            (c.item_icons, c.spell_cooldowns, c.second_item_bar) = (false, false, false);
         }
         c
     }
@@ -2708,9 +4217,15 @@ pub mod qol {
         }
         if off(TARGET_LEVEL) {
             v.target_level = kept.target_level;
+            v.target_of_target_bar = kept.target_of_target_bar;
+        }
+        if off(STAT_CAPS) {
+            v.stat_window = kept.stat_window;
         }
         if off(DPS_METER) {
             v.dps_meter = kept.dps_meter;
+            v.dps_hide_mercenary = kept.dps_hide_mercenary;
+            v.dps_merc_rows = kept.dps_merc_rows;
         }
         if off(NUMBER_COLORS) {
             v.number_colors = kept.number_colors;
@@ -2719,13 +4234,16 @@ pub mod qol {
             (v.power_bars, v.health_numbers) = (kept.power_bars, kept.health_numbers);
         }
         if off(BUFF_WINDOW) {
-            v.buff_window = kept.buff_window;
+            (v.buff_window, v.buff_timers, v.blood_count) = (kept.buff_window, kept.buff_timers, kept.blood_count);
         }
         if off(PET_EFFECTS) {
-            (v.pet_effects, v.group_effects) = (kept.pet_effects, kept.group_effects);
+            (v.pet_effects, v.group_effects, v.npc_debuffs) = (kept.pet_effects, kept.group_effects, kept.npc_debuffs);
         }
         if off(AUTO_CAST) {
-            (v.auto_cast, v.auto_target) = (kept.auto_cast, kept.auto_target);
+            (v.auto_cast, v.auto_target, v.mouseover_cast, v.auto_loot, v.attack_abilities) = (kept.auto_cast, kept.auto_target, kept.mouseover_cast, kept.auto_loot, kept.attack_abilities);
+            v.auto_heal_group = kept.auto_heal_group;
+            v.auto_target_swap = kept.auto_target_swap;
+            (v.coach_talk, v.strafe_match) = (kept.coach_talk, kept.strafe_match);
         }
         if off(ITEM_LINKS) {
             v.item_links_here = if off(LOCKED) { kept.item_links_here } else { v.item_links };
@@ -2733,14 +4251,14 @@ pub mod qol {
         }
         if off(SPELL_BARS) {
             (v.ability_bars, v.stacked_bars, v.spell_bar_layout, v.utility_layout) = (kept.ability_bars, kept.stacked_bars, kept.spell_bar_layout, kept.utility_layout);
+            (v.item_icons, v.spell_cooldowns, v.second_item_bar) = (kept.item_icons, kept.spell_cooldowns, kept.second_item_bar);
         }
         v
     }
 }
 
-/// The frame rate when the player chose none: a page on WebGL2 keeps 30
-/// (`web::gfx`), everything else the display's.
-#[cfg(any(target_arch = "wasm32", test))]
+/// The frame rate used until the player chooses one in Video options.
+#[cfg(any(target_os = "android", target_arch = "wasm32", test))]
 pub fn set_platform_rate(r: FrameRate) {
     PLATFORM_RATE.with(|p| p.set(r));
 }
@@ -2807,6 +4325,11 @@ pub fn screen_shake() -> bool {
     client().screen_shake
 }
 
+/// A/D Keys now: true when A and D turn (`ClientOptions::ad_turn`).
+pub fn ad_turn() -> bool {
+    client().ad_turn
+}
+
 /// VSync now: the player's natively, always on in a page (the browser
 /// paces its frames).
 pub fn vsync() -> bool {
@@ -2826,6 +4349,25 @@ pub fn capture() -> bool {
 }
 
 /// Sound in Background now: one setting for every window of the client.
+/// Master Volume's steps, in percent: finer near silence, where a step is
+/// heard most.
+pub const MASTER_VOLUMES: [u8; 16] = [0, 1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/// Master Volume a step down (`d` < 0) or up from `v`, stopping at the ends
+/// (a value kept off the steps goes to the next one its way).
+pub fn master_volume_step(v: u8, d: i32) -> u8 {
+    if d < 0 {
+        MASTER_VOLUMES.iter().rev().copied().find(|&s| s < v).unwrap_or(v)
+    } else {
+        MASTER_VOLUMES.iter().copied().find(|&s| s > v).unwrap_or(v)
+    }
+}
+
+/// Master Volume now, as a gain (1 the game's).
+pub fn master_gain() -> f32 {
+    client().master_volume.min(100) as f32 / 100.0
+}
+
 pub fn background_sound() -> bool {
     client().background_sound
 }
@@ -2876,9 +4418,213 @@ pub fn group_effects() -> bool {
     client().group_effects
 }
 
+/// Debuff Icons: the player's effects on creatures shown anywhere (the server
+/// asked for them: `Session::agree_npc_debuffs`).
+pub fn npc_debuffs() -> bool {
+    client().npc_debuffs != DebuffIcons::Off
+}
+
+/// Debuff Icons' place now (`DebuffIcons`).
+pub fn debuff_icons() -> DebuffIcons {
+    client().npc_debuffs
+}
+
+/// Where Debuff Icons shows the player's effects on creatures (petitions 2997,
+/// 3020).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebuffIcons {
+    /// the target's, in the target box beside its con (`hud`)
+    #[default]
+    Target,
+    /// every creature's, under its name plate (`play::debuff_quads`)
+    Plate,
+    Off,
+}
+
+impl DebuffIcons {
+    pub fn name(self) -> &'static str {
+        match self {
+            DebuffIcons::Target => "Target Window",
+            DebuffIcons::Plate => "Name Plate",
+            DebuffIcons::Off => "Off",
+        }
+    }
+
+    /// The next (`d` > 0) or the one before.
+    pub fn step(self, d: i32) -> Self {
+        let all = [DebuffIcons::Target, DebuffIcons::Plate, DebuffIcons::Off];
+        let i = all.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        all[(i + d.signum()).rem_euclid(3) as usize]
+    }
+}
+
 /// Buff Window: the client's own effects window (`buffwnd`).
 pub fn buff_window() -> bool {
     client().buff_window
+}
+
+/// Buff Timers: the Buff Window's icons carry their time left (`buffwnd`).
+pub fn buff_timers() -> bool {
+    client().buff_timers
+}
+
+/// Blood Count on (`ClientOptions::blood_count`).
+pub fn blood_count() -> bool {
+    client().blood_count
+}
+
+/// Stat Window: the client's panel of the stat channel (`statwnd`).
+pub fn stat_window() -> bool {
+    client().stat_window
+}
+
+/// Compare Gear (petition 3118, `compare`): where the comparison is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompareGear {
+    /// in the Bags grid only
+    #[default]
+    Bags,
+    /// in the Bags grid and the Retail List, and beside an item inspected
+    /// outside the pack: a chat link's, a merchant's, an auction's
+    /// (`compare::Inspection`, Heirloom ticket 4032)
+    Always,
+    Off,
+}
+
+impl CompareGear {
+    pub fn name(self) -> &'static str {
+        match self {
+            CompareGear::Bags => "Bags Only",
+            CompareGear::Always => "Always",
+            CompareGear::Off => "Off",
+        }
+    }
+
+    /// The next (`d` > 0) or the one before.
+    pub fn step(self, d: i32) -> Self {
+        let all = [CompareGear::Bags, CompareGear::Always, CompareGear::Off];
+        let i = all.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        all[(i + d.signum()).rem_euclid(3) as usize]
+    }
+}
+
+/// Inventory Style at Bags: the pack as a grid (`bags`). An [OG] account's
+/// (`qol::LOCKED`, the owner's "opt-out of the QoL changes") is the game's
+/// list whatever is kept.
+pub fn inventory_bags() -> bool {
+    client().inventory_bags && !qol::off(qol::LOCKED)
+}
+
+/// Bag Sort now.
+pub fn bag_sort() -> crate::bags::Sort {
+    client().bag_sort
+}
+
+/// Bag Sort turned and kept (the Bags grid's own Sort button), as Save
+/// Changes keeps it.
+pub fn set_bag_sort(sort: crate::bags::Sort) -> Result<(), String> {
+    set_client(ClientOptions { bag_sort: sort, ..client() });
+    save_client()
+}
+
+/// Bank Sort now (petition 3843).
+pub fn bank_sort() -> crate::bank::Sort {
+    client().bank_sort
+}
+
+/// Bank Sort turned and kept (the bank's Sort button, or its ○), as Bag
+/// Sort is.
+pub fn set_bank_sort(sort: crate::bank::Sort) -> Result<(), String> {
+    set_client(ClientOptions { bank_sort: sort, ..client() });
+    save_client()
+}
+
+/// Whether the comparison is drawn in the view shown (`bags` the grid's):
+/// never on an [OG] account's.
+pub fn compare_gear(bags: bool) -> bool {
+    !qol::off(qol::LOCKED)
+        && match client().compare_gear {
+            CompareGear::Bags => bags,
+            CompareGear::Always => true,
+            CompareGear::Off => false,
+        }
+}
+
+/// Mouseover Casting's order (petition 2960, `Play::mouseover_target`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseoverCast {
+    #[default]
+    Off,
+    /// the friend under the mouse before the target
+    MouseoverFirst,
+    /// the target when it is a friend, else the friend under the mouse
+    TargetFirst,
+}
+
+impl MouseoverCast {
+    pub fn name(self) -> &'static str {
+        match self {
+            MouseoverCast::Off => "Off",
+            MouseoverCast::MouseoverFirst => "Mouseover First",
+            MouseoverCast::TargetFirst => "Target First",
+        }
+    }
+
+    /// The next (`d` > 0) or the one before.
+    pub fn step(self, d: i32) -> Self {
+        let all = [MouseoverCast::Off, MouseoverCast::MouseoverFirst, MouseoverCast::TargetFirst];
+        let i = all.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        all[(i + d.signum()).rem_euclid(3) as usize]
+    }
+}
+
+/// Mouseover Casting now.
+pub fn mouseover_cast() -> MouseoverCast {
+    client().mouseover_cast
+}
+
+/// Spell Cooldowns: the bars' icons show their recast time (`hudmenu`).
+pub fn spell_cooldowns() -> bool {
+    client().spell_cooldowns
+}
+
+/// The smallest Hotkey Label Size % (petition 2945).
+pub const HOTKEY_LABEL_MIN: u8 = 40;
+
+/// Hotkey Label Size %: the most of the font the PC bars' key names are drawn
+/// at (`hudmenu::shortcut_label` fits them to their slot's top half).
+/// Chat Text Size's least, the game's and most (`ClientOptions::chat_text_size`):
+/// the game's is ArialUI's own height, every chat row 4 less (17).
+pub const CHAT_TEXT_MIN: u8 = 14;
+pub const CHAT_TEXT_GAME: u8 = 21;
+pub const CHAT_TEXT_MAX: u8 = 32;
+
+/// The chat windows' text height (Chat Text Size), in frame pixels.
+pub fn chat_text_size() -> u8 {
+    client().chat_text_size.clamp(CHAT_TEXT_MIN, CHAT_TEXT_MAX)
+}
+
+/// Chat Text Size over the game's: what the chat's text is scaled by
+/// (`ui::TextScale`), 1 at the game's.
+pub fn chat_text_scale() -> f32 {
+    f32::from(chat_text_size()) / f32::from(CHAT_TEXT_GAME)
+}
+
+pub fn hotkey_label_scale() -> f32 {
+    f32::from(client().hotkey_label_scale.clamp(HOTKEY_LABEL_MIN, 100)) / 100.0
+}
+
+/// Item Slot Icons at Item: an item quick slot shows its item's own icon
+/// (`hudmenu`).
+pub fn item_icons() -> bool {
+    client().item_icons
+}
+
+/// The Stat Window shown or hidden (F4, `/stats`), kept as Save Changes keeps
+/// it.
+pub fn set_stat_window(on: bool) -> Result<(), String> {
+    set_client(ClientOptions { stat_window: on, ..client() });
+    save_client()
 }
 
 /// Quest Markers over the heads: the "!" and "?" over quest NPCs' names
@@ -2891,6 +4637,10 @@ pub fn head_marks() -> bool {
 /// offers it (`hud::draw_target`).
 pub fn target_level() -> bool {
     client().target_level
+}
+
+pub fn target_of_target_bar() -> bool {
+    client().target_of_target_bar
 }
 
 /// Power Bars: others' power under their health in the group's bars, the
@@ -2912,8 +4662,94 @@ pub fn raid_mercs() -> bool {
 }
 
 /// Loading Tips: a tip on every loading screen (`tips`).
+pub fn point_popups() -> bool {
+    client().point_popups
+}
+
+/// Loading Tips: a line on every loading screen.
 pub fn loading_tips() -> bool {
     client().loading_tips
+}
+
+/// Own Name Plate now (petition 3081).
+pub fn own_plate() -> bool {
+    client().own_plate
+}
+
+/// Mercenary Names now: whose mercs' name plates are drawn.
+pub fn merc_names() -> MercNames {
+    client().merc_names
+}
+
+/// Mercenaries > Visibility now: whether others', the group's and the
+/// raid's mercs are drawn (others' Hidden by default, the others Shown).
+pub fn mercs_shown() -> (bool, bool, bool) {
+    let c = client();
+    (c.merc_others, c.merc_group, c.merc_raid)
+}
+
+/// Others' Mercs set by a typed /hide mercs or /show mercs
+/// (`Play::note_typed_hide_mercs`), kept at once as the HUD Scale is.
+pub fn keep_merc_others(shown: bool) {
+    let c = kept_client();
+    if c.merc_others == shown {
+        return;
+    }
+    let next = ClientOptions { merc_others: shown, ..c };
+    CLIENT.with(|k| k.set(Some((cache_key(), next))));
+    if let Err(e) = write_client(next) {
+        crate::say(&format!("Others' Mercs was not kept: {e}"));
+    }
+}
+
+/// Mercenary Names (Mercenaries > Visibility): which mercenaries' name plates (and the
+/// hirer's tag under them) are drawn. Only mercs the server names as mercs
+/// (0x7E5B); a merc's pet, an NPC or a player keeps its plate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MercNames {
+    /// every merc's, as before
+    #[default]
+    Show,
+    /// the player's own merc's only (the server names its hirer)
+    Others,
+    /// none
+    All,
+}
+
+impl MercNames {
+    pub fn name(self) -> &'static str {
+        match self {
+            MercNames::Show => "Show",
+            MercNames::Others => "Hide Others",
+            MercNames::All => "Hide All",
+        }
+    }
+
+    /// The next (`d` > 0) or the one before.
+    pub fn step(self, d: i32) -> Self {
+        let all = [MercNames::Show, MercNames::Others, MercNames::All];
+        let i = all.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        all[(i + d.signum()).rem_euclid(3) as usize]
+    }
+}
+
+/// Coach Talk on Arrival now (petition 3091): off where the server turns the
+/// automation off (`qol::AUTO_CAST`).
+pub fn coach_talk() -> bool {
+    client().coach_talk
+}
+
+/// Strafe Speed's Match Forward now (petition 5633): off where the server
+/// turns the automation off (`qol::AUTO_CAST`).
+pub fn strafe_match() -> bool {
+    client().strafe_match
+}
+
+/// Minimap Colors now (petition 3092): each role's choice, and Spell
+/// Merchants Shown's My Class.
+pub fn minimap_colors() -> ([crate::numcolor::Choice; crate::minimapcolor::ROLES], bool) {
+    let c = client();
+    (c.minimap_colors, c.minimap_spells_mine)
 }
 
 /// Number Colors now: each row's choice (`numcolor`).
@@ -2921,9 +4757,26 @@ pub fn number_colors() -> [crate::numcolor::Choice; crate::numcolor::ROWS] {
     client().number_colors
 }
 
+/// Combat Text now: the game's numbers or Split Rows (`damage`); the game's
+/// where the server turns Number Colors off (an [OG] account).
+pub fn combat_text() -> crate::damage::Layout {
+    client().combat_text
+}
+
+/// The floating numbers' sizes now, in percent (`numsize`).
+pub fn number_sizes() -> [u8; crate::numsize::ROWS] {
+    client().number_sizes
+}
+
 /// The DPS Meter (`dpsmeter`).
 pub fn dps_meter() -> bool {
     client().dps_meter
+}
+
+/// The Faction Tracker (`factiontrack`): on, and how it shows the standing.
+pub fn faction_track() -> (bool, crate::factiontrack::Style) {
+    let c = client();
+    (c.faction_track, c.faction_track_style)
 }
 
 /// Item Links (`itemlink`).
@@ -2941,9 +4794,38 @@ pub fn auto_target() -> bool {
     client().auto_target
 }
 
+/// Auto-Cast Group Heals (Heirloom petition 3915), off where the server
+/// turns auto-cast off (`qol::AUTO_CAST`).
+pub fn auto_heal_group() -> bool {
+    client().auto_heal_group
+}
+
+/// Auto Target Swap (Heirloom petition 3921), off where the server turns
+/// auto-cast off (`qol::AUTO_CAST`).
+pub fn auto_target_swap() -> bool {
+    client().auto_target_swap
+}
+
 /// Weapon Swap Back (work board 1581).
 pub fn weapon_swap_back() -> bool {
     client().weapon_swap_back
+}
+
+/// Auto Weapon Swap (jibrish, 2026-12-07).
+pub fn auto_weapon_swap() -> bool {
+    client().auto_weapon_swap
+}
+
+/// Auto Loot (Heirloom petition 3008), off where the server turns
+/// auto-cast off (`qol::AUTO_CAST`).
+pub fn auto_loot() -> bool {
+    client().auto_loot
+}
+
+/// Attack With Abilities (Heirloom petition 3015), off where the server
+/// turns auto-cast off (`qol::AUTO_CAST`).
+pub fn attack_abilities() -> bool {
+    client().attack_abilities
 }
 
 /// R2 Channel Switch (Extended > UI > Chat; the server owner, 2026-11-18).
@@ -2998,6 +4880,11 @@ pub fn profanity_filter() -> Profanity {
     client().profanity_filter
 }
 
+/// Mercenary Numbers (Extended > Mercenaries > Numbers & DPS Meter): mercenaries' floating numbers drawn.
+pub fn merc_numbers() -> bool {
+    client().merc_numbers
+}
+
 /// Map Pointer: what the player's dart on the minimap and the map turns
 /// with (`map::Pointer`).
 pub fn map_pointer() -> crate::map::Pointer {
@@ -3007,6 +4894,29 @@ pub fn map_pointer() -> crate::map::Pointer {
 /// What the DPS Meter shows (`dpsmeter::View`).
 pub fn dps_view() -> crate::dpsmeter::View {
     client().dps_view
+}
+
+/// DPS Meter Columns.
+pub fn dps_columns() -> crate::dpsmeter::Columns {
+    client().dps_columns
+}
+
+/// DPS Meter Sort, as the columns shown let it be.
+pub fn dps_sort() -> crate::dpsmeter::Metric {
+    let c = client();
+    c.dps_sort.fit(c.dps_columns)
+}
+
+pub fn toggle_dps_hide_mercenary() {
+    let mut c = client();
+    c.dps_hide_mercenary = !c.dps_hide_mercenary;
+    set_client(c);
+}
+
+pub fn toggle_dps_merc_rows() {
+    let mut c = client();
+    c.dps_merc_rows = !c.dps_merc_rows;
+    set_client(c);
 }
 
 /// What the windows share as another window saved it (Capture Controller,
@@ -3118,6 +5028,21 @@ pub fn map_towns() -> bool {
     client().map_towns
 }
 
+/// Feet on Slopes now (`ClientOptions::feet_on_slopes`, `feet`).
+pub fn feet_on_slopes() -> bool {
+    client().feet_on_slopes
+}
+
+/// HD Map now (`ClientOptions::map_hd`).
+pub fn map_hd() -> bool {
+    client().map_hd
+}
+
+/// Town Map First now (`ClientOptions::town_map`).
+pub fn town_map() -> bool {
+    client().town_map
+}
+
 /// The map's town names turned (its own key), and kept at once.
 pub fn set_map_towns(on: bool) -> Result<(), String> {
     let mut c = client();
@@ -3144,6 +5069,21 @@ pub fn quest_markers() -> bool {
 pub fn set_quest_markers(on: bool) -> Result<(), String> {
     let mut c = client();
     c.quest_markers = on;
+    set_client(c);
+    save_client()
+}
+
+/// The map's quest filter (its Quests list).
+pub fn quest_filter() -> crate::map::quests::Filter {
+    client().quest_filter
+}
+
+/// The map's quest filter taken from its Quests list, the marks shown with
+/// it, kept at once.
+pub fn set_quest_filter(f: crate::map::quests::Filter) -> Result<(), String> {
+    let mut c = client();
+    c.quest_filter = f;
+    c.quest_markers = true;
     set_client(c);
     save_client()
 }
@@ -3194,11 +5134,23 @@ pub fn loading_longer() -> bool {
     client().loading_longer
 }
 
-/// This window's Slow When Not Focused (petition 1634): its place's, off
-/// unless chosen.
+/// This window's Slow in Background (petition 1634): its place's, on unless
+/// turned off.
 pub fn slow_unfocused() -> bool {
     client().slow_unfocused[place()]
 }
+
+/// Natively, the window's loop says each turn whether this window is not
+/// the one in front (`input::Gamepads::in_front`: the focus, and no other
+/// window of the client come to the front since), for `frame_gap`. A page
+/// never says so: its pace in the back is the browser's.
+pub fn set_in_back(back: bool) {
+    IN_BACK.with(|b| b.set(back));
+}
+
+/// The most frames a second a window not in front draws with Slow in
+/// Background on: the game's own (`frames::FRAME_MS`).
+pub const BACK_GAP_MS: f64 = crate::frames::FRAME_MS;
 
 /// Changes it (the Extended page); kept only by Save Changes, beside the
 /// other windows' own.
@@ -3227,6 +5179,18 @@ pub fn set_focus(f: Focus) {
     let mut c = client();
     c.controller[place()] = f;
     set_client(c);
+}
+
+/// The world's levels through Brightness's curve (`curve`) and then Max
+/// Brightness (`ClientOptions::max_brightness`, percent of white): `None`
+/// where both leave the picture as drawn (no pass at all).
+pub fn levels(step: u8, max_brightness: u8) -> Option<[u8; 256]> {
+    let peak = max_brightness.clamp(MAX_BRIGHTNESS_MIN, MAX_BRIGHTNESS_MAX);
+    if peak == MAX_BRIGHTNESS_MAX {
+        return curve(step);
+    }
+    let base = curve(step).unwrap_or(std::array::from_fn(|k| k as u8));
+    Some(base.map(|v| (v as u32 * peak as u32 + 50) as u32 / 100).map(|v| v as u8))
 }
 
 /// The Frame Rate in effect: the player's, else the platform's.
@@ -3282,12 +5246,14 @@ fn take(due: f64, now: f64, gap: f64) -> Option<f64> {
 
 /// The gap the frames keep, in ms (0: none): the Frame Rate's; with the
 /// display's and VSync off, the display's refresh, so that a loop no present
-/// paces never spins through thousands of frames a second.
+/// paces never spins through thousands of frames a second; a window not in
+/// front with Slow in Background on, at least the game's own (`BACK_GAP_MS`).
 fn frame_gap() -> f64 {
-    match frame_rate().gap_ms() {
+    let g = match frame_rate().gap_ms() {
         0.0 if !vsync() => DISPLAY_GAP.with(|g| g.get()),
         g => g,
-    }
+    };
+    if IN_BACK.with(|b| b.get()) && slow_unfocused() { g.max(BACK_GAP_MS) } else { g }
 }
 
 /// Whether this frame is drawn under the Frame Rate: always without a cap;
@@ -3503,8 +5469,10 @@ pub mod testing {
         super::BINDS_KEPT.with(|c| *c.borrow_mut() = None);
         crate::multibox::testing::set_place(None);
         super::PLATFORM_RATE.with(|p| p.set(super::FrameRate::Display));
+        super::RECOMMENDED.with(|r| r.set(None));
         super::FRAME_DUE.with(|d| d.set(0.0));
         super::DISPLAY_GAP.with(|g| g.set(1000.0 / 60.0));
+        super::IN_BACK.with(|b| b.set(false));
         super::FILE_SHARED.with(|f| f.set(None));
         super::qol::set_off(0);
     }
@@ -3556,6 +5524,11 @@ mod tests {
         assert!(default.with_interface(wake).chat_wake_on_message);
         assert!(!ClientOptions { pc_mode: false, ..wake }.display_ui().chat_wake_on_message);
         assert!(!ClientOptions::from_text("chat_wake_on_message=invalid\n").chat_wake_on_message);
+        // Any Tab (petition 2953): off by default, kept, with the PC profile
+        assert!(!default.chat_wake_any_tab && !default.to_text().contains("chat_wake_any_tab"));
+        let any = ClientOptions { chat_wake_any_tab: true, ..wake };
+        assert!(ClientOptions::from_text(&any.to_text()).chat_wake_any_tab);
+        assert!(default.with_interface(any).chat_wake_any_tab);
     }
     use super::*;
 
@@ -3697,6 +5670,82 @@ mod tests {
         for key in ["hud_scale=", "nameplate_scale=", "chat_width=", "chat_rows=", "chat_opacity=", "inline_chat="] {
             assert!(!defaults.to_text().contains(key));
         }
+        // Inline Keyboard Chat on by default (petition 2943): Off is what is kept
+        assert!(defaults.inline_chat);
+        let off = ClientOptions { inline_chat: false, ..defaults };
+        assert!(off.to_text().contains("inline_chat=off\n"));
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+    }
+
+    /// The Controller interface's HUD Scale (petition 2912): its own key,
+    /// 50 to 150, written only when moved, what `display_ui` gives there;
+    /// the PC's `hud_scale` stays the PC's, and it is not an interface's
+    /// profile, so a switch there and back keeps it.
+    #[test]
+    fn controller_hud_scale_is_its_own() {
+        let d = ClientOptions::default();
+        assert_eq!(d.controller_hud_scale, 100);
+        assert!(!d.to_text().contains("controller_hud_scale"));
+        let c = ClientOptions { controller_hud_scale: 50, ..d };
+        assert!(c.to_text().contains("controller_hud_scale=50\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        for bad in ["controller_hud_scale=45", "controller_hud_scale=155", "controller_hud_scale=x"] {
+            assert_eq!(ClientOptions::from_text(bad).controller_hud_scale, 100, "{bad}");
+        }
+        let both = ClientOptions { hud_scale: 85, controller_hud_scale: 60, ..d };
+        assert_eq!(both.display_ui().hud_scale, 60, "Controller: its own");
+        assert_eq!(ClientOptions { pc_mode: true, ..both }.display_ui().hud_scale, 85, "PC: the PC's");
+        assert_eq!(ClientOptions { hud_scale: 85, ..d }.display_ui().hud_scale, 100, "an older file's hud_scale is not the Controller's");
+        testing::reset(false);
+        set_client(ClientOptions { controller_hud_scale: 70, ..client() });
+        write_client(client()).unwrap();
+        set_ui_mode(true).unwrap();
+        assert_eq!(client().display_ui().hud_scale, 85, "the PC's first default");
+        set_ui_mode(false).unwrap();
+        assert_eq!((client().display_ui().hud_scale, read_client().controller_hud_scale), (70, 70), "kept over the switch");
+        testing::reset(false);
+    }
+
+    /// The Controller interface's Nameplate Size (petition 2908, the owner's
+    /// of 2026-11-24): its own key, 30 to 200, written only when moved, what
+    /// `display_ui` gives there; an older file's `nameplate_scale` stays the
+    /// PC's, and a switch there and back keeps it.
+    #[test]
+    fn controller_nameplate_scale_is_its_own() {
+        let d = ClientOptions::default();
+        assert_eq!(d.controller_nameplate_scale, 100);
+        assert!(!d.to_text().contains("controller_nameplate_scale"));
+        let c = ClientOptions { controller_nameplate_scale: 30, ..d };
+        assert!(c.to_text().contains("controller_nameplate_scale=30\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        for bad in ["controller_nameplate_scale=29", "controller_nameplate_scale=201", "controller_nameplate_scale=x"] {
+            assert_eq!(ClientOptions::from_text(bad).controller_nameplate_scale, 100, "{bad}");
+        }
+        let both = ClientOptions { nameplate_scale: 150, controller_nameplate_scale: 40, ..d };
+        assert_eq!(both.display_ui().nameplate_scale, 40, "Controller: its own");
+        assert_eq!(ClientOptions { pc_mode: true, ..both }.display_ui().nameplate_scale, 150, "PC: the PC's");
+        assert_eq!(ClientOptions { nameplate_scale: 150, ..d }.display_ui().nameplate_scale, 100, "an older file's nameplate_scale is not the Controller's");
+        testing::reset(false);
+        set_client(ClientOptions { controller_nameplate_scale: 45, ..client() });
+        write_client(client()).unwrap();
+        set_ui_mode(true).unwrap();
+        assert_eq!(client().display_ui().nameplate_scale, 100, "the PC's own");
+        set_ui_mode(false).unwrap();
+        assert_eq!((client().display_ui().nameplate_scale, read_client().controller_nameplate_scale), (45, 45), "kept over the switch");
+        testing::reset(false);
+    }
+
+    /// Nameplate Size goes down to 30% (petition 2908), not below; the
+    /// default stays 100 and is not written.
+    #[test]
+    fn nameplate_size_goes_down_to_thirty() {
+        let d = ClientOptions::default();
+        assert_eq!(d.nameplate_scale, 100);
+        assert_eq!(ClientOptions::from_text("nameplate_scale=30").nameplate_scale, 30);
+        assert_eq!(ClientOptions::from_text("nameplate_scale=45").nameplate_scale, 45);
+        assert_eq!(ClientOptions::from_text("nameplate_scale=29").nameplate_scale, 100, "below the least: the default");
+        let c = ClientOptions { nameplate_scale: 30, ..d };
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
     }
 
     /// The keys and buttons: kept by Save Changes in keys.opt and read back
@@ -3725,6 +5774,7 @@ mod tests {
             ClientOptions::default(),
             ClientOptions { lod: false, brightness: 0, frame_rate: Some(FrameRate::Thirty), camera_distance: 8, ..Default::default() },
             ClientOptions { lod: true, brightness: 10, frame_rate: Some(FrameRate::Display), camera_distance: 50, ..Default::default() },
+            ClientOptions { show_fps: true, ..Default::default() },
             ClientOptions { camera_turn: TURN_MIN, ..Default::default() },
             ClientOptions { camera_turn: TURN_MAX, ..Default::default() },
             ClientOptions { controller: std::array::from_fn(|k| Focus::ALL[k % Focus::ALL.len()]), ..Default::default() },
@@ -3985,6 +6035,90 @@ mod tests {
         }
     }
 
+    /// Traced Light: off by default and not written then, its two ways kept,
+    /// anything else off.
+    #[test]
+    fn traced_light_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(d.traced_light == 0 && !d.to_text().contains("traced_light"), "off by default, not written");
+        for (n, word) in [(1, "sky"), (2, "bounce")] {
+            let on = ClientOptions { traced_light: n, ..Default::default() };
+            assert!(on.to_text().contains(&format!("traced_light={word}\n")));
+            assert_eq!(ClientOptions::from_text(&on.to_text()).traced_light, n);
+        }
+        for bad in ["traced_light=on", "traced_light=2", "traced_light=Sky", "traced_light="] {
+            assert_eq!(ClientOptions::from_text(bad).traced_light, 0, "{bad}: off");
+        }
+    }
+
+    /// Dark Places: Painted Fill by default and not written then, Torches
+    /// Only kept; anything else Painted Fill.
+    #[test]
+    fn dark_places_kept_only_when_torches() {
+        let d = ClientOptions::default();
+        assert!(d.dark_places == 0 && !d.to_text().contains("dark_places"), "Painted Fill by default, not written");
+        let t = ClientOptions { dark_places: 1, ..Default::default() };
+        assert!(t.to_text().contains("dark_places=torches\n"));
+        assert_eq!(ClientOptions::from_text(&t.to_text()).dark_places, 1);
+        assert_eq!(ClientOptions::from_text("dark_places=fill").dark_places, 0);
+        for bad in ["dark_places=on", "dark_places=1", "dark_places=Torches", "dark_places="] {
+            assert_eq!(ClientOptions::from_text(bad).dark_places, 0, "{bad}: Painted Fill");
+        }
+    }
+
+    /// Traced Reflections: off by default and not written then, kept when
+    /// on, nothing else turned on with it; anything but on or off leaves it
+    /// off.
+    #[test]
+    fn traced_reflections_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.traced_reflections && !d.to_text().contains("traced_reflections"), "off by default, not written");
+        let on = ClientOptions { traced_reflections: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntraced_reflections=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("traced_reflections=on");
+        assert!(!it.ray_tracing && !it.improved_water && !it.sun_shadows, "nothing it needs turned on with it");
+        for bad in ["traced_reflections=yes", "traced_reflections=1", "traced_reflections=On", "traced_reflections="] {
+            assert!(!ClientOptions::from_text(bad).traced_reflections, "{bad}: off");
+        }
+    }
+
+    /// Ray Tracing: off by default and not written then, kept when on, and
+    /// nothing else turned on with it; anything but on or off leaves it off.
+    #[test]
+    fn ray_tracing_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.ray_tracing && !d.to_text().contains("ray_tracing"), "off by default, not written");
+        let on = ClientOptions { ray_tracing: true, ..Default::default() };
+        assert_eq!(on.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nray_tracing=on\n");
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        let it = ClientOptions::from_text("ray_tracing=on");
+        assert!(!it.sun_shadows && !it.dynamic_lighting, "Sun Shadows and Dynamic Lighting not turned on with it");
+        for bad in ["ray_tracing=1", "ray_tracing=", "ray_tracing=On", "raytracing=on"] {
+            assert!(!ClientOptions::from_text(bad).ray_tracing, "{bad}: off, the default");
+        }
+    }
+
+    /// Field of View: the game's 55 by default and not written then, kept
+    /// from 45 to 95 and read back as kept; anything else leaves the game's.
+    #[test]
+    fn field_of_view_kept_when_changed() {
+        let d = ClientOptions::default();
+        assert_eq!(d.fov, 55, "the game's");
+        assert_eq!(FOV_GAME as f32, crate::walker::FOV, "the walker's camera's");
+        assert!(!d.to_text().contains("fov"), "the default not written");
+        for f in [FOV_MIN, 60, 75, FOV_MAX] {
+            let c = ClientOptions { fov: f, ..Default::default() };
+            let t = c.to_text();
+            assert!(t.contains(&format!("fov={f}\n")), "{t}");
+            assert_eq!(ClientOptions::from_text(&t), c, "{f}: round trip");
+        }
+        for bad in ["fov=44", "fov=96", "fov=", "fov=wide", "fov=-55", "fov=300"] {
+            assert_eq!(ClientOptions::from_text(bad).fov, FOV_GAME, "{bad}: the game's");
+        }
+        assert_eq!(ClientOptions::from_text("fov=95").fov, 95);
+    }
+
     /// Shadow Distance, the game's 250 by default and not written then, kept
     /// between it and 1000; anything else leaves the game's.
     #[test]
@@ -4001,6 +6135,71 @@ mod tests {
         assert_eq!(ClientOptions::from_text("shadow_distance=1000").shadow_distance, 1000);
     }
 
+    #[test]
+    fn landscape_switches_persist_separately() {
+        let off = ClientOptions::default();
+        assert!(!off.terrain_blending && !off.wet_surfaces && !off.procedural_grass);
+        for key in ["terrain_blending", "procedural_grass", "wet_surfaces"] {
+            let c = ClientOptions::from_text(&format!("{key}=on"));
+            assert_eq!([c.terrain_blending, c.procedural_grass, c.wet_surfaces].into_iter().filter(|x| *x).count(), 1);
+            assert!(!c.material_detail && !c.dynamic_lighting);
+            assert!(ClientOptions::from_text(&c.to_text()) == c);
+            assert!(ClientOptions::from_text(&format!("{key}=on\n{key}=off")) == off);
+        }
+    }
+
+    #[test]
+    fn image_finish_kept_only_when_on() {
+        let original = ClientOptions::default();
+        assert!(!original.material_detail && !original.to_text().contains("material_detail"));
+        let on = ClientOptions::from_text("material_detail=on");
+        assert!(on.material_detail && !on.dynamic_lighting);
+        assert!(ClientOptions::from_text(&on.to_text()) == on);
+        assert!(!ClientOptions::from_text("material_detail=on\nmaterial_detail=off").material_detail);
+        assert!(!ClientOptions::from_text("material_detail=unknown").material_detail);
+        let d = ClientOptions::default();
+        assert_eq!((d.texture_filtering, d.edge_smoothing, d.glow, d.hdr_lighting), (1, false, render::finish::GlowLook::Off, false), "all off, the game's picture");
+        for key in ["texture_filtering", "edge_smoothing", "glow", "hdr_lighting"] {
+            assert!(!d.to_text().contains(key), "{key}: the default not written");
+        }
+        let on = ClientOptions { texture_filtering: 16, edge_smoothing: true, glow: render::finish::GlowLook::Halo, hdr_lighting: true, ..Default::default() };
+        let text = on.to_text();
+        for line in ["texture_filtering=16\n", "edge_smoothing=on\n", "glow=on\n", "hdr_lighting=on\n"] {
+            assert!(text.contains(line), "{line:?} written");
+        }
+        assert!(ClientOptions::from_text(&text) == on, "and read back");
+        for n in [2u8, 4, 8, 16] {
+            assert_eq!(ClientOptions::from_text(&format!("texture_filtering={n}")).texture_filtering, n);
+        }
+        // Glow's other look, Full, its own value; `on` (what Glow wrote when
+        // it had one look) Halo
+        let full = ClientOptions { glow: render::finish::GlowLook::Full, ..Default::default() };
+        assert!(full.to_text().contains("glow=full\n"), "Full written");
+        assert_eq!(ClientOptions::from_text("glow=full").glow, render::finish::GlowLook::Full, "and read back");
+        assert_eq!(ClientOptions::from_text("glow=on").glow, render::finish::GlowLook::Halo, "on: Halo");
+        for bad in ["texture_filtering=3", "texture_filtering=0", "texture_filtering=32", "texture_filtering=", "edge_smoothing=1", "glow=On", "glow=halo", "hdr_lighting=yes"] {
+            assert!(ClientOptions::from_text(bad) == d, "{bad}: the default");
+        }
+    }
+
+    /// Spell Effects, 64 by default and not written then, kept from the
+    /// PS2's 24 to 96; anything else leaves the default.
+    #[test]
+    fn spell_effects_kept_when_moved() {
+        let d = ClientOptions::default();
+        assert_eq!(d.spell_effects, 64, "the default");
+        assert!(!d.to_text().contains("spell_effects"), "the default not written");
+        let ps2 = ClientOptions { spell_effects: 24, ..Default::default() };
+        assert_eq!(ps2.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nspell_effects=24\n", "the PS2's written");
+        assert_eq!(ClientOptions::from_text(&ps2.to_text()), ps2);
+        for n in [24, 40, 96] {
+            assert_eq!(ClientOptions::from_text(&format!("spell_effects={n}")).spell_effects, n);
+        }
+        for bad in ["spell_effects=23", "spell_effects=97", "spell_effects=", "spell_effects=lots", "spell_effects=-64", "spell_effects=300"] {
+            assert_eq!(ClientOptions::from_text(bad).spell_effects, SPELL_FX_DEFAULT, "{bad}: the default");
+        }
+    }
+
     /// Dynamic Lighting, off by default (the PS2's light), kept only when
     /// on; anything but on or off leaves it off.
     #[test]
@@ -4014,6 +6213,25 @@ mod tests {
         assert!(ClientOptions::from_text("dynamic_lighting=off") == d);
         for bad in ["dynamic_lighting=1", "dynamic_lighting=", "dynamic_lighting=On", "lighting=on"] {
             assert!(!ClientOptions::from_text(bad).dynamic_lighting, "{bad}: off, the default");
+        }
+    }
+
+    /// Personal Light, on by default (the game's light round the player),
+    /// kept only when off; anything but on or off leaves it on. The control:
+    /// Dynamic Lighting's line is not its.
+    #[test]
+    fn personal_light_kept_only_when_off() {
+        let d = ClientOptions::default();
+        assert!(d.personal_light, "on, the game's");
+        assert!(!d.to_text().contains("personal_light"), "the default not written");
+        let off = ClientOptions { personal_light: false, ..Default::default() };
+        assert_eq!(off.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\npersonal_light=off\n");
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+        assert!(ClientOptions::from_text("personal_light=on") == d);
+        let both = ClientOptions { personal_light: false, dynamic_lighting: true, ..Default::default() };
+        assert_eq!(ClientOptions::from_text(&both.to_text()), both);
+        for bad in ["personal_light=0", "personal_light=", "personal_light=Off", "light=off", "dynamic_lighting=off"] {
+            assert!(ClientOptions::from_text(bad).personal_light, "{bad}: on, the default");
         }
     }
 
@@ -4114,11 +6332,47 @@ mod tests {
         (e.stick, e.buttons, e.moves[1], e.opacity, e.low_start) = (1.234, 0.5, [0.0004, -9.0], 0.3, false);
         let k = ClientOptions { touch_opacity: 70, ..c }.with_touch_opts(&e);
         assert_eq!((k.touch_stick, k.touch_buttons, k.touch_moves[1], k.touch_opacity, k.touch_low_start), (125, 50, [0, -3000], 70, true));
-        for bad in ["touch_moves=1,2,3,4,5", "touch_moves=1,2,3,4,5,3001", "touch_moves=1,2,3,4,5,x", "touch_layout=low"] {
+        for bad in ["touch_moves=1,2,3,4,5", "touch_moves=1,2,3,4,5,3001", "touch_moves=1,2,3,4,5,-32768", "touch_moves=1,2,3,4,5,x", "touch_layout=low"] {
             let c = ClientOptions::from_text(bad);
             assert_eq!((c.touch_moves, c.touch_low_start), ([[0; 2]; 3], false), "{bad}");
         }
         assert!(ClientOptions::from_text("touch_layout=bottom\ntouch_layout=classic").touch_opts() == crate::touch::Opts::default());
+    }
+
+    #[test]
+    fn individual_touch_positions_round_trip_on_top_of_an_older_layout() {
+        use crate::touch::Control;
+        let old = ClientOptions::from_text("touch_moves=100,50,-5,0,33,10\ntouch_layout=bottom\ntouch_opacity=70\n");
+        let mut edit = old.touch_opts();
+        for control in Control::all() {
+            edit.positions[control.index()] = Some([control.index() as u16 * 100, 10_000]);
+        }
+        let saved = old.with_touch_opts(&edit);
+        let text = saved.to_text();
+        assert!(text.contains("touch_pos.left_stick=1600,10000\n"));
+        assert!(text.contains("touch_pos.cross=1400,10000\n"));
+        assert!(ClientOptions::from_text(&text) == saved);
+        assert_eq!(saved.touch_opts(), edit);
+        let bad = "touch_pos.right_stick=10001,500\ntouch_pos.left_stick=-1,50\ntouch_pos.select=1,2,3\ntouch_pos.unknown=0,0\n";
+        assert_eq!(ClientOptions::from_text(bad).touch_positions, [None; 18]);
+        let reset = saved.with_touch_opts(&crate::touch::reset_opts(edit));
+        assert!(!reset.to_text().contains("touch_pos."));
+        assert_eq!((reset.touch_moves, reset.touch_opacity, reset.touch_low_start), ([[0; 2]; 3], 70, true));
+    }
+
+    #[test]
+    fn touch_editor_save_updates_only_its_rows_after_the_store_accepts_them() {
+        let mut edit = crate::touch::Opts::default();
+        edit.positions[crate::touch::Control::Stick(0).index()] = Some([3200, 8800]);
+        testing::reset(false);
+        set_client(ClientOptions { brightness: 7, ..client() });
+        assert!(keep_touch_options(&edit));
+        assert_eq!(client().brightness, 7);
+        assert_eq!(read_client().brightness, ClientOptions::default().brightness);
+        assert_eq!(read_client().touch_opts(), edit);
+        testing::reset(true);
+        assert!(!keep_touch_options(&edit));
+        assert_eq!(touch_options(), crate::touch::Opts::default());
     }
 
     /// A share keeps every key at all of it and none at 0; between, about
@@ -4170,8 +6424,142 @@ mod tests {
         }
     }
 
-    /// Render Scale, x1 by default, kept only above 1 and only as one of its
-    /// steps; HUD, Nearest by default (since 2026-10-28; Sharp the day
+    /// The Faction Tracker: off and Both by default and then not written; kept
+    /// otherwise and read back; a style not known is the default.
+    #[test]
+    fn faction_tracker_kept_only_off_the_default() {
+        use crate::factiontrack::Style;
+        let d = ClientOptions::default();
+        assert_eq!((d.faction_track, d.faction_track_style), (false, Style::Both));
+        assert!(!d.to_text().contains("faction_track"), "nothing kept by default");
+        let c = ClientOptions { faction_track: true, faction_track_style: Style::Bar, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("faction_track=on\n") && t.contains("faction_track_shows=bar\n"), "{t}");
+        assert!(ClientOptions::from_text(&t) == c, "read back");
+        let c = ClientOptions::from_text("faction_track_shows=number");
+        assert_eq!((c.faction_track, c.faction_track_style), (false, Style::Number));
+        assert_eq!(ClientOptions::from_text("faction_track_shows=x").faction_track_style, Style::Both, "unknown: the default");
+    }
+
+    /// Master Volume (petition 3261): 100, the game's, by default and then not
+    /// written (a client.opt of before reads as the game's); turned down it is
+    /// kept and read back; a value past 100 or not a number is the game's.
+    #[test]
+    fn master_volume_kept_only_turned_down() {
+        let d = ClientOptions::default();
+        assert_eq!(d.master_volume, 100);
+        assert!(!d.to_text().contains("master_volume"), "nothing kept by default");
+        let c = ClientOptions { master_volume: 15, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("master_volume=15\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t).master_volume, 15);
+        assert_eq!(ClientOptions::from_text("master_volume=0").master_volume, 0, "silence kept");
+        for bad in ["master_volume=101", "master_volume=x", "master_volume=-5"] {
+            assert_eq!(ClientOptions::from_text(bad).master_volume, 100, "{bad}: the game's");
+        }
+        assert_eq!(ClientOptions::from_text("foliage_reacts=on").master_volume, 100, "an older file: the game's");
+    }
+
+    /// Foliage Density (Retail, 2x, 3x) and Foliage Reacts (off): the game's
+    /// by default and then not written; kept otherwise and read back; a
+    /// density outside 1 to 3 is the default.
+    #[test]
+    fn foliage_kept_only_off_the_games() {
+        let d = ClientOptions::default();
+        assert_eq!((d.foliage_density, d.foliage_reacts), (1, false), "the game's");
+        assert!(!d.to_text().contains("foliage"), "nothing kept at the game's");
+        let c = ClientOptions { foliage_density: 3, foliage_reacts: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("foliage_density=3\n") && t.contains("foliage_reacts=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t) == c, "read back");
+        let c = ClientOptions::from_text("foliage_density=2");
+        assert_eq!((c.foliage_density, c.foliage_reacts, c.flora), (2, false, 100), "Density alone");
+        for bad in ["foliage_density=0", "foliage_density=4", "foliage_density=x", "foliage_reacts=yes"] {
+            let c = ClientOptions::from_text(bad);
+            assert_eq!((c.foliage_density, c.foliage_reacts), (1, false), "{bad}: the default");
+        }
+    }
+
+    /// Improved Water: off by default and then not written; on kept and read
+    /// back; anything else off.
+    #[test]
+    fn character_reflections_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.character_reflections && !d.to_text().contains("character_reflections"), "off by default, not written");
+        let on = ClientOptions { character_reflections: true, ..Default::default() };
+        assert!(on.to_text().contains("character_reflections=on\n"), "{}", on.to_text());
+        assert!(ClientOptions::from_text(&on.to_text()).character_reflections, "read back");
+        assert!(!ClientOptions::from_text("character_reflections=on").improved_water, "Improved Water not turned on with it");
+        assert!(!ClientOptions::from_text("character_reflections=on\ncharacter_reflections=off").character_reflections, "the last line wins");
+        for bad in ["character_reflections=1", "character_reflections=yes", "character_reflections=On", "character_reflections="] {
+            assert!(!ClientOptions::from_text(bad).character_reflections, "{bad}: off");
+        }
+    }
+
+    #[test]
+    fn improved_water_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.improved_water, "off, the game's water");
+        assert!(!d.to_text().contains("water"), "nothing kept while off");
+        let c = ClientOptions { improved_water: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("improved_water=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t) == c, "read back");
+        assert!(!ClientOptions::from_text("improved_water=on\nimproved_water=off").improved_water, "the last line wins");
+        for bad in ["improved_water=1", "improved_water=yes", "improved_water=", "water=on"] {
+            assert!(!ClientOptions::from_text(bad).improved_water, "{bad}: off");
+        }
+    }
+
+    /// World Distance (Retail): the game's by default and then not written;
+    /// each step kept and read back with Fog off beside it; anything not a
+    /// step is Retail; drawn at most 2x in a page or on a phone, 3x on a
+    /// computer, as a scale of the game's radii.
+    #[test]
+    fn world_distance_round_trips() {
+        let d = ClientOptions::default();
+        assert_eq!(d.world_distance, 100, "Retail");
+        assert!(!d.to_text().contains("world_distance"), "nothing kept at the game's");
+        for v in WORLD_DISTANCES {
+            let c = ClientOptions { world_distance: v, fog: 0, ..Default::default() };
+            let t = c.to_text();
+            assert_eq!(t.contains(&format!("world_distance={v}\n")), v != 100, "{t}");
+            assert!(ClientOptions::from_text(&t) == c, "{v}: read back");
+        }
+        for bad in ["world_distance=0", "world_distance=120", "world_distance=400", "world_distance=x", "world_distance=-150"] {
+            assert_eq!(ClientOptions::from_text(bad).world_distance, 100, "{bad}: Retail");
+        }
+        let far = ClientOptions { world_distance: 300, ..Default::default() };
+        assert_eq!(world_distance_drawn(&far), if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { 300 });
+        assert_eq!(world_distance_drawn(&ClientOptions { world_distance: 50, ..Default::default() }), 100, "never nearer than the game's");
+        assert_eq!(world_distance_drawn(&ClientOptions::default()), 100);
+    }
+
+    /// Foliage Distance (Retail): the game's by default and then not
+    /// written; each step kept and read back, beside the other Foliage rows;
+    /// anything not a step is Retail; drawn at most 2x in a page or on a
+    /// phone, 3x on a computer.
+    #[test]
+    fn foliage_distance_round_trips() {
+        let d = ClientOptions::default();
+        assert_eq!(d.foliage_distance, 100, "Retail");
+        assert!(!d.to_text().contains("foliage_distance"), "nothing kept at the game's");
+        for v in FOLIAGE_DISTANCES {
+            let c = ClientOptions { foliage_distance: v, foliage_density: 2, ..Default::default() };
+            let t = c.to_text();
+            assert_eq!(t.contains(&format!("foliage_distance={v}\n")), v != 100, "{t}");
+            assert!(ClientOptions::from_text(&t) == c, "{v}: read back");
+        }
+        for bad in ["foliage_distance=0", "foliage_distance=120", "foliage_distance=400", "foliage_distance=x", "foliage_distance=-150"] {
+            assert_eq!(ClientOptions::from_text(bad).foliage_distance, 100, "{bad}: Retail");
+        }
+        let far = ClientOptions { foliage_distance: 300, ..Default::default() };
+        assert_eq!(foliage_distance_drawn(&far), if cfg!(any(target_arch = "wasm32", target_os = "android")) { 200 } else { 300 });
+        assert_eq!(foliage_distance_drawn(&ClientOptions::default()), 100);
+    }
+
+    /// Render Scale, taken out on 2026-12-08: a kept `render_scale=` line of
+    /// any value is read and changes nothing; HUD, Nearest by default (since 2026-10-28; Sharp the day
     /// before), kept only when Sharp, and a file from the builds that wrote
     /// `hud=nearest` (Sharp their default) reads the same; neither moves the
     /// other, and anything else leaves each at its default.
@@ -4179,20 +6567,17 @@ mod tests {
     fn render_scale_and_hud_kept_only_off_their_defaults() {
         use render::ui::HudFilter;
         let d = ClientOptions::default();
-        assert_eq!((d.render_scale, d.hud, d.text), (1, HudFilter::Nearest, render::ui::TextFilter::Sharp), "x1; the HUD Nearest, the game's");
+        assert_eq!((d.hud, d.text), (HudFilter::Nearest, render::ui::TextFilter::Sharp), "the HUD Nearest, the game's");
         let head = "lod=on\nbrightness=5\ncamera_distance=11\n";
         assert_eq!(d.to_text(), head, "none written at their defaults");
-        assert_eq!(ClientOptions { render_scale: 2, ..d }.to_text(), format!("{head}render_scale=2\n"));
-        assert_eq!(ClientOptions { render_scale: 4, ..d }.to_text(), format!("{head}render_scale=4\n"));
         assert_eq!(ClientOptions { hud: HudFilter::Sharp, ..d }.to_text(), format!("{head}hud=sharp\n"));
         for k in [1, 2, 4] {
-            assert_eq!(ClientOptions::from_text(&format!("render_scale={k}")).render_scale, k);
+            assert_eq!(ClientOptions::from_text(&format!("render_scale={k}")), d, "a kept Render Scale x{k}: nothing");
         }
         let c = ClientOptions::from_text("render_scale=4\nhud=sharp\n");
-        assert_eq!((c.render_scale, c.hud), (4, HudFilter::Sharp));
+        assert_eq!(c, ClientOptions { hud: HudFilter::Sharp, ..d }, "the HUD kept, the old scale dropped");
+        assert_eq!(c.to_text(), format!("{head}hud=sharp\n"), "and never written again");
         assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
-        let c = ClientOptions::from_text("hud=sharp");
-        assert_eq!((c.render_scale, c.hud), (1, HudFilter::Sharp), "HUD alone");
         assert_eq!(ClientOptions::from_text("hud=nearest\nrender_scale=1"), d, "the earlier builds' hud=nearest: the default");
         for bad in ["render_scale=3", "render_scale=8", "render_scale=0", "render_scale=x2", "hud=smooth", "hud="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}: the defaults");
@@ -4229,15 +6614,18 @@ mod tests {
     }
 
     #[test]
-    fn pc_spell_row_count_is_saved_in_the_pc_profile() {
+    fn pc_spell_and_item_bar_counts_are_saved_in_the_pc_profile() {
         testing::reset(false);
         assert_eq!(pc_action_rows(), 4);
+        assert!(!client().second_item_bar);
         set_account("a", "player");
         set_ui_mode(true).unwrap();
-        set_client(ClientOptions { pc_action_rows: 2, ..client() });
+        set_client(ClientOptions { pc_action_rows: 2, second_item_bar: true, ..client() });
         set_ui_mode(false).unwrap();
+        assert!(!client().second_item_bar);
         set_ui_mode(true).unwrap();
         assert_eq!(pc_action_rows(), 2);
+        assert!(client().second_item_bar);
         assert_eq!(client().ability_bars, 4, "the legacy five-slot menu setting stays independent");
         for invalid in ["0", "5", "-1", ""] {
             assert_eq!(ClientOptions::from_text(&format!("pc_action_rows={invalid}")).pc_action_rows, 4);
@@ -4251,11 +6639,11 @@ mod tests {
     /// no more. The control: the lines beside it are read.
     #[test]
     fn options_with_textures_crisp_still_load() {
-        let c = ClientOptions::from_text("textures=crisp\nhud=sharp\nrender_scale=2\n");
-        assert_eq!((c.render_scale, c.hud), (2, render::ui::HudFilter::Sharp), "the lines beside it read");
+        let c = ClientOptions::from_text("textures=crisp\nhud=sharp\nframe_rate=30\n");
+        assert_eq!((c.frame_rate, c.hud), (Some(FrameRate::Thirty), render::ui::HudFilter::Sharp), "the lines beside it read");
         let text = c.to_text();
         assert!(!text.contains("textures"), "{text}");
-        assert!(text.contains("render_scale=2\n") && text.contains("hud=sharp\n"), "{text}");
+        assert!(text.contains("hud=sharp\n"), "{text}");
     }
 
     /// The options kept by a build with voice chat (voice chat was only a
@@ -4279,7 +6667,7 @@ mod tests {
     #[test]
     fn the_server_turns_additions_off_and_the_choices_stay() {
         testing::reset(false);
-        let chosen = ClientOptions { dps_meter: true, auto_target: true, health_numbers: true, number_colors: [3; crate::numcolor::ROWS], ability_bars: 4, stacked_bars: true, spell_bar_layout: crate::hudmenu::Layout::Columns, utility_layout: crate::hudmenu::UtilityLayout::Below, ..Default::default() };
+        let chosen = ClientOptions { dps_meter: true, auto_target: true, auto_loot: true, attack_abilities: true, stat_window: true, health_numbers: true, number_colors: [3; crate::numcolor::ROWS], ability_bars: 4, stacked_bars: true, spell_bar_layout: crate::hudmenu::Layout::Columns, utility_layout: crate::hudmenu::UtilityLayout::Below, ..Default::default() };
         set_client(chosen);
         assert_eq!(client(), chosen, "nothing off: as kept");
         let all = qol::MAP | qol::QUEST_HELPER | qol::TARGET_LEVEL | qol::DPS_METER | qol::NUMBER_COLORS | qol::STAT_CAPS | qol::POWER_BARS | qol::BUFF_WINDOW | qol::PET_EFFECTS | qol::AUTO_CAST | qol::ITEM_LINKS | qol::SPELL_BARS;
@@ -4289,7 +6677,7 @@ mod tests {
         assert!(!(c.map || c.minimap || map() || minimap()), "the map, off by default");
         assert!(c.map_markers, "its markers the player's, with it");
         assert!(!(c.quest_helper || c.quest_markers || c.quest_tracker || c.head_marks || quest_helper() || quest_markers() || quest_tracker()), "the quest helper");
-        assert!(!(c.target_level || c.dps_meter || c.power_bars || c.health_numbers || health_numbers() || c.buff_window || c.pet_effects || c.group_effects || c.auto_cast || c.auto_target), "the rest");
+        assert!(!(c.target_level || c.dps_meter || c.power_bars || c.health_numbers || health_numbers() || c.buff_window || c.buff_timers || buff_timers() || c.stat_window || stat_window() || c.item_icons || item_icons() || c.spell_cooldowns || spell_cooldowns() || c.pet_effects || c.group_effects || c.npc_debuffs != DebuffIcons::Off || npc_debuffs() || c.auto_cast || c.auto_target || c.auto_heal_group || c.auto_target_swap || c.mouseover_cast != MouseoverCast::Off || c.auto_loot || auto_loot() || c.attack_abilities || attack_abilities()), "the rest");
         assert_eq!(c.number_colors, [0; crate::numcolor::ROWS], "every number the game's colour");
         assert!(!c.item_links && (c.ability_bars, c.stacked_bars, c.spell_bar_layout, c.utility_layout) == (ABILITY_BARS_GAME, false, crate::hudmenu::Layout::Stacked, crate::hudmenu::UtilityLayout::UpperLeft), "item links off by default, the game's two bars");
         let d = ClientOptions::default();
@@ -4358,7 +6746,10 @@ mod tests {
     }
 
     /// The options kept by a build with the Stats Box, others' mana bars
-    /// and Target of Target (all gone) still load: their lines are left out
+    /// and the old Target of Target (all gone; Target of Target back on
+    /// 2026-11-26, the owner's call, as an opt-in under its own line,
+    /// `target_of_target_bar`, so an old `target_of_target=on` does not turn
+    /// it on) still load: their lines are left out
     /// and written back no more; the map's and the quests' beside them (gone
     /// on 2026-10-27, back on 2026-11-09) are read again. The control: the
     /// lines beside them are read.
@@ -4461,6 +6852,20 @@ mod tests {
     /// file), and window 1 reads it back. The control: this window's own
     /// brightness stays as it read it.
     #[test]
+    fn blood_count_is_kept_only_when_off() {
+        assert!(ClientOptions::default().blood_count && !ClientOptions::default().to_text().contains("blood_count"), "on by default");
+        let t = ClientOptions { blood_count: false, ..Default::default() }.to_text();
+        assert!(t.contains("blood_count=off\n") && !ClientOptions::from_text(&t).blood_count, "{t}");
+    }
+
+    #[test]
+    fn point_popups_are_kept_only_when_off() {
+        assert!(ClientOptions::default().point_popups && !ClientOptions::default().to_text().contains("point_popups"), "the game's, by default");
+        let t = ClientOptions { point_popups: false, ..Default::default() }.to_text();
+        assert!(t.contains("point_popups=off\n") && !ClientOptions::from_text(&t).point_popups, "{t}");
+    }
+
+    #[test]
     fn buff_window_and_loading_tips_are_kept_only_when_off() {
         let d = ClientOptions::default();
         assert!(d.buff_window && d.loading_tips, "on by default");
@@ -4470,6 +6875,121 @@ mod tests {
         let back = ClientOptions::from_text(&off);
         assert!(!back.buff_window && !back.loading_tips);
         assert!(ClientOptions::from_text("buff_window=maybe").buff_window, "the default");
+    }
+
+    /// Item Slot Icons (petitions 2926, 2928): Item by default and not
+    /// written; Slot written and read back; an unknown value the default.
+    #[test]
+    fn item_slot_icons_are_kept_only_at_slot() {
+        let d = ClientOptions::default();
+        assert!(d.item_icons, "Item by default");
+        assert!(!d.to_text().contains("item_icons"));
+        let c = ClientOptions { item_icons: false, ..d };
+        assert!(c.to_text().contains("item_icons=slot\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        assert!(ClientOptions::from_text("item_icons=item").item_icons);
+        assert!(ClientOptions::from_text("item_icons=banner").item_icons, "the default");
+    }
+
+    /// Inventory Style, Bag Sort and Compare Gear (petition 3118): the
+    /// game's list, Pack Order and Bags Only by default and not written;
+    /// each other value written and read back; an unknown value the default.
+    /// Compare Gear's place by the view; an [OG] account's (`qol::LOCKED`)
+    /// the game's list with no comparison, whatever is kept.
+    #[test]
+    fn the_inventory_rows_round_trip() {
+        let d = ClientOptions::default();
+        assert!(!d.inventory_bags && d.bag_sort == crate::bags::Sort::Pack && d.compare_gear == CompareGear::Bags);
+        let text = d.to_text();
+        assert!(!text.contains("inventory_style") && !text.contains("bag_sort") && !text.contains("compare_gear"));
+        for sort in crate::bags::Sort::ALL {
+            for compare in [CompareGear::Bags, CompareGear::Always, CompareGear::Off] {
+                let c = ClientOptions { inventory_bags: true, bag_sort: sort, compare_gear: compare, ..d };
+                let back = ClientOptions::from_text(&c.to_text());
+                assert_eq!((back.inventory_bags, back.bag_sort, back.compare_gear), (true, sort, compare));
+            }
+        }
+        let odd = ClientOptions::from_text("inventory_style=heap\nbag_sort=size\ncompare_gear=maybe\nbank_sort=size\n");
+        assert!(!odd.inventory_bags && odd.bag_sort == crate::bags::Sort::Pack && odd.compare_gear == CompareGear::Bags);
+        // Bank Sort (petition 3843): Bank Order by default and not written,
+        // each other written and read back, an unknown word the default
+        assert!(d.bank_sort == crate::bank::Sort::Bank && !text.contains("bank_sort") && odd.bank_sort == crate::bank::Sort::Bank);
+        for sort in crate::bank::Sort::ALL {
+            assert_eq!(ClientOptions::from_text(&ClientOptions { bank_sort: sort, ..d }.to_text()).bank_sort, sort);
+        }
+        assert_eq!(CompareGear::Off.step(1), CompareGear::Bags);
+        assert_eq!(CompareGear::Bags.step(-1), CompareGear::Off);
+        testing::reset(false);
+        set_client(ClientOptions { inventory_bags: true, ..ClientOptions::default() });
+        assert!(inventory_bags());
+        assert!(compare_gear(true) && !compare_gear(false), "Bags Only");
+        qol::set_off(qol::LOCKED);
+        assert!(!inventory_bags() && !compare_gear(true), "an [OG] account's");
+        assert!(qol::item_off(crate::options::INVENTORY_STYLE, -1) && qol::item_off(crate::options::COMPARE_GEAR, -1));
+        testing::reset(false);
+    }
+
+    /// Stat Window (petition 2925): off by default and not written; on
+    /// written and read back; an unknown value the default.
+    #[test]
+    fn the_stat_window_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.stat_window, "off by default");
+        assert!(!d.to_text().contains("stat_window"));
+        let c = ClientOptions { stat_window: true, ..d };
+        assert!(c.to_text().contains("stat_window=on\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        assert!(!ClientOptions::from_text("stat_window=off").stat_window);
+        assert!(!ClientOptions::from_text("stat_window=maybe").stat_window, "the default");
+    }
+
+    /// Spell Cooldowns (petition 2946): on by default and not written, off
+    /// written and read back. Hotkey Label Size % (petition 2945): 100 by
+    /// default and not written, another kept, out of 40..=100 the default.
+    /// Chat Text Size: the game's 21 by default and not written, another in
+    /// 14..=32 kept, one outside the default; the same in both interfaces.
+    #[test]
+    fn chat_text_size_is_kept() {
+        let d = ClientOptions::default();
+        assert_eq!(d.chat_text_size, CHAT_TEXT_GAME);
+        assert!(!d.to_text().contains("chat_text_size"));
+        for n in [CHAT_TEXT_MIN, 22, CHAT_TEXT_MAX] {
+            let c = ClientOptions { chat_text_size: n, ..d };
+            assert!(c.to_text().contains(&format!("chat_text_size={n}\n")));
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+            assert_eq!(ClientOptions { pc_mode: false, ..c }.display_ui().chat_text_size, n, "the Controller's too");
+            assert_eq!(ClientOptions { pc_mode: true, ..c }.display_ui().chat_text_size, n);
+        }
+        for bad in ["13", "33", "0", "big"] {
+            assert_eq!(ClientOptions::from_text(&format!("chat_text_size={bad}\n")).chat_text_size, CHAT_TEXT_GAME, "{bad}");
+        }
+    }
+
+    #[test]
+    fn spell_cooldowns_and_hotkey_label_size_are_kept() {
+        let d = ClientOptions::default();
+        assert!(d.spell_cooldowns && !d.to_text().contains("spell_cooldowns"));
+        let c = ClientOptions { spell_cooldowns: false, hotkey_label_scale: 60, ..d };
+        assert!(c.to_text().contains("spell_cooldowns=off\n") && c.to_text().contains("hotkey_label_scale=60\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        assert_eq!(d.hotkey_label_scale, 100);
+        assert!(!d.to_text().contains("hotkey_label_scale"));
+        assert_eq!(ClientOptions::from_text("hotkey_label_scale=30").hotkey_label_scale, 100, "under the least: the default");
+        assert_eq!(ClientOptions::from_text("hotkey_label_scale=120").hotkey_label_scale, 100);
+    }
+
+    /// Buff Timers (petition 2924): on by default and not written; off
+    /// written and read back; an unknown value the default.
+    #[test]
+    fn buff_timers_are_kept_only_when_off() {
+        let d = ClientOptions::default();
+        assert!(d.buff_timers, "on by default");
+        assert!(!d.to_text().contains("buff_timers"));
+        let c = ClientOptions { buff_timers: false, ..d };
+        assert!(c.to_text().contains("buff_timers=off\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        assert!(ClientOptions::from_text("buff_timers=on").buff_timers);
+        assert!(ClientOptions::from_text("buff_timers=sometimes").buff_timers, "the default");
     }
 
     #[test]
@@ -4482,6 +7002,24 @@ mod tests {
         assert!(!ClientOptions::from_text("health_numbers=off").health_numbers);
         assert!(!ClientOptions::from_text("health_numbers=maybe").health_numbers, "the default");
         assert!(!ClientOptions::from_text("power_bars=on").health_numbers, "the control: Power Bars' key is not this");
+    }
+
+    /// Mercenaries > Visibility's three: others' Hidden by default (the
+    /// server's /hide mercs is on by default), the group's and the raid's
+    /// Shown, and then nothing written; each written when not its default,
+    /// read back; anything else the default.
+    #[test]
+    fn merc_visibility_is_kept_only_when_not_its_default() {
+        let d = ClientOptions::default();
+        assert_eq!((d.merc_others, d.merc_group, d.merc_raid), (false, true, true), "others' hidden by default, as the server has them");
+        assert!(!d.to_text().contains("merc_others") && !d.to_text().contains("merc_group") && !d.to_text().contains("merc_raid"), "the default writes nothing");
+        let t = ClientOptions { merc_others: true, merc_group: false, ..Default::default() }.to_text();
+        assert!(t.contains("merc_others=shown\n") && t.contains("merc_group=hidden\n") && !t.contains("merc_raid"), "{t}");
+        let back = ClientOptions::from_text(&t);
+        assert_eq!((back.merc_others, back.merc_group, back.merc_raid), (true, false, true), "read back");
+        assert!(!ClientOptions::from_text("merc_others=shown\nmerc_raid=hidden").merc_raid);
+        assert!(!ClientOptions::from_text("merc_others=shown\nmerc_others=hidden").merc_others, "the last line wins");
+        assert!(ClientOptions::from_text("merc_raid=maybe").merc_raid && !ClientOptions::from_text("merc_others=maybe").merc_others, "anything else: the default");
     }
 
     #[test]
@@ -4507,6 +7045,26 @@ mod tests {
     }
 
     #[test]
+    fn target_of_target_bar_requires_an_explicit_opt_in() {
+        let default = ClientOptions::default();
+        assert!(!default.target_of_target_bar);
+        assert!(!default.to_text().contains("target_of_target_bar"));
+        let enabled = ClientOptions { target_of_target_bar: true, ..default };
+        let saved = enabled.to_text();
+        assert!(saved.contains("target_of_target_bar=on\n"));
+        assert_eq!(ClientOptions::from_text(&saved), enabled);
+        assert!(!ClientOptions::from_text("target_of_target=on").target_of_target_bar);
+
+        testing::reset(false);
+        set_client(enabled);
+        qol::set_off(qol::TARGET_LEVEL);
+        assert!(!target_of_target_bar());
+        set_client(ClientOptions { flora: 30, ..client() });
+        qol::set_off(0);
+        assert!(target_of_target_bar());
+    }
+
+    #[test]
     fn target_level_is_kept_only_when_off() {
         assert!(ClientOptions::default().target_level, "on by default");
         assert!(!ClientOptions::default().to_text().contains("target_level"));
@@ -4525,6 +7083,29 @@ mod tests {
         assert!(ClientOptions::from_text("head_marks=on").head_marks);
         assert!(ClientOptions::from_text("head_marks=maybe").head_marks, "the default");
         assert!(ClientOptions::from_text("quest_markers=off").head_marks, "the control: the map's row is not this");
+    }
+
+    #[test]
+    /// Debuff Icons' place (petition 3020): the target box by default and
+    /// unwritten; Name Plate and Off written and read back. The migration: a
+    /// client.opt from before (on unwritten, or "on") reads as the target box,
+    /// "off" stays off. The control: another row's key is not this.
+    fn npc_debuffs_are_kept_only_when_not_the_target_window() {
+        assert_eq!(ClientOptions::default().npc_debuffs, DebuffIcons::Target, "the target box by default");
+        assert!(!ClientOptions::default().to_text().contains("npc_debuffs"));
+        for (d, line) in [(DebuffIcons::Plate, "npc_debuffs=plate\n"), (DebuffIcons::Off, "npc_debuffs=off\n")] {
+            let t = ClientOptions { npc_debuffs: d, ..Default::default() }.to_text();
+            assert!(t.contains(line), "{t}");
+            assert_eq!(ClientOptions::from_text(&t).npc_debuffs, d, "read back");
+        }
+        // what an older client wrote (petition 2997's on/off): on, unwritten or said, is now the target box
+        assert_eq!(ClientOptions::from_text("").npc_debuffs, DebuffIcons::Target, "on before, unwritten");
+        assert_eq!(ClientOptions::from_text("npc_debuffs=on").npc_debuffs, DebuffIcons::Target, "on before");
+        assert_eq!(ClientOptions::from_text("npc_debuffs=off").npc_debuffs, DebuffIcons::Off, "off stays off");
+        assert_eq!(ClientOptions::from_text("npc_debuffs=maybe").npc_debuffs, DebuffIcons::Target, "the default");
+        assert_eq!(ClientOptions::from_text("group_effects=off").npc_debuffs, DebuffIcons::Target, "the control: Group Effects' key is not this");
+        assert_eq!((DebuffIcons::Target.step(1), DebuffIcons::Plate.step(1), DebuffIcons::Off.step(1)), (DebuffIcons::Plate, DebuffIcons::Off, DebuffIcons::Target));
+        assert_eq!(DebuffIcons::Target.step(-1), DebuffIcons::Off, "and back round");
     }
 
     #[test]
@@ -4547,6 +7128,18 @@ mod tests {
         assert!(!ClientOptions::from_text("pet_effects=off").pet_effects);
         assert!(ClientOptions::from_text("pet_effects=on").pet_effects);
         assert!(ClientOptions::from_text("pet_effects=maybe").pet_effects, "the default");
+    }
+
+    /// Mercenary Numbers: on by default and written only when off.
+    #[test]
+    fn mercenary_numbers_are_kept_only_when_off() {
+        assert!(ClientOptions::default().merc_numbers, "on by default");
+        assert!(!ClientOptions::default().to_text().contains("merc_numbers"));
+        let text = ClientOptions { merc_numbers: false, ..Default::default() }.to_text();
+        assert!(text.contains("merc_numbers=off\n"), "{text}");
+        assert!(!ClientOptions::from_text(&text).merc_numbers, "read back");
+        assert!(ClientOptions::from_text("merc_numbers=on").merc_numbers);
+        assert!(ClientOptions::from_text("merc_numbers=maybe").merc_numbers, "the default");
     }
 
     /// Profanity Filter: on by default (the game's at every login) and
@@ -4582,6 +7175,43 @@ mod tests {
         assert!(!ClientOptions::from_text("auto_save_options=maybe").auto_save, "the default");
     }
 
+    /// Feet on Slopes (the owner's of 2026-11-26): on by default, a client.opt
+    /// without the key reads on, and it is written only when off.
+    #[test]
+    fn hd_map_is_off_unless_turned_on() {
+        let d = ClientOptions::default();
+        assert!(!d.map_hd, "off by default");
+        assert!(!d.to_text().contains("map_hd"));
+        assert!(!ClientOptions::from_text("lod=on\n").map_hd, "an old client.opt");
+        let t = ClientOptions { map_hd: true, ..Default::default() }.to_text();
+        assert!(t.contains("map_hd=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t).map_hd, "round trip");
+        assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
+    }
+
+    #[test]
+    fn feet_on_slopes_is_on_unless_turned_off() {
+        let d = ClientOptions::default();
+        assert!(d.feet_on_slopes, "on by default");
+        assert!(!d.to_text().contains("feet_on_slopes"));
+        assert!(ClientOptions::from_text("lod=on\nbrightness=5\n").feet_on_slopes, "an old client.opt");
+        let t = ClientOptions { feet_on_slopes: false, ..Default::default() }.to_text();
+        assert!(t.contains("feet_on_slopes=off\n"), "{t}");
+        assert!(!ClientOptions::from_text(&t).feet_on_slopes, "round trip");
+        assert!(ClientOptions::from_text("feet_on_slopes=on").feet_on_slopes);
+        assert!(ClientOptions::from_text("feet_on_slopes=maybe").feet_on_slopes, "the default");
+    }
+
+    #[test]
+    fn walk_through_players_is_opt_in_and_independent_of_pets() {
+        let old = ClientOptions::from_text("pets_pass=off\n");
+        assert!(!old.players_pass && !old.pets_pass);
+        assert!(!old.to_text().contains("players_pass"));
+        let on = ClientOptions { players_pass: true, ..old };
+        assert_eq!(ClientOptions::from_text(&on.to_text()), on);
+        assert_eq!(ClientOptions::from_text(&(on.to_text() + "players_pass=off\n")), old);
+    }
+
     /// The rows of tickets 1951, 1953, 1977 and 1987: kept only when changed,
     /// read back as kept, a value out of range left at its default.
     #[test]
@@ -4595,16 +7225,35 @@ mod tests {
         let mut c = ClientOptions { pets_pass: false, shared_shortcuts: true, spell_bar_opacity: 40, ..d };
         c.chat_tabs[crate::chat::Kind::Loot.index()] = 3;
         c.chat_tabs[crate::chat::Kind::Tells.index()] = 1;
+        c.chat_tabs[crate::chat::Kind::Raid.index()] = 2;
         c.chat_tab_names[2] = crate::chat::tab_name("Loot");
         let t = c.to_text();
         assert!(t.contains("chat_tab.loot=3\n") && t.contains("chat_tab_name.3=Loot\n") && t.contains("spell_bar_opacity=40\n"), "{t}");
+        assert!(t.contains("chat_tab.raid=2\n"), "{t}");
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        let old = ClientOptions::from_text("chat_tab.system=2\n");
+        assert_eq!(old.chat_tabs[crate::chat::Kind::System.index()], 2);
+        assert_eq!(old.chat_tabs[crate::chat::Kind::Raid.index()], 0, "Raid defaults to Main");
         // out of range: left at the default
         let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=4\nchat_tab.nonsense=1\nchat_tab_name.4=x");
         assert_eq!(bad, d);
     }
 
     /// Weapon Swap Back (work board 1581): off by default, written only when
+    /// A/D Keys (petition 2909): Strafe by default and not written; Turn
+    /// written and read back; an unknown value the default.
+    #[test]
+    fn ad_keys_kept_only_when_turn() {
+        let d = ClientOptions::default();
+        assert!(!d.ad_turn, "Strafe by default");
+        assert!(!d.to_text().contains("ad_keys"));
+        let c = ClientOptions { ad_turn: true, ..d };
+        assert!(c.to_text().contains("ad_keys=turn\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+        assert!(!ClientOptions::from_text("ad_keys=strafe").ad_turn);
+        assert!(!ClientOptions::from_text("ad_keys=sideways").ad_turn, "the default");
+    }
+
     /// on, read back, an unknown value left at the default.
     #[test]
     fn weapon_swap_back_is_kept_only_when_on() {
@@ -4617,6 +7266,78 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
         assert!(!ClientOptions::from_text("weapon_swap_back=off").weapon_swap_back);
         assert!(!ClientOptions::from_text("weapon_swap_back=maybe").weapon_swap_back, "the default");
+    }
+
+    /// Auto Weapon Swap: off by default, written only when on, read back, an
+    /// unknown value left at the default.
+    #[test]
+    fn auto_weapon_swap_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.auto_weapon_swap, "off by default");
+        assert!(!d.to_text().contains("auto_weapon_swap"));
+        let c = ClientOptions { auto_weapon_swap: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_weapon_swap=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("auto_weapon_swap=off").auto_weapon_swap);
+        assert!(!ClientOptions::from_text("auto_weapon_swap=maybe").auto_weapon_swap, "the default");
+    }
+
+    /// Auto-Cast Group Heals (petition 3915): on by default, written only
+    /// when off, read back, an unknown value left at the default.
+    #[test]
+    fn auto_heal_group_is_kept_only_when_off() {
+        let d = ClientOptions::default();
+        assert!(d.auto_heal_group, "on by default");
+        assert!(!d.to_text().contains("auto_heal_group"));
+        let c = ClientOptions { auto_heal_group: false, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_heal_group=off\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(ClientOptions::from_text("auto_heal_group=maybe").auto_heal_group, "the default");
+    }
+
+    /// Auto Target Swap (petition 3921): off by default, written only when
+    /// on, read back, an unknown value left at the default.
+    #[test]
+    fn auto_target_swap_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.auto_target_swap, "off by default");
+        assert!(!d.to_text().contains("auto_target_swap"));
+        let c = ClientOptions { auto_target_swap: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_target_swap=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("auto_target_swap=maybe").auto_target_swap, "the default");
+    }
+
+    /// Attack With Abilities (petition 3015): off by default, written only
+    /// when on, read back, an unknown value left at the default.
+    #[test]
+    fn attack_abilities_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.attack_abilities, "off by default");
+        assert!(!d.to_text().contains("attack_abilities"));
+        let c = ClientOptions { attack_abilities: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("attack_abilities=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("attack_abilities=maybe").attack_abilities, "the default");
+    }
+
+    /// Auto Loot (petition 3008): off by default, written only when on, read
+    /// back, an unknown value left at the default.
+    #[test]
+    fn auto_loot_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.auto_loot, "off by default");
+        assert!(!d.to_text().contains("auto_loot"));
+        let c = ClientOptions { auto_loot: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("auto_loot=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("auto_loot=off").auto_loot);
+        assert!(!ClientOptions::from_text("auto_loot=maybe").auto_loot, "the default");
     }
 
     /// R2 Channel Switch: off by default, written only when on, read back, an
@@ -4693,6 +7414,53 @@ mod tests {
         assert!(ClientOptions::from_text("item_links=maybe").item_links, "the default");
     }
 
+    /// Own Name Plate, Coach Talk on Arrival, Strafe Speed and Minimap Colors
+    /// (petitions 3081, 3091, 5633, 3092): off, Retail and the roles' colours
+    /// by default, nothing written as they came; each kept by its key and read
+    /// back; a key or colour not understood leaves it as it came.
+    #[test]
+    fn the_petition_rows_are_kept_only_when_chosen() {
+        let d = ClientOptions::default();
+        assert!(!d.own_plate && !d.coach_talk && !d.strafe_match && !d.minimap_spells_mine);
+        assert_eq!(d.minimap_colors, crate::minimapcolor::DEFAULTS);
+        let t = d.to_text();
+        assert!(!["own_name_plate", "coach_talk", "strafe_speed", "minimap_"].iter().any(|k| t.contains(k)), "{t}");
+        let mut c = d.clone();
+        (c.own_plate, c.coach_talk, c.strafe_match, c.minimap_spells_mine) = (true, true, true, true);
+        c.minimap_colors[1] = crate::numcolor::from_key("red").unwrap();
+        c.minimap_colors[6] = 0;
+        let t = c.to_text();
+        for line in ["own_name_plate=on\n", "coach_talk=on\n", "strafe_speed=forward\n", "minimap_spells=mine\n", "minimap_color.smiths=red\n", "minimap_color.quest_givers=default\n"] {
+            assert!(t.contains(line), "{line:?} in {t}");
+        }
+        assert_eq!(t.matches("minimap_color.").count(), 2, "{t}");
+        let back = ClientOptions::from_text(&t);
+        assert!(back.own_plate && back.coach_talk && back.strafe_match && back.minimap_spells_mine);
+        assert_eq!(back.minimap_colors, c.minimap_colors);
+        let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp");
+        assert_eq!(odd.minimap_colors, crate::minimapcolor::DEFAULTS);
+        assert!(!odd.strafe_match);
+    }
+
+    /// Mercenary Names: Show by default and not written; Hide Others and
+    /// Hide All kept by their keys and read back; a value not understood
+    /// leaves Show.
+    #[test]
+    fn mercenary_names_are_kept_only_when_hidden() {
+        assert_eq!(ClientOptions::default().merc_names, MercNames::Show);
+        assert!(!ClientOptions::default().to_text().contains("merc_names"));
+        for (m, line) in [(MercNames::Others, "merc_names=others\n"), (MercNames::All, "merc_names=hide\n")] {
+            let t = ClientOptions { merc_names: m, ..Default::default() }.to_text();
+            assert!(t.contains(line), "{t}");
+            assert_eq!(ClientOptions::from_text(&t).merc_names, m, "read back");
+        }
+        assert_eq!(ClientOptions::from_text("merc_names=show").merc_names, MercNames::Show);
+        assert_eq!(ClientOptions::from_text("merc_names=maybe").merc_names, MercNames::Show, "the default");
+        assert_eq!(ClientOptions::from_text("merc_numbers=off").merc_names, MercNames::Show, "the control: Mercenary Numbers' key is not this");
+        assert_eq!(MercNames::Show.step(-1), MercNames::All, "round: three values");
+        assert_eq!(MercNames::All.step(1), MercNames::Show);
+    }
+
     /// Number Colors: every row Default by default and written not at all; a
     /// chosen row is one line by its row's and its colour's keys, and reads
     /// back to itself, the others Default; a row or colour not understood is
@@ -4700,7 +7468,7 @@ mod tests {
     #[test]
     fn number_colors_are_kept_only_when_chosen() {
         let d = ClientOptions::default();
-        assert_eq!(d.number_colors, [0, 0, 0, 0, 0, 0, 8, 6], "Default by default, the merc's Light Blue and Purple");
+        assert_eq!(d.number_colors, [0, 0, 0, 0, 0, 0, 8, 6, 0], "Default by default, the merc's Light Blue and Purple");
         assert!(!d.to_text().contains("number_color"), "nothing written as they came");
         let mut c = ClientOptions::default();
         c.number_colors[1] = crate::numcolor::from_key("red").unwrap();
@@ -4712,7 +7480,9 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&text), c, "and nothing else changed");
         let odd = ClientOptions::from_text("number_color.procs=mauve\nnumber_color.elbows=red\nnumber_color.heals=default");
         assert_eq!(odd.number_colors, crate::numcolor::DEFAULTS, "not understood: as they came");
-        assert_eq!(ClientOptions::from_text("number_color.pet_damage=orange").number_colors, [0, 0, 0, 3, 0, 0, 8, 6]);
+        assert_eq!(ClientOptions::from_text("number_color.pet_damage=orange").number_colors, [0, 0, 0, 3, 0, 0, 8, 6, 0]);
+        // Damage Taken (petition 3081): kept by its key
+        assert_eq!(ClientOptions::from_text("number_color.taken=pink").number_colors[crate::numcolor::TAKEN], crate::numcolor::from_key("pink").unwrap());
         // a merc row chosen Default is kept as `default`, another colour as its key
         let mut m = ClientOptions::default();
         m.number_colors[6] = 0;
@@ -4720,6 +7490,23 @@ mod tests {
         let text = m.to_text();
         assert!(text.contains("number_color.merc_damage=default\n") && text.contains("number_color.merc_heals=green\n"), "{text}");
         assert_eq!(ClientOptions::from_text(&text).number_colors, m.number_colors, "read back");
+    }
+
+    /// The numbers' sizes: 100 by default and written not at all; one changed
+    /// is one line by its row's key and reads back to itself, nothing else
+    /// changed; a row or size not understood is 100 (the control).
+    #[test]
+    fn number_sizes_are_kept_only_when_changed() {
+        let d = ClientOptions::default();
+        assert_eq!(d.number_sizes, [100; 4]);
+        assert!(!d.to_text().contains("number_size"));
+        let c = ClientOptions { number_sizes: [50, 100, 150, 200], ..d };
+        let text = c.to_text();
+        assert!(text.contains("number_size.dealt=50\nnumber_size.healing_done=150\nnumber_size.healing_taken=200\n"), "{text}");
+        assert_eq!(text.matches("number_size.").count(), 3, "{text}");
+        assert_eq!(ClientOptions::from_text(&text), c, "read back, and nothing else changed");
+        let odd = ClientOptions::from_text("number_size.dealt=49\nnumber_size.taken=300\nnumber_size.elbows=150\nnumber_size.healing_done=105\nnumber_size.healing_taken=big");
+        assert_eq!(odd, d);
     }
 
     /// Map Pointer: Facing by default and then written nothing; Camera
@@ -4738,21 +7525,85 @@ mod tests {
         assert_eq!(ClientOptions::from_text("map_pointer=sideways"), d, "anything else: the default");
     }
 
+    /// The map's quest filter: every quest by default and then written
+    /// nothing; each other filter kept by its key and read back; an unknown
+    /// key every quest. Taking one shows the marks.
     #[test]
-    fn the_dps_meter_is_kept_only_when_on_and_overall() {
+    fn the_quest_filter_is_kept_when_not_every_quest() {
+        use crate::map::quests::Filter;
+        let d = ClientOptions::default();
+        assert_eq!(d.quest_filter, Filter::All);
+        assert!(!d.to_text().contains("quest_filter"), "the default writes nothing");
+        for f in [Filter::Spells, Filter::Armor, Filter::Places, Filter::Epic, Filter::Hunt, Filter::Weres] {
+            let c = ClientOptions { quest_filter: f, ..Default::default() };
+            let t = c.to_text();
+            assert!(t.contains(&format!("quest_filter={}
+", f.key())), "{t}");
+            assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        }
+        assert_eq!(ClientOptions::from_text("quest_filter=sideways"), d, "anything else: every quest");
+        testing::reset(false);
+        set_quest_markers(false).unwrap();
+        set_quest_filter(Filter::Epic).unwrap();
+        assert!(quest_markers() && quest_filter() == Filter::Epic, "taken: shown with it");
+        testing::reset(false);
+    }
+
+    #[test]
+    fn the_dps_meter_preferences_round_trip() {
         use crate::dpsmeter::View;
         let d = ClientOptions::default();
-        assert!(!d.dps_meter && d.dps_view == View::Fight, "off by default, on the fight");
+        assert!(!d.dps_meter && !d.dps_hide_mercenary && d.dps_view == View::Fight);
         assert!(!d.to_text().contains("dps_meter"), "the defaults write nothing");
-        let c = ClientOptions { dps_meter: true, dps_view: View::Overall, ..Default::default() };
+        let c = ClientOptions { dps_meter: true, dps_view: View::Overall, dps_hide_mercenary: true, dps_merc_rows: true, ..Default::default() };
         let t = c.to_text();
         assert!(t.contains("dps_meter=on\n") && t.contains("dps_meter_shows=overall\n"), "{t}");
         let back = ClientOptions::from_text(&t);
-        assert!(back.dps_meter && back.dps_view == View::Overall, "round trip");
+        assert!(back.dps_meter && back.dps_view == View::Overall && back.dps_hide_mercenary && back.dps_merc_rows, "round trip");
+        assert!(!ClientOptions::from_text("dps_hide_mercenary=off").dps_hide_mercenary);
         assert!(!ClientOptions::from_text("dps_meter=off").dps_meter);
         assert_eq!(ClientOptions::from_text("dps_meter_shows=fight").dps_view, View::Fight);
         let odd = ClientOptions::from_text("dps_meter=maybe\ndps_meter_shows=sideways");
         assert!(!odd.dps_meter && odd.dps_view == View::Fight, "anything else: the defaults");
+    }
+
+    /// DPS Meter Columns and Sort (Heirloom petition 3030): the DPS alone by
+    /// damage by default, writing nothing; each other kept and read back; an
+    /// odd word the default; a sort the columns do not show read as damage.
+    #[test]
+    fn the_dps_meters_columns_and_sort_are_kept() {
+        use crate::dpsmeter::{Columns, Metric};
+        let d = ClientOptions::default();
+        assert_eq!((d.dps_columns, d.dps_sort), (Columns::Dps, Metric::Damage), "the DPS alone by default");
+        assert!(!d.to_text().contains("dps_meter_columns") && !d.to_text().contains("dps_meter_sort"));
+        for (cols, sort) in [(Columns::Hps, Metric::Healing), (Columns::All, Metric::Power), (Columns::All, Metric::Damage), (Columns::Taken, Metric::Taken)] {
+            let c = ClientOptions { dps_columns: cols, dps_sort: sort, ..Default::default() };
+            let back = ClientOptions::from_text(&c.to_text());
+            assert_eq!((back.dps_columns, back.dps_sort), (cols, sort), "{}", c.to_text());
+            assert_eq!(back, c, "nothing else changed");
+        }
+        let odd = ClientOptions::from_text("dps_meter_columns=everything\ndps_meter_sort=luck");
+        assert_eq!((odd.dps_columns, odd.dps_sort), (Columns::Dps, Metric::Damage), "anything else: the defaults");
+        assert_eq!(Metric::Power.fit(Columns::Hps), Metric::Damage, "not shown: damage");
+        assert_eq!(Metric::Healing.fit(Columns::Hps), Metric::Healing);
+    }
+
+    /// DPS Meter Lines (Heirloom petition 3397): All (0) by default, writing
+    /// nothing; each of 5 to 25 kept and read back; any other number All.
+    #[test]
+    fn the_dps_meters_lines_are_kept() {
+        let d = ClientOptions::default();
+        assert_eq!(d.dps_lines, 0);
+        assert!(!d.to_text().contains("dps_meter_lines"));
+        for n in crate::dpsmeter::LINES {
+            let c = ClientOptions { dps_lines: n, ..Default::default() };
+            let back = ClientOptions::from_text(&c.to_text());
+            assert_eq!(back.dps_lines, n, "{}", c.to_text());
+            assert_eq!(back, c, "nothing else changed");
+        }
+        for odd in ["dps_meter_lines=7", "dps_meter_lines=all", "dps_meter_lines=-5"] {
+            assert_eq!(ClientOptions::from_text(odd).dps_lines, 0, "{odd}: All");
+        }
     }
 
     #[test]
@@ -4824,31 +7675,70 @@ mod tests {
     /// (here the first: no place taken) and keeps another window's as the
     /// file has it, though this one read the file before that window saved
     /// (its own copy says Auto there: written as it is, it would be lost).
-    /// Slow When Not Focused (petition 1634) is each window's, as Controller
-    /// Focus is: off by default and no line, `slow_unfocused.<window>=on` in
-    /// client.opt beside the other windows' own (one saved meanwhile kept),
-    /// never in a window's own file or the account's (the control: a
-    /// window's rows are). A line that is not on or off reads as off.
+    /// Slow in Background (petition 1634) is each window's, as Controller
+    /// Focus is: on by default (since 2026-12-08) and no line,
+    /// `slow_unfocused.<window>=off` in client.opt beside the other windows'
+    /// own (one saved meanwhile kept), never in a window's own file or the
+    /// account's (the control: a window's rows are). A line that is not on
+    /// or off reads as the default; the earlier builds' `=on` lines read on.
     #[test]
-    fn each_window_keeps_its_own_slow_when_not_focused() {
+    fn each_window_keeps_its_own_slow_in_background() {
         testing::reset(false);
-        assert!(!slow_unfocused(), "off by default");
-        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while off");
-        set_slow_unfocused(true);
-        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n").unwrap();
+        assert!(slow_unfocused(), "on by default");
+        assert!(!ClientOptions::default().to_text().contains("slow_unfocused"), "no line while on");
+        set_slow_unfocused(false);
+        store::write(CLIENT_FILE, b"lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n").unwrap();
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=on\nslow_unfocused.3=on\n");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.1=off\nslow_unfocused.3=off\n");
         let both = ClientOptions::from_text(&kept);
-        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (true, false, true));
+        assert_eq!((both.slow_unfocused[0], both.slow_unfocused[1], both.slow_unfocused[2]), (false, true, false));
         assert!(!both.rows_text().contains("slow_unfocused"), "a window's own file and the account's: never");
         assert!(both.rows_text().contains("brightness=5"), "the control: its rows are");
-        assert!(!ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=on\nslow_unfocused.99=on").slow_unfocused.iter().any(|&on| on), "odd lines: off");
-        set_slow_unfocused(false);
+        assert!(ClientOptions::from_text("slow_unfocused.1=yes\nslow_unfocused.0=off\nslow_unfocused.99=off").slow_unfocused.iter().all(|&on| on), "odd lines: on");
+        let old = ClientOptions::from_text("slow_unfocused.2=on\n");
+        assert!(old.slow_unfocused.iter().all(|&on| on), "an earlier build's line: on");
+        assert!(!old.to_text().contains("slow_unfocused"), "and written as none");
+        set_slow_unfocused(true);
         assert!(save(&GameOptions::default()));
         let kept = String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=on\n", "this window's line gone, the other's kept");
+        assert_eq!(kept, "lod=on\nbrightness=5\ncamera_distance=11\nslow_unfocused.3=off\n", "this window's line gone, the other's kept");
         testing::reset(false);
+    }
+
+    /// A window not in front draws at most the game's 30 a second with Slow
+    /// in Background on, whatever its Frame Rate and VSync, and as it chose
+    /// with it off; in front, as it chose (the control); the cap lifts at
+    /// once when it comes to the front.
+    #[test]
+    fn a_window_in_the_back_draws_at_the_games_30() {
+        testing::reset(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "the control: in front, VSync on, the present paces it");
+        set_in_back(true);
+        assert_eq!(frame_gap(), BACK_GAP_MS, "in the back: the game's 30");
+        assert!(frame_due(), "the first frame in the back is due");
+        assert!(!frame_due(), "the next not before a game frame later");
+        assert!(frame_wait().is_some(), "the loop sleeps meanwhile");
+        set_in_back(false);
+        assert!(frame_due(), "in front again: every frame, at once");
+        assert!(frame_wait().is_none());
+        set_in_back(true);
+        set_client(ClientOptions { vsync: false, ..client() });
+        set_display_refresh(Some(144_000));
+        assert_eq!(frame_gap(), BACK_GAP_MS, "VSync off at 144 Hz: 30 still");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), vsync: true, ..client() });
+        assert_eq!(frame_gap(), BACK_GAP_MS, "Frame Rate 60: 30");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Thirty), ..client() });
+        assert_eq!(frame_gap(), crate::frames::FRAME_MS, "Frame Rate 30: its own");
+        set_slow_unfocused(false);
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), ..client() });
+        assert_eq!(frame_gap(), 1000.0 / 60.0, "Slow in Background off: its Frame Rate");
+        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        assert_eq!(frame_gap(), 0.0, "and the display's");
+        set_display_refresh(None);
+        testing::reset(false);
+        assert_eq!(frame_gap(), 0.0, "a reset window is in front");
     }
 
     #[test]
@@ -5029,6 +7919,34 @@ mod tests {
         assert!(curve(6).unwrap()[64] < curve(7).unwrap()[64]);
     }
 
+    /// Max Brightness scales the levels after Brightness's curve: none at
+    /// 100 with Brightness as drawn; at 80 white is 204 and black stays
+    /// black, with Brightness's curve under it. Both written only when not
+    /// the default, read back, and a value outside their ends ignored;
+    /// Saturation a point at a time from 0 to 200.
+    #[test]
+    fn max_brightness_and_saturation() {
+        assert_eq!(levels(BRIGHTNESS_AS_DRAWN, 100), None);
+        assert_eq!(levels(8, 100), curve(8));
+        let t = levels(BRIGHTNESS_AS_DRAWN, 80).unwrap();
+        assert_eq!((t[0], t[128], t[255]), (0, 102, 204));
+        assert_eq!(levels(10, 50).unwrap()[64], 64, "half of the square root's 128");
+        let d = ClientOptions::default();
+        assert_eq!((d.max_brightness, d.saturation), (100, 100));
+        assert!(!d.to_text().contains("max_brightness"), "the defaults not written");
+        assert!(!d.to_text().contains("saturation"));
+        let c = ClientOptions { max_brightness: 73, saturation: 137, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("max_brightness=73\n") && t.contains("saturation=137\n"), "{t}");
+        let back = ClientOptions::from_text(&t);
+        assert_eq!((back.max_brightness, back.saturation), (73, 137));
+        for bad in ["max_brightness=49", "max_brightness=101", "max_brightness=", "saturation=201", "saturation=-1", "saturation=lots"] {
+            let b = ClientOptions::from_text(bad);
+            assert_eq!((b.max_brightness, b.saturation), (100, 100), "{bad}");
+        }
+        assert_eq!(ClientOptions::from_text("saturation=0").saturation, 0, "grey");
+    }
+
     /// Under the 30 cap every frame drawn is one of the game's (`frames.rs`), so
     /// what the game counts in frames (the HUD's windows, a list's pulsing
     /// pointer) steps once a frame drawn, at even times (F3 20261026-030902: the
@@ -5130,6 +8048,70 @@ mod tests {
         assert_eq!(run(165.0, 0.0, 0.0, f64::INFINITY).0, 165.0, "the control");
     }
 
+    /// A new install keeps its device's Graphics Preset at once; an install
+    /// that kept options or logged in before (game.opt) is left as it is, its
+    /// device's preset only recommended.
+    #[test]
+    fn a_new_install_takes_its_devices_preset() {
+        use crate::presets::{Chip, Device, Preset};
+        let builtin = Device { name: "AMD Radeon(TM) Graphics", chip: Chip::Builtin, page: false, mobile: false, gl: false };
+        let strong = Device { name: "NVIDIA GeForce RTX 5070", chip: Chip::Card, ..builtin };
+        testing::reset(false);
+        assert_eq!(recommended(), Preset::Medium, "before the adapter is known");
+        assert_eq!(note_device(&builtin), Some(Preset::Low));
+        assert_eq!((recommended(), client().entity_slots, client().flora, client().dynamic_lighting), (Preset::Low, 24, 0, false));
+        assert_eq!(Preset::of(&client()), Some(Preset::Low));
+        assert!(!client().terrain_blending && !client().wet_surfaces && !client().material_detail && !client().procedural_grass);
+        assert!(String::from_utf8(store::read(CLIENT_FILE).unwrap()).unwrap().contains("spell_effects=24"), "kept, as Save Changes keeps it");
+        assert_eq!(note_device(&builtin), None, "the next start: client.opt is there");
+        testing::reset(false);
+        assert_eq!(note_device(&strong), Some(Preset::High));
+        assert!(client().hdr_lighting && client().entity_slots == 96 && !client().ray_tracing, "High, never Ultra");
+        assert!(client().terrain_blending && client().wet_surfaces && client().material_detail && !client().procedural_grass);
+        testing::reset(false);
+        let phone = Device { name: "Adreno (TM) 740", chip: Chip::Builtin, page: false, mobile: true, gl: false };
+        assert_eq!(note_device(&phone), Some(Preset::Low));
+        testing::reset(false);
+        let page = Device { name: "", chip: Chip::Unknown, page: true, mobile: false, gl: false };
+        assert_eq!(note_device(&page), Some(Preset::Medium));
+        assert!(client().dynamic_lighting && client().sun_shadows && client().improved_sky);
+        assert!(client().terrain_blending && client().wet_surfaces && !client().material_detail && !client().procedural_grass);
+        // the control: a player who logged in before and never saved the
+        // Extended rows keeps the defaults they played with
+        testing::reset(false);
+        testing::put(GAME_FILE, &[0u8; CARD_SIZE]);
+        assert_eq!(note_device(&builtin), None);
+        assert_eq!((recommended(), client()), (Preset::Low, ClientOptions::default()));
+        testing::reset(false);
+        testing::put(CLIENT_FILE, b"lod=on\n");
+        assert_eq!(note_device(&builtin), None, "nor one who kept options");
+        testing::reset(false);
+        testing::put(&account_file("127.0.0.1+someone", "client"), b"lod=on\n");
+        set_account_now(Some("127.0.0.1+someone".into()));
+        assert_eq!(note_device(&builtin), None, "nor an account that kept options");
+        testing::reset(false);
+        set_account_now(Some("127.0.0.1+new".into()));
+        assert_eq!(note_device(&builtin), Some(Preset::Low), "a login before the adapter, of an account that kept none: new");
+        assert!(store::read(&account_file("127.0.0.1+new", "client")).is_some(), "kept for the account too");
+        testing::reset(true);
+        assert_eq!(note_device(&builtin), None, "a store that refuses keeps nothing");
+        assert_eq!(client(), ClientOptions::default());
+        testing::reset(false);
+    }
+
+    #[test]
+    fn mobile_and_webgl_frame_rate_defaults() {
+        for (mobile, webgl, expected) in [
+            (true, false, FrameRate::Thirty),
+            (true, true, FrameRate::Thirty),
+            (false, false, FrameRate::Display),
+            (false, true, FrameRate::Thirty),
+        ] {
+            assert_eq!(FrameRate::browser_default(mobile, webgl, false), expected);
+            assert_eq!(FrameRate::browser_default(mobile, webgl, true), FrameRate::Display);
+        }
+    }
+
     /// The rate in effect: the platform's until the player chooses one.
     #[test]
     fn the_players_rate_over_the_platforms() {
@@ -5137,12 +8119,12 @@ mod tests {
         assert_eq!(frame_rate(), FrameRate::Display);
         set_platform_rate(FrameRate::Thirty);
         assert_eq!(frame_rate(), FrameRate::Thirty);
-        set_client(ClientOptions { frame_rate: Some(FrameRate::Sixty), ..client() });
+        set_client(ClientOptions::from_text("frame_rate=60"));
         assert_eq!(frame_rate(), FrameRate::Sixty);
         assert!(frame_due(), "the first frame is due");
         assert!(!frame_due(), "the next comes a gap later");
         assert!(frame_wait().is_some());
-        set_client(ClientOptions { frame_rate: Some(FrameRate::Display), ..client() });
+        set_client(ClientOptions::from_text("frame_rate=display"));
         assert!(frame_due() && frame_due() && frame_wait().is_none(), "no cap: every frame");
         testing::reset(false);
     }
@@ -5379,5 +8361,257 @@ mod tests {
     fn account_names() {
         assert_eq!(account_name("EQOAclassic.com:9735", " Dab "), "eqoaclassic.com_9735+dab");
         assert_eq!(account_name("a/b", "..\\x"), "a_b+.._x");
+    }
+
+    /// Settings Transfer's graphics (`transfer::GRAPHICS_KEYS`) are the
+    /// fields `with_graphics` takes: every graphics field changed writes a
+    /// line of each key and no other line, so the device's graphics put over
+    /// a set's settings are the device's lines. The control: a settings line
+    /// (Chat Always Shown) is not one.
+    #[test]
+    fn the_graphics_keys_are_the_graphics_fields() {
+        use transfer::{GRAPHICS_KEYS, without_graphics};
+        let d = ClientOptions::default();
+        let g = ClientOptions {
+            lod: !d.lod, brightness: 2, max_brightness: 80, saturation: 120, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
+            texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
+            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
+            foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
+            dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
+            terrain_blending: true, procedural_grass: true, wet_surfaces: true,
+            spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
+            ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
+            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
+            texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
+            ..d
+        };
+        let keys: Vec<String> = g.to_text().lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_string())).collect();
+        for k in GRAPHICS_KEYS {
+            assert!(keys.iter().any(|w| w == k), "{k} written");
+        }
+        assert_eq!(without_graphics(&g.to_text()), without_graphics(&d.to_text()), "the graphics alone differ");
+        assert_eq!(d.with_graphics(g), g, "every one of them taken");
+        assert_eq!(g.with_graphics(d), d);
+        let chat = ClientOptions { chat_always: true, ..d };
+        assert!(without_graphics(&chat.to_text()).contains("chat_always=on"), "the control");
+        assert_eq!(d.with_graphics(chat), d, "not a graphics field");
+    }
+
+    /// A set (`transfer`): this device's settings, never its login, home
+    /// shard, graphics or a window's own lines; loaded on another device the
+    /// settings are the set's, each kept where its own path keeps it, while
+    /// that device's login, home shard, graphics and window lines stay; the
+    /// named HUD layouts merged by name (the set's win, the others stay); a
+    /// later client's entry left, one that does not read skipped. The
+    /// control: a set that does not read changes nothing.
+    #[test]
+    fn a_set_carries_the_settings_and_not_the_devices_own() {
+        use crate::multibox::testing::set_place;
+        use transfer::{GRAPHICS_KEYS, Kind, build, entries, load};
+        testing::reset(false);
+        set_place(Some(0));
+        // device A: a login and a home shard on the card, an account's files
+        let a = GameOptions { battle: 4, ..changed() };
+        let mut card = a.to_card();
+        card[0x10..0x13].copy_from_slice(b"dab");
+        card[0x50..0x54].copy_from_slice(b"pass");
+        testing::put(GAME_FILE, &card);
+        set_home_shard("Hodstock").unwrap();
+        set_account("eqoaclassic.com", "dab");
+        let mut c = client();
+        (c.brightness, c.dynamic_lighting, c.shadow_distance) = (9, true, SHADOW_DISTANCE_MAX);
+        (c.chat_always, c.auto_loot, c.profanity_filter) = (true, true, Profanity::Off);
+        c.capture = true;
+        c.output = Some(DeviceName::new("A's speakers"));
+        set_client(c);
+        let mut keys = crate::binds::Binds::default();
+        keys.bind_key(crate::binds::row_named("autorun").unwrap(), "wheelup");
+        set_binds(keys.clone());
+        assert!(save(&a));
+        let acct = |what: &str| account_file("eqoaclassic.com+dab", what);
+        testing::put(&acct("hud"), b"chat l 1 t 1\n");
+        testing::put(&acct("hud-pc"), b"chat r 2 b 3\n");
+        testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3\nnot a frame\n");
+        testing::put(&acct("windows-controller"), b"5 0.2 0.75 320 240 125 0 1\nnot a frame\n");
+        testing::put(&acct("interface-pc"), b"ui_mode=pc\nhud_scale=90\n");
+        testing::put("hud-profiles.opt", b"profile Raid\nchat l 5 t 5\nhudscale 90\nprofile Solo\nchat r 1 b 1\nprofile bad!name\nchat l 9 t 9\n");
+        testing::put("waypoints.opt", b"3 10 20\n");
+        bump_generation();
+        crate::hudlayout::testing_reset();
+        let e = entries(&a, Kind::Account);
+        let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["game", "client", "hud", "hud-pc", "windows-pc", "windows-controller", "interface-pc", "hud-profiles", "keys"], "each kept, in order; nothing else");
+        assert!(e[0].1[0x10..0x91].iter().all(|&b| b == 0) && e[0].1[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].iter().all(|&b| b == 0), "never the login or the home shard");
+        let client_text = String::from_utf8(e[1].1.clone()).unwrap();
+        assert!(client_text.lines().all(|l| !GRAPHICS_KEYS.iter().any(|k| l.starts_with(&format!("{k}=")))), "no graphics: {client_text}");
+        assert!(client_text.contains("chat_always=on") && client_text.contains("auto_loot=on") && !client_text.contains("capture_controller"), "{client_text}");
+        assert!(!client_text.contains("output="), "never the Output Device: {client_text}");
+        assert_eq!(e[2].1, b"chat l 1 t 1\n", "the HUD as it is");
+        let set = build(&a, Kind::Account);
+        // device B: its own login, shard, graphics, window lines and layouts
+        testing::reset(false);
+        set_place(Some(0));
+        let b_game = GameOptions { battle: 1, ..GameOptions::default() };
+        let mut card = b_game.to_card();
+        card[0x10..0x13].copy_from_slice(b"jib");
+        testing::put(GAME_FILE, &card);
+        set_home_shard("Castle").unwrap();
+        set_account("eqoaclassic.com", "jib");
+        let mut c = client();
+        (c.brightness, c.fov) = (2, FOV_GAME + 20);
+        c.controller[0] = Focus::Off;
+        c.output = Some(DeviceName::new("B's TV"));
+        set_client(c);
+        assert!(save(&b_game));
+        testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
+        bump_generation();
+        let before: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
+        assert_eq!(load(b"not a set", false), Err(crate::acctsettings::UNREADABLE), "the control");
+        let after: Vec<Option<Vec<u8>>> = ["game.opt", "client.opt", "hud.opt", "keys.opt", "hud-profiles.opt"].iter().map(|f| testing::kept(f)).collect();
+        assert_eq!(before, after, "nothing changed");
+        let l = load(&set, false).unwrap();
+        assert_eq!((l.kept.len(), l.unread.len()), (9, 0), "{l:?}");
+        // the set's settings
+        assert_eq!(GameOptions { compact: 0, ..game_options() }, GameOptions { compact: 0, ..a }, "the game's options");
+        let c = client();
+        assert!(c.chat_always && c.auto_loot && c.profanity_filter == Profanity::Off, "the set's rows");
+        assert_eq!(binds(), keys, "the set's keys");
+        assert_eq!(testing::kept(KEYS_FILE), Some(keys.to_text().into_bytes()), "and kept");
+        let jib = |what: &str| account_file("eqoaclassic.com+jib", what);
+        for (what, text) in [("hud", "chat l 1 t 1\n"), ("hud-pc", "chat r 2 b 3\n"), ("windows-pc", "3 0.5 0.25 300 200 100 1 3\n"),
+            ("windows-controller", "5 0.2 0.75 320 240 125 0 1\n")] {
+            assert_eq!(testing::kept(&jib(what)).as_deref(), Some(text.as_bytes()), "the account's {what}");
+            assert_eq!(testing::kept(&format!("{what}.opt")).as_deref(), Some(text.as_bytes()), "the window's {what}");
+        }
+        assert_eq!(crate::hudlayout::layout_text(), "chat l 1 t 1\n", "the HUD read again");
+        assert!(String::from_utf8(testing::kept(&jib("interface-pc")).unwrap()).unwrap().contains("hud_scale=90"));
+        assert_eq!(String::from_utf8(testing::kept("hud-profiles.opt").unwrap()).unwrap(), "profile Raid\nchat l 5 t 5\nhudscale 90\nprofile Mine\nchat l 3 t 3\nprofile Solo\nchat r 1 b 1\n", "merged by name");
+        // the device's own
+        assert_eq!((c.brightness, c.fov, c.dynamic_lighting, c.shadow_distance), (2, FOV_GAME + 20, false, SHADOW_DISTANCE_GAME), "this device's graphics");
+        assert_eq!((c.capture, c.controller[0]), (false, Focus::Off), "this window's lines");
+        assert_eq!(c.output, Some(DeviceName::new("B's TV")), "this computer's Output Device");
+        assert_eq!(saved_login().0, "jib", "the login");
+        assert_eq!(home_shard().as_deref(), Some("Castle"), "the home shard");
+        assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");
+        // a later client's entry left, one that does not read skipped
+        let odd = crate::acctsettings::pack(&[("later", b"x".to_vec()), ("game", vec![1; 10]), ("client", b"chat_always=off\n".to_vec())]);
+        let l = load(&odd, false).unwrap();
+        assert_eq!((l.kept, l.unread), (vec!["client".to_string()], vec!["game".to_string()]));
+        assert!(!client().chat_always && game_options().battle == 4, "the client's taken, the game's as it was");
+        assert_eq!(load(&crate::acctsettings::pack(&[("game", vec![1; 10])]), false), Err(crate::acctsettings::UNREADABLE), "nothing read: nothing kept");
+        testing::reset(false);
+    }
+
+    /// The three codes (jibrish, 2026-12-08): Copy Settings Code's holds the
+    /// options and no UI or key, and pasted leaves the UI as it was here,
+    /// the interface's own settings (HUD scale, PC or controller) too; Copy
+    /// UI Code's holds the UI alone and pasted changes the UI and nothing
+    /// else; Copy Keybinds Code's holds the keys alone (the defaults' too)
+    /// and pasted changes the keys alone. The control: Save to Account's set
+    /// still holds all three.
+    #[test]
+    fn the_codes_hold_their_part_alone() {
+        use crate::multibox::testing::set_place;
+        use transfer::{Kind, build, entries, load};
+        let names = |kind: Kind, o: &GameOptions| -> Vec<&'static str> { entries(o, kind).iter().map(|(n, _)| *n).collect() };
+        testing::reset(false);
+        set_place(Some(0));
+        set_account("eqoaclassic.com", "dab");
+        // device A: options, a UI and keys of its own
+        let a = GameOptions { battle: 4, ..changed() };
+        let mut c = client();
+        (c.auto_loot, c.hud_scale, c.chat_width) = (true, 80, 60);
+        set_client(c);
+        assert!(save(&a));
+        let mut keys = crate::binds::Binds::default();
+        keys.bind_key(crate::binds::row_named("autorun").unwrap(), "wheelup");
+        set_binds(keys.clone());
+        let acct = |what: &str| account_file("eqoaclassic.com+dab", what);
+        testing::put(&acct("hud"), b"chat l 1 t 1
+");
+        testing::put(&acct("windows-pc"), b"3 0.5 0.25 300 200 100 1 3
+");
+        bump_generation();
+        crate::hudlayout::testing_reset();
+        assert_eq!(names(Kind::Options, &a), ["game", "client"], "the options: no UI, no keys");
+        assert_eq!(names(Kind::Ui, &a), ["interface", "hud", "windows-pc"], "the UI alone");
+        assert_eq!(names(Kind::Keys, &a), ["keys"], "the keys alone");
+        assert_eq!(names(Kind::Account, &a), ["game", "client", "hud", "windows-pc", "keys"], "the control: the account's holds all of it");
+        let (options, ui, key_code) = (build(&a, Kind::Options), build(&a, Kind::Ui), build(&a, Kind::Keys));
+        // device B: its own of each
+        let b_device = || {
+            testing::reset(false);
+            set_place(Some(0));
+            set_account("eqoaclassic.com", "jib");
+            let b = GameOptions { battle: 1, ..GameOptions::default() };
+            let mut c = client();
+            (c.auto_loot, c.hud_scale, c.chat_width) = (false, 120, 90);
+            set_client(c);
+            assert!(save(&b));
+            testing::put(&account_file("eqoaclassic.com+jib", "hud"), b"chat r 7 b 7
+");
+            bump_generation();
+            crate::hudlayout::testing_reset();
+        };
+        let jib = |what: &str| testing::kept(&account_file("eqoaclassic.com+jib", what));
+        // the options code
+        b_device();
+        let l = load(&options, true).unwrap();
+        assert_eq!(l.kept, ["game", "client"]);
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot), (4, true), "the options taken");
+        assert_eq!((c.hud_scale, c.chat_width), (120, 90), "the interface's settings stay this device's");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]), "the HUD stays");
+        assert_eq!((jib("windows-pc"), binds()), (None, crate::binds::Binds::default()), "no windows, no keys");
+        // the UI code
+        b_device();
+        let l = load(&ui, true).unwrap();
+        assert_eq!(l.kept, ["interface", "hud", "windows-pc"]);
+        let c = client();
+        assert_eq!((c.hud_scale, c.chat_width), (80, 60), "the interface's settings taken");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat l 1 t 1
+"[..]), "the HUD taken");
+        assert_eq!(jib("windows-pc").as_deref(), Some(&b"3 0.5 0.25 300 200 100 1 3
+"[..]), "the windows taken");
+        assert_eq!((game_options().battle, c.auto_loot, binds()), (1, false, crate::binds::Binds::default()), "the options and keys stay");
+        // the keybinds code
+        b_device();
+        let l = load(&key_code, true).unwrap();
+        assert_eq!(l.kept, ["keys"]);
+        assert_eq!(binds(), keys, "the keys taken");
+        let c = client();
+        assert_eq!((game_options().battle, c.auto_loot, c.hud_scale), (1, false, 120), "nothing else");
+        assert_eq!(jib("hud").as_deref(), Some(&b"chat r 7 b 7
+"[..]));
+        // the defaults' keys copied put the defaults back
+        set_binds(crate::binds::Binds::default());
+        let defaults = build(&GameOptions::default(), Kind::Keys);
+        set_binds(keys.clone());
+        load(&defaults, true).unwrap();
+        assert_eq!(binds(), crate::binds::Binds::default(), "the defaults back");
+        testing::reset(false);
+    }
+
+    /// First Person Body (ticket 4021): Off by default and not written
+    /// so; On kept and read back.
+    #[test]
+    fn combat_text_is_classic_by_default_and_split_rows_are_kept() {
+        assert_eq!(ClientOptions::default().combat_text, crate::damage::Layout::Classic);
+        assert!(!ClientOptions::default().to_text().contains("combat_text"), "nothing kept at the default");
+        let opts = ClientOptions { combat_text: crate::damage::Layout::Split, ..Default::default() };
+        assert!(opts.to_text().contains("combat_text=split\n"));
+        assert_eq!(ClientOptions::from_text(&opts.to_text()).combat_text, crate::damage::Layout::Split);
+        assert_eq!(ClientOptions::from_text("combat_text=sideways\n").combat_text, crate::damage::Layout::Classic, "an odd value");
+    }
+
+    #[test]
+    fn first_person_body_is_off_by_default_and_can_be_saved() {
+        assert!(!ClientOptions::default().first_person_body);
+        assert!(!ClientOptions::default().to_text().contains("first_person_body"), "nothing kept at the default");
+        let opts = ClientOptions { first_person_body: true, ..Default::default() };
+        assert!(opts.to_text().contains("first_person_body=on\n"));
+        assert!(ClientOptions::from_text(&opts.to_text()).first_person_body);
+        assert!(!ClientOptions::from_text("first_person_body=off\n").first_person_body);
     }
 }

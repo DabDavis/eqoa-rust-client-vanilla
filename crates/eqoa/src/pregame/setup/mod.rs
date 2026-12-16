@@ -227,7 +227,7 @@ impl Setup {
 
     /// An edit box has the keyboard (Network Setup's).
     pub fn typing(&self) -> bool {
-        self.net_visible && self.net.editing
+        (self.net_visible && self.net.editing) || (self.focus == Some(Focus::Options) && self.options_wnd.typing())
     }
 
     /// What the Options window's Controls or Macros page waits for, if
@@ -368,6 +368,9 @@ impl Setup {
                     self.focus = Some(Focus::Title);
                     cx.music.push(Music::StopBgm { slot: 0 });
                 }
+                // Settings Transfer's: nothing before the world (its rows say so,
+                // `acctsettings::Rows`, and ask for nothing here)
+                OptionsUp::Transfer(_) => {}
             }
         }
     }

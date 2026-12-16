@@ -110,6 +110,15 @@ pub fn process(trails: &mut Trails<Ee>, st: &mut State, cs: &CSprite<Ee>, weapon
     trails.trails[t].add_segment(at(&w.a), at(&w.b), grey, black);
 }
 
+/// A creature not drawn (a merc Extended > Mercenaries hides): its trail
+/// ended, none begun, so no swing streaks where no body is.
+pub fn stop(trails: &mut Trails<Ee>, st: &mut State) {
+    if let Some(t) = st.trail.take() {
+        trails.end(t);
+    }
+    st.action = -1;
+}
+
 /// `VITrailFxRender`'s strips, as the renderer takes them (the trail
 /// material: no texture, blend 1, Z test, no Z write).
 pub fn render(trails: &mut Trails<Ee>, now: i64) -> Vec<Strips> {

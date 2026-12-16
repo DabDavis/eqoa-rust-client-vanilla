@@ -297,13 +297,14 @@ pub fn order(sort: Sort, list: &[WhoRow], word: &dyn Fn(i32) -> String) -> Vec<u
     let name = |i: usize| list[i].name.to_lowercase();
     let spelled = |id: i32| word(id).to_lowercase();
     let spelled_race = |e: &WhoRow| crate::racelabel::short(&e.name).map_or_else(|| spelled(race_word(e.race)), |s| s.to_lowercase());
+    let spelled_class = |e: &WhoRow| crate::classlabel::long(&e.name).map_or_else(|| spelled(class_word(e.class)), |s| s.to_lowercase());
     let mut v: Vec<usize> = (0..list.len()).collect();
     v.sort_by(|&a, &b| {
         let (ea, eb) = (&list[a], &list[b]);
         let by = match sort {
             Sort::Name => std::cmp::Ordering::Equal,
             Sort::Race => spelled_race(ea).cmp(&spelled_race(eb)),
-            Sort::Class => spelled(class_word(ea.class)).cmp(&spelled(class_word(eb.class))),
+            Sort::Class => spelled_class(ea).cmp(&spelled_class(eb)),
             Sort::Level => eb.level.cmp(&ea.level),
         };
         by.then_with(|| name(a).cmp(&name(b))).then(a.cmp(&b))
@@ -317,6 +318,11 @@ const HEADING: i32 = -10;
 /// The client's word for its sort in the legends (no WORDS.TXT entry).
 pub const SORT: &str = "Sort";
 
+/// The most choices an [`OptionList`] shows at once (ours): CLIENT's own lists
+/// are short and make a row a choice; a longer one (a mail's Attach, a pick of
+/// the whole pack) ran off the screen and now scrolls with its selection.
+pub const OPTION_ROWS: i32 = 10;
+
 /// `VIWndOptionList`: choices under a title, the chosen one ticked.
 #[derive(Default)]
 pub struct OptionList {
@@ -326,10 +332,12 @@ pub struct OptionList {
     width: i32,
     rows: i32,
     pub sel: i32,
+    /// the first choice shown, of more than [`OPTION_ROWS`]
+    top: i32,
     pub visible: bool,
     window: Window,
     /// the choices drawn, for a pointer
-    hits: Hits,
+    pub(crate) hits: Hits,
 }
 
 impl OptionList {
@@ -354,8 +362,9 @@ impl OptionList {
             w = w.max(vui.string_width(r, o) + 80);
         }
         self.width = w;
-        self.rows = options.len() as i32 + 3;
+        self.rows = (options.len() as i32).min(OPTION_ROWS) + 3;
         self.options = options;
+        self.top = 0;
         self.window.init(vui, r, center, self.width, self.rows, 0);
         self.window.set_title(Some(title));
         self.sel = 0;
@@ -369,10 +378,12 @@ impl OptionList {
         let t = self.title.clone();
         self.window.set_title(Some(&t));
         self.sel = 0;
+        self.top = 0;
     }
 
     /// `OnKeyDown`: up/down move the tick, Enter and Triangle close it with
-    /// the choice, accepted or not (308).
+    /// the choice, accepted or not (308). Ours: left/right move it a page in
+    /// a list longer than it shows.
     pub fn key(&mut self, key: i32, now: i64, cues: &mut Vec<i32>) -> Option<(i32, bool)> {
         match key {
             19 | 138 => {
@@ -387,6 +398,17 @@ impl OptionList {
             20 | 139 => {
                 if self.sel < self.options.len() as i32 - 1 {
                     self.sel += 1;
+                    self.window.reset_tick_pulse(now);
+                    cues.push(11);
+                } else {
+                    cues.push(9);
+                }
+            }
+            17 | 18 | key::LEFT | key::RIGHT if self.options.len() as i32 > OPTION_ROWS => {
+                let by = if matches!(key, 17 | key::LEFT) { -OPTION_ROWS } else { OPTION_ROWS };
+                let to = (self.sel + by).clamp(0, self.options.len() as i32 - 1);
+                if to != self.sel {
+                    self.sel = to;
                     self.window.reset_tick_pulse(now);
                     cues.push(11);
                 } else {
@@ -414,14 +436,26 @@ impl OptionList {
         self.hits.clear();
         let (tl, br) = (self.window.top_left(), self.window.bottom_right());
         self.hits.push([tl[0], tl[1], br[0], br[1]], -1);
-        for (i, o) in self.options.iter().enumerate() {
-            self.window.text(vui, r, o, 40, i as i32 + 1, UI_COLORS[(self.sel == i as i32) as usize], 0);
-            self.hits.push(rows_rect(&self.window, vui, r, 40, i as i32 + 1, self.width - 80, 1), i as i32);
+        let n = self.options.len() as i32;
+        if n > OPTION_ROWS {
+            self.top = self.top.clamp((self.sel - OPTION_ROWS + 1).max(0), self.sel.max(0)).min(n - OPTION_ROWS);
+            self.window.draw_frame_vscroll(vui, r, 30, 1, self.width - 65, OPTION_ROWS, self.top as f32 / (n - OPTION_ROWS) as f32);
         }
-        self.window.tick_r(vui, r, 36, self.sel + 1, true);
+        for (i, o) in self.options.iter().enumerate().skip(self.top as usize).take(OPTION_ROWS as usize) {
+            let (i, row) = (i as i32, i as i32 - self.top + 1);
+            self.window.text(vui, r, o, 40, row, UI_COLORS[(self.sel == i) as usize], 0);
+            self.hits.push(rows_rect(&self.window, vui, r, 40, row, self.width - 80, 1), i);
+        }
+        self.window.tick_r(vui, r, 36, self.sel - self.top + 1, true);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
         let s = wide(&format!("|x{}   |t{}", w(212), w(213)));
         self.window.text(vui, r, &s, 40, self.rows - 1, UI_COLORS[0], 0);
+        // where in the list: the PC interface draws no scroll bar
+        if n > OPTION_ROWS {
+            let at = wide(&format!("{}/{n}", self.sel + 1));
+            let x = self.width - 40 - vui.string_width(r, &at);
+            self.window.text(vui, r, &at, x, self.rows - 1, UI_COLORS[0], 0);
+        }
     }
 }
 
@@ -669,16 +703,7 @@ impl WhoList {
         }
         crate::ui::window_backdrop(vui, r, 642);
         self.window.draw(vui, r);
-        if self.sel > n - 1 {
-            self.sel = n - 1;
-        }
-        self.sel = self.sel.max(0);
-        if self.sel - self.top > 9 {
-            self.top = self.sel - 9;
-        } else if self.sel < self.top {
-            self.top = self.sel;
-        }
-        let t = if n == 10 { 0.0 } else { self.top as f32 / (n - 10) as f32 };
+        let t = scroll(&mut self.sel, &mut self.top, n);
         let width = self.window.size[0];
         self.window.draw_frame_vscroll(vui, r, 30, 1, width - 65, 10, t);
         let x = [50, 300, 400, 500];
@@ -702,10 +727,11 @@ impl WhoList {
         while i < n && row < 11 {
             let e = &who.list[self.view[i as usize]];
             let c = UI_COLORS[(i == self.sel) as usize];
-            let (race, class) = (crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s)), class_word(e.class));
+            let race = crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s));
+            let class = crate::classlabel::long(&e.name).map_or_else(|| w(class_word(e.class)), |s| wide(&s));
             self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2);
             self.window.text_box(vui, r, &race, x[1], row, x[2] - x[1], 1, c, 2);
-            self.window.text_box(vui, r, &w(class), x[2], row, x[3] - x[2], 1, c, 2);
+            self.window.text_box(vui, r, &class, x[2], row, x[3] - x[2], 1, c, 2);
             self.window.text_box(vui, r, &wide(&e.level.to_string()), x[3], row, width - x[3] - 40, 1, c, 2);
             self.hits.push(rows_rect(&self.window, vui, r, x[0], row, width - x[0] - 40, 1), i);
             if i == self.sel {
@@ -742,19 +768,29 @@ impl WhoList {
         if self.options.visible {
             self.options.draw(vui, r);
         }
-        if self.flash.pulse(138) {
-            if self.sel > 0 {
-                self.sel -= 1;
-                self.window.reset_tick_pulse(now);
-                cues.push(11);
-            } else {
-                cues.push(9);
-            }
-        }
-        if self.flash.pulse(139) {
-            if self.sel < n - 1 {
-                self.sel += 1;
-                self.window.reset_tick_pulse(now);
+        step(&mut self.flash, &mut self.sel, n, &mut self.window, now, cues);
+    }
+}
+
+/// `OnDrawSelf`'s rows, ten at a time: the selection kept in a list of `n`,
+/// the top row moved to show it. How far down the scroll bar is.
+pub(crate) fn scroll(sel: &mut i32, top: &mut i32, n: i32) -> f32 {
+    *sel = (*sel).min(n - 1).max(0);
+    if *sel - *top > 9 {
+        *top = *sel - 9;
+    } else if *sel < *top {
+        *top = *sel;
+    }
+    if n == 10 { 0.0 } else { *top as f32 / (n - 10) as f32 }
+}
+
+/// Up and down as they are held, at `OnDrawSelf`'s end: a row a pulse.
+pub(crate) fn step(flash: &mut KeyFlash, sel: &mut i32, n: i32, window: &mut Window, now: i64, cues: &mut Vec<i32>) {
+    for (key, by) in [(138, -1), (139, 1)] {
+        if flash.pulse(key) {
+            if (0..n).contains(&(*sel + by)) {
+                *sel += by;
+                window.reset_tick_pulse(now);
                 cues.push(11);
             } else {
                 cues.push(9);

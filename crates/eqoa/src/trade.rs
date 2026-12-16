@@ -1276,7 +1276,7 @@ mod tests {
         st.add_slot(6, 1);
         assert_eq!((st.inv.items.len(), st.mine.len()), (2, 2));
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &st.inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &st.inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (icon, can_use) = (|_: &NetItem| 1, |_: &NetItem| true);
         let mut cues = Vec::new();
         let mut t = Trade::default();

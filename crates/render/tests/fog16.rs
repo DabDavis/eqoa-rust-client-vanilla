@@ -1,14 +1,16 @@
 //! The ground fog a PS2 frame keeps (`render::fog16`): fans marked `ps2`
 //! over a frame against the GS's own steps into a 16-bit frame,
 //! `C = clamp(C + ((S - C) * As >> 7) + d, 0, 255) & ~7` from the frame as
-//! five bits a channel, d each pixel's DIMX entry (0x2031312020313120: 0 to
-//! 3). Equal fans are the GS exactly, every pixel (alphas of 1/2, 1/4 and
+//! five bits a channel, d each DIMX entry (0x2031312020313120: 0 to 3), the
+//! four entries' frames averaged as a television showed them. Equal fans are
+//! the GS exactly, averaged over the entries, every pixel, and every pixel
+//! alike: no pattern of the matrix on the screen (alphas of 1/2, 1/4 and
 //! 3/128 of a texel of 255 keep every sum exact in the float targets); a
 //! faint fan's lift never shows where a blend of eight bits a channel lifts
 //! it every time, and its darkening shows more; fans of mixed strength come
 //! out within a few levels of the GS over the frame. The sequential
-//! reference (`set_ps2_sequential`, a fan at a time) is the GS exactly, mixed
-//! fans too. The controls: the same fans drawn as they are (a renderer not
+//! reference (`set_ps2_sequential`, a fan at a time) is the GS exactly under
+//! each pixel's own entry, mixed fans too. The controls: the same fans drawn as they are (a renderer not
 //! told it can add the sums up), and the pixels no fan covers, untouched.
 //! Needs a graphics adapter (any backend); without one, or one that cannot
 //! draw into float textures, it says so and passes.
@@ -92,8 +94,23 @@ fn close(got: [f32; 3], want: [f32; 3], by: f32, what: &str) {
     assert!((0..3).all(|k| (got[k] - want[k]).abs() <= by), "{what}: {got:?}, want {want:?}");
 }
 
-/// Every pixel of `got` against the GS under its own matrix entry.
+/// The GS under each of the matrix's four entries, the four averaged: what
+/// a television showed of a cell of the matrix.
+fn seen(c0: [f32; 3], alphas: &[f32]) -> [f32; 3] {
+    let all: Vec<[f32; 3]> = (0..4).map(|d| gs(c0, alphas, d)).collect();
+    mean(&all)
+}
+
+/// Every pixel of `got` against the GS averaged over the four entries.
 fn each_pixel(got: &[[f32; 3]], c0: [f32; 3], alphas: &[f32], by: f32, what: &str) {
+    let want = seen(c0, alphas);
+    for (i, px) in got.iter().enumerate() {
+        close(*px, want, by, &format!("{what}, pixel {i}"));
+    }
+}
+
+/// Every pixel of `got` against the GS under its own matrix entry.
+fn each_pixel_gs(got: &[[f32; 3]], c0: [f32; 3], alphas: &[f32], by: f32, what: &str) {
     for (i, px) in got.iter().enumerate() {
         close(*px, gs(c0, alphas, dither(i % W, i / W)), by, &format!("{what}, pixel {i}"));
     }
@@ -132,12 +149,21 @@ fn ground_fog_is_blended_as_the_gs_blends_it_into_a_16_bit_frame() {
     let want: Vec<[f32; 3]> = (0..W * W).map(|i| gs(c0, &mixed, dither(i % W, i / W))).collect();
     close(mean(&frame(&g, &mut r, clear, &fog(&mixed, whole))), mean(&want), 6.0, "mixed fans");
 
-    // the reference, a fan at a time: the GS exactly, mixed fans too
+    // the reference, a fan at a time: the GS exactly under each pixel's own
+    // entry, mixed fans too
     let mut seq = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
     seq.set_ps2_sums(true);
     seq.set_ps2_sequential(true);
-    each_pixel(&frame(&g, &mut seq, clear, &fog(&mixed, whole)), c0, &mixed, 1.0, "the reference, mixed fans");
-    each_pixel(&frame(&g, &mut seq, clear, &fog(&faint, whole)), c0, &faint, 1.0, "the reference, faint fans");
+    each_pixel_gs(&frame(&g, &mut seq, clear, &fog(&mixed, whole)), c0, &mixed, 1.0, "the reference, mixed fans");
+    each_pixel_gs(&frame(&g, &mut seq, clear, &fog(&faint, whole)), c0, &faint, 1.0, "the reference, faint fans");
+
+    // twelve faint fans: the sums' pixels alike, where the reference's blue
+    // shows the matrix; over the frame the two are one level
+    let blue: Vec<f32> = ps2.iter().map(|p| p[2]).collect();
+    assert!(blue.iter().all(|&b| b == blue[0]), "the fog's pixels alike: {blue:?}");
+    let one_by_one = frame(&g, &mut seq, clear, &fog(&faint, whole));
+    assert!(one_by_one.iter().any(|p| p[2] != one_by_one[0][2]), "the control: the reference shows the matrix");
+    close(mean(&ps2), mean(&one_by_one), 1.0, "the fog's level over the frame, the sums and the reference");
 
     // the control: the pixels no fan covers keep the frame as it was
     let half = frame(&g, &mut r, clear, &fog(&faint, (-3.0, 0.0)));

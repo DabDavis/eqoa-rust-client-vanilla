@@ -180,7 +180,11 @@ pub fn invite_text(vui: &Vui, rec: &Invite) -> String {
     }
     let race = crate::racelabel::long(&rec.name).unwrap_or_else(|| w(crate::auctionwnd::race_word(rec.race as i32)));
     s += &format!("{}: {}\n", w(510), race);
-    let class = if rec.title.is_empty() { w(crate::auctionwnd::class_word(rec.class as i32)) } else { String::from_utf16_lossy(&rec.title) };
+    let class = if rec.title.is_empty() {
+        crate::classlabel::long(&rec.name).unwrap_or_else(|| w(crate::auctionwnd::class_word(rec.class as i32)))
+    } else {
+        String::from_utf16_lossy(&rec.title)
+    };
     s += &format!("{}: {}\n", w(511), class);
     s += &format!("{}: {}\n", w(503), rec.level);
     s
@@ -829,7 +833,7 @@ mod tests {
         let part = Part::default();
         let inv = net::dump::ItemList::default();
         let base = [0; 29];
-        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let mut w = DuelWnd::default();
         let mut cues = Vec::new();
         w.show_invite(rec(1), 1000, &mut cues);
@@ -912,7 +916,7 @@ mod tests {
         let part = Part { inv: vec![it(100, 3, 1, 1), it(200, 4, 1, 1)], ..Default::default() };
         let inv = net::dump::ItemList::default();
         let base = [0; 29];
-        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &v.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (icon, can_use) = (|_: &NetItem| 1, |_: &NetItem| true);
         let mut cues = Vec::new();
         let mut w = DuelWnd::default();

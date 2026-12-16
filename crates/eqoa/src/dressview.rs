@@ -391,7 +391,7 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
     let mut rand = Rand(1);
     let mut cs = load_csprite(lib, r, &mut anims, &mut AnimCache::new(), &mut rand).ok_or("not a character")?;
     if words.race {
-        let races = net::creation::Creation {
+        let races = net::creation::Creation { classes: vec![],
             all_classes: false,
             races: vec![net::creation::Race { id: 11, like: 0, city: 0, bonus: [0; 7], class_mask: 0, body: [model as u32, 0], name: String::new(), short: String::new(), desc: String::new() }],
         };
@@ -513,7 +513,11 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
         }
     }
     if let Some(d) = words.petdye {
-        if d.rule {
+        if crate::petdye::particles_only(&mesh, crate::particles::part_emitters(lib, model as u32).len()) {
+            // a body drawn by its particles alone: its glow as the world dyes it
+            // (`play::build_puppet_in`; its particles are not drawn here)
+            crate::petdye::apply_particle_body(&mut mesh, d, &|id| lib.lookup(id).is_some());
+        } else if d.rule {
             crate::petdye::apply_rule(&mut mesh, d, &|id| lib.lookup(id).is_some());
         } else {
             crate::petdye::apply(&mut mesh, d);
@@ -780,9 +784,6 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
     });
     // the String of Lights where the body has its cape now (`toys::placed`)
     let lit = lights.as_ref().map(|l| net::decor::Decor { strings: vec![crate::toys::placed(l, &cs, &centre, 0)], ..Default::default() });
-    if let Some(d) = &lit {
-        aura_batches.extend(crate::decorlights::batches_in(d, 0, ((lo + hi) * 0.5).to_array(), at));
-    }
     let mid = (lo + hi) * 0.5;
     let fov = 30f32.to_radians();
     let reach = ((hi.y - lo.y) * 0.5 / 0.86).max((hi.x - lo.x).max(hi.z - lo.z) * 0.5 / 0.7 / (w as f32 / h as f32)) / (fov * 0.5).tan();
@@ -844,7 +845,7 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
             // its hand by its node (two hands may hold the same item)
             let slot = hand_of(&cs, &words, node, id);
             if let (Some(m), Some(c)) = (m.as_mut(), crate::aura::hand(look, slot)) {
-                crate::aura::recolor(m, c);
+                crate::aura::recolor_hand(m, c, slot);
             }
             // its hand's aura: an epic's look lent it (`aura::borrow_epic`), as `play::attach` lends it
             for (a, _) in crate::aura::hand_auras(&words.pieces, slot).into_iter().filter(|(a, _)| a.kind != net::npctint::Aura::PARTICLES) {
@@ -942,7 +943,12 @@ pub fn shot(lib: &Library, model: i32, words: &Words, out: &str) -> Result<(), S
             r.decor = cords;
         }
         let draws: Vec<render::Draw> = std::iter::once(render::Draw::Model(&gpu)).chain(items.iter().map(|(g, _)| render::Draw::Model(g))).chain(cape.iter().map(render::Draw::Model)).chain(follower.iter().map(|(g, _)| render::Draw::Model(g))).collect();
-        let particles = (!aura_batches.is_empty()).then_some((v, p, aura_batches.as_slice(), &textures as &render::Textures));
+        let mut batches = aura_batches.clone();
+        // the lights' glows from this view's eye (drawn nearer it, `decorlights::lifted`)
+        if let Some(d) = &lit {
+            batches.extend(crate::decorlights::batches_in(d, 0, eye.to_array(), at));
+        }
+        let particles = (!batches.is_empty()).then_some((v, p, batches.as_slice(), &textures as &render::Textures));
         let rgba = render::capture(&device, &queue, &mut r, w, h, &view, &draws, particles);
         for y in 0..h as usize {
             let src = &rgba[y * w as usize * 4..(y + 1) * w as usize * 4];

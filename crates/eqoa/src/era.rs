@@ -44,7 +44,10 @@ const WORLDS_2002: &[&str] = &["TUNARIA.ESF"];
 /// Frontiers', and F9 asks for the disc rather than turning to an art that
 /// was not drawn.
 pub fn current() -> Era {
-    in_effect(crate::settings::art(), available())
+    // the disc is looked for (a file read and a file's look) only for the
+    // 2002 art: Frontiers' is drawn either way, and this is asked every frame
+    let art = crate::settings::art();
+    in_effect(art, art == Era::Y2002 && available())
 }
 
 /// The art in effect for the choice `art`, a disc at hand or not.

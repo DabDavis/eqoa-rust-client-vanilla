@@ -158,7 +158,7 @@ impl Stage {
             clear: glam::Vec3::ZERO,
             sky_view_proj: None,
             sky_fog: 0.0,
-            storm_fog: false,
+            storm_fog: 0.0,
             lights: None,
         };
         // the fog and the sky's colour as the terrain profiles under the eye
@@ -175,6 +175,8 @@ impl Stage {
             rot.w_axis = glam::Vec4::W;
             v.sky_view_proj = Some(sky_proj * rot);
         }
+        // the character select's sky is the game's, whatever the world's was
+        render::skyglow::set_look(None);
         v
     }
 

@@ -141,6 +141,17 @@ pub fn lines(quests: &[TrackedQuest], rows: usize, most: f32, width: impl Fn(&st
         let left = quests.len() - i - 1;
         let room = rows.saturating_sub(out.len());
         if mine.len() > room || (left > 0 && mine.len() + 1 > room) {
+            // the first quest shows what of it fits, never only "+1 more"
+            // (Heirloom 4559: one quest, its lines past the rows, and the
+            // tracker said nothing else)
+            if out.is_empty() && (room > 1 || (left == 0 && room > 0)) {
+                let keep = if left > 0 { room.saturating_sub(1).max(1) } else { room };
+                out.extend(mine.into_iter().take(keep));
+                if left > 0 && out.len() < rows {
+                    out.push(Line { text: format!("+{left} more"), color: MORE, indent: false });
+                }
+                return out;
+            }
             let more = quests.len() - i;
             if out.len() < rows {
                 out.push(Line { text: format!("+{more} more"), color: MORE, indent: false });
@@ -150,6 +161,15 @@ pub fn lines(quests: &[TrackedQuest], rows: usize, most: f32, width: impl Fn(&st
         out.extend(mine);
     }
     out
+}
+
+/// The frame pixels all of `quests` take of the column (0: none).
+pub fn height(ui: &UiRaster, quests: &[TrackedQuest]) -> i32 {
+    let Some(font) = ui.assets.font.filter(|_| !quests.is_empty()) else { return 0 };
+    let f = &ui.ui.fonts[font];
+    let step = f.height as f32 * SCALE + 1.0;
+    let n = lines(quests, usize::MAX, (COLUMN[2] - COLUMN[0]) as f32, |s| f.string_width(&vi::ui::wide(s)) as f32 * SCALE).len();
+    (n as f32 * step).ceil() as i32
 }
 
 /// Draws the tracker in the HUD's frame, its column down to `bottom` (its own,
@@ -235,6 +255,11 @@ mod tests {
         assert_eq!(text(6), ["One", "a: 0/1", "Two", "b: 0/1", "c: 0/1", "+1 more"]);
         assert_eq!(text(4), ["One", "a: 0/1", "+2 more"], "Two is three rows and the count's");
         assert_eq!(text(1), ["+3 more"]);
+        // the first quest past the rows shows what fits of it, never only
+        // the count (Heirloom 4559); others after it counted
+        let one = [quest("Scouts", &[("Invader's Sword", 5, 5), ("Give to Captain Scilond", 0, 0)])];
+        assert_eq!(lines(&one, 2, 1000.0, |s: &str| s.len() as f32).into_iter().map(|l| l.text).collect::<Vec<_>>(), ["Scouts", "Invader's Sword: 5/5"]);
+        assert_eq!(text(2), ["One", "+2 more"]);
         let text = |qs: &[TrackedQuest], most: f32| lines(qs, 9, most, |s: &str| s.len() as f32).into_iter().map(|l| l.text).collect::<Vec<_>>();
         // a name wider than the column goes onto a second row, cut there
         assert_eq!(text(&[quest("A very long quest name indeed", &[])], 12.0), ["A very long", "quest nam..."]);

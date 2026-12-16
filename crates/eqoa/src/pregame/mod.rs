@@ -285,8 +285,10 @@ impl Pregame {
         }
         match self.stage {
             Stage::Boot => {}
-            Stage::Setup => self.setup.key(key, down),
-            Stage::Station => self.station.key(key, down),
+            // Shift+Up and Shift+Down are character select's (`charorder`):
+            // the arrows themselves before it
+            Stage::Setup => self.setup.key(client::select::plain(key), down),
+            Stage::Station => self.station.key(client::select::plain(key), down),
             Stage::Client => self.client.key(key, down),
         }
     }
@@ -393,10 +395,13 @@ impl Pregame {
             match s {
                 Stage::Setup => self.setup.start(&mut self.res, &mut self.shared),
                 Stage::Station => self.station.start(&mut self.res, &mut self.shared),
-                Stage::Client => match self.back.take() {
-                    Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
-                    None => self.client.start(&mut self.res, &mut self.shared),
-                },
+                Stage::Client => {
+                    self.res.server_art();
+                    match self.back.take() {
+                        Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
+                        None => self.client.start(&mut self.res, &mut self.shared),
+                    }
+                }
                 Stage::Boot => {}
             }
         }

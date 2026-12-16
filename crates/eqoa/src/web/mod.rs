@@ -46,13 +46,24 @@ pub fn log(s: &str) {
     web_sys::console::log_1(&JsValue::from_str(s));
 }
 
+fn page_function(name: &str) -> Option<js_sys::Function> {
+    let w = web_sys::window()?;
+    js_sys::Reflect::get(&w, &name.into()).ok()?.dyn_into().ok()
+}
+
 /// Calls `window.<name>(arg)` if the page defines it.
 fn call_page(name: &str, arg: &JsValue) {
-    let Some(w) = web_sys::window() else { return };
-    if let Ok(f) = js_sys::Reflect::get(&w, &name.into())
-        && let Some(f) = f.dyn_ref::<js_sys::Function>()
-    {
+    if let Some(f) = page_function(name) {
         let _ = f.call1(&JsValue::NULL, arg);
+    }
+}
+
+/// Whether a row or a macro is on the mouse's side buttons (`binds::sides_bound`):
+/// the page then keeps their presses on the canvas from the browser, whose
+/// back and forward they are (`window.eqoaMouseSidesBound`, web/main.js).
+pub fn mouse_sides(bound: bool) {
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(&w, &"eqoaMouseSidesBound".into(), &JsValue::from_bool(bound));
     }
 }
 
@@ -296,6 +307,20 @@ impl<A: winit::application::ApplicationHandler> winit::application::ApplicationH
     }
 }
 
+/// The last allocation the page's allocator refused, in bytes (0: none;
+/// `mem::Watched`), for the crash report (web/notices.js): read after the
+/// client stopped, it allocates nothing.
+#[wasm_bindgen]
+pub fn alloc_refused() -> f64 {
+    crate::mem::refused().map_or(0.0, |(bytes, _)| bytes as f64)
+}
+
+/// The wasm heap when that allocation was refused, in bytes (`alloc_refused`).
+#[wasm_bindgen]
+pub fn alloc_refused_heap() -> f64 {
+    crate::mem::refused().map_or(0.0, |(_, heap)| heap as f64)
+}
+
 /// Whether a call of the event loop's into the client never returned
 /// (`Guarded`): asked by the page in a task of its own (web/notices.js: after
 /// an uncaught error, and every second), when no call is under way, so a
@@ -330,8 +355,24 @@ pub fn set_title(t: &str) {
 /// a phone's or a tablet's own keyboard up for it at the next touch, and its
 /// characters come to the canvas as key events (`window.eqoaWantText`,
 /// main.js).
-pub fn want_text(on: bool) {
-    call_page("eqoaWantText", &JsValue::from_bool(on));
+pub fn want_text(on: bool, controller_chat: bool) {
+    if let Some(f) = page_function("eqoaWantText") {
+        let _ = f.call2(&JsValue::NULL, &JsValue::from_bool(on), &JsValue::from_bool(controller_chat));
+    }
+}
+
+/// Settings Transfer's Copy Settings Code (`acctsettings`): the text on the
+/// clipboard through the page (`window.eqoaCopyText`, main.js); whether the
+/// page took it (it has a way to the clipboard).
+pub fn copy_text(text: &str) -> bool {
+    page_function("eqoaCopyText").and_then(|f| f.call1(&JsValue::NULL, &JsValue::from_str(text)).ok()).is_some_and(|v| v.is_truthy())
+}
+
+/// A touch landed inside the controller-opened chat editor.
+pub fn focus_touch_text() {
+    if let Some(f) = page_function("eqoaFocusTouchText") {
+        let _ = f.call0(&JsValue::NULL);
+    }
 }
 
 /// An edit box is on the screen: the page's clipboard keys are its (main.js).
@@ -383,12 +424,14 @@ pub fn device_keyboard() -> bool {
 /// Whether the page is on a touch-first device (`window.eqoaTouchFirst`:
 /// its main pointer is coarse), so the touch screen's pad shows at once.
 pub fn touch_first() -> bool {
-    let Some(w) = web_sys::window() else { return false };
-    js_sys::Reflect::get(&w, &"eqoaTouchFirst".into())
-        .ok()
-        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+    page_function("eqoaTouchFirst")
         .and_then(|f| f.call0(&JsValue::NULL).ok())
         .is_some_and(|v| v.is_truthy())
+}
+
+/// Android can still use a touch keyboard when its main pointer is a mouse.
+pub fn has_touch_keyboard() -> bool {
+    touch_first() || web_sys::window().and_then(|w| w.navigator().user_agent().ok()).is_some_and(|ua| ua.contains("Android"))
 }
 
 /// Whether the page holds the pointer (`document.pointerLockElement`): the
@@ -684,8 +727,8 @@ pub fn page_port(var: &str) -> Option<u16> {
     page_value(&var.trim_start_matches("EQOA_").to_ascii_lowercase())?.parse().ok()
 }
 
-/// Once a second, the frame rate and the wasm heap on the status line,
-/// after `what`.
+/// Once a second, the wasm heap and, if enabled, the frame rate on the
+/// status line after `what`.
 fn rate(what: &'static str) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut last = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
@@ -696,9 +739,14 @@ fn rate(what: &'static str) {
             let [lead, dry] = &crate::audio::PAGE_SOUND;
             let lead = lead.load(std::sync::atomic::Ordering::Relaxed);
             let sound = if lead > 0 { format!(" · sound +{lead} ms, dry {}", dry.load(std::sync::atomic::Ordering::Relaxed)) } else { String::new() };
+            let fps = if crate::settings::client().show_fps {
+                format!(" · {} fps", n.wrapping_sub(last))
+            } else {
+                String::new()
+            };
             // the status line only: once a second in the console would bury
             // everything else
-            let line = format!("{what} · {} fps · {:.0} MB{sound}", n.wrapping_sub(last), mem / 1048576.0);
+            let line = format!("{what}{fps} · {:.0} MB{sound}", mem / 1048576.0);
             call_page("eqoaStatus", &JsValue::from_str(&line));
             last = n;
         }
@@ -706,10 +754,8 @@ fn rate(what: &'static str) {
 }
 
 /// Whether this animation frame is drawn under the options' Frame Rate
-/// (`settings::frame_due`): a page on WebGL2 keeps 30 frames a second unless
-/// the player chose otherwise (WebGL2 costs about twice the CPU of WebGPU;
-/// 2026-10-20, a tester's ask), `?uncapped` in the page's address lifting
-/// that default; WebGPU draws every animation frame unless capped.
+/// (`settings::frame_due`). Mobile browsers and WebGL2 default to 30 FPS.
+/// `?uncapped` lifts that default. A saved Frame Rate takes precedence.
 pub fn frame_due() -> bool {
     crate::settings::frame_due()
 }
@@ -814,17 +860,25 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
     let info = adapter.get_info();
     status(&format!("graphics: {} ({:?}){}", info.name, info.backend, if again.is_some() { ", a new device in place of the lost one" } else { "" }));
     BACKEND.with(|b| b.set(Some(info.backend)));
+    // what the renderer asks the device (`render::device_info`): Edge and
+    // Chrome 131's GPUDevice has no adapterInfo (Heirloom crash report 3125)
+    render::set_adapter_info(info.clone());
     crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
     if let Some(ua) = web_sys::window().and_then(|w| w.navigator().user_agent().ok()) {
         crate::bugnote::set_browser(&ua);
     }
-    if info.backend == wgpu::Backend::Gl && !page_flag("uncapped") {
-        crate::settings::set_platform_rate(crate::settings::FrameRate::Thirty);
-    }
+    let mobile = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &"eqoaMobile".into()).ok())
+        .is_some_and(|v| v.is_truthy());
+    // the device's Graphics Preset: recommended, and a new install's kept
+    // (`settings::note_device`); a page's WebGPU names no card
+    crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: true, mobile, gl: info.backend == wgpu::Backend::Gl });
+    let rate = crate::settings::FrameRate::browser_default(mobile, info.backend == wgpu::Backend::Gl, page_flag("uncapped"));
+    crate::settings::set_platform_rate(rate);
     // the rate the page keeps (the options' Frame Rate, else the platform's)
     match crate::settings::frame_rate() {
-        crate::settings::FrameRate::Thirty => status("drawn at 30 frames a second (Options, Extended, Frame Rate lifts it; ?uncapped does on WebGL2)"),
-        crate::settings::FrameRate::Sixty => status("drawn at 60 frames a second (Options, Extended, Frame Rate)"),
+        crate::settings::FrameRate::Thirty => status(&format!("drawn at 30 frames a second (Options > {} > Frame Rate Limit)", crate::options::path_of(14).unwrap_or_default())),
+        crate::settings::FrameRate::Sixty => status(&format!("drawn at 60 frames a second (Options > {} > Frame Rate Limit)", crate::options::path_of(14).unwrap_or_default())),
         crate::settings::FrameRate::Display => {}
     }
     let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -1081,9 +1135,9 @@ pub fn give_up(why: &str) {
     }
     let lighting = crate::settings::client();
     let heavy = if lighting.dynamic_lighting && (lighting.light_shadows || lighting.sun_shadows) {
-        " If it happens again, turn off Light Shadows and Sun Shadows (Options, Extended, Lighting): they ask the most of the graphics card."
+        format!(" If it happens again, turn off Light Shadows and Sun Shadows (Options > {}): they ask the most of the graphics card.", crate::options::path_of(53).unwrap_or_default())
     } else {
-        ""
+        String::new()
     };
     crash("The graphics stopped", &format!("{why}.{heavy}"));
 }
@@ -1447,15 +1501,7 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                 }
                 // a server's patch's own art (`s2`: the reference server's ss-art.csf,
                 // robes 4 and 5), out of the server's folder, as natively
-                let rules = crate::s2::get();
-                if let Some(b) = rules.folder_bytes(&rules.art_file) {
-                    match esf::Container::open(b) {
-                        Ok(c) => {
-                            lib.add(rules.art_file.to_uppercase(), c);
-                        }
-                        Err(e) => log(&format!("s2: {}: {e:?}", rules.art_file)),
-                    }
-                }
+                crate::s2::get().load_patch_art(&mut lib, |message| log(&message));
                 // the disc's art that draws everywhere (`discart`), as natively
                 let art = d.disc_art(&lib).await;
                 crate::discart::add(&mut lib, &art);

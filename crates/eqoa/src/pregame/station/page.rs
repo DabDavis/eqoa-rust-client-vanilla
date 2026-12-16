@@ -97,7 +97,13 @@ pub struct Obj {
     popup_w: i32,
     popup_h: i32,
     rows: i32,
+    /// the client's own: a field greyed out (`Page::grey_out`)
+    pub greyed: bool,
 }
+
+/// A greyed field's alpha and a greyed text's colour (`Page::grey_out`).
+const GREY_ALPHA: f32 = 0.35;
+const GREY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
 /// `VIGUIObject`'s tileset frames (`sTilesetFrame`): only Parchment.
 /// A password field's editor, whatever its page's `MaxChars`: the 32 bytes the
@@ -164,6 +170,7 @@ impl Obj {
             popup_w: -1,
             popup_h: 75,
             rows: 1,
+            greyed: false,
         }
     }
 
@@ -801,6 +808,94 @@ impl Page {
         }
         false
     }
+
+    /// The client's own: the named fields greyed out. Each is taken out of
+    /// the grid, so neither the pad nor a pointer reaches it, and the rows it
+    /// leaves are closed up (`move_sel` stops at an empty row); it is emptied
+    /// and drawn faded, and its label (a text with no cell on its line, to its
+    /// left) grey. A field with no cell (a hidden one) is left as it is.
+    /// Whether any was greyed.
+    pub fn grey_out(&mut self, names: &[&str]) -> bool {
+        let mut any = false;
+        for &name in names {
+            let Some(i) = self.find(name) else { continue };
+            let mut held = false;
+            for cell in self.grid.cells.iter_mut().filter(|c| **c == Some(i)) {
+                *cell = None;
+                held = true;
+            }
+            if !held {
+                continue;
+            }
+            any = true;
+            let o = &mut self.objs[i];
+            o.greyed = true;
+            o.selected = false;
+            o.open = false;
+            o.button = [-1, -1];
+            o.text = Some(String::new());
+            o.text_color = GREY;
+            o.set_alpha(GREY_ALPHA);
+            let (x, y) = (o.x, o.y);
+            for k in 0..self.objs.len() {
+                let l = &self.objs[k];
+                let label = k != i && l.class == Class::Text && !l.wrap && l.button[0] < 0 && l.x < x && (l.y - y).abs() <= 8;
+                if label && !self.grid.cells.contains(&Some(k)) {
+                    self.objs[k].text_color = GREY;
+                }
+            }
+        }
+        if any {
+            self.close_rows();
+        }
+        any
+    }
+
+    /// Whether the named field was greyed out.
+    pub fn greyed(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|i| self.objs[i].greyed)
+    }
+
+    /// The grid without its empty rows, the selection kept on its object
+    /// (else on the first cell).
+    fn close_rows(&mut self) {
+        let before = self.grid.selected();
+        let g = &self.grid;
+        let rows: Vec<i32> = (0..g.rows).filter(|&r| (0..g.cols).any(|c| g.cell(c, r).is_some())).collect();
+        let n = rows.len() as i32;
+        let mut cells = vec![None; (g.cols.max(0) * n) as usize];
+        for c in 0..g.cols {
+            for (k, &r) in rows.iter().enumerate() {
+                cells[(c * n + k as i32) as usize] = g.cell(c, r);
+            }
+        }
+        self.grid.rows = n;
+        self.grid.cells = cells;
+        let find = |g: &Grid, want: Option<usize>| -> Option<(i32, i32)> {
+            (0..g.cols).flat_map(|c| (0..g.rows).map(move |r| (c, r))).find(|&(c, r)| g.cell(c, r).is_some() && (want.is_none() || g.cell(c, r) == want))
+        };
+        let at = before.and_then(|o| find(&self.grid, Some(o))).or_else(|| find(&self.grid, None));
+        if let Some(k) = before {
+            self.objs[k].selected = false;
+        }
+        if let Some((c, r)) = at {
+            self.grid.col = c;
+            self.grid.row = r;
+            if let Some(o) = self.grid.cell(c, r) {
+                self.objs[o].selected = true;
+            }
+        }
+    }
+
+    /// The client's own: the text of the page's wrapped texts outside the
+    /// grid (an account page's help panel) set to `s`.
+    pub fn set_wrapped_text(&mut self, s: &str) {
+        for i in 0..self.objs.len() {
+            if self.objs[i].class == Class::Text && self.objs[i].wrap && !self.grid.cells.contains(&Some(i)) {
+                self.objs[i].text = Some(s.to_string());
+            }
+        }
+    }
 }
 
 /// What a pointer is on.
@@ -1413,5 +1508,74 @@ mod tests {
         assert_eq!(login.objs.iter().filter(|o| o.button[0] >= 0).count(), 7);
         let i = login.find("LogInButton").unwrap();
         assert_eq!(login.objs[i].action.as_deref(), Some("SubmitStationLogin"));
+    }
+
+    /// A form shaped as the disc's IDCreate.xml: three fields kept, three to
+    /// grey (each with its label on its line), Continue under them; and a
+    /// server's hidden field, no cell, at (0, 0).
+    const FORM: &str = r#"<PS2GUIPage gridWidth="3" gridHeight="7">
+        <Text name="Hidden" val="x"><Position x="0" y="0"/></Text>
+        <Text name="NameLabel" val="User Name"><Position x="30" y="103"/></Text>
+        <Text name="Name" val=""><ButtonPos x="0" y="0"/><Position x="230" y="100"/></Text>
+        <Text name="Pw" val=""><ButtonPos x="0" y="1"/><Position x="230" y="138"/></Text>
+        <Text name="Pw2" val=""><ButtonPos x="0" y="2"/><Position x="230" y="175"/></Text>
+        <Text name="FirstLabel" val="First Name"><Position x="30" y="214"/></Text>
+        <Text name="First" val=""><ButtonPos x="0" y="3"/><Position x="230" y="213"/></Text>
+        <Text val="Middle Initial"><Position x="30" y="251"/></Text>
+        <ComboBox name="Middle" val="A"><ButtonPos x="0" y="4"/><Position x="230" y="250"/><Option name="A"/></ComboBox>
+        <Text name="LastLabel" val="Last Name"><Position x="30" y="288"/></Text>
+        <Text name="Last" val=""><ButtonPos x="0" y="5"/><Position x="230" y="287"/></Text>
+        <Button val="Continue" action="ContinueAcctCreate"><ButtonPos x="0" y="6"/><Position x="140" y="330"/></Button>
+        <Text val="Please enter your information."><Position x="450" y="100"/><Size width="187" height="300"/><Wrap mode="true"/></Text>
+        <Selector><Image imageType="BluePointerR"/></Selector>
+    </PS2GUIPage>"#;
+
+    /// The client's own greying: the fields out of the grid (no cell, no
+    /// pointer target), emptied, faded, their labels (named or not) grey; the
+    /// rows closed up, so the pad goes from the last kept field to Continue
+    /// and back; the wrapped help text set. The controls: the kept fields and
+    /// their label are as they were; a hidden field (no cell) is not greyed.
+    #[test]
+    fn greyed_fields_leave_the_grid_and_its_rows_close_up() {
+        let mut p = load(FORM.as_bytes(), "data/ui/IDCreate.xml", &no_words).unwrap();
+        let grey = |p: &Page, n: &str| p.objs[p.find(n).unwrap()].text_color;
+        let label_color = grey(&p, "NameLabel");
+        assert!(p.grey_out(&["First", "Middle", "Last"]));
+        for n in ["First", "Middle", "Last"] {
+            let o = &p.objs[p.find(n).unwrap()];
+            assert!(p.greyed(n) && !o.selected, "{n}");
+            assert_eq!((o.button, o.text.as_deref(), o.alpha, o.text_color), ([-1, -1], Some(""), GREY_ALPHA, GREY), "{n}");
+            assert!(!p.grid.cells.contains(&p.find(n)), "{n} has no cell");
+        }
+        assert_eq!((grey(&p, "FirstLabel"), grey(&p, "LastLabel")), (GREY, GREY));
+        let middle_label = p.objs.iter().position(|o| o.text.as_deref() == Some("Middle Initial")).unwrap();
+        assert_eq!(p.objs[middle_label].text_color, GREY, "a label with no name");
+        assert_eq!(grey(&p, "NameLabel"), label_color, "the control: a kept field's label");
+        assert!(!p.greyed("Name") && p.objs[p.find("Name").unwrap()].alpha == 1.0);
+        assert_eq!(p.grid.rows, 4);
+        assert_eq!(p.grid.selected(), p.find("Name"), "the selection kept");
+        for _ in 0..3 {
+            p.move_sel(139);
+        }
+        let sel = p.grid.selected().unwrap();
+        assert_eq!(p.objs[sel].action.as_deref(), Some("ContinueAcctCreate"), "from the second password down to Continue");
+        assert_eq!(p.move_sel(138), 0);
+        assert_eq!(p.grid.selected(), p.find("Pw2"), "and back up");
+        p.set_wrapped_text("Help.");
+        assert!(p.objs.iter().any(|o| o.text.as_deref() == Some("Help.")));
+        // the controls: a hidden field is not greyed, nor is a page with none to grey
+        assert!(!p.grey_out(&["Hidden", "Nothing"]));
+        assert!(!p.greyed("Hidden"));
+        assert_eq!(p.text("Hidden"), Some("x"));
+    }
+
+    /// Greying the selected field moves the selection to the first cell left.
+    #[test]
+    fn greying_the_selected_field_selects_the_first_kept_one() {
+        let mut p = load(FORM.as_bytes(), "x", &no_words).unwrap();
+        assert_eq!(p.grid.selected(), p.find("Name"));
+        assert!(p.grey_out(&["Name", "First"]));
+        assert_eq!(p.grid.selected(), p.find("Pw"));
+        assert!(p.objs[p.find("Pw").unwrap()].selected && !p.objs[p.find("Name").unwrap()].selected);
     }
 }

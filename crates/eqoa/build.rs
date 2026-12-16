@@ -25,6 +25,17 @@ mod icon_art {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon_art.rs");
+    // `intel_tex_2`'s prebuilt libraries (the pack cache's BC7, `bc7`) hold
+    // its ASTC kernel's C++, which needs the C++ standard library that its
+    // 0.5.0 does not link: a program using only its BC encoders can fail to
+    // link, by how the code is split into codegen units (its upstream's open
+    // PR 52, which links it as here). On Windows MSVC's runtime brings it; on
+    // Android the encoder is left out (`Cargo.toml`).
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux") => println!("cargo:rustc-link-lib=stdc++"),
+        Ok("macos") => println!("cargo:rustc-link-lib=c++"),
+        _ => {}
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
             Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:8388608"),

@@ -92,6 +92,18 @@ pub fn decode(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     }
 }
 
+/// A `side` square tile's overview cell, `cell` across: halved until it is
+/// (a 512 tile two levels down, a 1024 one three).
+pub fn overview_cell(side: u32, rgba: &[u8], cell: u32) -> Vec<u8> {
+    let (mut s, mut px) = (side, rgba.to_vec());
+    while s > cell {
+        let (w, _, a) = render::map::half(s, s, &px);
+        s = w;
+        px = a;
+    }
+    px
+}
+
 /// A tile's overview cell: a quarter of it across (two levels down).
 pub fn quarter(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
     let (w1, h1, a) = render::map::half(w, h, rgba);
@@ -105,6 +117,19 @@ mod tests {
     /// A picture comes back from its PNG as it went in, opaque; a PNG of
     /// another size is refused. The control: a byte of the PNG's pixels
     /// changed changes what comes back.
+    /// An HD tile's overview cell is its 512 tile's: a 1024 tile halved
+    /// three times comes to 128 as the 512 one halved twice from it does.
+    #[test]
+    fn an_hd_tiles_overview_cell_is_its_tiles() {
+        let n = 1024u32;
+        let hd: Vec<u8> = (0..n * n).flat_map(|i| [(i % 251) as u8, (i / n % 241) as u8, 90, 255]).collect();
+        let cell = overview_cell(n, &hd, 128);
+        assert_eq!(cell.len(), 128 * 128 * 4);
+        let (w, _, half) = render::map::half(n, n, &hd);
+        assert_eq!(overview_cell(w, &half, 128), cell);
+        assert_eq!(quarter(w, w, &half).2, cell, "the 512 tile's, as before");
+    }
+
     #[test]
     fn a_picture_keeps_through_its_png() {
         let (w, h) = (16u32, 8u32);

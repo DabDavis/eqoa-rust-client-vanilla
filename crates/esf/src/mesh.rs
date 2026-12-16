@@ -314,6 +314,11 @@ pub struct Model {
     /// distance (`m_levels[i].m_dist`), in level order. Its batches carry their
     /// level ([`Batch::lod`]), and one level is drawn at a time.
     pub lod_dists: Vec<f32>,
+    /// Which of `batches` are a water surface, for the client's Improved
+    /// Water (`eqoa::water_surfaces` finds them; the renderer draws their
+    /// first layer through its water pipelines while that is on). Empty: none.
+    /// Drawing only: nothing else reads it.
+    pub water_batches: Vec<bool>,
 }
 
 /// A model listed out of a container.

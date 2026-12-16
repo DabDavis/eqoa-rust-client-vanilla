@@ -15,8 +15,8 @@
 //!   chat box's lines and its selection, the meter's buttons), and a drag
 //!   anywhere is the camera's: a modifier on the mouse would leave a touch
 //!   screen without a way, and a press that both clicks and drags would
-//!   target the player each time it picked up the frame. A controller needs
-//!   none (the pad cannot point).
+//!   target the player each time it picked up the frame. In Controller mode
+//!   L3 toggles the editing cursor (hudpad).
 //! - A piece is kept as a distance from the side of the screen nearest it,
 //!   across and up and down (`Place`: the left, the middle or the right, the
 //!   top, the middle or the bottom, by where its middle lies in thirds of the
@@ -27,6 +27,8 @@
 //!   `hud-<n>.opt`, `settings::hud_layout`; in a page the origin's storage),
 //!   and read at the next start. Reset HUD (Extended, the bar's Reset, `/hud
 //!   reset`) puts every piece back at once and keeps that.
+//! - Every piece has corner grips in Move HUD. The PC and Controller
+//!   interfaces keep their positions, pins and sizes separately.
 
 use render::ui::{HudScale, SCREEN_H, SCREEN_W, Ui};
 use std::cell::RefCell;
@@ -42,12 +44,16 @@ pub enum Piece {
     Pet,
     /// the target's bar
     Target,
+    /// the health bar for the selected target's target
+    TargetOfTarget,
     /// the minimap (`map::mini`)
     Minimap,
     /// the quest tracker (`tracker`)
     Quests,
     /// the DPS meter (`dpsmeter`)
     Meter,
+    /// the faction tracker (`factiontrack`)
+    Faction,
     /// the player's effects (`influence`)
     Effects,
     /// the chat box (`chat`)
@@ -74,14 +80,29 @@ pub enum Piece {
     TargetInfo,
     /// Loot rolls and ready checks share a stack of non-modal raid prompts.
     RaidPrompts,
+    /// The Stat Window (`statwnd`), at the left.
+    Stats,
+    /// The focus target's window (`focus`), above the target box.
+    Focus,
+    /// The minimap's hover card. It follows the mark until placed in Move HUD.
+    MapTooltip,
+    /// Combat Text's left row, the player's hits (`damage`, Split Rows;
+    /// jibrish, 2026-12-11: "make sure these are moveable in /hud"): its
+    /// column is noted whether or not a number is up, so it is outlined and
+    /// picked up while the HUD moves; a click there in play goes through
+    /// (`clicks_through`).
+    HitRow,
+    /// Combat Text's right row, what lands on the player.
+    TakenRow,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 20] = [
-    Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::Minimap, Piece::Quests,
-    Piece::Meter, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+pub const PIECES: [Piece; 27] = [
+    Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
-    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts,
+    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
+    Piece::HitRow, Piece::TakenRow,
 ];
 const N: usize = PIECES.len();
 
@@ -137,6 +158,12 @@ impl Piece {
         }
     }
 
+    /// A piece that is only drawn over the world, never clicked: a click on
+    /// it in play is the world's (Combat Text's rows).
+    pub fn clicks_through(self) -> bool {
+        matches!(self, Piece::HitRow | Piece::TakenRow)
+    }
+
     fn index(self) -> usize {
         PIECES.iter().position(|&p| p == self).expect("every piece is listed")
     }
@@ -148,9 +175,11 @@ impl Piece {
             Piece::Group => "group",
             Piece::Pet => "pet",
             Piece::Target => "target",
+            Piece::TargetOfTarget => "target-of-target",
             Piece::Minimap => "minimap",
             Piece::Quests => "quests",
             Piece::Meter => "dps",
+            Piece::Faction => "faction",
             Piece::Effects => "effects",
             Piece::Chat => "chat",
             Piece::Chat1 => "chat1",
@@ -164,6 +193,11 @@ impl Piece {
             Piece::EquipmentBar => "equipment",
             Piece::TargetInfo => "targetinfo",
             Piece::RaidPrompts => "raidprompts",
+            Piece::Stats => "stats",
+            Piece::Focus => "focus",
+            Piece::MapTooltip => "maptip",
+            Piece::HitRow => "combat-out",
+            Piece::TakenRow => "combat-in",
         }
     }
 
@@ -174,9 +208,11 @@ impl Piece {
             Piece::Group => "Group",
             Piece::Pet => "Pet",
             Piece::Target => "Target",
+            Piece::TargetOfTarget => "Target of Target",
             Piece::Minimap => "Minimap",
             Piece::Quests => "Quest Tracker",
             Piece::Meter => "DPS Meter",
+            Piece::Faction => "Faction Tracker",
             Piece::Effects => "Effects",
             Piece::Chat => "Chat",
             Piece::Chat1 => "Chat Tab 1",
@@ -190,6 +226,11 @@ impl Piece {
             Piece::EquipmentBar => "Equipment Switch",
             Piece::TargetInfo => "Target Details",
             Piece::RaidPrompts => "Raid Prompts",
+            Piece::Stats => "Stat Window",
+            Piece::Focus => "Focus Target",
+            Piece::MapTooltip => "Map Tooltip",
+            Piece::HitRow => "Your Hits",
+            Piece::TakenRow => "Hits on You",
         }
     }
 
@@ -197,12 +238,13 @@ impl Piece {
     /// across a wider window and up or down a taller one.
     pub fn own(self) -> (Edge, Edge) {
         match self {
-            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects => (Edge::Start, Edge::Start),
-            Piece::Target => (Edge::Start, Edge::End),
+            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip => (Edge::Start, Edge::Start),
+            Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
+            Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
-            Piece::RaidPrompts => (Edge::Middle, Edge::Middle),
+            Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
             Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar => (Edge::End, Edge::End),
-            Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
+            Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
                 crate::hudmenu::UtilityLayout::UpperLeft => (Edge::Start, Edge::Start),
@@ -290,11 +332,14 @@ pub struct Layout {
     pub places: [Option<Place>; N],
     pinned: [bool; N],
     percent: [u16; N],
+    // PC chat dimensions are also edited in Options. Keep the Controller
+    // box in its own HUD file, independent of those existing preferences.
+    chat_size: Option<(u8, u8)>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { places: [None; N], pinned: [false; N], percent: [100; N] }
+        Self { places: [None; N], pinned: [false; N], percent: [100; N], chat_size: None }
     }
 }
 
@@ -303,6 +348,13 @@ fn size_step(percent: u16) -> u16 {
 }
 
 impl Layout {
+    fn pane_size(&self, tab: usize) -> (u8, u8) {
+        if tab == 0 && !crate::settings::pc_mode() && let Some(size) = self.chat_size {
+            return size;
+        }
+        crate::settings::chat_pane_size(tab)
+    }
+
     pub fn get(&self, p: Piece) -> Option<Place> {
         self.places[p.index()]
     }
@@ -314,6 +366,9 @@ impl Layout {
     /// As `hud.opt` keeps it: a line a moved piece, `<piece> <h> <dx> <v> <dy>`.
     pub fn to_text(self) -> String {
         let mut s = String::new();
+        if let Some((width, rows)) = self.chat_size {
+            s.push_str(&format!("chat-size {width} {rows}\n"));
+        }
         for p in PIECES {
             if self.pinned[p.index()] { s.push_str(&format!("pin {}\n", p.key())); }
             if self.percent[p.index()] != 100 {
@@ -332,6 +387,15 @@ impl Layout {
         let mut l = Layout::default();
         for line in s.lines() {
             let mut it = line.split_whitespace();
+            if it.clone().next() == Some("chat-size") {
+                it.next();
+                if let (Some(w), Some(h), None) = (it.next(), it.next(), it.next())
+                    && let (Ok(width @ 50..=125), Ok(rows @ 3..=12)) = (w.parse(), h.parse())
+                {
+                    l.chat_size = Some((width, rows));
+                }
+                continue;
+            }
             if it.clone().next() == Some("size") {
                 it.next();
                 if let (Some(name), Some(value), None) = (it.next(), it.next(), it.next())
@@ -445,6 +509,9 @@ struct State {
     /// Visible chat resize handles and the screen height of one row.
     chat_grips: Vec<(Piece, [f32; 4], f32)>,
     scale_grips: Vec<ScaleGrip>,
+    /// How far the Controller's unplaced pet bar is down for the group over it
+    /// (`stack_pet`), screen pixels.
+    pet_stack: f32,
 }
 
 thread_local! {
@@ -463,9 +530,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// The layout now.
-#[cfg(test)]
 pub fn layout() -> Layout {
     with(|s| s.layout)
+}
+
+pub fn chat_pane_size(tab: usize) -> (u8, u8) {
+    with(|s| s.layout.pane_size(tab))
 }
 
 /// Whether Move HUD is on.
@@ -473,9 +543,9 @@ pub fn unlocked() -> bool {
     with(|s| s.unlocked)
 }
 
-/// An individual PC piece's size relative to the player's global HUD scale.
+/// A piece's size in the current interface, relative to its usual scale.
 pub fn piece_scale_percent(piece: Piece) -> u16 {
-    with(|s| if s.read_for.is_some_and(|(_, pc)| pc) { s.layout.percent[piece.index()] } else { 100 })
+    with(|s| s.layout.percent[piece.index()])
 }
 
 /// Used by the Spell Bar Size option. Its center stays put across edits even
@@ -484,7 +554,7 @@ pub fn set_piece_scale_percent(piece: Piece, percent: u16) {
     let changed = with(|s| {
         let i = piece.index();
         let next = size_step(percent);
-        if !s.read_for.is_some_and(|(_, pc)| pc) || s.layout.percent[i] == next { return false; }
+        if s.layout.percent[i] == next { return false; }
         if piece == Piece::SpellBars && let Some(pos) = s.layout.places[i].as_mut() {
             let global = crate::settings::client().display_ui().hud_scale as f32 / 100.0;
             pos.dx += (SCREEN_W / 2.0) * global * (f32::from(next) - f32::from(s.layout.percent[i])) / 100.0;
@@ -532,6 +602,23 @@ fn keep() {
     crate::settings::save_hud_layout(&text);
 }
 
+/// The Controller's pet bar, at `pet` (drawing coordinates) alone, goes `down`
+/// under what the group's piece draws at `group` (as it lies on the screen).
+/// Only while the player has not placed it: the stacking was in the bar's own
+/// place once, and pushed a placed one down with every member (Heirloom
+/// petition 4717). A group moved clear of it does not push it either.
+pub fn stack_pet(down: i32, pet: [i32; 4], group: [f32; 4], b: Beyond) {
+    let (_, offset) = anchor(Piece::Pet, b);
+    let k = scale(Piece::Pet, b);
+    let at = |x: i32, y: i32| k.point([x as f32 + offset[0], y as f32 + offset[1]]);
+    let (a, z) = (at(pet[0], pet[1]), at(pet[2], pet[3]));
+    with(|s| {
+        let clear = a[0] >= group[2] || z[0] <= group[0] || a[1] >= group[3] || z[1] <= group[1];
+        let moved = s.layout.get(Piece::Group).is_some();
+        s.pet_stack = if moved && clear { 0.0 } else { down as f32 * k.factor };
+    });
+}
+
 /// How far `piece` is drawn from where the game puts it now, on screen `b`:
 /// its place's, kept on the screen by where it was last drawn.
 pub fn shift(piece: Piece, b: Beyond) -> [f32; 2] {
@@ -548,8 +635,13 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         },
         // At the original Controller positions the minimap's roller ends
         // exactly where the carousel's vertical frame starts (x = 589).
+        // Keep that gap when the bars move so the map and its card stay put.
         None if piece == Piece::Minimap && crate::settings::minimap_scroll()
-            && s.layout.get(Piece::QuickMenus).is_none() && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
+            && s.drawn[Piece::QuickMenus.index()].is_some() => [-4.0, 0.0],
+        // Under the group's bars (`stack_pet`) until the player places it.
+        None if piece == Piece::Pet && s.pet_stack != 0.0 => return [0.0, s.pet_stack],
+        // Spell Bar Size can enlarge an unplaced stack without a drag.
+        None if s.layout.percent[piece.index()] != 100 => [0.0; 2],
         None => return [0.0; 2],
     };
     match s.natural[piece.index()] {
@@ -616,7 +708,9 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
     let spell_height = (29.0 * (c.pc_action_rows.clamp(1, 4) as f32 + 1.0) + 8.0) * spell;
     let main_y = if chat_width + 10.0 > side_room { -spell_height } else { -4.0 };
     let left = -width + chat_width - 25.0 * chat + 8.0;
-    let pane_height = (c.chat_rows as f32 * 17.0 + 76.0) * chat;
+    // a chat row: Chat Text Size less 4 (17 at the game's)
+    let row = f32::from(c.chat_text_size.clamp(crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX)) - 4.0;
+    let pane_height = (c.chat_rows as f32 * row + 76.0) * chat;
     let gear_lift = if 171.0 * factor(Piece::EquipmentBar) + 8.0 > side_room { (spell_height - 40.0 * k).max(0.0) } else { 0.0 };
     let right_y = -122.0 * k - gear_lift;
     Some(match piece {
@@ -624,10 +718,18 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
         Piece::Pet => [212.0 * k, 0.0],
         Piece::SpellBars => [-b.side - 320.0 * (1.0 - spell), -3.0],
         Piece::Target => [320.0 + b.side - 107.0 * factor(piece), 18.0 - SCREEN_H - 2.0 * b.top + 100.0 * factor(piece)],
+        Piece::TargetOfTarget => {
+            let [x, y] = crate::hud::TARGET_OF_TARGET_AT;
+            let center = x + crate::hud::TARGET_OF_TARGET_WIDTH / 2.0;
+            let below_target = y - crate::hud::TARGET_AT[1] as f32;
+            // Center below the PC target's default spot, allowing for its scale.
+            [320.0 + b.side - center * factor(piece),
+                18.0 - SCREEN_H - 2.0 * b.top + below_target * factor(Piece::Target) + (SCREEN_H - y) * factor(piece)]
+        }
         Piece::Chat => [left, main_y],
         Piece::Chat1 => {
             let [pane_width, rows] = c.chat_pane_sizes[0].unwrap_or([c.chat_width, c.chat_rows]);
-            let height = (rows as f32 * 17.0 + 76.0) * factor(piece);
+            let height = (rows as f32 * row + 76.0) * factor(piece);
             // Main chat rises above four spell bars at 4:3. When that leaves
             // too little space below the player frame, use the other column.
             if SCREEN_H + 2.0 * b.top + main_y - pane_height - height < 90.0 * k {
@@ -637,7 +739,7 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
             [left + dx, main_y - pane_height]
         }
         Piece::Chat2 => [-8.0, right_y],
-        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * 17.0 + 76.0) * factor(Piece::Chat2)],
+        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(Piece::Chat2)],
         Piece::EquipmentBar => [-8.0, 94.0 * factor(piece) - gear_lift],
         Piece::UtilityBars if c.utility_layout == crate::hudmenu::UtilityLayout::Below => [-8.0, 94.0 * factor(piece) - gear_lift],
         _ => return None,
@@ -651,9 +753,13 @@ fn anchor(piece: Piece, b: Beyond) -> ([f32; 2], [f32; 2]) {
     ([edge(h, SCREEN_W), edge(v, SCREEN_H)], [h.reference(b.side), v.reference(b.top)])
 }
 
+/// Scale about the piece's own corner for both drawing and hit testing.
+/// Controller raid prompts and target details retain their original window
+/// size at 100%, independent of the global HUD Size setting.
 pub fn scale(piece: Piece, b: Beyond) -> HudScale {
     let (corner, offset) = anchor(piece, b);
-    let global = crate::settings::client().display_ui().hud_scale as f32 / 100.0;
+    let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo) && !crate::settings::pc_mode();
+    let global = if windowed { 1.0 } else { crate::settings::client().display_ui().hud_scale as f32 / 100.0 };
     HudScale { origin: [corner[0] + offset[0], corner[1] + offset[1]], factor: global * (f32::from(piece_scale_percent(piece)) / 100.0) }
 }
 
@@ -724,6 +830,15 @@ pub fn screen_x(ui: &Ui, m: &Mark) -> [i32; 2] {
     [local_point(m.piece, [s[0], 0.0], b)[0].ceil() as i32, local_point(m.piece, [s[2], 0.0], b)[0].floor() as i32]
 }
 
+/// The screen as the piece of `m` draws (`screen_x`, and its top and
+/// bottom): left, top, right, bottom, whole pixels within it.
+pub fn screen_rect(ui: &Ui, m: &Mark) -> [i32; 4] {
+    let b = Beyond { side: ui.side(), top: ui.top() };
+    let s = b.screen();
+    let (a, z) = (local_point(m.piece, [s[0], s[1]], b), local_point(m.piece, [s[2], s[3]], b));
+    [a[0].ceil() as i32, a[1].ceil() as i32, z[0].floor() as i32, z[1].floor() as i32]
+}
+
 /// The frame rectangle `quads` show: each one's bounds within its cut, a quad
 /// cut to nothing left out. A name scrolled in its box (`TextScroll`: the quick
 /// bar's selected ability, 158 pixels wide) is drawn whole and cut to the box;
@@ -783,7 +898,6 @@ pub fn frame_end() {
 }
 
 /// Where `piece` was drawn in the last HUD frame (frame pixels).
-#[cfg(test)]
 pub fn drawn(piece: Piece) -> Option<[f32; 4]> {
     with(|s| s.drawn[piece.index()])
 }
@@ -843,8 +957,8 @@ pub fn press(p: [f32; 2], b: Beyond) -> Press {
             && p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3])
             && let Some(tab) = piece.chat_tab()
         {
-            let c = crate::settings::client();
-            let (w, h) = crate::settings::chat_pane_size(tab);
+            let c = crate::settings::client().display_ui();
+            let (w, h) = s.layout.pane_size(tab);
             let initial = [w, h];
             let width = crate::chat::ChatSize::BASE_WIDTH as f32 * c.hud_scale as f32 / 10_000.0
                 * (f32::from(s.layout.percent[piece.index()]) / 100.0);
@@ -941,7 +1055,10 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let Some(n) = s.natural[i] else { return };
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
-        let place = (to != [0.0; 2]).then(|| Place::of(d.piece, to, rect, b));
+        // The tooltip's zero is the screen corner. None follows the minimap.
+        // Nor the pet's while it is under the group: none goes back there.
+        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0);
+        let place = (to != [0.0; 2] || kept).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
     });
 }
@@ -958,11 +1075,13 @@ fn finish_drag(drag: Option<Drag>) {
     let Some(d) = drag else { return };
     if let DragKind::Chat(size) = d.kind {
         if size.initial != size.next {
-            if let Some(place) = size.place {
-                with(|s| s.layout.set(d.piece, Some(place)));
-                keep();
-            }
-            if let Some(tab) = d.piece.chat_tab() {
+            let controller = !crate::settings::pc_mode();
+            with(|s| {
+                if let Some(place) = size.place { s.layout.set(d.piece, Some(place)); }
+                if controller { s.layout.chat_size = Some(size.next.into()); }
+            });
+            if controller || size.place.is_some() { keep(); }
+            if !controller && let Some(tab) = d.piece.chat_tab() {
                 crate::settings::keep_chat_pane_size(tab, size.next[0], size.next[1]);
             }
         }
@@ -983,7 +1102,21 @@ pub fn dragged() -> Option<Piece> {
 
 /// `/hud`: Move HUD turned (no word), on (`move`, `unlock`), off (`lock`), or
 /// every piece back (`reset`); the line said in the chat box.
-pub fn command(arg: &str) -> &'static str {
+pub fn command(arg: &str) -> String {
+    // the profiles (petition 2947): /hud save|load|delete <name>, /hud list
+    let (word, name) = arg.trim().split_once(char::is_whitespace).map_or((arg.trim(), ""), |(w, n)| (w, n.trim()));
+    match word.to_ascii_lowercase().as_str() {
+        "save" => return save_profile(name),
+        "load" => return load_profile(name),
+        "delete" | "remove" => return delete_profile(name),
+        "list" | "profiles" => return list_profiles(),
+        _ => {}
+    }
+    command_word(arg).to_string()
+}
+
+/// `/hud`'s words that are not a profile's.
+fn command_word(arg: &str) -> &'static str {
     match arg.trim().to_ascii_lowercase().as_str() {
         "" => {
             let on = !unlocked();
@@ -1002,8 +1135,205 @@ pub fn command(arg: &str) -> &'static str {
             reset();
             "The HUD is back where the game puts it."
         }
-        _ => "Type /hud to move the HUD's pieces (drag them; /hud again to lock them), /hud reset to put them back.",
+        _ => "Type /hud to move the HUD's pieces (drag them; /hud again to lock them), /hud reset to put them back; /hud save, load or delete <name> and /hud list for named layouts.",
     }
+}
+
+// ---- named layouts (Heirloom petition 2947) --------------------------------
+
+/// Named layouts at most, and a name's longest (characters).
+pub const PROFILES_MOST: usize = 20;
+const PROFILE_NAME_MOST: usize = 24;
+
+/// The profiles file read (`settings::hud_profiles`): each `profile <name>`
+/// line, then the layout's lines (`Layout::to_text`, and `hudscale <n>`) up
+/// to the next; in the order they were first saved.
+fn profiles() -> Vec<(String, String)> {
+    profiles_in(&crate::settings::hud_profiles())
+}
+
+/// A profiles file's text read (`profiles`).
+fn profiles_in(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("profile ") {
+            out.push((name.trim().to_string(), String::new()));
+        } else if let Some((_, body)) = out.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    out
+}
+
+/// A profiles file's text (`keep_profiles`).
+fn profiles_text(list: &[(String, String)]) -> String {
+    list.iter().map(|(n, b)| format!("profile {n}\n{b}")).collect()
+}
+
+fn keep_profiles(list: &[(String, String)]) -> bool {
+    crate::settings::save_hud_profiles(&profiles_text(list))
+}
+
+/// The layout now as `hud.opt` keeps it (`Layout::to_text`): a set's of
+/// Settings Transfer (`settings::transfer`).
+pub fn layout_text() -> String {
+    with(|s| s.layout.to_text())
+}
+
+/// Settings Transfer's named layouts (`settings::transfer::load`): a set's
+/// profiles file (`incoming`) merged into this device's (`kept`), the text to
+/// keep. Each of the set's whose name reads (`profile_name`) goes in, its
+/// layout as `Layout` reads it and its HUD Scale where it is one, over one of
+/// the name (any case) where it stands; the device's others stay, in their
+/// order, and the set's new ones follow them.
+pub fn merge_profiles(kept: &str, incoming: &str) -> String {
+    let mut list = profiles_in(kept);
+    for (name, body) in profiles_in(incoming) {
+        let Some(name) = profile_name(&name) else { continue };
+        let scale = body.lines().find_map(|l| l.strip_prefix("hudscale ")).and_then(|v| v.trim().parse::<u8>().ok()).filter(|v| (crate::settings::HUD_SCALE_MIN..=crate::settings::HUD_SCALE_MAX).contains(v));
+        let body = format!("{}{}", Layout::from_text(&body).to_text(), scale.map_or_else(String::new, |v| format!("hudscale {v}\n")));
+        match find(&list, &name) {
+            Some(i) => list[i] = (name, body),
+            None => list.push((name, body)),
+        }
+    }
+    profiles_text(&list)
+}
+
+/// A profile's name as typed: its words, one space between, letters,
+/// digits, `-` and `_`; none when empty, too long or holding anything else.
+fn profile_name(name: &str) -> Option<String> {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ok = !n.is_empty() && n.chars().count() <= PROFILE_NAME_MOST && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'));
+    ok.then_some(n)
+}
+
+/// The profile of `name` (any case) in `list`.
+fn find(list: &[(String, String)], name: &str) -> Option<usize> {
+    list.iter().position(|(n, _)| n.eq_ignore_ascii_case(name))
+}
+
+/// The names kept, for the options' list.
+pub fn profile_names() -> Vec<String> {
+    profiles().into_iter().map(|(n, _)| n).collect()
+}
+
+/// The HUD as it is now (every piece's place and size, and the interface's
+/// HUD Scale) kept under `name`, over one of the name.
+pub fn save_profile(name: &str) -> String {
+    let Some(name) = profile_name(name) else {
+        return format!("Name the layout: /hud save <name> (letters, digits, - and _, {PROFILE_NAME_MOST} at most).");
+    };
+    let body = format!("{}hudscale {}\n", with(|s| s.layout.to_text()), crate::settings::hud_scale_percent());
+    let mut list = profiles();
+    match find(&list, &name) {
+        Some(i) => list[i] = (name.clone(), body),
+        None if list.len() >= PROFILES_MOST => return format!("There are {PROFILES_MOST} HUD layouts already: /hud delete one first."),
+        None => list.push((name.clone(), body)),
+    }
+    if keep_profiles(&list) { format!("HUD layout \"{name}\" saved: /hud load {name} puts it back.") } else { "The HUD layout could not be saved.".to_string() }
+}
+
+/// The profile `name` put on the HUD: its places, sizes and HUD Scale,
+/// kept as this window's layout (as a drag keeps one).
+pub fn load_profile(name: &str) -> String {
+    let list = profiles();
+    let Some(i) = find(&list, name.trim()) else {
+        return if name.trim().is_empty() { "Which layout? /hud load <name> (/hud list names them).".to_string() } else { format!("No HUD layout is named \"{}\" (/hud list names them).", name.trim()) };
+    };
+    let (name, body) = &list[i];
+    with(|s| {
+        s.layout = Layout::from_text(body);
+        s.drag = None;
+        s.natural = [None; N];
+    });
+    keep();
+    if let Some(v) = body.lines().find_map(|l| l.strip_prefix("hudscale ")).and_then(|v| v.trim().parse::<u8>().ok()) {
+        crate::settings::set_hud_scale_percent(v);
+    }
+    format!("HUD layout \"{name}\" loaded.")
+}
+
+/// The profile `name` let go.
+pub fn delete_profile(name: &str) -> String {
+    let mut list = profiles();
+    let Some(i) = find(&list, name.trim()) else {
+        return format!("No HUD layout is named \"{}\".", name.trim());
+    };
+    let (gone, _) = list.remove(i);
+    if keep_profiles(&list) { format!("HUD layout \"{gone}\" deleted.") } else { "The HUD layouts could not be saved.".to_string() }
+}
+
+thread_local! {
+    /// The profile Extended's HUD Layouts row shows (an index of `profile_names`).
+    static PICKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Extended's HUD Layouts row moved `d` through the profiles' names.
+pub fn step_picked(d: i32) {
+    let n = profile_names().len();
+    if n > 0 {
+        PICKED.with(|p| p.set((p.get() as i64 + i64::from(d.signum())).rem_euclid(n as i64) as usize));
+    }
+}
+
+/// The profile Extended's HUD Layouts row shows: none with none saved.
+pub fn picked() -> Option<String> {
+    let names = profile_names();
+    let i = PICKED.with(|p| p.get());
+    names.get(i).or(names.first()).cloned()
+}
+
+thread_local! {
+    /// What Extended's Save HUD Layout row saves over: 0 a new layout, else
+    /// the `profile_names` entry before it (Heirloom petition 3266).
+    static SAVE_PICK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Extended's Save HUD Layout row moved `d` round a new layout and the
+/// profiles' names.
+pub fn step_save_pick(d: i32) {
+    let n = profile_names().len() as i64 + 1;
+    SAVE_PICK.with(|p| p.set((p.get() as i64 + i64::from(d.signum())).rem_euclid(n) as usize));
+}
+
+/// The profile Save HUD Layout saves over: none for a new one.
+pub fn save_target() -> Option<String> {
+    let i = SAVE_PICK.with(|p| p.get());
+    profile_names().get(i.checked_sub(1)?).cloned()
+}
+
+/// A new profile's name: the first "Layout N" (from 1) no profile has.
+pub fn new_profile_name() -> String {
+    let list = profiles();
+    (1..).map(|n| format!("Layout {n}")).find(|n| find(&list, n).is_none()).unwrap_or_default()
+}
+
+/// Save HUD Layout's ✕ (Heirloom petition 3266: "save and load the HUD
+/// layout from the options menu instead of typing a chat command"): the HUD
+/// as it is now kept under the row's name (`save_target`, else
+/// `new_profile_name`), as `/hud save` keeps it; then both rows name it, so
+/// Load HUD Layout puts it back. Whether it was kept, and what to say.
+pub fn save_picked() -> (bool, String) {
+    let name = save_target().unwrap_or_else(new_profile_name);
+    let said = save_profile(&name);
+    // `save_profile`'s own words when it kept it
+    let kept = said.contains("\" saved");
+    match find(&profiles(), &name).filter(|_| kept) {
+        Some(i) => {
+            SAVE_PICK.with(|p| p.set(i + 1));
+            PICKED.with(|p| p.set(i));
+            (true, format!("Saved as {name}"))
+        }
+        None => (false, said),
+    }
+}
+
+/// The profiles' names in a line.
+fn list_profiles() -> String {
+    let names = profile_names();
+    if names.is_empty() { "No HUD layouts saved: /hud save <name> keeps the HUD as it is now.".to_string() } else { format!("HUD layouts: {} (/hud load <name>)", names.join(", ")) }
 }
 
 const MOVING: &str = "Move HUD: drag the HUD's pieces where you want them; /hud or Lock at the top when done.";
@@ -1020,8 +1350,7 @@ const BAR: [f32; 4] = [0.0, 0.0, 0.0, 0.7];
 const BUTTON: [f32; 4] = [0.35, 0.3, 0.12, 0.95];
 
 /// The bar's words.
-const BAR_TEXT: &str = "Move HUD: drag a piece to move it";
-const PC_BAR_TEXT: &str = "Move HUD: drag a piece or resize from a corner";
+const BAR_TEXT: &str = "Move HUD: drag a piece or resize from a corner";
 
 /// Diagonal grips face the screen's center and its opposite corner, so even a
 /// piece flush against two edges has room to grow. Keep clear of title controls.
@@ -1079,7 +1408,6 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
     let mut chat_grips = Vec::new();
     let mut scale_grips = Vec::new();
     let mut buttons = Vec::new();
-    let pc = crate::settings::pc_mode();
     let pins = with(|s| s.layout.pinned);
     for (piece, mut at) in drawn_all() {
         if held == Some(piece) && let Some(Drag { kind: DragKind::Chat(size), .. }) = drag {
@@ -1091,50 +1419,48 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
         for e in [[at[0], at[1], at[2], at[1] + 1.0], [at[0], at[3] - 1.0, at[2], at[3]], [at[0], at[1], at[0] + 1.0, at[3]], [at[2] - 1.0, at[1], at[2], at[3]]] {
             fill(ui, e, EDGE);
         }
-        if pc {
-            // Keep the edit handles readable over a pane's tabs and the
-            // action bar's own icons while the player is arranging the HUD.
-            fill(ui, [at[0] + 1.0, at[1] + 1.0, at[2] - 1.0, (at[1] + TEXT_H + 5.0).min(at[3])], [0.075, 0.065, 0.04, 0.97]);
-        }
+        // Keep the edit handles readable over a pane's tabs and the
+        // action bar's own icons while the player is arranging the HUD.
+        fill(ui, [at[0] + 1.0, at[1] + 1.0, at[2] - 1.0, (at[1] + TEXT_H + 5.0).min(at[3])], [0.075, 0.065, 0.04, 0.97]);
         let mut x = at[0] + 3.0;
-        if pc && piece.chat_tab().is_some() && !pins[piece.index()] {
+        if piece.chat_tab().is_some() && !pins[piece.index()] {
             let right = x + width(ui, "Resize") + 6.0;
             let grip = [at[0], at[1], right, at[1] + TEXT_H + 5.0];
             fill(ui, grip, BUTTON);
             words(ui, x, at[1] + 2.0, "Resize", [1.0; 4]);
-            let row = (ui.fonts[font].height as f32 - 4.0).max(1.0) * crate::hudlayout::scale(piece, b).factor;
+            // a row of the pane's, at Chat Text Size (`ui::TextScale`)
+            let h = (ui.fonts[font].height as f32 * crate::settings::chat_text_scale()).round();
+            let row = (h - 4.0).max(1.0) * crate::hudlayout::scale(piece, b).factor;
             chat_grips.push((piece, grip, row));
             x = right + 3.0;
         }
         words(ui, x, at[1] + 2.0, piece.label(), WORDS);
-        if pc {
-            let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
-            let w = width(ui, label) + 8.0;
-            let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
-            let top = at[1].clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
-            let rect = [left, top, left + w, top + TEXT_H + 5.0];
-            fill(ui, rect, BUTTON);
-            words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
-            buttons.push((rect, Button::Pin(piece)));
-            if !pins[piece.index()] {
-                for grip in grips(piece, at, b) {
-                    let [l, t, r, bottom] = grip.rect;
-                    let [dx, dy] = grip.direction;
-                    let (cx, cy) = ((l + r) * 0.5, (t + bottom) * 0.5);
-                    // On a short piece at the display edge, keep Pin and the
-                    // chat reflow grip exposed; the opposite corner still works.
-                    if buttons.iter().any(|(btn, _)| btn[0] <= cx && cx < btn[2] && btn[1] <= cy && cy < btn[3])
-                        || chat_grips.iter().any(|(_, btn, _)| btn[0] <= cx && cx < btn[2] && btn[1] <= cy && cy < btn[3]) { continue; }
-                    fill(ui, grip.rect, BUTTON);
-                    for step in [-2.5, -0.5, 1.5] {
-                        let (x, y) = (cx + dx * step, cy + dy * step);
-                        fill(ui, [x - 1., y - 1., x + 1., y + 1.], WORDS);
-                    }
-                    let (x, y) = (cx + dx * 3., cy + dy * 3.);
-                    fill(ui, [x.min(cx) - 0.8, y - 0.8, x.max(cx) + 0.8, y + 0.8], WORDS);
-                    fill(ui, [x - 0.8, y.min(cy) - 0.8, x + 0.8, y.max(cy) + 0.8], WORDS);
-                    scale_grips.push(grip);
+        let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
+        let w = width(ui, label) + 8.0;
+        let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
+        let top = at[1].clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
+        let rect = [left, top, left + w, top + TEXT_H + 5.0];
+        fill(ui, rect, BUTTON);
+        words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
+        buttons.push((rect, Button::Pin(piece)));
+        if !pins[piece.index()] {
+            for grip in grips(piece, at, b) {
+                let [l, t, r, bottom] = grip.rect;
+                let [dx, dy] = grip.direction;
+                let (cx, cy) = ((l + r) * 0.5, (t + bottom) * 0.5);
+                // On a short piece at the display edge, keep Pin and the
+                // chat reflow grip exposed; the opposite corner still works.
+                if buttons.iter().any(|(btn, _)| btn[0] <= cx && cx < btn[2] && btn[1] <= cy && cy < btn[3])
+                    || chat_grips.iter().any(|(_, btn, _)| btn[0] <= cx && cx < btn[2] && btn[1] <= cy && cy < btn[3]) { continue; }
+                fill(ui, grip.rect, BUTTON);
+                for step in [-2.5, -0.5, 1.5] {
+                    let (x, y) = (cx + dx * step, cy + dy * step);
+                    fill(ui, [x - 1., y - 1., x + 1., y + 1.], WORDS);
                 }
+                let (x, y) = (cx + dx * 3., cy + dy * 3.);
+                fill(ui, [x.min(cx) - 0.8, y - 0.8, x.max(cx) + 0.8, y + 0.8], WORDS);
+                fill(ui, [x - 0.8, y.min(cy) - 0.8, x + 0.8, y.max(cy) + 0.8], WORDS);
+                scale_grips.push(grip);
             }
         }
     }
@@ -1146,7 +1472,7 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
     let title = if let Some(Drag { piece, kind: DragKind::Scale { .. }, .. }) = drag {
         size_label = format!("{}  {}%", piece.label(), piece_scale_percent(piece));
         size_label.as_str()
-    } else if pc { PC_BAR_TEXT } else { BAR_TEXT };
+    } else if crate::settings::pc_mode() { BAR_TEXT } else { "Move HUD   L3 cursor   Hold X to drag or resize" };
     let text_w = width(ui, title);
     let w = pad * 3.0 + text_w + pad * 2.0 + reset_w + pad + lock_w;
     let h = TEXT_H + pad * 2.0;
@@ -1184,7 +1510,20 @@ mod tests {
     fn corner_drags_size_each_piece_keep_the_far_corner_and_restore_the_saved_profile() {
         testing_reset();
         crate::settings::testing::reset(false);
-        crate::settings::set_ui_mode(true).unwrap();
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            size_every_piece();
+            crate::settings::set_ui_mode(!pc).unwrap();
+            assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 100));
+            crate::settings::set_ui_mode(pc).unwrap();
+            assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 125));
+            reset();
+            testing_reset();
+            assert_eq!(layout(), Layout::default());
+        }
+    }
+
+    fn size_every_piece() {
         set_unlocked(true);
         for piece in PIECES {
             let rect = [230.0, 150.0, 330.0, 214.0];
@@ -1205,13 +1544,37 @@ mod tests {
             let after = frame_point(piece, fixed, WIDE);
             assert!((far[0] - after[0]).abs() <= 0.51 && (far[1] - after[1]).abs() <= 0.51, "{piece:?}: {far:?} -> {after:?}");
         }
-        crate::settings::set_ui_mode(false).unwrap();
-        assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 100));
-        crate::settings::set_ui_mode(true).unwrap();
-        assert!(PIECES.into_iter().all(|p| piece_scale_percent(p) == 125));
-        reset();
+    }
+
+    /// Heirloom ticket 3949: the Controller interface's Target Details card
+    /// (drawn through `begin` there too, `Play`'s frame) is picked up and
+    /// moved by Move HUD as the PC's is, and kept moved, at its native size
+    /// whatever the Controller's HUD Scale (a window there, `scale`).
+    #[test]
+    fn controller_target_details_card_moves() {
         testing_reset();
-        assert_eq!(layout(), Layout::default());
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { pc_mode: false, controller_hud_scale: 50, ..crate::settings::client() });
+        set_unlocked(true);
+        let piece = Piece::TargetInfo;
+        let local = [520.0, 250.0];
+        for b in [FOUR, WIDE, TALL] {
+            let rect = [frame_point(piece, [500.0, 235.0], b), frame_point(piece, [695.0, 320.0], b)];
+            frame_begin();
+            note(piece, [rect[0][0], rect[0][1], rect[1][0], rect[1][1]], shift(piece, b));
+            frame_end();
+            let before = frame_point(piece, local, b);
+            assert_eq!(press(before, b), Press::Piece(piece), "{b:?}");
+            drag_to([before[0] - 120.0, before[1] + 40.0], b);
+            assert!(release());
+            let after = frame_point(piece, local, b);
+            assert!((after[0] - (before[0] - 120.0)).abs() <= 0.51 && (after[1] - (before[1] + 40.0)).abs() <= 0.51, "{b:?}: {before:?} -> {after:?}");
+            assert_eq!(scale(piece, b).factor, 1.0, "the Controller's card keeps its size");
+            reset();
+        }
+        crate::settings::testing::reset(false);
+        testing_reset();
     }
 
     #[test]
@@ -1247,6 +1610,68 @@ mod tests {
         assert_eq!(frame_point(Piece::Player, [40.0, 20.0], TALL), [30.0, -70.0]);
     }
 
+    /// The Controller interface's HUD Scale (petition 2912): every HUD piece
+    /// scaled about its own corner and pointed at through the same scale,
+    /// but the raid prompts and the target info, which it draws as windows;
+    /// an older file's `hud_scale` (the PC's) does not reach it. The control:
+    /// at its default the game's HUD, every point where it was.
+    #[test]
+    fn controller_hud_scale_sizes_and_points_at_every_piece() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        let legacy = crate::settings::ClientOptions { pc_mode: false, hud_scale: 75, ..Default::default() };
+        crate::settings::set_client(legacy);
+        let local = [40.0, 20.0];
+        for b in [FOUR, WIDE, TALL] {
+            for piece in PIECES {
+                assert_eq!(scale(piece, b).factor, 1.0, "{piece:?}: the PC's 75 is not the Controller's");
+                assert_eq!(frame_point(piece, local, b), [local[0] + anchor(piece, b).1[0], local[1] + anchor(piece, b).1[1]], "{piece:?}: where it was");
+            }
+        }
+        crate::settings::set_client(crate::settings::ClientOptions { controller_hud_scale: 50, ..legacy });
+        for b in [FOUR, WIDE, TALL] {
+            for piece in PIECES {
+                let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo);
+                assert_eq!(scale(piece, b).factor, if windowed { 1.0 } else { 0.5 }, "{piece:?}, {b:?}");
+                let shown = frame_point(piece, [400.0, 360.0], b);
+                assert_eq!(local_point(piece, shown, b), [400.0, 360.0], "{piece:?}, {b:?}: pointed at where drawn");
+            }
+        }
+        // the player's frame, at the top left, half its distance from there
+        assert_eq!(frame_point(Piece::Player, local, FOUR), [20.0, 10.0]);
+        // the PC interface keeps its own scale
+        crate::settings::set_client(crate::settings::ClientOptions { pc_mode: true, controller_hud_scale: 50, ..legacy });
+        assert_eq!(scale(Piece::Player, FOUR).factor, 0.75);
+        crate::settings::testing::reset(false);
+    }
+
+    #[test]
+    fn controller_chat_reflows_without_changing_pc_preferences() {
+        use crate::settings;
+        settings::testing::reset(false);
+        testing_reset();
+        settings::set_ui_mode(true).unwrap();
+        settings::keep_chat_pane_size(0, 85, 8);
+        settings::set_ui_mode(false).unwrap();
+        set_unlocked(true);
+        assert_eq!(chat_pane_size(0), (100, 5));
+        with(|s| s.chat_grips.push((Piece::Chat, [200.0, 330.0, 245.0, 347.0], 17.0)));
+        assert_eq!(press([210.0, 338.0], FOUR), Press::Piece(Piece::Chat));
+        drag_to([325.5, 304.0], FOUR);
+        assert_eq!(chat_pane_size(0), (100, 5));
+        assert!(release());
+        assert_eq!(chat_pane_size(0), (75, 7));
+        settings::set_ui_mode(true).unwrap();
+        assert_eq!(chat_pane_size(0), (85, 8));
+        settings::set_ui_mode(false).unwrap();
+        assert_eq!(chat_pane_size(0), (75, 7));
+        reset();
+        assert_eq!(chat_pane_size(0), (100, 5));
+        for bad in ["chat-size 49 5", "chat-size 100 13", "chat-size 100 4 extra"] {
+            assert_eq!(Layout::from_text(bad), Layout::default());
+        }
+    }
+
     #[test]
     fn chat_grip_resizes_on_release_and_keeps_only_its_settings() {
         testing_reset();
@@ -1273,7 +1698,7 @@ mod tests {
     }
 
     #[test]
-    fn controller_minimap_leaves_a_gutter_beside_the_stock_carousel() {
+    fn controller_minimap_keeps_its_gutter_when_the_carousel_moves() {
         crate::settings::testing::reset(false);
         testing_reset();
         assert_eq!(shift(Piece::Minimap, WIDE), [0.0; 2]);
@@ -1286,7 +1711,7 @@ mod tests {
             s.layout = Layout::default();
             s.layout.set(Piece::QuickMenus, Some(moved));
         });
-        assert_eq!(shift(Piece::Minimap, WIDE), [0.0; 2]);
+        assert_eq!(shift(Piece::Minimap, WIDE), [-4.0, 0.0]);
     }
 
     #[test]
@@ -1621,5 +2046,84 @@ mod tests {
         command("reset");
         assert_eq!(layout(), Layout::default());
         assert!(command("what").starts_with("Type /hud"));
+    }
+
+    /// Named layouts (petition 2947): saved with the HUD Scale, listed,
+    /// loaded back over another layout (any case), saved again over the
+    /// same name, deleted; a bad or missing name refused. The control: a
+    /// load of a name never saved changes nothing.
+    #[test]
+    fn hud_profiles_save_load_delete() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        let mut wide = Layout::default();
+        wide.set(Piece::Pet, Some(Place { h: Edge::Start, dx: 40.0, v: Edge::Start, dy: 7.0 }));
+        wide.percent[Piece::SpellBars.index()] = 80;
+        with(|s| s.layout = wide);
+        crate::settings::set_hud_scale_percent(70);
+        assert!(command("save Ultra Wide").contains("saved"));
+        with(|s| s.layout = Layout::default());
+        crate::settings::set_hud_scale_percent(100);
+        assert!(command("save dualbox").contains("saved"));
+        assert_eq!(profile_names(), ["Ultra Wide", "dualbox"]);
+        assert!(command("list").contains("Ultra Wide, dualbox"));
+        assert!(command("load nothing").starts_with("No HUD layout"));
+        assert_eq!(layout(), Layout::default(), "the control: nothing loaded");
+        assert!(command("load ultra wide").contains("loaded"));
+        assert_eq!(layout(), wide);
+        assert_eq!(crate::settings::hud_scale_percent(), 70);
+        assert_eq!(Layout::from_text(&crate::settings::hud_layout()), wide, "kept as the window's layout");
+        assert!(command("load DUALBOX").contains("loaded"));
+        assert_eq!((layout(), crate::settings::hud_scale_percent()), (Layout::default(), 100));
+        assert!(command("save dualbox").contains("saved"));
+        assert_eq!(profile_names().len(), 2, "saved over its own name");
+        assert!(command("delete ultra wide").contains("deleted"));
+        assert_eq!(profile_names(), ["dualbox"]);
+        assert!(command("save").starts_with("Name the layout"));
+        assert!(command("save a|b").starts_with("Name the layout"));
+        assert!(command("load").starts_with("Which layout"));
+    }
+
+    /// Save HUD Layout (petition 3266): a new layout by default, named the
+    /// first free "Layout N"; saved, both rows name it and Load puts it back;
+    /// stepped to a kept name, ✕ saves over it; the control: with 20 kept a
+    /// new one is refused and nothing changes.
+    #[test]
+    fn the_options_save_a_layout() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        SAVE_PICK.with(|p| p.set(0));
+        PICKED.with(|p| p.set(0));
+        assert_eq!(save_target(), None, "a new layout");
+        assert_eq!(new_profile_name(), "Layout 1");
+        let mut moved = Layout::default();
+        moved.set(Piece::Chat, Some(Place { h: Edge::Start, dx: 12.0, v: Edge::End, dy: 30.0 }));
+        with(|s| s.layout = moved);
+        assert_eq!(save_picked(), (true, "Saved as Layout 1".to_string()));
+        assert_eq!((save_target().as_deref(), picked().as_deref()), (Some("Layout 1"), Some("Layout 1")), "both rows name it");
+        with(|s| s.layout = Layout::default());
+        assert!(load_profile(&picked().unwrap()).contains("loaded"));
+        assert_eq!(layout(), moved, "Load puts it back");
+        // a second, new
+        step_save_pick(1);
+        assert_eq!(save_target(), None, "round to a new one");
+        assert_eq!(save_picked().1, "Saved as Layout 2");
+        assert_eq!(profile_names(), ["Layout 1", "Layout 2"]);
+        // over Layout 1: the row names Layout 2, just saved; one back
+        step_save_pick(-1);
+        assert_eq!(save_target().as_deref(), Some("Layout 1"));
+        with(|s| s.layout = Layout::default());
+        assert!(save_picked().0);
+        assert_eq!(profile_names().len(), 2, "saved over, not added");
+        assert!(load_profile("Layout 1").contains("loaded"));
+        assert_eq!(layout(), Layout::default());
+        // the control: the most kept, a new one refused
+        for n in 3..=PROFILES_MOST {
+            assert!(save_profile(&format!("Layout {n}")).contains("saved"));
+        }
+        SAVE_PICK.with(|p| p.set(0));
+        let (ok, said) = save_picked();
+        assert!(!ok && said.contains("already"), "{said}");
+        assert_eq!(profile_names().len(), PROFILES_MOST);
     }
 }

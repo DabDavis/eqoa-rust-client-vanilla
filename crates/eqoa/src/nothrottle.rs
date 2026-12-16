@@ -1,8 +1,10 @@
 //! A window in the back keeps its pace, natively (a tester multiboxing,
 //! 2026-10-27: "if multibox, background window has low fps, but focus is
 //! good"; Windows reports' focus lines had a window in the back drawing at
-//! 40-55 frames a second against 60 in front). The client slows only a
-//! window the system says is covered or minimised (`Gfx::acquire`); the
+//! 40-55 frames a second against 60 in front). The client paces a window
+//! in the back itself: with Slow in Background (on by default since
+//! 2026-12-08) at the game's own 30 a second, steadily (`settings::frame_gap`,
+//! and `Gfx::acquire` for one covered or minimised); the
 //! systems slow a program in the back of their own accord, and this asks
 //! them not to, once, as the game starts:
 //! - Windows: the process opts out of power throttling (EcoQoS, which

@@ -596,6 +596,15 @@ pub fn held(items: &[NetItem], name: &str) -> u32 {
         .sum()
 }
 
+/// Whether some quest step of the guide's asks for an item of this name (a
+/// show, give or loot step's `items`; any case): a quest item, for the
+/// bank's Type sort (`bank::kind_of`, petition 3843).
+pub fn asks_for(name: &str) -> bool {
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| QUESTS.iter().flat_map(|q| q.steps.iter()).flat_map(|s| s.items.iter()).map(|(n, _)| n.trim().to_lowercase()).collect());
+    names.contains(&name.trim().to_lowercase())
+}
+
 /// Item `name` as the player's inventory spells it, when it holds one.
 fn shown(items: &[NetItem], name: &str) -> String {
     let key = content(&words(name));
@@ -703,7 +712,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
         // the step's words: the game's own line for the step it names, the
         // guide's for one after it
         let said = if m.step == m.named { line.clone() } else { s.journal.to_string() };
-        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability };
+        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability, later: false };
         let mut goals = Vec::new();
         let u16_of = |v: i64| v.clamp(0, u16::MAX as i64) as u16;
         match s.kind {
@@ -759,7 +768,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
             && (home.is_none_or(|h| h == q.city) || !q.requires.is_empty());
         if open {
             let giver = &NPCS[q.giver as usize];
-            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability });
+            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability, later: false });
         }
     }
     // the steps' first, then the player's world, nearest first

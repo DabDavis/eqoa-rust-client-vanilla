@@ -1120,7 +1120,19 @@ impl Rules {
     /// then either).
     pub fn from_dir(dir: &Path) -> Rules {
         let path = dir.join("S2");
-        let Ok(data) = folder_read(dir, "S2") else { return Rules::retail() };
+        let Ok(data) = folder_read(dir, "S2") else {
+            // Heirloom ships its encounter sprites as patch data, without S2.
+            let mut rules = Rules { dir: Some(dir.to_path_buf()), ..Rules::retail() };
+            const SERVER_ART: &str = "ss-art.csf";
+            #[cfg(not(target_arch = "wasm32"))]
+            let has_art = rules.folder_file(SERVER_ART).is_some();
+            #[cfg(target_arch = "wasm32")]
+            let has_art = crate::servers::page::names(dir).iter().any(|name| name.eq_ignore_ascii_case(SERVER_ART));
+            if has_art {
+                rules.art_file = SERVER_ART.into();
+            }
+            return rules;
+        };
         match Patch::parse(&data) {
             Ok(p) => {
                 let mut r = Rules::from_patch(&p);
@@ -1330,10 +1342,29 @@ impl Rules {
         table.or_else(|| crate::serverworlds::file_of(world))
     }
 
-    /// The patch's art file in its server folder, when it is there (robes 4
-    /// and 5 come out of it).
-    pub fn art_path(&self) -> Option<PathBuf> {
-        self.folder_file(&self.art_file)
+    /// Load the selected server's patch art in disc order. Servers may also
+    /// supply an encounter library for native and browser dungeon clients.
+    pub fn load_patch_art(&self, lib: &mut esf::Library, warn: impl FnMut(String)) {
+        for (name, art) in self.patch_art(warn) {
+            lib.add(name, art);
+        }
+    }
+
+    /// The containers `load_patch_art` adds, by name, in its order.
+    pub fn patch_art(&self, mut warn: impl FnMut(String)) -> Vec<(String, esf::Container)> {
+        let mut out = Vec::new();
+        let encounter = "dungeon-art.csf";
+        let names = std::iter::once(self.art_file.as_str())
+            .chain((!self.art_file.eq_ignore_ascii_case(encounter)).then_some(encounter));
+        for name in names {
+            if let Some(bytes) = self.folder_bytes(name) {
+                match esf::Container::open(bytes) {
+                    Ok(art) => out.push((name.to_ascii_uppercase(), art)),
+                    Err(e) => warn(format!("s2: {name}: {e:?}")),
+                }
+            }
+        }
+        out
     }
 
     /// The game's words as the patcher left them in the server's folder
@@ -1681,6 +1712,54 @@ mod tests {
         assert!(retail.passes(1 << 32 | 1) && !retail.passes(1 << 32 | 2));
         for w in [0x0000_0000, 0x2843_0002, 0x2862_0002, 0x3442_0001] {
             assert_eq!(StackTest::of(w), None, "{w:08X}");
+        }
+    }
+
+    #[test]
+    fn server_art_without_s2() {
+        let dir = std::env::temp_dir().join(format!("eqoa-art-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SS-ART.CSF"), b"encounter art").unwrap();
+        let rules = Rules::from_dir(&dir);
+        assert_eq!(rules.source, "retail");
+        assert!(rules.image.is_none());
+        assert_eq!(rules.folder_bytes(&rules.art_file).unwrap(), b"encounter art");
+
+        std::fs::remove_file(dir.join("SS-ART.CSF")).unwrap();
+        let rules = Rules::from_dir(&dir);
+        assert_eq!(rules.art_file, "addart.csf");
+        assert!(rules.folder_file(&rules.art_file).is_none());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Exercise the client entry path against a freshly built operator asset.
+    #[test]
+    #[ignore = "requires the reviewed two-character dungeon-art.csf built from a Frontiers disc"]
+    fn icetomb_patch_art_registers_the_cast_and_the_axe() {
+        let dir = PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
+        let mut lib = esf::Library::new();
+        let ids = [0xE7FA3401u32 as i32, 0xE7FA3491u32 as i32, 0xE7FA3501u32 as i32];
+        for id in ids { assert!(lib.lookup(id).is_none()); }
+        Rules::from_dir(&dir).load_patch_art(&mut lib, |message| panic!("{message}"));
+        for id in ids {
+            let record = lib.lookup(id).expect("expected authored model in patch art");
+            assert_eq!(lib.file_name(record.file), "DUNGEON-ART.CSF");
+        }
+        let emitters = crate::particles::part_emitters(&lib, 0xE7FA3501);
+        assert_eq!(emitters.len(), 12);
+        assert!(emitters.iter().all(|e| (40..52).contains(&e.node)));
+    }
+
+
+    #[test]
+    #[ignore = "requires the local Icetomb patch built with --relic"]
+    fn icetomb_patch_registers_the_relic_alongside_the_original_cast() {
+        let dir = PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
+        let mut lib = esf::Library::new();
+        Rules::from_dir(&dir).load_patch_art(&mut lib, |message| panic!("{message}"));
+        for id in [0xE7FA3401_u32, 0xE7FA3491, 0xE7FA3501, 0xE7FA3481] {
+            let record = lib.lookup(id as i32).expect("required Icetomb model is registered");
+            assert_eq!(lib.file_name(record.file), "DUNGEON-ART.CSF");
         }
     }
 

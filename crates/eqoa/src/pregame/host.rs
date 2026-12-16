@@ -359,7 +359,8 @@ impl Host {
                     crate::options::OptionsUp::Output(stereo) => s.dev.set_output_mode(stereo as i32),
                     crate::options::OptionsUp::Preview(t) => s.preview = Some(t),
                     crate::options::OptionsUp::PreviewEnd => s.end_preview(),
-                    crate::options::OptionsUp::Apply => {}
+                    // (Settings Transfer's never comes here: the setup passes the sound's alone)
+                    crate::options::OptionsUp::Apply | crate::options::OptionsUp::Transfer(_) => {}
                 }
             }
             for m in music {
@@ -515,6 +516,9 @@ pub fn key_code(name: &str) -> Option<i32> {
         "pagedown" => 22,
         "end" => 23,
         "home" => 24,
+        // the client's own: character select's moves (`charorder`)
+        "shift+up" => super::client::select::MOVE_UP,
+        "shift+down" => super::client::select::MOVE_DOWN,
         _ => return None,
     })
 }

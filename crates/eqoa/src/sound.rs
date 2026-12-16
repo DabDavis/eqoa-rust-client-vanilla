@@ -144,6 +144,12 @@ pub struct Sound {
     /// the Options window's own VIBattleMusic (`VIWndOptions::m_music`),
     /// previewing a track on the same slot while its Sound page is up
     pub preview: Option<i32>,
+    /// the arena's music (`arenamusic`): its BGM path while the player stands
+    /// past its intro in an arena whose track is in, set by `play` each frame
+    pub arena: Option<String>,
+    /// whether the device streams an arena track (said in the log when it
+    /// starts and stops)
+    arena_heard: bool,
     /// the weather's intensity (`m_atmosphere.m_intensity`), which dims the
     /// track: set by `weather.rs` each frame
     pub weather: F<Ee>,
@@ -357,6 +363,8 @@ impl Sound {
             battle: (0, -1),
             battle_option: 9,
             preview: None,
+            arena: None,
+            arena_heard: false,
             weather: F::ZERO,
             outdoors: F::ONE,
             strays: Strays::new(),
@@ -491,15 +499,29 @@ impl Sound {
     /// player (`LeaderByte263`; groups are not ported) is fighting, else
     /// `Stop`. `None`: no creature of the player's yet (dead or not in the
     /// world): `Stop` too.
+    ///
+    /// In an arena with a track of its own (`arena`) that track plays on the
+    /// slot instead, in a fight or out of one: on the music's class, as the
+    /// battle music, so Music Volume (and Master Volume) set it; Battle Music
+    /// None leaves it off, as it leaves the battle music.
     pub fn battle_music(&mut self, fighting: Option<bool>) {
         if let Some(t) = self.preview {
             self.battle_play(t);
+        } else if let Some(path) = self.arena.as_ref().filter(|_| fighting.is_some() && self.battle_option != 0) {
+            // the next fight past the arena picks its own song
+            self.battle.0 = 0;
+            self.dev.play_bgm(0, path);
         } else if fighting == Some(true) {
             self.battle_play(self.battle_option);
         } else {
             // Stop: the state, and the slot's request
             self.battle.0 = 0;
             self.dev.stop_bgm(0);
+        }
+        let heard = self.dev.bgm_playing().starts_with(crate::arenamusic::BGM_PREFIX);
+        if heard != self.arena_heard {
+            self.arena_heard = heard;
+            crate::say(&format!("arena music: {} streams", if heard { self.dev.bgm_playing() } else { "no arena track" }));
         }
     }
 
@@ -556,15 +578,14 @@ impl Sound {
     }
 
     /// A creature's sprite goes (it left, or is made anew for another model
-    /// or look): `VICSprite::Release`'s sound half. Its continuous sound
-    /// (`snd.channel`, a loop) is stopped, then its share of each sound let
-    /// go. Releasing alone leaves the loop playing for as long as another
-    /// creature shares its wave, and on after a logout.
-    pub fn let_go(&mut self, ids: &[u32], cont_channel: i32) {
-        if cont_channel != -1 {
-            self.dev.stop(cont_channel);
-        }
-        self.release_sounds(ids);
+    /// or look): `VICSprite::Release`'s sound half. Whatever it has playing
+    /// is stopped (`CSprite::stop_sounds`: its continuous sound, a loop, and
+    /// its layers' trigger sounds, which can loop too), then its share of
+    /// each sound let go. Releasing alone leaves a loop playing for as long
+    /// as another creature shares its wave, and on after a logout.
+    pub fn let_go(&mut self, cs: &mut vi::csprite::CSprite<Ee>) {
+        cs.stop_sounds(&mut self.sink());
+        self.release_sounds(&cs.sounds());
     }
 
     /// The creature went: its share of each sound with it.
@@ -1097,12 +1118,15 @@ mod tests {
         assert_eq!(no_fx, control, "Fx Volume 0: the new track as the control's");
     }
 
-    /// A creature's continuous sound (a loop) stops when its sprite goes,
-    /// as `VICSprite::Release` stops `m_snd.m_channel` before it releases,
-    /// even while another creature of its model still shares the wave. The
-    /// control only releases, as the client did: the loop plays on.
+    /// A creature's loops stop when its sprite goes, even while another
+    /// creature of its model still shares their waves: its continuous sound
+    /// (the bat 0x8023AD71's 0x1DB6CA44), as `VICSprite::Release` stops
+    /// `m_snd.m_channel`, and its layer's trigger sound, a loop too (the
+    /// forest qex 0x4E2A945C's wing beat 0x8B150560, its walk's sound:
+    /// Heirloom petition 3108, the flapping heard on after a port). The
+    /// control only releases, as the client did: both loops play on.
     #[test]
-    fn a_creatures_loop_stops_when_it_goes() {
+    fn a_creatures_loops_stop_when_it_goes() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
         if !path.exists() {
             eprintln!("SKIP: no run/eqoa.iso");
@@ -1110,39 +1134,103 @@ mod tests {
         }
         let mut iso = iso::Iso::open(&path).unwrap();
         let ch = esf::Container::open(iso.read("DATA/CHAR.ESF").unwrap()).unwrap();
-        // the continuous sound twelve of CHAR.ESF's models loop
-        let id = 0x1db6_ca44u32;
-        let w = esf::sound::wave(&ch, ch.lookup(id as i32).unwrap()).unwrap();
-        assert_eq!(w.looped, 1, "a loop");
+        let (bat, qex, cont, beat) = (0x8023_ad71u32, 0x4e2a_945cu32, 0x1db6_ca44u32, 0x8b15_0560u32);
+        for id in [cont, beat] {
+            let w = esf::sound::wave(&ch, ch.lookup(id as i32).unwrap()).unwrap();
+            assert_eq!(w.looped, 1, "{id:08X} a loop");
+        }
         let mut lib = esf::Library::new();
         lib.add("CHAR.ESF", ch);
+        let load = |model: u32| {
+            let r = lib.lookup(model as i32).unwrap();
+            vi::character::load_csprite::<Ee>(&lib, r, &mut vi::hsprite::AnimScene::default(), &mut vi::character::AnimCache::new(), &mut vi::csprite::Rand(1)).unwrap()
+        };
+        assert_eq!(load(bat).snd.sound, cont, "the bat's continuous sound");
+        assert_eq!(load(qex).entries[1].sound[0], beat, "the qex's walk sounds the wing beat");
         for stop in [false, true] {
             let audio = Audio::offline(Box::new(crate::audio::IsoDisc(iso::Iso::open(&path).unwrap())));
             let mut s = Sound::with(&mut |p| iso.read(p).ok(), audio).unwrap();
-            // two creatures of the model come; the first one's loop plays
-            s.share_sounds(&lib, &[id]);
-            s.share_sounds(&lib, &[id]);
+            // two of each come; the first one's loops play
+            let (mut b, mut q) = (load(bat), load(qex));
+            for cs in [&b, &q, &load(bat), &load(qex)] {
+                s.share_sounds(&lib, &cs.sounds());
+            }
             s.dev.flush(&mut s.link);
-            let h = vi::csprite::SoundSink::play(&mut s.sink(), id);
-            assert!(h >= 0, "the loop starts: {h}");
+            b.snd.channel = vi::csprite::SoundSink::play(&mut s.sink(), cont);
+            q.cur[0].flags = vi::csprite::SoundSink::play(&mut s.sink(), beat);
+            let (hb, hq) = (b.snd.channel, q.cur[0].flags);
+            assert!(hb >= 0 && hq >= 0, "the loops start: {hb} {hq}");
             for _ in 0..30 {
                 s.frame_alone();
                 s.audio.render(1600);
             }
-            assert!(s.dev.is_playing(h), "the loop plays");
-            // the first creature goes
-            if stop {
-                s.let_go(&[id], h);
-            } else {
-                s.release_sounds(&[id]);
+            assert!(s.dev.is_playing(hb) && s.dev.is_playing(hq), "the loops play");
+            // the first two go
+            for cs in [&mut b, &mut q] {
+                if stop {
+                    s.let_go(cs);
+                } else {
+                    s.release_sounds(&cs.sounds());
+                }
             }
             for _ in 0..30 {
                 s.frame_alone();
                 s.audio.render(1600);
             }
-            assert_eq!(s.dev.is_playing(h), !stop, "stopped with its creature: {stop}");
-            assert!(s.chars.contains_key(&id), "the other creature still shares the wave");
+            assert_eq!(s.dev.is_playing(hb), !stop, "the continuous loop stopped with its creature: {stop}");
+            assert_eq!(s.dev.is_playing(hq), !stop, "the wing beat stopped with its creature: {stop}");
+            assert!(s.chars.contains_key(&cont) && s.chars.contains_key(&beat), "the others still share the waves");
         }
+    }
+
+    /// The arena's track (`arenamusic`, the kit's file: `EQOA_ARENA_TRACK`,
+    /// the disc `EQOA_ISO`) through the driver: it streams on the battle
+    /// slot out of a fight and in one, Music Volume 0 silences it, Battle
+    /// Music None stops it, and with the arena left a fight has its battle
+    /// song again.
+    #[test]
+    fn the_arena_track_plays_in_the_battle_musics_place_under_the_music_volume() {
+        let (Some(track), Some(path)) = (std::env::var_os("EQOA_ARENA_TRACK"), std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)) else {
+            eprintln!("SKIP: no EQOA_ARENA_TRACK and EQOA_ISO");
+            return;
+        };
+        let arena = crate::arenamusic::load_for_test("xmasboss", std::fs::read(track).unwrap()).expect("the known track loads");
+        let mut s = Sound::offline(&path).unwrap();
+        let run = |s: &mut Sound, fighting: Option<bool>, frames: usize| {
+            let mut pcm = Vec::new();
+            for _ in 0..frames {
+                s.battle_music(fighting);
+                s.frame_alone();
+                pcm.extend(s.audio.render(1600));
+            }
+            pcm
+        };
+        let loud = |pcm: &[i16]| pcm.iter().filter(|&&v| v.unsigned_abs() > 64).count();
+        // in the arena, out of a fight: the arena's track, not silence
+        s.arena = Some(arena.clone());
+        let pcm = run(&mut s, Some(false), 120);
+        assert_eq!(s.dev.bgm_playing(), arena, "the arena's track streams");
+        let tail = &pcm[pcm.len() / 2..];
+        assert!(loud(tail) > tail.len() / 4, "music: {} of {} samples", loud(tail), tail.len());
+        // in a fight: still the arena's track, never a battle song
+        run(&mut s, Some(true), 30);
+        assert_eq!(s.dev.bgm_playing(), arena, "the fight keeps the arena's track");
+        assert_eq!(s.battle.0, 0);
+        // Music Volume at 0: silent, the track still playing
+        s.dev.set_sound_class_volume(1, 0.0);
+        let muted = run(&mut s, Some(true), 60);
+        assert_eq!(s.dev.bgm_playing(), arena);
+        assert_eq!(loud(&muted[muted.len() / 2..]), 0, "Music Volume 0 silences it");
+        s.dev.set_sound_class_volume(1, 1.0);
+        // Battle Music None: the slot stops
+        s.battle_option = 0;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "", "Battle Music None plays no arena track");
+        // the arena left, in a fight: the battle music as before
+        s.battle_option = 3;
+        s.arena = None;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "the battle music comes back");
     }
 
     /// The title's music plays: SETUP.CSF's `splash_screen` is uploaded

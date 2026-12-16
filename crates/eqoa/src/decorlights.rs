@@ -38,16 +38,24 @@
 //! of a zone the player is nowhere near, or of another world's file (Odus's
 //! tents for Freeport's presents): the server names it ([`net::decor::Asset`]),
 //! and each zone named is read off the player's own disc once ([`poll_assets`]:
-//! natively at once, in a page through `set_asset_reader`), its textures kept
-//! for the decorations alone (`render::set_decor_texture`: never the library's,
-//! so nothing of another world's dictionary stands in for this world's), its
-//! models here.
+//! natively on a thread of its own, in a page through `set_asset_reader`), its
+//! textures kept for the decorations alone (`render::set_decor_texture`: never
+//! the library's, so nothing of another world's dictionary stands in for this
+//! world's), its models here. Natively the thread also walks the zone and makes
+//! its textures and models ready (`prepare`), so no frame waits for the disc.
+//! Read on the game's thread, the five zones Freeport's decorations wear held
+//! the first frame drawn in the world for some 760 reads scattered over the
+//! disc image (each zone opened the image and walked its world's directory
+//! again): 23 ms off an NVMe drive with the image cached, a seek each off a
+//! hard disk (the owner, 2026-12-01: players on the PC client "freezing in FP
+//! ... when looking at the main area around the well").
 //!
 //! A server that sends none, and a PS2, draw nothing of it.
 
 use net::decor::{Anchor, Decor};
-use render::billboard::{Batch, Quad, Strips};
-use std::cell::RefCell;
+use render::billboard::{Batch, DecorBatch, DecorInstance, Quad, Strips};
+use std::cell::{OnceCell, RefCell};
+use std::sync::Arc;
 
 /// The bulb's glow: SPELLFX.CSF's soft round flare, white at its heart.
 pub const BULB: i32 = 0x0BE1_EF02;
@@ -70,7 +78,7 @@ thread_local! {
 pub type ZoneBytes = std::rc::Rc<RefCell<Option<Result<Vec<u8>, String>>>>;
 
 /// How a page reads zone `zone` of the disc's world file `name`
-/// (`set_asset_reader`); natively it is read at once ([`read_zone_now`]).
+/// (`set_asset_reader`); natively it is read on a thread (`read_on_thread`).
 pub type AssetReader = Box<dyn Fn(&str, u16) -> ZoneBytes>;
 
 /// Makes `f` the way the decorations' assets are read (a page's disc).
@@ -88,6 +96,29 @@ pub struct Globe {
     pub mid: glam::Vec3,
     pub across: f32,
     pub tinted: usize,
+    materials: OnceCell<Vec<GlobeMaterial>>,
+}
+
+struct GlobeMaterial {
+    texture: i32,
+    tinted: bool,
+    triangles: Arc<[([f32; 2], glam::Vec3)]>,
+}
+
+impl Globe {
+    // Other decorations and pet art share the asset store. Only a model
+    // actually drawn as a bulb needs its flat, centre-relative triangles.
+    fn materials(&self) -> &[GlobeMaterial] {
+        self.materials.get_or_init(|| self.model.batches.iter().enumerate().map(|(i, batch)| {
+            let tinted = i == self.tinted;
+            let texture = if tinted { grey_id(batch.texture()) } else { batch.texture() };
+            let triangles = batch.indices.chunks_exact(3).flatten().map(|&index| {
+                let i = index as usize;
+                (self.model.uv.get(i).copied().unwrap_or([0.0; 2]), glam::Vec3::from(self.model.pos[i]) - self.mid)
+            }).collect();
+            GlobeMaterial { texture, tinted, triangles }
+        }).collect())
+    }
 }
 
 /// How light a globe's tinted glass is at its darkest (`greyed`): bright
@@ -127,38 +158,110 @@ fn greyed(mut levels: Vec<esf::Image>, floor: f32) -> Vec<esf::Image> {
 #[derive(Default)]
 struct Assets {
     /// (world, zone) -> its read, while under way
-    reading: Vec<((u8, u16), ZoneBytes)>,
+    reading: Vec<((u8, u16), Reading)>,
     /// (world, zone) read (or failed), never read again
     read: std::collections::HashSet<(u8, u16)>,
     /// the models read, by DictID, with their middle and size across
     models: std::collections::HashMap<u32, std::rc::Rc<Globe>>,
 }
 
-/// Zone `zone` of world file `name` off the player's disc, read now.
+/// A zone of assets being read.
+enum Reading {
+    /// a page's read (`set_asset_reader`): its bytes, walked here once they
+    /// come
+    Page(ZoneBytes),
+    /// natively: read off the disc and made ready on a thread ([`prepare`])
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread(std::sync::mpsc::Receiver<Result<Ready, String>>),
+}
+
+impl Reading {
+    /// The zone's assets `ids` made ready, once, when its read is done.
+    fn poll(&mut self, ids: &[u32]) -> Option<Result<Ready, String>> {
+        match self {
+            Reading::Page(bytes) => bytes.borrow_mut().take().map(|r| r.map(|b| prepare(esf::Container::parse_records(b), ids))),
+            #[cfg(not(target_arch = "wasm32"))]
+            Reading::Thread(rx) => match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the reading thread stopped".into())),
+            },
+        }
+    }
+}
+
+/// A zone asked of the reading thread: its world file, the zone, the ids
+/// asked of it, and where its assets go once made ready.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_zone_now(name: &str, zone: u16) -> Result<Vec<u8>, String> {
-    let iso_path = crate::disc_path(None);
-    let disc = iso::Iso::open(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
-    let e = disc.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
-    let f = iso::open_file(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
-    let mut w = esf::Window::new(f, e.lba as u64 * iso::SECTOR, e.size as u64);
-    let def = esf::Container::open_deferred(&mut w).map_err(|e| e.to_string())?;
-    let zn = *def.zones().get(zone as usize).ok_or_else(|| format!("{name}: no zone {zone}"))?;
-    let (off, len) = def.node(zn).deferred.ok_or_else(|| format!("{name}: zone {zone} is not deferred"))?;
-    let mut b = vec![0u8; len];
-    esf::ReadAt::read_at(&mut w, off, &mut b).map_err(|e| e.to_string())?;
-    Ok(b)
+type Job = (String, u16, Vec<u32>, std::sync::mpsc::Sender<Result<Ready, String>>);
+
+/// The zones `jobs` read off the player's disc one after another, and the
+/// assets of each made ready, on a thread of their own (one for them all,
+/// so their reads do not seek against each other): each the game's
+/// thread's once it is done ([`Reading::poll`]). A thread that cannot be
+/// made drops the senders, and each read is said to have failed.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_on_thread(jobs: Vec<Job>) {
+    let _ = std::thread::Builder::new().name("decoration assets".into()).spawn(move || {
+        let mut disc = DiscZones::default();
+        for (name, zone, ids, tx) in jobs {
+            let _ = tx.send(disc.read(&name, zone).map(|b| prepare(esf::Container::parse_records(b), &ids)));
+        }
+    });
+}
+
+/// The disc's world files as the reading thread opens them: each one's
+/// directory walked once (`esf::Container::open_deferred`: some 190 reads
+/// across Tunaria's 997 MB, after the disc's own directory's 18), however
+/// many of its zones are read. Opened again for each zone, Freeport's five
+/// cost some 760 reads.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct DiscZones {
+    worlds: Vec<(String, esf::Window<std::fs::File>, esf::Container)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DiscZones {
+    /// Zone `zone` of world file `name` off the player's disc.
+    fn read(&mut self, name: &str, zone: u16) -> Result<Vec<u8>, String> {
+        let i = match self.worlds.iter().position(|w| w.0 == name) {
+            Some(i) => i,
+            None => {
+                let iso_path = crate::disc_path(None);
+                let disc = iso::Iso::open(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
+                let e = disc.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
+                let f = iso::open_file(std::path::Path::new(&iso_path)).map_err(|e| e.to_string())?;
+                let mut w = esf::Window::new(f, e.lba as u64 * iso::SECTOR, e.size as u64);
+                let def = esf::Container::open_deferred(&mut w).map_err(|e| e.to_string())?;
+                self.worlds.push((name.to_string(), w, def));
+                self.worlds.len() - 1
+            }
+        };
+        let (_, w, def) = &mut self.worlds[i];
+        let zn = *def.zones().get(zone as usize).ok_or_else(|| format!("{name}: no zone {zone}"))?;
+        let (off, len) = def.node(zn).deferred.ok_or_else(|| format!("{name}: zone {zone} is not deferred"))?;
+        let mut b = vec![0u8; len];
+        esf::ReadAt::read_at(w, off, &mut b).map_err(|e| e.to_string())?;
+        Ok(b)
+    }
 }
 
 /// Begins reading every asset zone of the set not yet read, and keeps what
 /// has come of each: its textures for the decorations (`render`), its models
-/// here. Called each frame the decorations are drawn.
+/// here. Called each frame the decorations are drawn; a frame never waits for
+/// a read (natively they are on a thread, `read_on_thread`).
 pub fn poll_assets() {
     let wanted: Vec<(u8, u16, Vec<u32>)> = DECOR.with_borrow(|d| d.assets.iter().map(|a| (a.world, a.zone, a.ids.clone())).collect());
     if wanted.is_empty() {
         return;
     }
+    // every id asked of zone `k` (two sets may name one zone: a look's globe
+    // and a pet's catapult)
+    let ids_of = |k: (u8, u16)| -> Vec<u32> { wanted.iter().filter(|w| (w.0, w.1) == k).flat_map(|w| w.2.iter().copied()).collect() };
     ASSETS.with_borrow_mut(|st| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut jobs = Vec::new();
         for (world, zone, _) in &wanted {
             let k = (*world, *zone);
             if st.read.contains(&k) || st.reading.iter().any(|(r, _)| *r == k) {
@@ -168,25 +271,36 @@ pub fn poll_assets() {
                 st.read.insert(k);
                 continue;
             };
-            let bytes = READER.with_borrow(|r| r.as_ref().map(|f| f(name, *zone)));
-            #[cfg(not(target_arch = "wasm32"))]
-            let bytes = bytes.unwrap_or_else(|| std::rc::Rc::new(RefCell::new(Some(read_zone_now(name, *zone)))));
-            #[cfg(target_arch = "wasm32")]
-            let Some(bytes) = bytes else { continue };
-            st.reading.push((k, bytes));
+            let reading = match READER.with_borrow(|r| r.as_ref().map(|f| f(name, *zone))) {
+                Some(bytes) => Reading::Page(bytes),
+                #[cfg(not(target_arch = "wasm32"))]
+                None => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    jobs.push((name.to_string(), *zone, ids_of(k), tx));
+                    Reading::Thread(rx)
+                }
+                #[cfg(target_arch = "wasm32")]
+                None => continue,
+            };
+            st.reading.push((k, reading));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !jobs.is_empty() {
+            read_on_thread(jobs);
         }
         let mut i = 0;
         while i < st.reading.len() {
-            let Some(r) = st.reading[i].1.borrow_mut().take() else {
+            let k = st.reading[i].0;
+            let ids = ids_of(k);
+            let Some(r) = st.reading[i].1.poll(&ids) else {
                 i += 1;
                 continue;
             };
-            let (k, _) = st.reading.swap_remove(i);
+            st.reading.swap_remove(i);
             st.read.insert(k);
-            let ids: Vec<u32> = wanted.iter().filter(|w| (w.0, w.1) == k).flat_map(|w| w.2.iter().copied()).collect();
             match r {
-                Ok(b) => {
-                    let n = keep_assets(&mut st.models, esf::Container::parse_records(b), &ids);
+                Ok(ready) => {
+                    let n = keep(&mut st.models, ready);
                     eprintln!("decorations: world {} zone {}: {n} of {} assets kept", k.0, k.1, ids.len());
                 }
                 Err(e) => eprintln!("decorations: world {} zone {}: {e}", k.0, k.1),
@@ -195,23 +309,34 @@ pub fn poll_assets() {
     });
 }
 
-/// The textures and models `ids` of the zone `c`: each texture's levels for
-/// the decorations, each model with the textures it is drawn with.
-fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, c: esf::Container, ids: &[u32]) -> usize {
-    let mut kept = 0;
+/// A zone's assets made ready ([`prepare`]), for [`keep`]: the decorations'
+/// textures' levels, each by its id in the order kept (one of an id kept
+/// again takes the first's place), and the models with their middle, size
+/// across and tinted batch; how many of the ids asked for the zone has.
+struct Ready {
+    textures: Vec<(i32, Vec<esf::Image>)>,
+    models: Vec<(u32, esf::Model, glam::Vec3, f32, usize)>,
+    kept: usize,
+}
+
+/// The textures and models `ids` of the zone `c` made ready: each texture's
+/// levels for the decorations, each model with the textures it is drawn
+/// with. Touches nothing of the game's (a reading thread's work).
+fn prepare(c: esf::Container, ids: &[u32]) -> Ready {
+    let mut out = Ready { textures: Vec::new(), models: Vec::new(), kept: 0 };
     // each texture as it is and grey (a cord's: tinsel, a rope, tinted its colour)
-    let texture = |id: i32| {
+    let texture = |id: i32, textures: &mut Vec<(i32, Vec<esf::Image>)>| {
         if let Some(s) = c.surface(id) {
             let levels = s.decode_levels(&c.data);
-            render::set_decor_texture(grey_id(id), greyed(levels.clone(), CORD_FLOOR));
-            render::set_decor_texture(id, levels);
+            textures.push((grey_id(id), greyed(levels.clone(), CORD_FLOOR)));
+            textures.push((id, levels));
         }
     };
     for &id in ids {
         let id32 = id as i32;
         if c.surface(id32).is_some() {
-            texture(id32);
-            kept += 1;
+            texture(id32, &mut out.textures);
+            out.kept += 1;
             continue;
         }
         let Some(&n) = c.dict.get(&id32) else {
@@ -220,11 +345,11 @@ fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, 
         };
         let Some(m) = c.build_model(n) else { continue };
         for b in &m.batches {
-            texture(b.texture());
+            texture(b.texture(), &mut out.textures);
         }
         let tinted = (0..m.batches.len()).max_by_key(|&i| m.batches[i].indices.len()).unwrap_or(0);
         if let Some(s) = m.batches.get(tinted).and_then(|b| c.surface(b.texture())) {
-            render::set_decor_texture(grey_id(m.batches[tinted].texture()), greyed(s.decode_levels(&c.data), GLOBE_FLOOR));
+            out.textures.push((grey_id(m.batches[tinted].texture()), greyed(s.decode_levels(&c.data), GLOBE_FLOOR)));
         }
         let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
         for p in &m.pos {
@@ -232,10 +357,23 @@ fn keep_assets(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, 
             hi = hi.max(glam::Vec3::from(*p));
         }
         let across = (hi - lo).max_element().max(1e-3);
-        models.insert(id, std::rc::Rc::new(Globe { model: m, mid: (lo + hi) / 2.0, across, tinted }));
-        kept += 1;
+        out.models.push((id, m, (lo + hi) / 2.0, across, tinted));
+        out.kept += 1;
     }
-    kept
+    out
+}
+
+/// A zone's assets made ready kept: its textures for the decorations
+/// (`render::set_decor_texture`, in order), its models here. How many of the
+/// ids asked for it had.
+fn keep(models: &mut std::collections::HashMap<u32, std::rc::Rc<Globe>>, ready: Ready) -> usize {
+    for (id, levels) in ready.textures {
+        render::set_decor_texture(id, levels);
+    }
+    for (id, model, mid, across, tinted) in ready.models {
+        models.insert(id, std::rc::Rc::new(Globe { model, mid, across, tinted, materials: OnceCell::new() }));
+    }
+    ready.kept
 }
 
 /// A pet's look's model off the assets (`net::decor::Asset`: its zone read
@@ -399,13 +537,13 @@ pub fn boned_keys() -> Vec<String> {
 /// `holders`, and those placed in world `world`, within [`REACH`] of `eye`, lit
 /// at `ms` (the game's time).
 pub fn batches(holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
-    DECOR.with_borrow(|d| batches_of(d, holders, world, eye, ms))
+    DECOR.with_borrow(|d| batches_of(d, holders, world, eye, ms, true))
 }
 
 /// The bulbs of `d`'s strings placed in world `world` (a worn String of
 /// Lights', `toys::placed`), as [`batches`] draws a server's.
 pub fn batches_in(d: &Decor, world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
-    batches_of(d, &[], world, eye, ms)
+    batches_of(d, &[], world, eye, ms, true)
 }
 
 /// The cords of `d`'s strings placed in world `world`, as [`cords`] draws a
@@ -414,7 +552,56 @@ pub fn cords_in(d: &Decor, world: i64, eye: [f32; 3]) -> Vec<Strips> {
     cords_of(d, &[], world, eye)
 }
 
-fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<Batch> {
+/// How much of a cord's way toward the eye a bulb's glow or globe is drawn
+/// nearer it, at most ([`lifted`]): just behind the cord.
+pub const LIFT_UNDER_CORD: f32 = 0.9;
+
+/// How far nearer the eye `e` than the bulb at `p` the cord of `s` is drawn
+/// there: a cord laid on a decoration's art (`axis`, its axis), [`OUTWARD`]
+/// from the axis, as much of that as faces the eye; any other, the eye's own
+/// nudge ([`NUDGE`], more the farther: `cords_of`); a string of no cord, as
+/// far as anything goes.
+fn cord_ahead(s: &net::decor::LightString, p: glam::Vec3, e: glam::Vec3, axis: Option<glam::Vec3>, scale: f32) -> f32 {
+    if s.cord & 0xFF == 0 || s.cord_width <= 0.0 {
+        return f32::INFINITY;
+    }
+    let to = (e - p).normalize_or_zero();
+    match axis {
+        Some(a) => OUTWARD * scale.max(0.1) * outward(p, a).dot(to).max(0.0),
+        None => NUDGE + NUDGE_PER * (e - p).length(),
+    }
+}
+
+/// A bulb's glow or globe at `p`, `size` across, drawn nearer the eye `e`
+/// along its line to it, as large on the screen: where it is drawn and its
+/// size there. A glow is a flat quad turned to the eye at its bulb's depth,
+/// a globe a small model there, and a bulb hangs a little off what it is on
+/// (the boughs a fir's lights were fitted to: 0.22 off them, the glow 1.1
+/// across; a cape a fortieth of its height off it, the glow three times
+/// that): wherever the eye looked along the surface rather than square onto
+/// it, the surface cut the glow, and a fir's needles (alpha-tested, each
+/// mip level's holes their own) bit the globes, a different cut at each step
+/// of the zoom (the owner, 2026-12-01: "the christmas lights on the
+/// christmas light cape glitch visually when zooming in and out", then "the
+/// christmas tree decorations visual glitch when zooming in/out"). Moved by
+/// half its size, only what stands in front of the bulb by more than that
+/// hides it; never past the string's cord (`ahead`, [`cord_ahead`]), which
+/// the glows (wider than a bulb's spacing) washed out along its length
+/// when lifted over it.
+pub fn lifted(p: glam::Vec3, e: glam::Vec3, size: f32, ahead: f32) -> (glam::Vec3, f32) {
+    let to = e - p;
+    let d = to.length();
+    if !(d > 0.0) {
+        return (p, size);
+    }
+    let pull = (0.5 * size).min(LIFT_UNDER_CORD * ahead).min(0.5 * d).max(0.0);
+    (p + to * (pull / d), size * (d - pull) / d)
+}
+
+/// `lift`: the glows drawn nearer the eye (`lifted`), as the game draws them;
+/// without, where their bulbs are (the tests of their places).
+fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, lift: bool) -> Vec<Batch> {
+    let e = glam::Vec3::from(eye);
     let t = ms as f64 / 1000.0;
     let mut out: Vec<Batch> = Vec::new();
     // each batch's colour key (usize::MAX the star's), beside it
@@ -426,16 +613,17 @@ fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64)
     for (si, s) in d.strings.iter().enumerate() {
         // where it hangs: each NPC of its name's frame, or the world's own
         let boned = rides_bones(s);
-        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>)> = match &s.anchor {
-            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned))).collect(),
-            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None)],
+        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>, bool)> = match &s.anchor {
+            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned), h.art)).collect(),
+            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None, false)],
             Anchor::World(_) => Vec::new(),
         };
         if frames.is_empty() {
             continue;
         }
         let first = out.len();
-        for (at, heading, scale, bones) in frames {
+        for (at, heading, scale, bones, art) in frames {
+            let axis = art.then(|| glam::Vec3::from(at));
             if matches!(s.anchor, Anchor::Npc(_)) && !near(at) {
                 continue;
             }
@@ -460,7 +648,15 @@ fn batches_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64)
                 let rgb = [(c >> 24) as u8, (c >> 16) as u8, (c >> 8) as u8];
                 let lit = if top { 0.85 + 0.15 * net::decor::lit(net::decor::Effect::Twinkle, 3.0, 0, t) } else { net::decor::lit(s.effect, s.period, b.phase, t) };
                 let k = (lit * s.bright).clamp(0.0, 2.0);
-                let half = 0.5 * s.size * scale.max(0.1) * if top { 4.0 } else { 1.0 } * (0.85 + 0.15 * lit);
+                let mut half = 0.5 * s.size * scale.max(0.1) * if top { 4.0 } else { 1.0 } * (0.85 + 0.15 * lit);
+                // nearer the eye, so what it hangs on never cuts it (`lifted`;
+                // the star is on no cord)
+                let mut p = p;
+                if lift {
+                    let ahead = if top { f32::INFINITY } else { cord_ahead(s, glam::Vec3::from(p), e, axis, scale) };
+                    let (q, across) = lifted(glam::Vec3::from(p), e, 2.0 * half, ahead);
+                    (p, half) = (q.to_array(), 0.5 * across);
+                }
                 let color = [rgb[0] as f32 / 255.0 * k, rgb[1] as f32 / 255.0 * k, rgb[2] as f32 / 255.0 * k, 1.0];
                 let texture = if top { STAR } else { BULB };
                 // a batch a colour (and the star its own), so Dynamic Lighting
@@ -720,30 +916,28 @@ fn cords_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3]) -> Vec<Str
 /// model `bulb_scale` across, its middle on the bulb, tinted the bulb's colour
 /// as lit now, a strip a triangle, a Strips a texture. Drawn as they are, not
 /// lit by the scene: a bulb is its own light.
-pub fn globes(holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<Strips> {
+pub fn globes(holders: &[Holder], world: i64, eye: [f32; 3], ms: i64) -> Vec<DecorBatch> {
     DECOR.with_borrow(|d| globes_of(d, holders, world, eye, ms, &asset_model))
 }
 
-#[allow(clippy::type_complexity)]
-fn globes_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, model: &dyn Fn(u32) -> Option<std::rc::Rc<Globe>>) -> Vec<Strips> {
+fn globes_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, model: &dyn Fn(u32) -> Option<std::rc::Rc<Globe>>) -> Vec<DecorBatch> {
     use glam::Vec3;
     let t = ms as f64 / 1000.0;
     let e = Vec3::from(eye);
-    // by texture: its strips and their colours
-    let mut by: Vec<(i32, Vec<Vec<([f32; 2], [f32; 3])>>, Vec<Vec<[f32; 4]>>)> = Vec::new();
+    let mut by: Vec<DecorBatch> = Vec::new();
     for (si, s) in d.strings.iter().enumerate() {
         if s.look.bulb_model == 0 {
             continue;
         }
         let Some(m) = model(s.look.bulb_model) else { continue };
-        let (g, m, mid, across) = (&*m, &m.model, m.mid, m.across);
         let boned = rides_bones(s);
-        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>)> = match &s.anchor {
-            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned))).collect(),
-            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None)],
+        let frames: Vec<([f32; 3], f32, f32, Option<&Bones>, bool)> = match &s.anchor {
+            Anchor::Npc(key) => holders.iter().filter(|h| net::npctint::key(h.name) == *key).map(|h| (h.at, h.heading, h.scale, h.bones.as_ref().filter(|_| boned), h.art)).collect(),
+            Anchor::World(w) if *w as i64 == world => vec![([0.0; 3], 0.0, 1.0, None, false)],
             Anchor::World(_) => Vec::new(),
         };
-        for (at, heading, scale, bones) in frames {
+        for (at, heading, scale, bones, art) in frames {
+            let axis = art.then(|| Vec3::from(at));
             let (sin, cos) = heading.sin_cos();
             for (bi, b) in s.bulbs.iter().enumerate().filter(|(_, b)| b.color & TOP == 0) {
                 let [x, y, z] = b.at;
@@ -762,27 +956,27 @@ fn globes_of(d: &Decor, holders: &[Holder], world: i64, eye: [f32; 3], ms: i64, 
                 let color = [((c >> 24) & 0xFF) as f32 / 255.0 * k, ((c >> 16) & 0xFF) as f32 / 255.0 * k, ((c >> 8) & 0xFF) as f32 / 255.0 * k, 1.0];
                 // the rest (a stand) as it is, lit a little with it
                 let plain = [0.75 + 0.25 * lit, 0.75 + 0.25 * lit, 0.75 + 0.25 * lit, 1.0];
-                let f = s.look.bulb_scale.max(0.01) * scale.max(0.1) / across;
-                let place = |v: [f32; 3]| (p + (Vec3::from(v) - mid) * f).to_array();
-                for (bi, bt) in m.batches.iter().enumerate() {
-                    let (tex, color) = if bi == g.tinted { (grey_id(bt.texture()), color) } else { (bt.texture(), plain) };
-                    let i = match by.iter().position(|x| x.0 == tex) {
+                // nearer the eye, as large on the screen (`lifted`): a fir's
+                // needles no longer bite it
+                let (p, across) = lifted(p, e, s.look.bulb_scale.max(0.01) * scale.max(0.1), cord_ahead(s, p, e, axis, scale));
+                let f = across / m.across;
+                for material in m.materials() {
+                    let i = match by.iter().position(|batch| batch.texture == material.texture) {
                         Some(i) => i,
                         None => {
-                            by.push((tex, Vec::new(), Vec::new()));
+                            by.push(DecorBatch { texture: material.texture, instances: Vec::new() });
                             by.len() - 1
                         }
                     };
-                    for tri in bt.indices.chunks(3).filter(|t| t.len() == 3) {
-                        let v = |k: usize| (m.uv.get(tri[k] as usize).copied().unwrap_or([0.0; 2]), place(m.pos[tri[k] as usize]));
-                        by[i].1.push(vec![v(0), v(1), v(2)]);
-                        by[i].2.push(vec![color; 3]);
-                    }
+                    by[i].instances.push(DecorInstance {
+                        triangles: Arc::clone(&material.triangles), center: p, scale: f,
+                        color: if material.tinted { color } else { plain },
+                    });
                 }
             }
         }
     }
-    by.into_iter().map(|(texture, strips, colors)| Strips { texture, blend: 0, ztest: true, zwrite: true, color: [1.0; 4], strips, colors }).collect()
+    by
 }
 
 /// The cords lit as the world's own matte geometry is: their colour times the
@@ -970,7 +1164,7 @@ mod tests {
     fn the_bulbs_hang_on_the_tree() {
         let d = tree(Effect::Steady);
         let h = [Holder { name: "Christmas Tree", at: [100.0, 50.0, 200.0], heading: 0.0, scale: 2.0, bones: None, art: false }];
-        let b = batches_of(&d, &h, 0, [100.0, 55.0, 190.0], 0);
+        let b = batches_of(&d, &h, 0, [100.0, 55.0, 190.0], 0, false);
         let quads: usize = b.iter().map(|b| b.quads.len()).sum();
         assert_eq!(quads, 4);
         assert!(b.iter().all(|b| b.blend == 1 && !b.zwrite && b.ztest));
@@ -986,12 +1180,12 @@ mod tests {
         assert_eq!(red.quads.len(), 2);
         // turned half round: x 1 goes to x -1
         let h2 = [Holder { name: "christmas tree", at: [0.0; 3], heading: std::f32::consts::PI, scale: 1.0, bones: None, art: false }];
-        let b2 = batches_of(&d, &h2, 0, [0.0; 3], 0);
+        let b2 = batches_of(&d, &h2, 0, [0.0; 3], 0, false);
         let low = b2.iter().flat_map(|b| b.quads.iter()).find(|q| (q.center[1] - 2.0).abs() < 1e-4).unwrap();
         assert!((low.center[0] + 1.0).abs() < 1e-4, "{:?}", low.center);
         // another name, or past the reach: nothing
-        assert!(batches_of(&d, &[Holder { name: "Christmas Bush", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }], 0, [0.0; 3], 0).is_empty());
-        assert!(batches_of(&d, &h, 0, [100.0 + REACH + 10.0, 50.0, 200.0], 0).is_empty());
+        assert!(batches_of(&d, &[Holder { name: "Christmas Bush", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }], 0, [0.0; 3], 0, false).is_empty());
+        assert!(batches_of(&d, &h, 0, [100.0 + REACH + 10.0, 50.0, 200.0], 0, false).is_empty());
     }
 
     /// The cord runs bulb to bulb, the star off it, a break starting a new
@@ -1068,15 +1262,22 @@ mod tests {
         m.pos = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 2.0, 0.0]];
         m.uv = vec![[0.0; 2]; 3];
         m.batches.push(esf::Batch { material: 0, layers: Vec::new(), indices: vec![0, 1, 2], lod: None });
-        let rc = std::rc::Rc::new(Globe { model: m, mid: glam::Vec3::new(1.0, 1.0, 0.0), across: 2.0, tinted: 0 });
+        let rc = std::rc::Rc::new(Globe { model: m, mid: glam::Vec3::new(1.0, 1.0, 0.0), across: 2.0, tinted: 0, materials: OnceCell::new() });
         let h = [Holder { name: "christmas tree", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }];
         let g = globes_of(&d, &h, 0, [0.0, 3.0, -20.0], 0, &|id| (id == 0xF8E6_C045).then(|| rc.clone()));
         assert_eq!(g.len(), 1);
-        assert_eq!(g[0].strips.len(), 3, "a triangle a bulb, the star none");
-        // the first bulb at (1, 2, 0): the corners a quarter of their way from the middle
-        let first = &g[0].strips[0];
-        assert!((glam::Vec3::from(first[0].1) - glam::Vec3::new(0.75, 1.75, 0.0)).length() < 1e-4, "{first:?}");
-        assert!(g[0].colors[0][0][0] > 1.0 && g[0].colors[0][0][1] < 0.3, "red, lifted");
+        assert_eq!(g[0].instances.len(), 3, "a triangle a bulb, the star none");
+        // the first bulb at (1, 2, 0), drawn nearer the eye (`lifted`): the
+        // corners a quarter of their way from the middle, as large on the screen
+        let first = &g[0].instances[0];
+        let corner = first.center + first.triangles[0].1 * first.scale;
+        let e = glam::Vec3::new(0.0, 3.0, -20.0);
+        let bulb = glam::Vec3::new(1.0, 2.0, 0.0);
+        let (c, across) = lifted(bulb, e, 0.5, cord_ahead(&d.strings[0], bulb, e, None, 1.0));
+        assert!(c.distance(bulb) > 0.05, "drawn nearer the eye");
+        assert!((corner - (c + glam::Vec3::new(-0.25, -0.25, 0.0) * (across / 0.5))).length() < 1e-4, "{corner:?}");
+        assert!(first.color[0] > 1.0 && first.color[1] < 0.3, "red, lifted");
+        assert!(Arc::ptr_eq(&first.triangles, &g[0].instances[1].triangles));
         // no model read: none
         assert!(globes_of(&d, &h, 0, [0.0; 3], 0, &|_| None).is_empty());
         // the textured cord: two spans, a strip each, u 0 to 1 along it
@@ -1086,7 +1287,7 @@ mod tests {
         assert!(c[0].strips.iter().all(|s| s.len() == 2 * (CORD_PIECES + 1) && s[0].0[0] == 0.0 && s[s.len() - 1].0[0] == 1.0));
         // a garland: no glow but the star
         d.strings[0].size = 0.0;
-        let b = batches_of(&d, &h, 0, [0.0; 3], 0);
+        let b = batches_of(&d, &h, 0, [0.0; 3], 0, false);
         assert_eq!(b.iter().map(|b| b.quads.len()).sum::<usize>(), 1);
         assert_eq!(b[0].texture, STAR);
         // a present of paper: its faces a Strips of the paper's texture, tinted
@@ -1099,6 +1300,64 @@ mod tests {
         assert_eq!((p[0].texture, p[0].strips.len()), (0, 6));
         assert_eq!((p[1].texture, p[1].strips.len()), (0x58B4_1D37, 5));
         assert!((p[1].colors[0][0][0] - 2.0 * 0x80 as f32 / 255.0).abs() < 1e-4, "its colour times its gain");
+    }
+
+    /// A fir's lights and ornaments seen from 10 to 70 away, as the camera
+    /// zooms: each glow and globe drawn nearer the eye along its line to it
+    /// (where it was on the screen, as large there), by half its size where
+    /// it has no cord (the ornaments), else just behind its cord: on the
+    /// fir's own art the cord's way out from the axis that faces the eye
+    /// ([`OUTWARD`]), elsewhere the eye's nudge ([`NUDGE`]); the star by half
+    /// its size. The control: unlifted, each is at its bulb, where a bough
+    /// 0.22 behind it cuts a glow 1.1 across.
+    #[test]
+    fn glows_and_globes_drawn_off_what_they_hang_on() {
+        use glam::Vec3;
+        let tree_at = Vec3::new(25270.0, 54.1, 15754.7);
+        let mut d = tree(Effect::Steady);
+        d.strings[0].size = 1.1;
+        let mut ornaments = d.strings[0].clone();
+        ornaments.cord = 0;
+        d.strings.push(ornaments);
+        let on = |art: bool| [Holder { name: "Christmas Tree", at: tree_at.to_array(), heading: 0.0, scale: 1.0, bones: None, art }];
+        for dist in [10.0f32, 25.0, 40.0, 70.0] {
+            let e = tree_at + Vec3::new(0.0, 4.0, -dist);
+            for art in [true, false] {
+                let h = on(art);
+                let near = batches_of(&d, &h, 0, e.to_array(), 0, false);
+                let far = batches_of(&d, &h, 0, e.to_array(), 0, true);
+                let quads = |b: &[Batch]| b.iter().flat_map(|b| b.quads.iter().copied()).collect::<Vec<_>>();
+                let (near, far) = (quads(&near), quads(&far));
+                assert_eq!(near.len(), far.len());
+                // the strings' quads in order: the corded string's, then the ornaments'
+                let mut pulled = Vec::new();
+                for (a, b) in near.iter().zip(&far) {
+                    let (p, q) = (Vec3::from(a.center), Vec3::from(b.center));
+                    assert!((p - e).normalize().dot((q - e).normalize()) > 1.0 - 1e-5, "{dist}: where it was on the screen");
+                    let k = (q - e).length() / (p - e).length();
+                    assert!((b.half[0] / (a.half[0] * k) - 1.0).abs() < 2e-3, "{dist}: as large");
+                    pulled.push((p, p.distance(q), a.half[0]));
+                }
+                // four a string (three bulbs and a star): the corded string's,
+                // then the ornaments'; the star the one four times as large
+                assert_eq!(pulled.len(), 8);
+                let star = |half: f32| half > 1.5;
+                for (i, &(p, by, half)) in pulled.iter().enumerate() {
+                    if i >= 4 || star(half) {
+                        assert!((by - half).abs() < 0.01, "{dist} art {art}: no cord, by {by}, its half {half}");
+                        continue;
+                    }
+                    let cord = if art { OUTWARD * outward(p, tree_at).dot((e - p).normalize()).max(0.0) } else { NUDGE + NUDGE_PER * (e - p).length() };
+                    assert!(by <= LIFT_UNDER_CORD * cord + 0.01 && by <= half + 1e-3, "{dist} art {art}: by {by}, cord {cord}");
+                }
+                assert!(pulled.iter().any(|&(_, by, _)| by > 0.1), "{dist} art {art}: lifted");
+            }
+        }
+        // the control: a bough 0.22 behind a bulb, seen at 45 degrees, cuts its glow 1.1 across
+        let (half, off) = (0.55f32, 0.22f32);
+        assert!(-half * std::f32::consts::FRAC_1_SQRT_2 + off < 0.0, "unlifted, cut");
+        let (_, across) = lifted(Vec3::ZERO, Vec3::new(0.0, 0.0, 20.0), 2.0 * half, f32::INFINITY);
+        assert!(-0.5 * across * std::f32::consts::FRAC_1_SQRT_2 + off + half * std::f32::consts::FRAC_1_SQRT_2 > 0.0, "lifted by its half, whole");
     }
 
     /// A decoration's art is known by its model, nothing else is.
@@ -1205,7 +1464,7 @@ mod tests {
         let d = tree(Effect::Twinkle);
         let h = [Holder { name: "christmas tree", at: [0.0; 3], heading: 0.0, scale: 1.0, bones: None, art: false }];
         let light = |ms| -> Vec<f32> {
-            let mut v: Vec<(f32, f32)> = batches_of(&d, &h, 0, [0.0; 3], ms).iter().filter(|b| b.texture == BULB).flat_map(|b| b.quads.iter().map(|q| (q.center[1], q.color[0] + q.color[1] + q.color[2]))).collect();
+            let mut v: Vec<(f32, f32)> = batches_of(&d, &h, 0, [0.0; 3], ms, false).iter().filter(|b| b.texture == BULB).flat_map(|b| b.quads.iter().map(|q| (q.center[1], q.color[0] + q.color[1] + q.color[2]))).collect();
             v.sort_by(|a, b| a.0.total_cmp(&b.0));
             v.into_iter().map(|x| x.1).collect()
         };

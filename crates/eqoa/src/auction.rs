@@ -380,13 +380,15 @@ impl Auction {
     }
 }
 
-/// `VIWndAuction::CanSell`: tradeable, not lore, rentable, and its stack
-/// test as the server's patch leaves it (`s2::StackTest`): retail's, not a
-/// stack; the reference server's S2 lets a stack go too (its record 3 rewrites the
-/// test, so on its PS2s crafting materials and gems sell). The live client
-/// with its feature word's bit 0x08 (`live`, live 0x0130EDB8) asks only
-/// that it trades and rents: stacks and lore items go. Here a lore item
-/// stays greyed under the bit too: the server refuses it (petition 2135).
+/// `VIWndAuction::CanSell`: tradeable, rentable, and its stack test as the
+/// server's patch leaves it (`s2::StackTest`): retail's, not a stack; the
+/// reference server's S2 lets a stack go too (its record 3 rewrites the test,
+/// so on its PS2s crafting materials and gems sell). The live client with its
+/// feature word's bit 0x08 (`live`, live 0x0130EDB8) asks only that it trades
+/// and rents: stacks go. Retail's CanSell refuses a lore item too (word
+/// 1727); here one sells (petition 3245, 2026-11-26: go-eqoa-server takes
+/// one from this client and refuses a bid by a character that has one, so no
+/// buyer comes to hold two). From petition 2135 to then it stayed greyed.
 pub fn can_sell(it: &NetItem) -> bool {
     can_sell_by(it, crate::s2::get().sell_stack)
 }
@@ -397,12 +399,9 @@ pub fn can_sell_by(it: &NetItem, stack: crate::s2::StackTest) -> bool {
         return false;
     }
     if crate::live::features().has(crate::live::Features::STACKS) {
-        // the live client let a lore item go too; go-eqoa-server refuses one
-        // (word 1727: a buyer could come to hold two), so it is greyed here
-        // as the server will answer (petition 2135, 2026-11-14)
-        return it.item.lore == 0;
+        return true;
     }
-    it.item.lore == 0 && stack.passes(it.item.max_stack)
+    stack.passes(it.item.max_stack)
 }
 
 /// The sell form's fields as the client in play numbers them: the disc's
@@ -865,7 +864,7 @@ impl SellWnd {
 
     /// `OnDrawSelf`: the backdrop, the bar (word 1721), the frame, the
     /// selected item's text and the bank's list; the form over them.
-    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, info: &Info, bank: &ItemList, icon: &dyn Fn(&NetItem) -> i32, now: i64, cues: &mut Vec<i32>) {
+    pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, info: &Info, bank: &ItemList, icon: &dyn Fn(&NetItem) -> i32, now: i64, cues: &mut Vec<i32>, player_race: i64) {
         self.fill(bank, icon);
         self.hits.clear();
         let white = [1.0, 1.0, 1.0, 1.0];
@@ -907,6 +906,7 @@ impl SellWnd {
             }
             SellChild::Inspect => {
                 if std::mem::take(&mut self.inspect_new) {
+                    self.inspect.set_comparison(sel.and_then(|it| crate::compare::Inspection::new(info.inv, it, info.class, player_race, info.level)));
                     self.inspect.focus(vui, r);
                 }
                 self.inspect.draw(vui, r, cues);
@@ -1135,8 +1135,8 @@ mod tests {
     /// A stack (a gem, a crafting material: max stack 20) is refused under
     /// retail's CanSell and sold under the reference server's S2, which rewrites the
     /// test; the form opens for it, or says 1727 and plays sound 9. The
-    /// other tests stand under both: lore, no trade and no rent stay
-    /// refused.
+    /// other tests stand under both: no trade and no rent stay refused, and
+    /// a lore item sells (petition 3245).
     #[test]
     fn a_stack_sells_where_the_patch_lets_it() {
         use crate::pointer::testing::{NullRaster, vui};
@@ -1152,15 +1152,17 @@ mod tests {
         // the control: retail's rules refuse the gem
         assert!(!can_sell(&gem) && can_sell(&sword));
         assert!(with_rules(sandstorm(), || can_sell(&gem) && can_sell(&sword)));
-        for (name, edit) in [("lore", 0), ("no trade", 1), ("no rent", 2)] {
+        for (name, edit) in [("no trade", 1), ("no rent", 2)] {
             let mut it = gem.clone();
             match edit {
-                0 => it.item.lore = 1,
                 1 => it.item.no_trade = 1,
                 _ => it.item.rent = 0,
             }
             assert!(!with_rules(sandstorm(), || can_sell(&it)), "{name}");
         }
+        let mut lore = gem.clone();
+        lore.item.lore = 1;
+        assert!(with_rules(sandstorm(), || can_sell(&lore)), "lore");
         let select = |rules: Rules| {
             with_rules(rules, || {
                 let (mut cues, mut out) = (Vec::new(), Vec::new());
@@ -1190,17 +1192,46 @@ mod tests {
     }
 
     /// The live client's CanSell (0x0130EDB8): with the feature word's bit
-    /// 0x08 a stack sells, a no-trade one never, and a lore item not either
-    /// (the live client let it go; the server refuses it, petition 2135);
-    /// without the bit (and with no word, the disc's) the stack and the lore
-    /// item do not (the control).
+    /// 0x08 a stack sells, a no-trade one never; without the bit (and with
+    /// no word, the disc's) the stack does not (the control). The lore
+    /// sword sells under every word (petition 3245: the server takes it and
+    /// keeps a buyer from holding two).
     #[test]
     fn stacks_and_lore_sell_with_bit_0x08() {
         let bank = stack_bank();
         let sells = |word| crate::live::with_features(word, || bank.items.iter().map(can_sell).collect::<Vec<_>>());
-        assert_eq!(sells(Some(0x1B)), vec![true, false, false]);
-        assert_eq!(sells(Some(0x10)), vec![false, false, false]);
-        assert_eq!(sells(None), vec![false, false, false]);
+        assert_eq!(sells(Some(0x1B)), vec![true, true, false]);
+        assert_eq!(sells(Some(0x10)), vec![false, true, false]);
+        assert_eq!(sells(None), vec![false, true, false]);
+    }
+
+    /// Petition 3245: a lore item sells, and only the lore flag changed:
+    /// a lore item that is also no trade, no rent or (under retail's test) a
+    /// stack is still refused, and its sell form opens.
+    #[test]
+    fn a_lore_item_sells_and_nothing_else_moved() {
+        use crate::pointer::testing::{NullRaster, vui};
+        let mut charm = NetItem { quantity: 1, equip_slot: -1, quick_slot: -1, ..Default::default() };
+        (charm.item.rent, charm.item.value, charm.item.max_stack, charm.item.lore) = (1, 300, 1, 1);
+        assert!(can_sell(&charm));
+        for word in [None, Some(0x10), Some(0x1B)] {
+            assert!(crate::live::with_features(word, || can_sell(&charm)), "{word:?}");
+        }
+        let mut bound = charm.clone();
+        bound.item.no_trade = 1;
+        let mut unrented = charm.clone();
+        unrented.item.rent = 0;
+        let mut stacked = charm.clone();
+        (stacked.quantity, stacked.item.max_stack) = (3, 20);
+        assert!(!can_sell(&bound) && !can_sell(&unrented) && !can_sell(&stacked));
+        let mut bank = ItemList::default();
+        bank.items.push(charm);
+        let (vui, r) = (vui(), NullRaster);
+        let (mut cues, mut out) = (Vec::new(), Vec::new());
+        let mut s = SellWnd::default();
+        s.focus(&vui, &r);
+        s.key(&vui, &r, &bank, 134, true, 0, &mut cues, &mut out);
+        assert_eq!((s.selling, s.price, cues, out), (true, 300, vec![13], vec![]));
     }
 
     /// The live sell form with bit 0x08 (0x0130E550..0x0130ECB8): Select
@@ -1380,11 +1411,11 @@ mod tests {
             bank.items.push(it);
         }
         let base = [0; 29];
-        let info = Info { words: &vui.words, inv: &bank, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &bank, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut s = SellWnd::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         // the bank's list at (16, 37), rows 44 high (no atlas here)
         let row = |i: i32| [16.0 + 57.0, 37.0 + 44.0 * i as f32 + 22.0];
         assert_eq!(s.point(row(1)), vec![MOVED]);
@@ -1392,7 +1423,7 @@ mod tests {
         assert!(s.point(row(2)).is_empty(), "two items");
         s.key(&vui, &r, &bank, 134, true, 0, &mut cues, &mut out);
         assert!(s.selling && s.field == 1);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let field = |s: &SellWnd, f: i32| mid(rows_rect(&s.sell, &vui, &r, 40, f + 1, s.sell.size[0] - 70, 1));
         let p = field(&s, 3);
         assert_eq!(s.point(p), vec![MOVED]);
@@ -1431,12 +1462,12 @@ mod tests {
         bank.items.push(NetItem { quantity: 1, equip_slot: -1, quick_slot: -1, item, ..Default::default() });
         let base = [0; 29];
         let inv = ItemList::default();
-        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, class: 0, level: 1, attack_words: &[] };
+        let info = Info { words: &vui.words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 1, attack_words: &[] };
         let (mut cues, mut out) = (Vec::new(), Vec::new());
         let mut s = SellWnd::default();
         let mut r = Rec::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let said = r.0.join("\n");
         assert!(r.0.iter().any(|l| l == "w122"), "the list's text names □ (its glyph, then the word): {said}");
         // petition 2424: the stats show beside the list too; the text is still Inspect's
@@ -1450,7 +1481,7 @@ mod tests {
         s.key(&vui, &r, &bank, 133, true, 0, &mut cues, &mut out);
         assert_eq!((s.child, cues.clone()), (SellChild::Inspect, vec![13]));
         let mut r = Rec::default();
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         let said = r.0.join("\n");
         for want in ["Sword", "w226: 5", "w240: 9", "A blade."] {
             assert!(said.contains(want), "{want} in the inspect window: {said}");
@@ -1464,7 +1495,7 @@ mod tests {
         assert!(s.selling);
         s.price = 77;
         let mut r = Rec::default();
-        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &bank, &|_| 1, 0, &mut cues, 0);
         assert!(r.0.iter().any(|l| l.contains("w122")), "the form's legend names □: {:?}", r.0);
         let item_row = mid(rows_rect(&s.sell, &vui, &r, 40, 1, s.sell.size[0] - 70, 1));
         assert_eq!(s.point(item_row), vec![key::SQUARE], "the form's item row");
@@ -1478,7 +1509,7 @@ mod tests {
         let mut s = SellWnd::default();
         let mut r = Rec::default();
         s.focus(&vui, &r);
-        s.draw(&vui, &mut r, &info, &empty, &|_| 1, 0, &mut cues);
+        s.draw(&vui, &mut r, &info, &empty, &|_| 1, 0, &mut cues, 0);
         assert!(!r.0.iter().any(|l| l.contains("w122")), "no item, no legend");
         cues.clear();
         s.key(&vui, &r, &empty, 133, true, 0, &mut cues, &mut out);

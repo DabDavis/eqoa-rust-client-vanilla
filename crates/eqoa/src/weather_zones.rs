@@ -288,8 +288,34 @@ pub struct Fog {
     pub color: [f32; 3],
     pub intensity: f32,
     /// the sky's move toward `color` overhead (`sky_share`: sand, whiteout
-    /// and snow, at most 1); low it is all `color` (`render::storm_sky_share`)
+    /// and snow, at most 1); low it is `look` of `color`
+    /// (`render::storm_sky_share`)
     pub sky: f32,
+    /// How much of the storm's look is drawn (`look` of `intensity`, 0 to 1):
+    /// the fog brought in from the game's, the sky low and the fog's way of
+    /// measuring (`render::View::storm_fog`) all come in by it.
+    pub look: f32,
+}
+
+/// A storm's strength (its sample's intensity) from which its whole look is
+/// drawn (`look`): a light storm's, the server's lightest (0.15).
+pub const LOOK_FULL: f32 = 0.15;
+
+/// How much of a storm's look a sample of `intensity` is drawn with (0 to
+/// 1): none at 0, all of it from `LOOK_FULL`, a smoothstep between. A storm's
+/// look is a fog far nearer than the game's (its near 0.08 of a far capped at
+/// 800, against the game's 250), the sky low all its colour and the fog
+/// measured from the eye. When any storm at all drew all of it, a storm
+/// square's faintest edge (the bilinear blend gives it a hundredth a few
+/// units from the next square's centre line, and none past it) put the whole
+/// look on a frame: a player standing on that line saw the sky, the low sun
+/// and the far hills flip between two looks as they stepped a few units
+/// (Heirloom petitions 4246 and 4247: a desert square's sandstorm beside
+/// Freeport's shore at dusk). Every storm's start did the same at its fade's
+/// first frame.
+pub fn look(intensity: f32) -> f32 {
+    let t = (intensity / LOOK_FULL).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Each kind's fog colour by day.
@@ -331,7 +357,7 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         }
     }
     let dim = 1.0 - 0.78 * night(hour);
-    Some(Fog { near: 0.08 * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s) })
+    Some(Fog { near: 0.08 * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
 }
 
 /// How much of a storm's fog colour its sky takes overhead (`Fog::sky`,
@@ -342,11 +368,12 @@ pub fn sky_share(s: &Sample) -> f32 {
     (s.sand + s.whiteout + s.snow).clamp(0.0, 1.0)
 }
 
-/// A name plate's alpha at `distance` in the storms' fog (near, far): fading
-/// out across it, none past it.
-pub fn plate_alpha(fog: Option<(f32, f32)>, distance: f32) -> f32 {
+/// A name plate's alpha at `distance` in the storms' fog (near, far and the
+/// storm's `look`): fading out across it, none past it, as much as the
+/// storm's look (a storm's faint edge barely fades a plate).
+pub fn plate_alpha(fog: Option<(f32, f32, f32)>, distance: f32) -> f32 {
     match fog {
-        Some((near, far)) if far > near => 1.0 - ((distance - near) / (far - near)).clamp(0.0, 1.0),
+        Some((near, far, look)) if far > near => 1.0 - look.clamp(0.0, 1.0) * ((distance - near) / (far - near)).clamp(0.0, 1.0),
         _ => 1.0,
     }
 }
@@ -585,13 +612,56 @@ mod tests {
         assert_eq!(roofed(10.0, 100.0, 1.0), (10.0, 400.0), "a near past 6 kept");
     }
 
-    /// A plate fades across the fog and is gone past it.
+    /// A plate fades across the fog and is gone past it; in a storm's faint
+    /// edge only as much as its look.
     #[test]
     fn plates_fade_in_the_fog() {
         assert_eq!(plate_alpha(None, 1000.0), 1.0);
-        assert_eq!(plate_alpha(Some((2.0, 20.0)), 1.0), 1.0);
-        assert_eq!(plate_alpha(Some((2.0, 20.0)), 11.0), 0.5);
-        assert_eq!(plate_alpha(Some((2.0, 20.0)), 25.0), 0.0);
+        assert_eq!(plate_alpha(Some((2.0, 20.0, 1.0)), 1.0), 1.0);
+        assert_eq!(plate_alpha(Some((2.0, 20.0, 1.0)), 11.0), 0.5);
+        assert_eq!(plate_alpha(Some((2.0, 20.0, 1.0)), 25.0), 0.0);
+        assert!((plate_alpha(Some((2.0, 20.0, 0.1)), 25.0) - 0.9).abs() < 1e-6, "a faint storm's");
+    }
+
+    /// A storm's look comes in with its strength: none at 0, all of it from a
+    /// light storm's, never in a step. The control: a light storm and up are
+    /// drawn as before.
+    #[test]
+    fn a_storms_look_comes_in_with_its_strength() {
+        assert_eq!(look(0.0), 0.0);
+        assert!(look(0.0015) < 0.001, "a hundredth of a light storm: {}", look(0.0015));
+        assert_eq!(look(LOOK_FULL), 1.0, "the control: a light storm, all of it");
+        assert_eq!(look(1.0), 1.0, "the control: a heavy one");
+        let mut last = 0.0;
+        for k in 1..=300 {
+            let v = look(k as f32 * 0.001);
+            assert!(v >= last && v - last < 0.0151, "rising smoothly at {k}: {v} after {last}");
+            last = v;
+        }
+        assert_eq!(fog(&Sample { sand: 1.0, ..Default::default() }, 12.0).unwrap().look, 1.0);
+        assert_eq!(fog(&Sample { rain: 0.15, ..Default::default() }, 12.0).unwrap().look, 1.0);
+    }
+
+    /// Heirloom petitions 4246 and 4247: a player a few units from the line
+    /// where a storm square's share ends (the next square's centre) had the
+    /// storm's whole look on one side and none on the other, and saw the sky
+    /// flip as they stepped. Its look there is now a hair. The control: the
+    /// sample does change across the line, a storm one side and none the
+    /// other.
+    #[test]
+    fn a_step_across_a_storms_faintest_edge_changes_nothing_at_once() {
+        let mut z = Zones::default();
+        z.set_world(0);
+        // zone (1, 0): x 2000..4000; its square sx 4 (x 2000..2500) a heavy sandstorm
+        z.take(vec![Zone { world: 0, col: 1, row: 0, timelines: vec![tl(1, wx::SAND)] }], 100_000);
+        let at = 100_000 + 5000;
+        // the sand square's share ends on the next square's centre line, x 2750
+        let (inside, outside) = (z.sample(0, 2747.0, 250.0, at), z.sample(0, 2753.0, 250.0, at));
+        assert!(inside.sand > 0.0 && outside.sand == 0.0, "the control: {inside:?} against {outside:?}");
+        assert!(fog(&outside, 18.0).is_none(), "the control: no storm past the line");
+        let f = fog(&inside, 18.0).expect("the storm's edge");
+        assert!(f.look < 0.01, "its look a hair: {}", f.look);
+        assert!(plate_alpha(Some((f.near, f.far, f.look)), 300.0) > 0.99, "a plate there barely fades");
     }
 
     /// The wind bed is silent with no target, rises toward one, and keeps

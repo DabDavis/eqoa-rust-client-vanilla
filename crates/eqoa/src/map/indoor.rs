@@ -14,6 +14,13 @@
 //!   facing up hit coming down (a roof, a floor of a storey above), the lowest
 //!   at each point; under one at all five the player is in, and a change in or
 //!   out holds `HOLD` before it counts, so a doorway does not flip it;
+//! - a town: in one (`TOWN_IN` of its middle) the player is in all the while, under
+//!   a roof or the open sky (the owner, 2026-12-15: "the mini map zooms in in
+//!   town which is good, but will pop out randomly lets keep it zoomed in
+//!   inside town"): a street between two roofs, or a window opened and closed
+//!   over it, took it out to the map's pictures and back. With open sky the
+//!   cut is `TOWN_SKY` over the player. Once in, the town is left only
+//!   at `TOWN_OUT`;
 //! - the picture: inside, the zones round the player as the game draws them
 //!   (the streamer's groups, in the game's own renderer), from straight above
 //!   with the eye just under the ceiling (`MARGIN` under it), so the near
@@ -46,8 +53,28 @@ pub const PROBE_R: f32 = 3.0;
 /// The cut's distance under the ceiling found (FrontiersForge's
 /// `ceiling_margin`).
 pub const MARGIN: f32 = 3.0;
-/// How long a change in or out must hold (seconds).
+/// How long a change in must hold (seconds).
 pub const HOLD: f32 = 0.5;
+/// How long a change out must hold (seconds): longer than in, and only once
+/// the middle probe too has open sky (`take_with`). Heirloom petition 2958
+/// (world 14, the raid instance, at Abyssaxis: "the minimap seems to shift
+/// between its views"): in a hall whose roof a probe 3 off the player
+/// misses, or over 250 up, the five-probe answer went in and out as the
+/// player stepped, and the minimap flipped between the floors under the
+/// ceiling and the map's pictures (each its own zoom) every half second.
+/// Heirloom petition 3910 (Guk, world 14): the ruins west of the gate are
+/// open to the sky in patches between roofed stretches, and 2 s of a gap
+/// took the minimap out at each one; it holds 5 s, so running through such
+/// ruins keeps the floors (the server owner's call, 2026-12-03).
+pub const HOLD_OUT: f32 = 5.0;
+/// The ceiling taken over a player in a town under the open sky (world units
+/// over the feet): the roofs about the streets mostly under the cut.
+pub const TOWN_SKY: f32 = 40.0;
+/// How far from a town's middle the player is in it, and how far one that was
+/// in it is out of it. Qeynos's merchants go 663 from its middle, the widest of
+/// the towns' (`places::TOWN_RADIUS`, the map's, is 600).
+pub const TOWN_IN: f32 = 700.0;
+pub const TOWN_OUT: f32 = 760.0;
 /// How far under the player floors are drawn, fading out toward it.
 pub const BELOW: f32 = 90.0;
 /// The picture's pixels across.
@@ -162,7 +189,7 @@ pub fn slice_view(rect: [f32; 4], cut: f32, y: f32) -> render::View {
         clear: Vec3::from(DARK),
         sky_view_proj: None,
         sky_fog: 0.0,
-        storm_fog: false,
+        storm_fog: 0.0,
         lights: None,
     }
 }
@@ -174,13 +201,15 @@ pub struct Indoor {
     pub scale: Option<f32>,
     /// the seconds counted (the probes' and the picture's ages)
     clock: f32,
-    /// the last probe: where, when, and the ceiling it found
-    probed: Option<([f32; 3], f32, Option<f32>)>,
+    /// the last probe: where, when, the ceiling it found and the middle's
+    probed: Option<([f32; 3], f32, Option<f32>, Option<f32>)>,
     /// in or out as it counts (held `HOLD`), the ceiling then, and since when
     /// the probes have said otherwise
     inside: bool,
     held_ceiling: Option<f32>,
     flip_since: Option<f32>,
+    /// the town the player is in (`place`), which keeps it in
+    town: Option<usize>,
     /// the picture (the map's layer's texture) and its depth buffer
     tex: Option<usize>,
     depth: Option<wgpu::TextureView>,
@@ -206,9 +235,11 @@ impl Indoor {
     /// or down, half a second): in or out, held `HOLD` before it counts.
     pub fn probe(&mut self, w: &mut World<Ee>, p: [f32; 3], dt: f32) {
         self.clock += dt.clamp(0.0, 0.25);
-        let stale = self.probed.is_none_or(|(q, t, _)| (p[0] - q[0]).hypot(p[2] - q[2]) > 2.0 || (p[1] - q[1]).abs() > 2.0 || self.clock - t > 0.5);
+        let stale = self.probed.is_none_or(|(q, t, _, _)| (p[0] - q[0]).hypot(p[2] - q[2]) > 2.0 || (p[1] - q[1]).abs() > 2.0 || self.clock - t > 0.5);
         if stale {
             let c = ceiling(w, p);
+            // the middle alone, which keeps a player inside (`take_with`)
+            let centre = if c.is_some() { c } else { ceiling_at(w, p[0], p[1], p[2]) };
             if super::build::trace() {
                 let each: Vec<String> = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
                     .iter()
@@ -221,15 +252,44 @@ impl Indoor {
                     .collect();
                 crate::say(&format!("minimap: probe at ({:.1}, {:.1}, {:.1}): {c:?} (up/down first hits {})", p[0], p[1], p[2], each.join(" ")));
             }
-            self.probed = Some((p, self.clock, c));
+            self.probed = Some((p, self.clock, c, centre));
         }
-        let found = self.probed.and_then(|x| x.2);
-        self.take(found);
+        let (found, centre) = self.probed.map_or((None, None), |x| (x.2, x.3));
+        if self.town.is_some() {
+            self.take_town(found.or(centre), p[1]);
+        } else {
+            self.take_with(found, centre);
+        }
+    }
+
+    /// The player at `p` (x, z) of world `world`: the town it is in, the one
+    /// it was in until `TOWN_OUT` from its middle.
+    pub fn place(&mut self, world: i32, p: [f32; 2]) {
+        self.town = super::places::town_within(world, p, TOWN_IN).or_else(|| self.town.filter(|&t| super::places::in_town(t, world, p, TOWN_OUT)));
+    }
+
+    /// A probe's answer in a town: in at once, whatever it found; under the
+    /// open sky the cut `TOWN_SKY` over a player at height `y`.
+    fn take_town(&mut self, found: Option<f32>, y: f32) {
+        if !self.inside {
+            crate::say("minimap: in a town: close up");
+        }
+        self.inside = true;
+        self.flip_since = None;
+        self.held_ceiling = Some(found.unwrap_or(y + TOWN_SKY));
     }
 
     /// A probe's answer `found` (the ceiling, none: open sky) taken into the
     /// held state at the clock now.
     pub fn take(&mut self, found: Option<f32>) {
+        self.take_with(found, found);
+    }
+
+    /// `take`, with `centre` the middle probe's ceiling alone: in, all five
+    /// must have one (`found`); once in, the middle's is enough to stay
+    /// (petition 2958), and out must hold `HOLD_OUT`.
+    pub fn take_with(&mut self, found: Option<f32>, centre: Option<f32>) {
+        let found = if self.inside { found.or(centre) } else { found };
         let raw = found.is_some();
         if raw == self.inside {
             self.flip_since = None;
@@ -240,7 +300,7 @@ impl Indoor {
         }
         match self.flip_since {
             None => self.flip_since = Some(self.clock),
-            Some(t) if self.clock - t >= HOLD => {
+            Some(t) if self.clock - t >= if raw { HOLD } else { HOLD_OUT } => {
                 self.inside = raw;
                 self.held_ceiling = found;
                 self.flip_since = None;
@@ -292,6 +352,10 @@ impl Indoor {
         let h = half * COVER;
         let rect = [p[0] - h, p[2] - h, p[0] + h, p[2] + h];
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("minimap inside") });
+        // the frame's writes held so far first (the zones' animated props
+        // among them: `Renderer::hold_writes`), in place as they would be for
+        // the frame's own draw
+        renderer.send_writes_in(device, &mut enc);
         renderer.draw(queue, &mut enc, &target, depth, &slice_view(rect, cut, p[1]), items);
         queue.submit([enc.finish()]);
         self.drawn = Some(Slice { rect, cut, y: p[1], at: self.clock });
@@ -302,6 +366,47 @@ impl Indoor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a town the minimap stays in: at once, under a roof and under the
+    /// open sky alike, at the same zoom, and past a window that stopped it
+    /// (`idle`); out a little past the town, held `HOLD_OUT` as ever. The
+    /// control: the same sky outside every town never takes it in.
+    #[test]
+    fn a_town_keeps_the_minimap_close() {
+        let t = &super::super::markers_data::TOWNS[super::super::places::town_at(0, [25296.0, 15755.0]).expect("Freeport")];
+        let mut d = Indoor::default();
+        let go = |d: &mut Indoor, x: f32, found: Option<f32>, dt: f32| {
+            d.clock += dt;
+            d.place(0, [t.at[0] + x, t.at[1]]);
+            if d.town.is_some() { d.take_town(found, 54.0) } else { d.take_with(found, found) }
+        };
+        go(&mut d, 0.0, None, 0.1);
+        assert!(d.inside() && d.held_ceiling == Some(54.0 + TOWN_SKY), "open sky, at once");
+        let scale = d.scale();
+        go(&mut d, 5.0, Some(70.0), 0.1);
+        assert!(d.inside() && d.held_ceiling == Some(70.0));
+        for _ in 0..30 {
+            go(&mut d, 10.0, None, 0.5);
+            assert!(d.inside() && d.scale() == scale, "15 s of street");
+        }
+        d.idle();
+        go(&mut d, 10.0, None, 0.02);
+        assert!(d.inside(), "a window closed: at once again");
+        let far = TOWN_OUT + 30.0;
+        go(&mut d, (TOWN_IN + TOWN_OUT) / 2.0, None, 0.1);
+        assert!(d.town.is_some(), "its edge");
+        go(&mut d, far, None, 0.1);
+        assert!(d.town.is_none());
+        go(&mut d, far, None, HOLD_OUT + 0.1);
+        assert!(!d.inside(), "past it, out");
+        let mut w = Indoor::default();
+        for _ in 0..10 {
+            w.clock += 1.0;
+            w.place(0, [1.0, 1.0]);
+            w.take_with(None, None);
+        }
+        assert!(w.town.is_none() && !w.inside(), "the control: no town");
+    }
 
     /// A change in or out counts only once it has held `HOLD`: a doorway's
     /// flicker (in for a moment) leaves the minimap out; in for longer, it is
@@ -327,9 +432,76 @@ mod tests {
         assert!(d.inside());
         step(&mut d, None, 0.4);
         assert!(d.inside(), "not held long enough yet");
-        step(&mut d, None, 0.1);
-        assert!(!d.inside(), "out once it held");
+        step(&mut d, None, 4.7);
+        assert!(!d.inside(), "out once it held HOLD_OUT");
         assert!(d.picture().is_none());
+    }
+
+    /// Petition 2958: inside a hall, probes round the player that miss the
+    /// roof keep it inside while the middle has one; out only once the
+    /// middle has open sky too, held `HOLD_OUT`. In needs all five, as ever.
+    /// The control: the middle's open sky held takes it out.
+    #[test]
+    fn a_hall_with_gaps_keeps_the_minimap_inside() {
+        let mut d = Indoor::default();
+        let step = |d: &mut Indoor, found: Option<f32>, centre: Option<f32>, dt: f32| {
+            d.clock += dt;
+            d.take_with(found, centre);
+        };
+        step(&mut d, None, Some(200.0), 0.1);
+        step(&mut d, None, Some(200.0), 1.0);
+        assert!(!d.inside(), "in needs all five");
+        step(&mut d, Some(200.0), Some(200.0), 0.1);
+        step(&mut d, Some(200.0), Some(200.0), 0.6);
+        assert!(d.inside());
+        for _ in 0..20 {
+            step(&mut d, None, Some(200.0), 0.3);
+        }
+        assert!(d.inside(), "a probe off the roof: still inside");
+        step(&mut d, None, None, 0.1);
+        step(&mut d, None, None, 1.0);
+        step(&mut d, Some(200.0), Some(200.0), 0.1);
+        assert!(d.inside(), "the roof again: the hold let go");
+        step(&mut d, None, None, 0.1);
+        step(&mut d, None, None, 4.5);
+        assert!(d.inside(), "open sky under 5 s: still inside");
+        step(&mut d, None, None, 0.6);
+        assert!(!d.inside(), "open sky held");
+    }
+
+    /// Petition 3910 (Guk's ruins): open sky in patches, each a few seconds
+    /// long between roofed stretches (the probes every half second), keeps
+    /// the floors: every gap under `HOLD_OUT` lets go of the hold when the
+    /// roof comes back. The control: the same run under the old 2 s hold
+    /// would have gone out at the first 3 s gap; 5 s of sky goes out.
+    #[test]
+    fn ruins_open_in_patches_keep_the_floors() {
+        let mut d = Indoor::default();
+        let step = |d: &mut Indoor, found: Option<f32>, dt: f32| {
+            d.clock += dt;
+            d.take_with(found, found);
+        };
+        for _ in 0..3 {
+            step(&mut d, Some(40.0), 0.5);
+        }
+        assert!(d.inside());
+        let mut longest = 0.0f32;
+        for gap in [3.0f32, 4.5, 2.0, 4.0] {
+            let mut open = 0.0;
+            while open < gap {
+                step(&mut d, None, 0.5);
+                open += 0.5;
+                assert!(d.inside(), "a {gap} s gap: still the floors");
+            }
+            longest = longest.max(open);
+            step(&mut d, Some(40.0), 0.5);
+            step(&mut d, Some(40.0), 0.5);
+        }
+        assert!(longest > 2.0, "the control: a gap the old hold would have taken out");
+        for _ in 0..11 {
+            step(&mut d, None, 0.5);
+        }
+        assert!(!d.inside(), "out under 5 s of sky");
     }
 
     /// The cut is `MARGIN` under the ceiling, but under a low one never into

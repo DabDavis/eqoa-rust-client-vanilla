@@ -264,7 +264,32 @@ fn the_view_wants_the_tiles_it_shows() {
     let far = View { center: FREEPORT, scale: TILE_SCALE * 1.01 };
     assert!(wanted_tiles(&cells, far, size).is_empty(), "the control: too far out");
     let wide = View { center: [15000.0, 17000.0], scale: TILE_SCALE * 0.99 };
-    assert_eq!(wanted_tiles(&cells, wide, (8000, 8000)).len(), MAX_TILES);
+    let all = cells.zone_at.iter().flatten().count();
+    assert_eq!(wanted_tiles(&cells, wide, (8000, 8000)).len(), all.min(MOST_TILES));
+}
+
+/// Heirloom 4571: a 3440x1440 window, just in past the scale tiles are
+/// wanted, shows more cells than `MAX_TILES`; every one shown is held, none
+/// left to the overview's coarse picture. The control: a small window keeps
+/// `MAX_TILES`, and no window passes `MOST_TILES`.
+#[test]
+fn a_wide_window_holds_a_tile_for_every_cell_it_shows() {
+    let cells = cells::Cells::new(&tunaria());
+    let size = (3440, 1440);
+    let v = View { center: [15000.0, 17000.0], scale: TILE_SCALE * 0.99 };
+    let s = v.shown(size);
+    let shown = (0..cells.len())
+        .filter(|&c| cells.zone_at[c].is_some())
+        .filter(|&c| {
+            let r = cells.rect(c);
+            !(r[2] < s[0] || r[0] > s[2] || r[3] < s[1] || r[1] > s[3])
+        })
+        .count();
+    assert!(shown > MAX_TILES, "{shown}");
+    assert_eq!(wanted_tiles(&cells, v, size).len(), shown);
+    assert!(tile_limit(size) >= shown);
+    assert_eq!(tile_limit((800, 600)), MAX_TILES, "the control: a small window");
+    assert_eq!(tile_limit((16000, 16000)), MOST_TILES);
 }
 
 /// The compass's rose is where a click opens the map: its middle and its
@@ -915,7 +940,7 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     let ronks = COACHES.iter().position(|c| c.coachman == "Coachman Ronks").unwrap();
     let at = COACHES[ronks].at;
     let p = v.to_window(size, at);
-    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false }] };
+    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false, later: false }] };
     m.quests.set(std::slice::from_ref(&giver));
     m.mouse_moved(p);
     assert_eq!(m.cards(true), (Some(0), None), "the mark's card over the coach's");
@@ -944,6 +969,64 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     assert!(m.quests.marks.is_empty() && m.cards(true).0.is_none(), "nothing answers");
     assert!(m.key(key::R3, true));
     assert!(crate::settings::quest_markers(), "shown again");
+}
+
+/// On a server that takes a quest filter, J (R3, the Quests button) opens the
+/// Quests list on what is shown; up and down move it and ✕ takes a row: a
+/// filter is kept and the marks shown with it, Hide Quests hides them, and
+/// the list closes; a click on a row takes it too; R3 and △ close it, taking
+/// nothing. The list of places and the Quests list close each other. The
+/// control: on a server that takes none, R3 shows or hides the marks as before
+/// (`the_quest_marks_answer_the_pointer_over_the_markers`).
+#[test]
+fn the_quests_list_takes_a_filter() {
+    use super::quests::Filter;
+    crate::settings::testing::reset(false);
+    let mut m = up((1280, 720));
+    m.quest_filters = true;
+    assert!(m.key(key::R3, true));
+    assert!(m.quest_list.open && m.quest_list.sel == 0, "opened on every quest");
+    assert!(crate::settings::quest_markers(), "nothing taken yet");
+    m.key(key::DOWN, true);
+    m.key(key::DOWN, true);
+    assert!(m.key(key::CROSS, true));
+    assert!(!m.quest_list.open, "taken: closed");
+    assert_eq!(crate::settings::quest_filter(), Filter::Armor);
+    // opened again on the filter shown; R3 closes it, nothing taken
+    m.key(key::R3, true);
+    assert_eq!((m.quest_list.open, m.quest_list.sel), (true, 2));
+    m.key(key::R3, true);
+    assert!(!m.quest_list.open);
+    assert_eq!(crate::settings::quest_filter(), Filter::Armor, "closed, nothing taken");
+    // Hide Quests by a click on its row (the chrome's hit), and shown again
+    // by a filter's
+    m.key(key::R3, true);
+    assert!(m.key(KEY_QUEST_ROW + 7, true));
+    assert!(!crate::settings::quest_markers() && !m.quest_list.open, "hidden");
+    m.key(key::R3, true);
+    assert_eq!(m.quest_list.sel, 7, "opened on Hide Quests");
+    m.key(KEY_QUEST_ROW + 5, true);
+    assert!(crate::settings::quest_markers(), "a filter shows them again");
+    assert_eq!(crate::settings::quest_filter(), Filter::Hunt);
+    // Weres & Vampires, the row before Hide Quests
+    m.key(key::R3, true);
+    m.key(KEY_QUEST_ROW + 6, true);
+    assert_eq!(crate::settings::quest_filter(), Filter::Weres);
+    assert_eq!(Filter::Weres.bits(), 32, "the server's bit");
+    // the lists close each other
+    m.key(key::R3, true);
+    m.key(KEY_PLACES, true);
+    assert!(m.places.open && !m.quest_list.open);
+    m.key(key::TRIANGLE, true);
+    m.key(key::R3, true);
+    assert!(m.quest_list.open && !m.places.open);
+    m.key(key::TRIANGLE, true);
+    assert!(!m.quest_list.open && m.open, "△ closes the list, not the map");
+    // the control: no filters taken, R3 hides as before
+    m.quest_filters = false;
+    m.key(key::R3, true);
+    assert!(!m.quest_list.open && !crate::settings::quest_markers());
+    crate::settings::testing::reset(false);
 }
 
 /// The map names the world's place under the pointer (x and z, as the game
@@ -1088,4 +1171,62 @@ fn the_map_pointer_follows_the_facing_or_the_camera() {
     assert_eq!(pointer_heading(facing, facing), facing, "the same heading either way");
     crate::settings::testing::reset(false);
     assert_eq!(pointer_heading(facing, camera), facing, "back to Facing");
+}
+
+/// Town Map First (Live petition 5650): M in Freeport opens the map close in
+/// on Freeport, not following, the legend's M the world's; M again is the
+/// world's view as it was (about the player, following), and M once more
+/// closes it; on a pad ✕ is that step. The controls: outside every town, or
+/// with the row off, the map opens on the world's view as before.
+#[test]
+fn m_in_a_town_opens_the_towns_map() {
+    crate::settings::testing::reset(false);
+    let size = (1280, 720);
+    let mut m = up(size);
+    let world = m.view.unwrap();
+    m.close();
+    let freeport = super::markers_data::TOWNS.iter().position(|t| t.name == "Freeport").unwrap();
+    m.player_at = Some(FREEPORT);
+    m.show();
+    assert_eq!(m.town(), Some(freeport));
+    assert_eq!(m.view.unwrap().center, super::markers_data::TOWNS[freeport].at);
+    assert_eq!(m.view.unwrap().scale, places::TOWN_SCALE);
+    assert!(!m.follow, "the town, not the player");
+    m.keyboard_key("m", true, false);
+    assert!(m.open && m.town().is_none(), "M: the world's view, still up");
+    assert!(m.follow);
+    assert_eq!(m.view, Some(world), "as it was left");
+    m.keyboard_key("m", true, false);
+    assert!(!m.open, "M again closes it");
+    // a pad: ✕ is the step
+    m.show();
+    assert!(m.town().is_some());
+    m.key(key::CROSS, true);
+    assert!(m.open && m.town().is_none() && m.follow);
+    m.close();
+    // the controls: outside every town; the row off
+    m.player_at = Some([10_000.0, 30_000.0]);
+    m.show();
+    assert!(m.town().is_none() && m.follow, "outside every town: the world's view");
+    m.close();
+    m.player_at = Some(FREEPORT);
+    let mut c = crate::settings::client();
+    c.town_map = false;
+    crate::settings::set_client(c);
+    m.show();
+    assert!(m.town().is_none() && m.follow, "Town Map First off: the world's view");
+    crate::settings::testing::reset(false);
+}
+
+/// Past the limit the least lately wanted tiles go, never one wanted this
+/// frame or the last (Heirloom 4565: the view's 40 and the minimap's zones
+/// together let go tiles on screen, made again every frame). The control: an
+/// old one goes.
+#[test]
+fn tiles_on_screen_are_never_let_go() {
+    let mut tiles: BTreeMap<usize, (usize, u64)> = (0..MAX_TILES + 4).map(|zi| (zi, (zi, 100))).collect();
+    assert!(let_go(&mut tiles, 101, MAX_TILES).is_empty(), "all wanted last frame: none go");
+    assert_eq!(tiles.len(), MAX_TILES + 4);
+    tiles.insert(999, (999, 50));
+    assert_eq!(let_go(&mut tiles, 101, MAX_TILES), vec![999], "the control: the old one goes, the rest kept");
 }

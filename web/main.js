@@ -7,7 +7,7 @@
 // (window.eqoaNotices). gpuguard.js first: WebGPU's calls on a lost device
 // give what the spec says, not Safari's InvalidStateError.
 import './gpuguard.js';
-import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, field_up, field_text, chat_copy_text, chat_copied, field_cut, field_paste, lose_device, gpu_threw, event_loop_stuck, event_loop_stuck_in } from './eqoa.js';
+import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, field_up, field_text, chat_copy_text, chat_copied, field_cut, field_paste, lose_device, gpu_threw, event_loop_stuck, event_loop_stuck_in, alloc_refused, alloc_refused_heap } from './eqoa.js';
 import { canRemember, keptHandle, keepHandle, forgetHandle } from './discstore.js';
 
 const $ = (id) => document.getElementById(id);
@@ -100,6 +100,17 @@ for (const ev of ['pointerdown', 'keydown']) {
       if (p && typeof p.catch === 'function') p.catch((e) => console.log(`the pointer lock was refused: ${e && e.message ? e.message : e}`));
       return p;
     };
+  } else {
+    // a browser with no pointer lock at all (Safari on an iPhone or iPad):
+    // winit's call threw "requestPointerLock is not a function" and stopped
+    // the client (Heirloom crash report 4680). No lock is a refused one, as
+    // above: the drag goes on with the cursor.
+    Element.prototype.requestPointerLock = function () {
+      console.log('this browser has no pointer lock');
+    };
+  }
+  if (typeof Document.prototype.exitPointerLock !== 'function') {
+    Document.prototype.exitPointerLock = function () {};
   }
 }
 
@@ -185,7 +196,12 @@ const session = {
 // new one could be had (the client's web::give_up): the next loads draw on
 // WebGL2 (web::webgl_chosen) until the start card's "Try WebGPU again", or
 // ?webgpu in the address for one load. Kept as "<when>: <why>".
-window.eqoaWebglKept = () => !params.has('webgpu') && !!store.get('webglKept');
+// A browser from before WebGPU told a page what its adapter is (GPUAdapter.info:
+// Chrome 121) is the same: the client reads it at the start and died on "Cannot
+// read properties of undefined (reading 'description')" (Chrome 116, reports
+// 2026-11-25 on), so there it draws on WebGL2.
+const OLD_WEBGPU = !!navigator.gpu && typeof GPUAdapter === 'function' && !('info' in GPUAdapter.prototype);
+window.eqoaWebglKept = () => OLD_WEBGPU || !params.has('webgpu') && !!store.get('webglKept');
 window.eqoaWebglKeep = (why) => store.set('webglKept', `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC: ${String(why).slice(0, 300)}`);
 // a test's: the graphics device lost at the next frame (gpulost::test), the
 // page recovering from it as from a real loss
@@ -198,6 +214,21 @@ window.eqoaGpuThrew = (text) => { if (clientReady) gpu_threw(String(text)); };
 // (RedrawRequested), 3.2 s ago")
 window.eqoaLoopStuck = () => clientReady && event_loop_stuck();
 window.eqoaLoopStuckIn = () => (clientReady && event_loop_stuck_in()) || '';
+// the wasm heap's size, and the last allocation the client's allocator was
+// refused (mem::Watched), for a crash report (web/notices.js): whether a
+// page that stopped on "unreachable" had its own heap run away (at wasm's
+// 4 GB) or was refused memory far under it (petition 5666)
+let wasmMemory = null;
+window.eqoaMemoryFacts = () => {
+  const mb = (b) => `${(b / 1048576).toFixed(0)} MB`;
+  const heap = wasmMemory ? `wasm heap ${mb(wasmMemory.buffer.byteLength)}` : 'wasm heap -';
+  let refused = '';
+  try {
+    const bytes = clientReady ? alloc_refused() : 0;
+    if (bytes > 0) refused = `; out of memory: an allocation of ${bytes} bytes refused with the wasm heap at ${mb(alloc_refused_heap())}`;
+  } catch { /* the client is gone */ }
+  return heap + refused;
+};
 // The page going (a reload, a navigation away, the tab closed). On a loop
 // left dead (a call into the client that never returned: the browser
 // stopped the script mid-frame, as Firefox does when the player navigates
@@ -275,6 +306,12 @@ $('gate').addEventListener('submit', async (ev) => {
     try {
       server = await serverAddress(relay);
     } catch { /* the game's Network Setup can name one */ }
+    // Play pressed while the client was still downloading: its exports
+    // are not there yet ("Cannot read properties of undefined (reading
+    // 'boot')", the owner 2026-11-29), so wait for it; a client that
+    // failed to load throws here and the gate says why
+    if (!clientReady) status('loading the client...');
+    await ready;
     // resolves once the game is running on the canvas (window.eqoaBooted)
     await boot(file, { relay, server });
   } catch (e) {
@@ -300,6 +337,7 @@ $('view').addEventListener('click', async () => {
   started = true;
   busy(true);
   try {
+    await ready; // as Play: the client may still be downloading
     show(null);
     $('eqoa').focus();
     await view(file, $('viewargs').value.trim() || 'CHAR.ESF 0x70D898C6');
@@ -445,6 +483,35 @@ addEventListener('keyup', (e) => {
   copyKey = null;
   e.stopImmediatePropagation();
 }, true);
+// Settings Transfer's Copy Settings Code (`acctsettings`, `web::copy_text`): the
+// code on the clipboard, by navigator.clipboard where the page has one (https),
+// else a hidden text area's selection copied (`execCommand`, which a page over
+// http still has), the focus then back where it was. Whether it went.
+window.eqoaCopyText = (text) => {
+  const t = String(text);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).catch((err) => console.log(`copy: ${err && err.message ? err.message : err}`));
+    return true;
+  }
+  const back = document.activeElement;
+  const area = document.createElement('textarea');
+  area.value = t;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.left = '-9999px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (err) {
+    console.log(`copy: ${err && err.message ? err.message : err}`);
+  }
+  area.remove();
+  if (back && back.focus) back.focus({ preventScroll: true });
+  return ok;
+};
 typed.addEventListener('paste', (e) => {
   const text = e.clipboardData && e.clipboardData.getData('text/plain');
   if (text === undefined || text === null || !clientReady) return;
@@ -453,20 +520,49 @@ typed.addEventListener('paste', (e) => {
   pasteDone();
 });
 let lastTouch = false;
-window.eqoaWantText = (on) => {
+let controllerChat = false;
+window.eqoaWantText = (on, fromController) => {
   wantText = !!on;
-  if (!wantText && document.activeElement === typed) $('eqoa').focus();
+  controllerChat = wantText && !!fromController;
+  if (controllerChat) lastTouch = false;
+  if (!wantText || controllerChat) {
+    if (document.activeElement === typed) $('eqoa').focus();
+    return;
+  }
   // the touch that opened the box still the user's gesture: the keyboard up at once
   // (where a browser allows it; else at the next touch)
-  if (wantText && lastTouch && navigator.userActivation && navigator.userActivation.isActive) typeHere();
+  if (lastTouch && navigator.userActivation?.isActive) typeHere();
 };
+window.eqoaFocusTouchText = () => {
+  if (controllerChat) typeHere();
+};
+// A pointerdown or pointerup that is not a touch and changed no button
+// (`button` -1, the Pointer Events spec's "no change": Android Chrome sends
+// one for a pen or an emulated mouse) panics winit 0.30's web backend
+// ("no mouse button released", pointer.rs:95; crash reports 2026-11-26 and
+// 2026-12-05, both Android Chrome). It presses or releases nothing, so it
+// stops here, before any canvas (a rebuilt one too) hears it.
+for (const type of ['pointerdown', 'pointerup']) {
+  addEventListener(type, (e) => {
+    if (e.button < 0 && e.pointerType !== 'touch' && e.target instanceof HTMLCanvasElement) e.stopImmediatePropagation();
+  }, true);
+}
 onCanvas('pointerdown', (e) => {
   lastTouch = e.pointerType === 'touch';
   $('eqoa').focus();
 });
-// winit puts the focus on the canvas at every press: a touch while the game
-// wants text puts it back in the input, the device's keyboard with it
-onCanvas('pointerup', (e) => { if (wantText && e.pointerType === 'touch') typeHere(); });
+// The mouse's side buttons (3 Back, 4 Forward) on the canvas, while a row or a
+// macro of the Controls is on one (window.eqoaMouseSidesBound, the game's:
+// web::mouse_sides): the game's, not the browser's back and forward.
+for (const type of ['mousedown', 'mouseup', 'auxclick', 'pointerdown', 'pointerup']) {
+  onCanvas(type, (e) => {
+    if ((e.button === 3 || e.button === 4) && window.eqoaMouseSidesBound) e.preventDefault();
+  });
+}
+// A controller-opened chat checks where the touch landed before showing the keyboard.
+onCanvas('pointerup', (e) => {
+  if (wantText && !controllerChat && e.pointerType === 'touch') typeHere();
+});
 
 // ---- a DNAS module off the disc (CLIENT, for the start menu): unpacked by
 // the disc's own library in a worker (unpack.js), and kept in this origin's
@@ -723,6 +819,10 @@ async function checkGraphics() {
     say('meh', 'Graphics: WebGL2, chosen by ?webgl in the address.');
     return;
   }
+  if (OLD_WEBGPU) {
+    say('meh', 'Graphics: WebGL2. This browser is too old for the faster WebGPU: updating it turns that on.');
+    return;
+  }
   if (window.eqoaWebglKept()) {
     const when = store.get('webglKept').split(': ')[0];
     say('meh', `Graphics: WebGL2, kept since WebGPU's graphics device was lost and could not be made again (${when}).`);
@@ -829,7 +929,9 @@ $('iso').addEventListener('change', async () => {
 // select iso"). The disc is judged here anyway (SYSTEM.CNF, `disc_id`), so on those
 // the inputs take any file, and the picker that can be remembered names no types.
 const onIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const anyFile = onIOS || /Android/.test(navigator.userAgent) || window.eqoaTouchFirst();
+// The renderer also uses the mobile OS to choose its default frame rate.
+window.eqoaMobile = onIOS || /Android/.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
+const anyFile = window.eqoaMobile || window.eqoaTouchFirst();
 if (anyFile) for (const id of ['iso', 'iso2002']) $(id).removeAttribute('accept');
 
 // ---- the 2002 disc: EverQuest Online Adventures (USA), SLUS-20470, whose
@@ -1375,7 +1477,8 @@ function hiddenTicker() {
 
 checkGraphics();
 const ready = init({ module_or_path: wasmModule });
-ready.then(() => {
+ready.then((wasm) => {
+  wasmMemory = wasm && wasm.memory;
   clientReady = true;
   hiddenTicker();
   status('ready');

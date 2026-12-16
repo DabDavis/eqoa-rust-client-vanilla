@@ -55,6 +55,16 @@
 //! (on a server that keeps them). Nothing is on them until the player puts a
 //! key there.
 //!
+//! The mouse (petition 3359): its middle and side buttons and the wheel's
+//! two ways are keys to all of this (`mouse_name`, `wheel_name`: `mouse4`,
+//! `wheelup`...), put on a row as a key is and kept in `keys.opt` as one; a
+//! notch of the wheel is a key pressed and let go (a toggle's tap, the
+//! autorun's). They act only in play with the pointer on the world (the
+//! viewer's `mouse_bind`): over the chat box, the minimap, a link's window
+//! or any window up they are the mouse's, as ever. The wheel on no row
+//! zooms the camera, as before; on one, it is that row's and does not zoom.
+//! The left and right buttons are the game's pointer and no row's.
+//!
 //! With nothing moved every key is itself and every button its own field
 //! (`Binds::default`, the tests). Kept per device in `keys.opt` beside the
 //! client's options (`settings`), as the PS2 keeps every option on its card.
@@ -173,6 +183,10 @@ pub const ROWS: &[Row] = &[
     row("items_slot2", "Item slot 2", &[], Pad::KeysOnly, ITEM_HELP),
     row("items_slot3", "Item slot 3", &[], Pad::KeysOnly, ITEM_HELP),
     row("items_slot4", "Item slot 4", &[], Pad::KeysOnly, ITEM_HELP),
+    row("items2_slot1", "Item Bar 2 slot 1", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot2", "Item Bar 2 slot 2", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot3", "Item Bar 2 slot 3", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
+    row("items2_slot4", "Item Bar 2 slot 4", &[], Pad::KeysOnly, ITEM_BAR_2_HELP),
     row("sets_slot1", "Weapon set 1", &[], Pad::KeysOnly, SET_HELP),
     row("sets_slot2", "Weapon set 2", &[], Pad::KeysOnly, SET_HELP),
     row("sets_slot3", "Weapon set 3", &[], Pad::KeysOnly, SET_HELP),
@@ -200,7 +214,7 @@ pub const ROWS: &[Row] = &[
     row("pcbar4_slot10", "PC spell row 4: slot 10", &[], Pad::KeysOnly, PC_ACTION_HELP),
     row("cycle_target", "Target: {1405}, group, {418}", &["`", "~"], b(bit::L1), "Each press the next of the player, the group and the pet; held, aim as with Tab. On the map |7 zooms out."),
     row("quick_chat", "Quick chat", &["z"], b(bit::L2), "Again, it closes the quick chat."),
-    row("next_target", "Target: the next (hold: aim)", &["tab"], b(bit::R1), "Held: the view at the eyes, the target the one nearest the crosshair. In a window Tab is |8; on the map |8 zooms in."),
+    row("next_target", "Target: the next (hold: aim)", &["tab"], b(bit::R1), "Tap to cycle to the next creature the camera looks at, nearest the center first: from the camera, as the PS2 did, or in the PC interface from your character, so zooming does not change it. Hold to aim with the crosshair. In a window Tab is |8. On the map |8 zooms in."),
     row("history", "{424} {1694} (hold)", &["c"], b(bit::R2), "Up and down scroll a line. Tap Tab to cycle chat tabs and panes. In PC, Left and Right page through chat, and Shift with either keeps its link or channel action. Z (L2) gives the buff bar the arrows: Enter (|x) selects a buff, Backspace (|s) removes it, Escape (|t) or Z again lets go. With the mouse, left-click a buff to select it, right-click (long-press on touch) to remove it. In a window C is |c (the factions' next page)."),
     row("autorun", "Autorun", &["x"], b(bit::L3), "A stick pushed past the run's edge ends it."),
     row("jump", "Jump", &["space", "v"], Pad::None, "In play, on a server that has jumps (its own, not the game's); V too. Wherever it makes no jump (any other server, a window up) Space is {1018}'s key, as it was before it jumped. A controller's button can take it here: every button of the pad is the game's, so none has it till given. On the map Space is |x."),
@@ -218,6 +232,8 @@ pub const ROWS: &[Row] = &[
     row("target_5", "Target: group 5", &["5"], Pad::None, ""),
     row("target_pet", "Target: {418}", &["6"], Pad::None, ""),
     row("target_target", "Assist Target", &["f"], Pad::None, "The game's Assist Target: whom the target is targeting, as the server answers."),
+    row("focus_set", "Set Focus", &["["], Pad::None, "Makes your target your focus target, shown in its own window above the target box (its name in its con colour, its health, how far it is). Again on the same target, or with no target, lets the focus go; it goes by itself when the creature dies or leaves. /focus does the same. No controller button until you give it one."),
+    row("focus_target", "Target Focus", &["]"], Pad::None, "Targets your focus target. /focus target does the same. No controller button until you give it one."),
     row("orbit_left", "Orbit left", &["home"], Pad::None, "The orbiting camera's. On the map: |x."),
     row("orbit_right", "Orbit right", &["end"], Pad::None, "The orbiting camera's."),
     row("tilt_up", "Tilt up, zoom in", &["pageup"], Pad::None, "On the map: zoom in."),
@@ -233,8 +249,10 @@ pub const ROWS: &[Row] = &[
     row("art", "Art: Frontiers' or 2002's", &["f9"], Pad::None, "Everything drawn swaps between Frontiers' art and the 2002 disc's (EverQuest Online Adventures, USA, SLUS-20470), at once; the first time, it asks for that disc."),
     row("settings", "Settings", &["f10"], Pad::None, "Opens Settings from play."),
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
+    row("freecam", "Freecam", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 28 away (16 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /freecam, brings the camera back; a notice at the top says so, which H hides."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
-    row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Map page does, and keeps it."),
+    row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
+    row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
     row("controls", "Controls", &["f1"], Pad::None, "This page, from play."),
 ];
 
@@ -243,7 +261,8 @@ const BAR_HELP: &str = "Uses the equipped spell in this slot. PC mode defaults 1
 const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it in the spell book and wait for server confirmation. Bind a key or combination such as Shift+1 or Ctrl+2 here.";
 
 /// What a key on an item quick slot's row does (`bar_slot`).
-const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > UI > HUD > Stacked Spell Bars shows them). No key until you give it one.";
+const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > HUD > Action Bars > Stacked Spell Bars shows them). No key until you give it one.";
+const ITEM_BAR_2_HELP: &str = "Uses this slot when the second item quickbar is visible. Choose 2 under Extended > HUD > Action Bars > Item Quickbars.";
 
 /// What a key on a weapon set's row does (`bar_slot`).
 const SET_HELP: &str = "Takes up this weapon set, on a server that keeps weapon sets, as clicking it on the Utility Bars does. No key until you give it one.";
@@ -251,7 +270,7 @@ const SET_HELP: &str = "Takes up this weapon set, on a server that keeps weapon 
 /// The bar and its slot (each from 0) a row is the key of: every ability
 /// bar's (`bar1_slot1` .. `bar4_slot5`), bars 3 and 4 the client's own
 /// (`hudmenu::BAR_MENUS`); then the Utility Bars', the item quick slots'
-/// (`items_slot1` .. 4, bar `hudmenu::ITEMS_BAR`) and the weapon sets'
+/// (`items_slot1` .. 4 and `items2_slot1` .. 4) and the weapon sets'
 /// (`sets_slot1` .. 5, the fifth bare hands, bar `hudmenu::SETS_BAR`).
 pub fn bar_slot(row: usize) -> Option<(usize, usize)> {
     let id = ROWS.get(row)?.id;
@@ -261,6 +280,7 @@ pub fn bar_slot(row: usize) -> Option<(usize, usize)> {
         "pcbar3" => (crate::hudmenu::PC_ACTION_BAR, 10),
         "pcbar4" => (crate::hudmenu::PC_ACTION_BAR + 1, 10),
         "items" => (crate::hudmenu::ITEMS_BAR, 4),
+        "items2" => (crate::hudmenu::SECOND_ITEMS_BAR, crate::itemquickbar::SLOTS),
         "sets" => (crate::hudmenu::SETS_BAR, crate::gear::ENTRIES),
         _ => {
             let bar = bar.strip_prefix("bar")?.parse::<usize>().ok()?;
@@ -431,7 +451,8 @@ pub fn axes(w: [f32; 8]) -> [f32; 4] {
 }
 
 /// One input of a trigger's chord: anything PCSX2 binds a trigger to that
-/// the client reads (not the mouse, which is the game's).
+/// the client reads (the mouse's bindable inputs as keys, `mouse_name`; its
+/// left and right buttons stay the game's).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Input {
     /// a key, by `name_of`'s name
@@ -1708,17 +1729,33 @@ pub fn base_name(code: winit::keyboard::KeyCode) -> Option<&'static str> {
 
 /// A key's name as the page shows it, its modifiers before it ("Shift+1").
 pub fn display(name: &str) -> String {
-    let ((ctrl, alt, shift), key) = split_combo(name);
-    if key.len() == name.len() {
-        return display_key(name);
-    }
-    let mut s = String::new();
-    for (held, m) in [(ctrl, "Ctrl+"), (alt, "Alt+"), (shift, "Shift+")] {
-        if held {
-            s.push_str(m);
-        }
-    }
-    s + &display_key(key)
+    let (held, key) = split_combo(name);
+    modifiers(held, ["Ctrl", "Alt", "Shift"], "+") + &display_key(key)
+}
+
+/// `display` for where the whole name has no room (a slot's key, `hudmenu`):
+/// each modifier its letter, `join` after it ("C+S+1", "CS1"), and the long
+/// keys cut short ("PgDn", "M4").
+pub fn display_short(name: &str, join: &str) -> String {
+    let (held, key) = split_combo(name);
+    let key = match key {
+        "space" => "Spc".into(),
+        "enter" => "Ent".into(),
+        "backspace" => "Bksp".into(),
+        "pageup" => "PgUp".into(),
+        "pagedown" => "PgDn".into(),
+        "insert" => "Ins".into(),
+        "delete" => "Del".into(),
+        "wheelup" => "WhUp".into(),
+        "wheeldown" => "WhDn".into(),
+        n if is_mouse(n) => format!("M{}", &n[5..]),
+        n => display_key(n),
+    };
+    modifiers(held, ["C", "A", "S"], join) + &key
+}
+
+fn modifiers((ctrl, alt, shift): (bool, bool, bool), names: [&str; 3], join: &str) -> String {
+    [ctrl, alt, shift].into_iter().zip(names).filter(|(held, _)| *held).map(|(_, m)| format!("{m}{join}")).collect()
 }
 
 fn display_key(name: &str) -> String {
@@ -1741,12 +1778,184 @@ fn display_key(name: &str) -> String {
         "delete" => "Delete".into(),
         // the windows' text marks a glyph with |, which is written twice
         "|" => "||".into(),
+        "mouse3" => "Middle Mouse".into(),
+        "wheelup" => "Wheel Up".into(),
+        "wheeldown" => "Wheel Down".into(),
+        n if is_mouse(n) => format!("Mouse {}", &n[5..]),
         n => n.to_uppercase(),
+    }
+}
+
+/// The mouse's inputs a row can be put on (petition 3359, "Keybindings for
+/// mouse (like mapping auto-run to wheel etc.)"; the owner, 2026-11-27): the
+/// middle button (the wheel's click, `mouse3`), the side buttons (Back
+/// `mouse4`, Forward `mouse5`, and a mouse's further ones, `mouse6` ..
+/// `mouse16`), and the wheel's two ways (`wheelup`, `wheeldown`), each a
+/// key's name to the bindings (`keys.opt`, the dispatch, `display`), which
+/// no keyboard key has. The left and right buttons are not among them: they
+/// are the game's pointer (a click targets or presses, a drag looks round,
+/// both run), everywhere, and no row can take them. Unbound, every one does
+/// what it did before: the wheel zooms the camera (and scrolls what it is
+/// over), the others nothing.
+pub fn mouse_name(button: winit::event::MouseButton) -> Option<String> {
+    use winit::event::MouseButton as M;
+    Some(match button {
+        M::Left | M::Right => return None,
+        M::Middle => "mouse3".into(),
+        M::Back => "mouse4".into(),
+        M::Forward => "mouse5".into(),
+        M::Other(n) if (6..=MOUSE_MOST).contains(&n) => format!("mouse{n}"),
+        M::Other(_) => return None,
+    })
+}
+
+/// The mouse's last numbered button a row takes (`mouse_name`).
+pub const MOUSE_MOST: u16 = 16;
+
+/// The wheel's way for a notch (`lines` up positive, as winit's): its name.
+pub fn wheel_name(up: bool) -> &'static str {
+    if up { "wheelup" } else { "wheeldown" }
+}
+
+/// Whether a key's name (its modifiers aside) is one of the mouse's
+/// (`mouse_name`, `wheel_name`).
+pub fn is_mouse(name: &str) -> bool {
+    let (_, k) = split_combo(name);
+    if matches!(k, "wheelup" | "wheeldown") {
+        return true;
+    }
+    k.strip_prefix("mouse").and_then(|n| n.parse::<u16>().ok()).is_some_and(|n| (3..=MOUSE_MOST).contains(&n) && k.len() == 5 + n.to_string().len())
+}
+
+/// Whether the side buttons (Back and Forward, `mouse4` and `mouse5`, with
+/// any modifiers) are anything's: a row's or a macro's trigger's. A page
+/// then keeps them from the browser (its back and forward, web/main.js).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn sides_bound(b: &Binds) -> bool {
+    let used = |k: &str| matches!(split_combo(k).1, "mouse4" | "mouse5");
+    b.keys.iter().chain(b.pc_keys.iter()).flatten().any(|k| used(k))
+        || b.macros.iter().flat_map(|m| m.triggers.iter().flatten()).any(|i| matches!(i, Input::Key(k) if used(k)))
+}
+
+/// What one of the mouse's inputs (`mouse_name`, `wheel_name`) is, pressed
+/// (`App::mouse_bind`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MouseUse {
+    /// a Controls or Macros page waits for a key: the page's
+    Capture,
+    /// a row or a macro is on it: a key of this name (its modifiers' first
+    /// where they are bound, as a key's are, `combo_name`) to the
+    /// keyboard's dispatch
+    Key(String),
+    /// the mouse's, as before (the wheel zooms or scrolls, the buttons
+    /// nothing)
+    Mouse,
+}
+
+/// `name` pressed with `mods` (ctrl, alt, shift) held: a page's while one
+/// `capturing`; with the pointer `on_world` (`Play::mouse_binds_at`) a key
+/// where a row or macro is on it; else the mouse's.
+pub fn mouse_use(name: &str, capturing: bool, on_world: bool, mods: (bool, bool, bool), b: &Binds, pc: bool) -> MouseUse {
+    if capturing {
+        return MouseUse::Capture;
+    }
+    if !on_world {
+        return MouseUse::Mouse;
+    }
+    let bound = |n: &str| b.profile_alias(n, pc) != Alias::Same;
+    let (ctrl, alt, shift) = mods;
+    if ctrl || alt || shift {
+        let combo = combo_name(ctrl, alt, shift, name);
+        if bound(&combo) {
+            return MouseUse::Key(combo);
+        }
+    }
+    if bound(name) { MouseUse::Key(name.to_string()) } else { MouseUse::Mouse }
+}
+
+/// What the wheel's `steps` (up positive: a line a notch, `WheelNotches`)
+/// are: a page's while one is `capturing` (`Capture`, with the way's name
+/// once a whole notch came); on the world with a row on the way, that many
+/// taps of it (`Keys`; none yet for a fraction); else the mouse's (`Mouse`:
+/// the camera's zoom). What a window or the chat box takes before (`Play`'s
+/// wheels) never comes here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WheelUse {
+    Capture(Option<&'static str>),
+    Keys(String, u32),
+    Mouse,
+}
+
+pub fn wheel_use(steps: f32, notches: &mut WheelNotches, capturing: bool, on_world: bool, mods: (bool, bool, bool), b: &Binds, pc: bool) -> WheelUse {
+    if steps == 0.0 || !steps.is_finite() {
+        return if capturing { WheelUse::Capture(None) } else { WheelUse::Mouse };
+    }
+    let way = wheel_name(steps > 0.0);
+    match mouse_use(way, capturing, on_world, mods, b, pc) {
+        MouseUse::Capture => {
+            let n = notches.take(steps);
+            if n != 0 {
+                notches.reset();
+            }
+            WheelUse::Capture((n != 0).then_some(way))
+        }
+        // a flick gives a few at most
+        MouseUse::Key(k) => WheelUse::Keys(k, notches.take(steps).unsigned_abs().min(4)),
+        MouseUse::Mouse => {
+            notches.reset();
+            WheelUse::Mouse
+        }
+    }
+}
+
+/// The wheel's motion made whole notches for the bindings: a line's worth
+/// (`steps`, as a window takes a notch: a line, a page's hundred pixels) is
+/// one, and a trackpad's fractions add up to one; a turn the other way
+/// starts again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WheelNotches {
+    part: f32,
+}
+
+impl WheelNotches {
+    /// `steps` more (up positive): the whole notches they make, signed.
+    pub fn take(&mut self, steps: f32) -> i32 {
+        if !steps.is_finite() || steps == 0.0 {
+            return 0;
+        }
+        if (self.part > 0.0) != (steps > 0.0) {
+            self.part = 0.0;
+        }
+        self.part += steps;
+        let whole = self.part.trunc();
+        self.part -= whole;
+        whole as i32
+    }
+
+    /// The fractions forgotten (a wheel the bindings did not take).
+    pub fn reset(&mut self) {
+        self.part = 0.0;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// The help naming an option's place names where Extended has it now
+    /// (`options::path_of`), so a page moved is not named where it was.
+    #[test]
+    fn help_names_the_options_where_they_are() {
+        use super::*;
+        use crate::options::path_of;
+        let named = |item: i32, label: &str| format!("{} > {label}", path_of(item).expect("a listed row"));
+        assert!(ITEM_HELP.contains(&named(90, "Stacked Spell Bars")), "{ITEM_HELP}");
+        assert!(ITEM_BAR_2_HELP.contains(&named(crate::options::ITEM_QUICKBARS, "Item Quickbars")), "{ITEM_BAR_2_HELP}");
+        let page = |item: i32| path_of(item).expect("a listed row").rsplit(" > ").next().unwrap().to_string();
+        let help = |id: &str| ROWS.iter().find(|r| r.id == id).map(|r| r.help).expect(id);
+        assert!(help("minimap").contains(&format!("Extended's {} page", page(42))));
+        assert!(help("quest_helper").contains(&format!("Extended's {} page", page(44))));
+        assert!(help("stat_window").contains(&format!("Extended's {} page", page(crate::options::STAT_WINDOW))));
+    }
+
     #[test]
     fn settings_shortcut_is_rebindable_and_preserves_old_f10_macros() {
         use super::*;
@@ -1822,6 +2031,24 @@ mod tests {
     }
     use super::*;
 
+    /// Set Focus and Target Focus (petition 3038) are on `[` and `]` by
+    /// default, with no controller button; moved to another key they are kept
+    /// in `keys.opt` and their own keys do nothing; a button given to one
+    /// presses its key. The control: the defaults are themselves.
+    #[test]
+    fn the_focus_rows_move_and_are_kept() {
+        let (set, tgt) = (row_named("focus_set").unwrap(), row_named("focus_target").unwrap());
+        let mut b = Binds::default();
+        assert_eq!((b.key(set), b.key(tgt), b.alias("[")), (Some("["), Some("]"), Alias::Same));
+        assert_eq!((b.row_button(set), b.row_button(tgt)), (None, None), "no button by default");
+        b.bind_key(set, "y");
+        let back = Binds::from_text(&b.to_text());
+        assert_eq!((back.alias("y"), back.alias("["), back.alias("]")), (Alias::To("["), Alias::Nothing, Alias::Same), "kept: {}", b.to_text());
+        b.bind_row_button(tgt, bit::L3.trailing_zeros() as u8);
+        let back = Binds::from_text(&b.to_text());
+        assert_eq!(back.row_of_button(bit::L3.trailing_zeros() as u8), Some(tgt));
+    }
+
     /// The default table is today's layout: every key the client's keyboard
     /// dispatch matches outside an edit box (read out of `viewer.rs` itself,
     /// so a key added there without a row here fails) is a row's, and the
@@ -1896,7 +2123,9 @@ mod tests {
             "Insert" => NamedKey::Insert,
             "Shift" => NamedKey::Shift,
             "F1" => NamedKey::F1,
+            "F2" => NamedKey::F2,
             "F3" => NamedKey::F3,
+            "F4" => NamedKey::F4,
             "F5" => NamedKey::F5,
             "F6" => NamedKey::F6,
             "F7" => NamedKey::F7,
@@ -1979,8 +2208,8 @@ mod tests {
         b.bind_key(talk, "q");
         assert!(b.is_default(), "{b:?}");
         // the L1 row's ` and ~ go together
-        b.bind_key(cycle, "f2");
-        assert_eq!((b.alias("`"), b.alias("~"), b.alias("f2")), (Alias::Nothing, Alias::Nothing, Alias::To("`")));
+        b.bind_key(cycle, "8");
+        assert_eq!((b.alias("`"), b.alias("~"), b.alias("8")), (Alias::Nothing, Alias::Nothing, Alias::To("`")));
         // a row moved onto another's alternate takes it; the other keeps its
         // first key (no swap: it is not on ~)
         let mut c = Binds::default();
@@ -2021,9 +2250,11 @@ mod tests {
     #[test]
     fn a_bars_slot_takes_a_key() {
         let slots: Vec<usize> = (0..ROWS.len()).filter(|&k| bar_slot(k).is_some()).collect();
-        assert_eq!(slots.len(), 49, "forty spell slots, four items, four sets and bare hands");
+        assert_eq!(slots.len(), 53, "forty spell slots, eight items, four sets and bare hands");
         assert_eq!(bar_slot(row_named("items_slot1").unwrap()), Some((crate::hudmenu::ITEMS_BAR, 0)));
         assert_eq!(bar_slot(row_named("items_slot4").unwrap()), Some((crate::hudmenu::ITEMS_BAR, 3)));
+        assert_eq!(bar_slot(row_named("items2_slot1").unwrap()), Some((crate::hudmenu::SECOND_ITEMS_BAR, 0)));
+        assert_eq!(bar_slot(row_named("items2_slot4").unwrap()), Some((crate::hudmenu::SECOND_ITEMS_BAR, 3)));
         assert_eq!(bar_slot(row_named("sets_slot5").unwrap()), Some((crate::hudmenu::SETS_BAR, 4)));
         assert_eq!(bar_slot(row_named("bar1_slot1").unwrap()), Some((0, 0)));
         assert_eq!(bar_slot(row_named("bar2_slot5").unwrap()), Some((1, 4)));
@@ -2307,7 +2538,7 @@ mod tests {
         assert_eq!(e.key("up", false, false, true, &b), key("w"), "let go while typing: still w, so the walk stops");
         assert_eq!(e.key("w", true, false, false, &b), key("up"), "W took the arrow's place: the quick menu's up");
         assert_eq!(e.key("w", false, false, false, &b), key("up"));
-        b.bind_key(row_named("menu_up").unwrap(), "f2");
+        b.bind_key(row_named("menu_up").unwrap(), "8");
         assert_eq!(e.key("w", true, false, false, &b), None, "W's rows both moved off it: nothing");
         assert_eq!(e.key("w", false, false, false, &b), None);
         // typing: as it is
@@ -2728,6 +2959,7 @@ mod tests {
         assert_eq!(display("shift+1"), "Shift+1");
         assert_eq!(display("ctrl+alt+pageup"), "Ctrl+Alt+Page Up");
         assert_eq!(display("+"), "+");
+        assert_eq!([display_short("shift+1", "+"), display_short("ctrl+alt+shift+f5", ""), display_short("ctrl++", "+"), display_short("q", "+")], ["S+1", "CASF5", "C++", "Q"]);
         assert_eq!(base_name(winit::keyboard::KeyCode::Digit1), Some("1"));
         let mut b = Binds::default();
         let slot = row_named("bar1_slot1").unwrap();
@@ -2747,5 +2979,144 @@ mod tests {
         // negative control: unbound, the combination is itself, not the slot
         let d = Binds::default();
         assert_ne!(d.alias("shift+1"), Alias::Slot(0, 0));
+    }
+
+    /// The mouse's inputs (petition 3359): the middle and side buttons and
+    /// the wheel's ways have names, shown as a player reads them; the left
+    /// and right buttons have none (the game's pointer, no row's).
+    #[test]
+    fn the_mouse_has_names_but_its_left_and_right() {
+        use winit::event::MouseButton as M;
+        assert_eq!(mouse_name(M::Left), None, "the game's: targets, presses, looks");
+        assert_eq!(mouse_name(M::Right), None, "the game's: talks, looks, runs");
+        assert_eq!(mouse_name(M::Middle).as_deref(), Some("mouse3"));
+        assert_eq!(mouse_name(M::Back).as_deref(), Some("mouse4"));
+        assert_eq!(mouse_name(M::Forward).as_deref(), Some("mouse5"));
+        assert_eq!(mouse_name(M::Other(7)).as_deref(), Some("mouse7"));
+        assert_eq!(mouse_name(M::Other(2)), None, "a number Back and Forward have");
+        assert_eq!(mouse_name(M::Other(MOUSE_MOST + 1)), None);
+        assert_eq!([display("mouse3"), display("mouse4"), display("mouse5"), display("mouse7")], ["Middle Mouse", "Mouse 4", "Mouse 5", "Mouse 7"]);
+        assert_eq!([display_short("mouse3", "+"), display_short("shift+mouse12", "+"), display_short("wheeldown", "+")], ["M3", "S+M12", "WhDn"]);
+        assert_eq!([display("wheelup"), display("wheeldown"), display("shift+wheelup")], ["Wheel Up", "Wheel Down", "Shift+Wheel Up"]);
+        for n in ["mouse3", "mouse16", "wheelup", "ctrl+wheeldown", "shift+mouse4"] {
+            assert!(is_mouse(n), "{n}");
+        }
+        for n in ["mouse", "mouse1", "mouse2", "mouse04", "mouse17", "m", "wheel", "x"] {
+            assert!(!is_mouse(n), "{n}");
+        }
+        // no key of the keyboard is named so: unbound, each is itself
+        let d = Binds::default();
+        for n in ["mouse3", "mouse4", "mouse5", "wheelup", "wheeldown"] {
+            assert_eq!(d.alias(n), Alias::Same, "{n}");
+            assert_eq!(mouse_use(n, false, true, (false, false, false), &d, false), MouseUse::Mouse, "{n} unbound: the mouse's");
+        }
+    }
+
+    /// A row on Mouse 4 fires on that button, as its key would, and lets go
+    /// with it; the row's old key does nothing then. A row on Middle Mouse
+    /// too, and a bar's slot. The control: the default layout's Mouse 4 is
+    /// the mouse's.
+    #[test]
+    fn a_row_on_mouse_4_fires_on_it() {
+        let mut b = Binds::default();
+        let target = row_named("target_target").unwrap();
+        assert_eq!(b.bind_key(target, "mouse4"), Moved::Freed(Some("f".into())));
+        assert_eq!(mouse_use("mouse4", false, true, (false, false, false), &b, false), MouseUse::Key("mouse4".into()));
+        let mut e = KeyEdge::default();
+        assert_eq!(e.key("mouse4", true, false, false, &b), Some(Sent::Key("f".into())), "Assist Target's F");
+        assert_eq!(e.key("mouse4", false, false, false, &b), Some(Sent::Key("f".into())));
+        assert_eq!(b.alias("f"), Alias::Nothing, "the row left F");
+        assert_eq!(mouse_use("mouse5", false, true, (false, false, false), &b, false), MouseUse::Mouse, "Mouse 5 is still nothing's");
+        // Shift with it: Mouse 4's, while no row is on Shift+Mouse 4
+        assert_eq!(mouse_use("mouse4", false, true, (false, false, true), &b, false), MouseUse::Key("mouse4".into()));
+        b.bind_key(row_named("map").unwrap(), "shift+mouse4");
+        assert_eq!(mouse_use("mouse4", false, true, (false, false, true), &b, false), MouseUse::Key("shift+mouse4".into()));
+        assert_eq!(e.key("shift+mouse4", true, false, false, &b), Some(Sent::Key("m".into())));
+        // the middle button on a bar's slot
+        let slot = row_named("bar2_slot3").unwrap();
+        b.bind_key(slot, "mouse3");
+        assert_eq!(e.key("mouse3", true, false, false, &b), Some(Sent::Slot(1, 2)));
+        // over the UI, or with a page waiting, it is not the row's
+        assert_eq!(mouse_use("mouse4", false, false, (false, false, false), &b, false), MouseUse::Mouse, "over the UI");
+        assert_eq!(mouse_use("mouse4", true, true, (false, false, false), &b, false), MouseUse::Capture);
+        assert_eq!(mouse_use("mouse4", false, true, (false, false, false), &Binds::default(), false), MouseUse::Mouse, "the control");
+    }
+
+    /// Wheel Up on the autorun's row: a notch is X pressed and let go, the
+    /// autorun's toggle, and no zoom; two notches two toggles (on and off
+    /// again); a trackpad's half notches one toggle for two. The wheel's
+    /// other way, on no row, still zooms; the wheel with no row zooms both
+    /// ways (the control, today's).
+    #[test]
+    fn wheel_up_on_autorun_toggles_it_and_does_not_zoom() {
+        let mut b = Binds::default();
+        let autorun = row_named("autorun").unwrap();
+        b.bind_key(autorun, "wheelup");
+        let none = (false, false, false);
+        let mut n = WheelNotches::default();
+        let w = |steps: f32, n: &mut WheelNotches, b: &Binds| wheel_use(steps, n, false, true, none, b, false);
+        assert_eq!(w(1.0, &mut n, &b), WheelUse::Keys("wheelup".into(), 1), "a notch: a tap, not the zoom");
+        let mut e = KeyEdge::default();
+        let tap = |e: &mut KeyEdge| (e.key("wheelup", true, false, false, &b), e.key("wheelup", false, false, false, &b));
+        assert_eq!(tap(&mut e), (Some(Sent::Key("x".into())), Some(Sent::Key("x".into()))), "X pressed and let go: autorun's toggle");
+        assert_eq!(b.alias("x"), Alias::Nothing, "X left it");
+        assert_eq!(w(2.0, &mut n, &b), WheelUse::Keys("wheelup".into(), 2));
+        assert_eq!(w(0.5, &mut n, &b), WheelUse::Keys("wheelup".into(), 0), "half a notch: nothing yet, still no zoom");
+        assert_eq!(w(0.5, &mut n, &b), WheelUse::Keys("wheelup".into(), 1));
+        assert_eq!(w(40.0, &mut n, &b), WheelUse::Keys("wheelup".into(), 4), "a flick: a few at most");
+        assert_eq!(w(-1.0, &mut n, &b), WheelUse::Mouse, "Wheel Down on no row: the zoom");
+        let d = Binds::default();
+        assert_eq!(w(1.0, &mut n, &d), WheelUse::Mouse, "the control: no row, the zoom");
+        assert_eq!(w(-1.0, &mut n, &d), WheelUse::Mouse);
+        // over the UI the bound way is the UI's (or the zoom), never the row's
+        assert_eq!(wheel_use(1.0, &mut n, false, false, none, &b, false), WheelUse::Mouse);
+        // a page waiting takes whole notches as the way's name
+        assert_eq!(wheel_use(0.5, &mut n, true, true, none, &b, false), WheelUse::Capture(None));
+        assert_eq!(wheel_use(0.5, &mut n, true, true, none, &b, false), WheelUse::Capture(Some("wheelup")));
+        assert_eq!(wheel_use(-1.0, &mut n, true, true, none, &b, false), WheelUse::Capture(Some("wheeldown")));
+    }
+
+    /// The wheel's notches: whole lines, fractions summed, a turn back
+    /// starting again.
+    #[test]
+    fn wheel_notches_add_up() {
+        let mut n = WheelNotches::default();
+        assert_eq!(n.take(1.0), 1);
+        assert_eq!(n.take(0.4), 0);
+        assert_eq!(n.take(0.4), 0);
+        assert_eq!(n.take(0.4), 1);
+        assert_eq!(n.take(-0.6), 0, "the other way: the fraction kept up goes");
+        assert_eq!(n.take(-0.6), -1);
+        assert_eq!(n.take(f32::NAN), 0);
+        assert_eq!(n.take(0.0), 0);
+    }
+
+    /// Mouse binds kept in keys.opt beside the keys and read back, a macro's
+    /// trigger on one too; the side buttons bound say so (a page keeps them
+    /// from the browser). The control: the defaults have none.
+    #[test]
+    fn mouse_binds_round_trip_in_keys_opt() {
+        let mut b = Binds::default();
+        assert!(!sides_bound(&b), "the control");
+        b.bind_key(row_named("autorun").unwrap(), "wheelup");
+        b.bind_key(row_named("jump").unwrap(), "mouse3");
+        assert!(!sides_bound(&b), "the middle button is no page's");
+        b.bind_key(row_named("target_target").unwrap(), "shift+mouse5");
+        b.bind_key(row_named("bar1_slot1").unwrap(), "wheeldown");
+        b.set_trigger(0, None, vec![Input::Key("mouse4".into())]).unwrap();
+        b.macros[0].buttons = 1 << 14;
+        assert!(sides_bound(&b));
+        let text = b.to_text();
+        for line in ["key.autorun=wheelup", "key.jump=mouse3", "key.target_target=shift+mouse5", "key.bar1_slot1=wheeldown", "macro.1.trigger=key:mouse4"] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        let back = Binds::from_text(&text);
+        assert_eq!(back, b);
+        assert_eq!(back.alias("wheelup"), Alias::To("x"));
+        assert_eq!(back.alias("mouse4"), Alias::Macro);
+        let mut c = Binds::default();
+        c.bind_key(row_named("autorun").unwrap(), "mouse4");
+        assert!(sides_bound(&c));
+        assert!(!sides_bound(&Binds::default()));
     }
 }

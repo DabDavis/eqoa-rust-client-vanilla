@@ -124,6 +124,7 @@ pub struct Weather {
     /// how much the roof holds the storm's fog off (0 to 1), eased toward
     /// `roof` (`weather_zones::roofed`), and the scene time it was last eased
     pub roof_share: f32,
+    damp: Option<(i64, f32)>,
     roof_eased: Option<i64>,
     /// the regional weather drawn, before Options' Weather: held from frame to
     /// frame (`weather_zones::hold`), and the caller's time it was (None: the
@@ -208,6 +209,7 @@ impl Weather {
             roof: false,
             upwind_wall: false,
             roof_share: 0.0,
+            damp: None,
             roof_eased: None,
             drawn: Default::default(),
             drawn_at: None,
@@ -240,6 +242,11 @@ impl Weather {
         self.regional = self.drawn.scaled(crate::settings::client().weather);
     }
 
+    pub fn wetness(&self) -> f32 {
+        self.damp.map_or(0.0, |(_, w)| w) * (1.0 - self.roof_share.clamp(0.0, 1.0))
+            * self.outdoors.intensity.0.clamp(0.0, 1.0)
+    }
+
     /// A weather byte off the wire (`VIClient::SetWeather`).
     pub fn set_weather(&mut self, w: u8, instant: bool) {
         self.atm.set_weather(atmosphere::weather_from_wire(w), instant);
@@ -252,6 +259,7 @@ impl Weather {
         // held, nor its roof
         self.drawn_at = None;
         self.roof_eased = None;
+        self.damp = None;
         if let Some(g) = &world.grid {
             self.atm.set_sky(&g.profile_blend(&eye.position), true);
             self.first = false;
@@ -384,9 +392,29 @@ impl Weather {
         let cam = camera(eye);
         let mut voices = Voices(sound, &mut self.silent_handles);
         self.atm.update(&mut Rays(world), &mut voices, &mut self.sys, &cam, time, F::new(hour), o, &mut self.rand);
+        // The weather sample follows the player. Do not carry a wet
+        // surface into a new world or leave a wet sheen under cover.
+        let a = &self.atm;
+        let rain = |kind| match kind { 1 => 0.15, 2 => 0.5, 3 => 1.0, _ => 0.0 };
+        let legacy = rain(a.p5fc) + (rain(a.p600) - rain(a.p5fc)) * a.p608.0.clamp(0.0, 1.0);
+        let amount = crate::settings::client().weather as f32 / crate::settings::SHARE_FULL as f32;
+        let target = r.rain.max(legacy * amount).clamp(0.0, 1.0);
+        self.damp = Some((time, surface_water(self.damp, time, target)));
         // the sand's drops on the sampled sand and wind (none at 0)
         let (e, d) = (eye.position, eye.direction);
         self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
+    }
+
+    /// The world let go with the sound device kept (`viewer`'s
+    /// `back_to_pregame`): the rain's loops stopped and the wind bed brought
+    /// to nothing, since `frame`, which would have, no longer runs (Heirloom
+    /// petition 4116: a storm's rain looped on at character select).
+    pub fn silence(&mut self, sound: Option<&mut crate::sound::Sound>) {
+        if let Some(s) = sound.as_deref() {
+            s.set_wind(0.0);
+        }
+        let mut voices = Voices(sound, &mut self.silent_handles);
+        self.atm.stop_rain(&mut voices);
     }
 
     /// The lights' half (`SetupTimeOfDayLights`' `GetLightning`): the flash,
@@ -420,6 +448,9 @@ impl Weather {
             out.push(Batch { texture: d.texture as i32, blend: d.blend.clamp(0, 4) as usize, ztest: d.ztest, zwrite: d.zwrite, quads: quads(&bbs) });
         }
         let mut sky = self.batches(&sky, crate::settings::SHARE_FULL);
+        if crate::sky::improved().is_some() {
+            improve_stars(&mut sky, self.tex[3], self.atm.p61c.0, time as f32 / 1000.0);
+        }
         storm_stars(&mut sky, self.tex[3], &self.regional);
         (sky, out)
     }
@@ -471,7 +502,8 @@ fn weathered(mut q: Vec<Quad>, k: usize, share: u8) -> Vec<Quad> {
 
 /// The stars (`star`, material 3) through a storm: each faded by the share
 /// of the storm's colour the sky takes where it stands (`render::
-/// storm_sky_share`: all of it low, the storm's share overhead), so none show
+/// storm_sky_share`: low its look, all of it in a storm, the storm's share
+/// overhead), so none show
 /// through a heavy one (the owner, 2026-11-17: "i can see the stars through
 /// the sandstorm"); the atmosphere draws them under a sandstorm as on a clear
 /// night (its retail byte is 0). They are placed round the eye.
@@ -480,16 +512,68 @@ fn storm_stars(sky: &mut Vec<Batch>, star: i32, regional: &crate::weather_zones:
         return;
     }
     let s = crate::weather_zones::sky_share(regional);
+    let look = crate::weather_zones::look(regional.intensity());
     for b in sky.iter_mut().filter(|b| b.texture == star) {
         b.quads.retain_mut(|q| {
             let [x, y, z] = q.center;
             let len = (x * x + y * y + z * z).sqrt();
-            let keep = 1.0 - render::storm_sky_share(s, if len > 0.0 { y / len } else { 1.0 });
+            let keep = 1.0 - render::storm_sky_share(look, s, if len > 0.0 { y / len } else { 1.0 });
             q.color = q.color.map(|c| c * keep);
             keep > 0.0
         });
     }
     sky.retain(|b| !b.quads.is_empty());
+}
+
+/// How many fainter stars Improved Sky adds to the game's 128.
+const MORE_STARS: u32 = 360;
+
+/// Improved Sky's stars (`sky::improved`): the game's thinned toward the
+/// horizon, and `MORE_STARS` fainter ones at fixed places over the sky, each
+/// its own size, warmth and twinkle, as bright as the night lets the game's
+/// be (`night`, the atmosphere's star brightness, 0 by day). Only while the
+/// game draws its stars (a star run in `sky`).
+fn improve_stars(sky: &mut [Batch], star: i32, night: f32, secs: f32) {
+    let Some(b) = sky.iter_mut().find(|b| b.texture == star) else { return };
+    let rise = |y: f32| {
+        let t = (y / 0.25).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    for q in &mut b.quads {
+        let [x, y, z] = q.center;
+        let len = (x * x + y * y + z * z).sqrt().max(1e-3);
+        let f = rise(y / len);
+        for c in &mut q.color[..3] {
+            *c *= f;
+        }
+    }
+    let hash = |n: u32| {
+        let mut h = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h = h.wrapping_mul(0x297A_2D39);
+        h ^= h >> 15;
+        (h & 0xFF_FFFF) as f32 / 16_777_216.0
+    };
+    let night = night.clamp(0.0, 1.0);
+    for i in 0..MORE_STARS {
+        let h = |k: u32| hash(i * 5 + k + 1);
+        let y = 0.04 + 0.96 * h(0);
+        let a = h(1) * std::f32::consts::TAU;
+        let c = (1.0 - y * y).max(0.0).sqrt();
+        let r = 150.0;
+        let size = 0.2 + 0.3 * h(2) * h(2);
+        let twinkle = 0.7 + 0.3 * (secs * (1.2 + 2.4 * h(3)) + h(4) * std::f32::consts::TAU).sin();
+        let b_ = night * (0.3 + 0.6 * h(3) * h(3)) * twinkle * rise(y);
+        let warm = h(4) - 0.5;
+        b.quads.push(Quad {
+            center: [c * a.cos() * r, y * r, c * a.sin() * r],
+            half: [size, size],
+            frame: 0,
+            color: [b_ * (1.0 + 0.12 * warm), b_, b_ * (1.0 - 0.12 * warm), 1.0],
+        });
+    }
 }
 
 fn quads(bbs: &[Billboard<Ee>]) -> Vec<Quad> {
@@ -638,4 +722,23 @@ mod tests {
         assert!(ops.is_empty(), "the control: the world entered, all are taken");
         assert_eq!(w.atm.p604, 0, "the last weather is the next change");
     }
+}
+
+
+// Wet quickly, dry gradually, independent of frame rate. A zone already
+// raining on arrival starts wet.
+fn surface_water(last: Option<(i64, f32)>, now: i64, rain: f32) -> f32 {
+    let Some((then, value)) = last.filter(|&(t, _)| t <= now) else { return rain };
+    let seconds = if rain > value { 2.5 } else { 25.0 };
+    let step = (now - then) as f32 / (seconds * 1000.0);
+    value + (rain - value).clamp(-step, step)
+}
+
+#[test]
+fn wet_ground_drains_slowly_and_resets_across_time_jumps() {
+    assert_eq!(surface_water(None, 0, 1.0), 1.0);
+    assert_eq!(surface_water(Some((0, 0.0)), 1250, 1.0), 0.5);
+    assert_eq!(surface_water(Some((0, 1.0)), 12500, 0.0), 0.5);
+    assert_eq!(surface_water(Some((0, 1.0)), 30000, 0.0), 0.0);
+    assert_eq!(surface_water(Some((10, 1.0)), 0, 0.0), 0.0);
 }

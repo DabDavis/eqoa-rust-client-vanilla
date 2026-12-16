@@ -114,6 +114,20 @@ pub const OP_CREATION_OFFER: u16 = 0x7E1E;
 /// The races, to a client that answered [`OP_CREATION_OFFER`]: `creation::read`,
 /// kept as [`Session::creation`].
 pub const OP_CREATION_RACES: u16 = 0x7E1F;
+/// The answer this client gives creation's offer: 2, so the server sends
+/// version 2 of [`OP_CREATION_RACES`], its classes past the game's too
+/// (`creation`); a server of before takes any answer as 1.
+pub const CREATION_ANSWER: u32 = 2;
+/// go-eqoa-server's own, no retail message either: a class the server has and
+/// the game does not, by its own words (`classlabel`), a u32 after the opcode,
+/// both ways. The server offers them (1) after the session's first character
+/// list where it has such a class; this client answers 1 at once and is sent who
+/// reads differently ([`OP_CLASS_LABELS_DATA`]), before the world (character
+/// select shows them) and in it, whenever that changes. A PS2 ignores the offer.
+pub const OP_CLASS_LABELS: u16 = 0x7E98;
+/// The list, to a client that answered [`OP_CLASS_LABELS`]: `classlabel::read`,
+/// kept as [`Session::class_labels`] until the game takes it.
+pub const OP_CLASS_LABELS_DATA: u16 = 0x7E99;
 /// go-eqoa-server's own, no retail message either: a custom race's own character
 /// options and the looks its characters chose (`raceopts`), a u32 after the
 /// opcode, both ways. The server offers them (1) after the session's first
@@ -242,7 +256,7 @@ pub const OP_CRASH_REPORT: u16 = 0x7E65;
 pub const OP_CRASH_FILED: u16 = 0x7E66;
 /// go-eqoa-server's own, no retail message either: more of each character at
 /// select (`selectinfo`), a u32 after the opcode, both ways. The server offers it
-/// (1) after the session's first character list; this client answers 1 at once and
+/// (1) after the session's first character list; the client answers with its supported version and
 /// is sent [`OP_SELECT_INFO_DATA`] after every list and at its answer. A PS2 ignores
 /// the offer; a server that never makes one gets no answer, and select shows the
 /// game's lines.
@@ -269,6 +283,95 @@ pub const OP_HARDCORE_CHARS: u16 = 0x7EB1;
 pub const OP_HARDCORE_FALL: u16 = 0x7EB2;
 /// The most bytes of a crash report this client sends, whatever an offer says.
 pub const CRASH_REPORT_MOST: usize = 12_000;
+/// go-eqoa-server's own, no retail message either: the account's settings
+/// kept on the server, a few sets by name that it never reads inside
+/// (`eqoa::acctsettings`; jibrish, 2026-12-07: "would it be possible to give
+/// players the option to import UI settings between clients / characters?",
+/// then "Build both"). Both ways, a sub-op u8 first; a name is a u8 length
+/// and that many ASCII bytes. The server's: 0 its offer at every world entry
+/// (a u8 version, 1; a u32, the most bytes of a set it keeps; a u8, the most
+/// sets an account keeps: [`Session::account_settings`]); 1 the account's
+/// list (a u8 count, each a name, a u32 size and a u32 time saved, Unix
+/// seconds, newest first: [`Session::account_list`]); 2 a set asked for (a
+/// name, a u32 length and that many bytes, none when nothing is kept under
+/// it: [`Session::account_sets_got`]); 3 a save's or a delete's result (its
+/// sub-op, the name and an [`AccountSetResult`] status:
+/// [`Session::account_results`]), the list after it. This client's: 1 the
+/// list, 2 a set by its name, 3 a save (a name, a u32 length and the bytes,
+/// at most the offer's most), 4 a delete (a name). A PS2 ignores the offer; a
+/// server that never makes one (the reference server's, eqoa.live's, an older
+/// go-eqoa-server) is asked nothing and sends nothing.
+pub const OP_ACCOUNT_SETTINGS: u16 = 0x7EB8;
+/// [`OP_ACCOUNT_SETTINGS`]'s sub-ops: the server's offer, the list both
+/// ways, a set asked for and sent, a save and its result, a delete.
+pub const ACCOUNT_SETTINGS_OFFER: u8 = 0;
+pub const ACCOUNT_SETTINGS_LIST: u8 = 1;
+pub const ACCOUNT_SETTINGS_GET: u8 = 2;
+pub const ACCOUNT_SETTINGS_SAVE: u8 = 3;
+pub const ACCOUNT_SETTINGS_DELETE: u8 = 4;
+/// The most bytes of a set this client sends, whatever an offer says (the
+/// server's `AccountSettingsMost`).
+pub const ACCOUNT_SET_MOST: usize = 12_000;
+/// A set's name's longest (`[a-z0-9_-]`, 1 to 16 characters).
+pub const ACCOUNT_SET_NAME_MOST: usize = 16;
+
+/// The server's offer to keep the account's settings
+/// ([`OP_ACCOUNT_SETTINGS`]'s 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountSettingsOffer {
+    pub version: u8,
+    /// the most bytes of one set it keeps, at most [`ACCOUNT_SET_MOST`]
+    pub most: usize,
+    /// the most sets an account keeps
+    pub sets: u8,
+}
+
+/// A set the account keeps, as the server's list names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSet {
+    pub name: String,
+    pub bytes: u32,
+    /// when it was saved, Unix seconds (UTC)
+    pub saved_at: u32,
+}
+
+/// What the server said of a save or a delete: the request's sub-op
+/// ([`ACCOUNT_SETTINGS_SAVE`] or [`ACCOUNT_SETTINGS_DELETE`]), the name as it
+/// read it (empty where it read none) and the status, one of the consts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSetResult {
+    pub op: u8,
+    pub name: String,
+    pub status: u8,
+}
+
+impl AccountSetResult {
+    pub const DONE: u8 = 0;
+    /// too big, or empty
+    pub const TOO_BIG: u8 = 1;
+    /// a save under a new name with the account keeping its most sets
+    /// (saving over a name kept is always taken)
+    pub const FULL: u8 = 2;
+    /// too many requests this hour
+    pub const BUSY: u8 = 3;
+    pub const BAD_NAME: u8 = 4;
+    /// not kept: no account, the store's error, a delete of a name not kept
+    pub const NOT_KEPT: u8 = 5;
+}
+
+/// A set's name as the server takes it: 1 to [`ACCOUNT_SET_NAME_MOST`] of
+/// `a-z`, `0-9`, `_` and `-`.
+pub fn account_set_name_ok(name: &str) -> bool {
+    (1..=ACCOUNT_SET_NAME_MOST).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+/// A name ([`OP_ACCOUNT_SETTINGS`]'s): a u8 length and that many ASCII bytes;
+/// none cut short or past ASCII.
+fn read_name8(r: &mut Reader) -> Option<String> {
+    let n = r.u8() as usize;
+    let b = r.bytes(n);
+    (!r.error && b.is_ascii()).then(|| String::from_utf8_lossy(b).into_owned())
+}
 /// go-eqoa-server's own, no retail message either: any member of a group may
 /// invite into it there, a u32 after the opcode (1), from the server once the
 /// player is in the world; no answer. CLIENT lets only the leader invite
@@ -406,6 +509,28 @@ pub const OP_NOCLIP: u16 = 0x7E7A;
 pub const OP_COMBAT_RECORD: u16 = 0x7E20;
 /// The record: this client's ask (a u32 1), the server's rows (`record::read`).
 pub const OP_COMBAT_RECORD_DATA: u16 = 0x7E21;
+/// go-eqoa-server's own, no retail message either: the character's bestiary, the
+/// creatures it met by zone (`bestiary`), a u32 after the opcode, both ways. The
+/// server offers it (1) once the player is in the world, where its quality-of-life
+/// additions are on; this client answers 1 at once and shows Character > Bestiary,
+/// which asks for a page ([`OP_BESTIARY_DATA`], a u16) as its window opens and at
+/// each turn. A server that never offers it gets no answer and no entry shows.
+pub const OP_BESTIARY: u16 = 0x7EF4;
+/// A page of the bestiary: this client's ask (a u16 page, 0 the first), the
+/// server's page (`bestiary::read`).
+pub const OP_BESTIARY_DATA: u16 = 0x7EF5;
+/// go-eqoa-server's own, no retail message either: the Board of Memories' window
+/// (`memoryboard`), a u32 after the opcode, both ways. The server offers it (1)
+/// once the player is in the world; this client answers 3 at once, 1 for the
+/// window and 2 for the form (`memoryform`; a server without it takes any answer
+/// but 0 for the window), and the board's list comes to it whole
+/// ([`OP_MEMORY_BOARD_DATA`]) and registering in the form instead of in boxes.
+pub const OP_MEMORY_BOARD: u16 = 0x7ED8;
+/// From the server, by its first byte: the board's list (1,
+/// `memoryboard::Board::recv`), the form to open and its answer (2 and 3,
+/// `memoryform`). This client's: the ask for the list again (1), a letter to a row
+/// (2, `Grams::send_friend`), the form filled in (3, `memoryform`).
+pub const OP_MEMORY_BOARD_DATA: u16 = 0x7ED9;
 /// go-eqoa-server's own, no retail message either: worlds the server has past
 /// the disc's, each made of the disc's own zones (`serverworlds`), a u32 after
 /// the opcode, both ways. The server offers them (1) after the session's first
@@ -567,8 +692,14 @@ pub const ARMOR_GEAR_SIZE: usize = LIVE_GEAR_SIZE + 24;
 /// the player is in the world, answered 1 to have them and 0 to stop
 /// (`agree_quest_marks`, the Quest Helper's). A PS2 ignores the offer, as it
 /// does [`OP_ENTITY_VIEW`]'s; a client with the Quest Helper off answers
-/// nothing, and nothing is asked of a server that made none.
+/// nothing, and nothing is asked of a server that made none. An offer with
+/// [`QUEST_MARKS_FILTERS`] takes the map's quest filter in the answer's
+/// second byte (`map::quests::Filter::bits`: the filter's quests alone, and
+/// the next of each chain for later, [`QUEST_FLAG_LATER`]).
 pub const OP_QUEST_MARKERS: u16 = 0x7E03;
+/// [`OP_QUEST_MARKERS`]' offer bit: the server takes a quest filter in the
+/// answer (go-eqoa-server's `questMarksOfferFilters`).
+pub const QUEST_MARKS_FILTERS: u32 = 2;
 /// go-eqoa-server's own, no retail message: others' power, for the Power Bars
 /// the client draws under its group members' and its pet's health (the game
 /// shows no one's but the player's own). A u32 after the opcode, both ways:
@@ -608,6 +739,10 @@ pub const OP_QUEST_MARKERS_DATA: u16 = 0x7E04;
 /// its rewards for the class), which the map, the minimap and the tracker mark
 /// in their own colour.
 pub const QUEST_FLAG_ABILITY: u8 = 1;
+/// A quest's flag after [`OP_QUEST_MARKERS_DATA`]'s set: a filter's quest
+/// the player's level alone keeps from it, to be taken at its lowest level
+/// (go-eqoa-server's `questFlagLater`; the map says "for level N").
+pub const QUEST_FLAG_LATER: u8 = 2;
 /// go-eqoa-server's own too: the quest tracker the HUD draws (each quest
 /// under way and what its step asks, counted: "Bat Eye 0/3"), offered and
 /// answered as [`OP_QUEST_MARKERS`] is (`agree_quest_progress`).
@@ -638,24 +773,60 @@ pub const OP_PET_EFFECTS_DATA: u16 = 0x7E33;
 /// the tiny icons beside their bars (jibrish, 2026-11-22: "add very small / tiny
 /// icon versions for the buffs group members have"; `Play::member_effects`,
 /// `hud::member_effects_pieces`). A u32 after the opcode, both ways, as
-/// [`OP_PET_EFFECTS`]: offered once the player is in the world, answered 1 to
-/// have them and 0 to stop, at once and whenever that changes
-/// (`agree_group_effects`, the Extended page's Group Effects). CLIENT shows no
-/// one's effects but the player's own (channel 0x43), so a PS2 ignores the
-/// offer and is sent none; nothing is asked of a server that made no offer.
+/// [`OP_PET_EFFECTS`]: offered once the player is in the world (the newest
+/// version of [`OP_GROUP_EFFECTS_DATA`] the server sends: 1, 2 from
+/// 2026-11-25), answered with the version this client reads (the offer's, at
+/// most [`GROUP_EFFECTS_VERSION`]) to have them and 0 to stop, at once and
+/// whenever that changes (`agree_group_effects`, the Extended page's Group
+/// Effects). CLIENT shows no one's effects but the player's own (channel
+/// 0x43), so a PS2 ignores the offer and is sent none; nothing is asked of a
+/// server that made no offer.
 pub const OP_GROUP_EFFECTS: u16 = 0x7EC0;
+/// The newest version of [`OP_GROUP_EFFECTS_DATA`] this client reads: 2, each
+/// icon's time left and name with it (Heirloom petition 2962, Graga: "the buff
+/// icons of group members should reveal the buff when mouse hovering and have
+/// timers like the new buff timers").
+pub const GROUP_EFFECTS_VERSION: u32 = 2;
 /// The members' effects, from a server the client asked ([`OP_GROUP_EFFECTS`]),
 /// whenever they change: a u8 count of members, then each its u32 id (as the
 /// group's roster names it, [`Session::power_of`]'s ids) and a u8 count of
 /// icons, each a u32 (a DictID, as channel 0x43's), in the order they went on
-/// (what the member's own buff window shows, at most 16). Each is the whole
+/// (what the member's own buff window shows, at most 16); in version 2 each
+/// icon followed by its u32 milliseconds left as the server made the message
+/// (0: no end) and its name (a u8 byte count and UTF-8). Each is the whole
 /// set: a member it leaves out has none.
 pub const OP_GROUP_EFFECTS_DATA: u16 = 0x7EC1;
+/// go-eqoa-server's own: the harmful effects the player (its pet, its mercs) has
+/// on the creatures the client draws, for the icons under their name plates
+/// (Heirloom petition 2997: "Debuffs cast on evil NPCs (combat) give an icon
+/// under their ID plate with remaining time on the debuff (so you know when to
+/// refresh)"; `Play::plates`, `play::debuff_quads`). A u32 after the opcode, both
+/// ways, as [`OP_GROUP_EFFECTS`]: offered once the player is in the world,
+/// answered 1 to have them and 0 to stop, at once and whenever that changes
+/// (`agree_npc_debuffs`, the Extended page's Debuff Icons). CLIENT's name plates
+/// carry a name alone, so a PS2 ignores the offer and is sent none; nothing is
+/// asked of a server that made no offer.
+pub const OP_NPC_DEBUFFS: u16 = 0x7EC2;
+/// The creatures' effects, from a server the client asked ([`OP_NPC_DEBUFFS`]),
+/// whenever they change: a u8 count of creatures, then each its u32 id (as the
+/// entity channels name it), a u8 count of effects and per effect its u32 icon
+/// (a DictID, as channel 0x43's), a u8 whose ([`NPC_DEBUFF_MINE`],
+/// [`NPC_DEBUFF_PET`], [`NPC_DEBUFF_MERC`]), its u32 milliseconds left as the
+/// server made the message (0: no end) and its name (a u8 byte count and
+/// UTF-8), in the order they went on. Each is the whole set: a creature it
+/// leaves out has none of the player's.
+pub const OP_NPC_DEBUFFS_DATA: u16 = 0x7EC3;
+/// Whose an effect of [`OP_NPC_DEBUFFS_DATA`] is: the player's own, its pet's,
+/// one of its mercs'.
+pub const NPC_DEBUFF_MINE: u8 = 0;
+pub const NPC_DEBUFF_PET: u8 = 1;
+pub const NPC_DEBUFF_MERC: u8 = 2;
 /// go-eqoa-server's own: what made each figure, for the Extended page's Number
 /// Colors (`Play::damage_indication`; the user, 2026-11-09: "we can add the
 /// number colors to extended menu"). The offer, server to client once the
 /// player is in the world: a u8, the newest tag layout it tells (1; 2 from
-/// 2026-11-11, the merc's bit: [`NumberTag::merc`]). CLIENT has no such case,
+/// 2026-11-11, the merc's bit: [`NumberTag::merc`]; 3, both bits on damage by
+/// a merc's own pet). CLIENT has no such case,
 /// so a PS2 ignores it; nothing is asked of a server that made no offer.
 pub const OP_NUMBER_TAGS_OFFER: u16 = 0x7E38;
 /// The answer to [`OP_NUMBER_TAGS_OFFER`], client to server, at once and
@@ -666,20 +837,32 @@ pub const OP_NUMBER_TAGS_OFFER: u16 = 0x7E38;
 /// ([`number_tag`]); every other is the retail body. A server that offered 1
 /// reads any answer but 0 as 1 and never sets the merc's bit.
 pub const OP_NUMBER_TAGS_ANSWER: u16 = 0x7E39;
-/// The newest number tag layout this client reads: 2, the merc's bit
-/// (go-eqoa-server, petition 1613: "Is there a way that the text color for
+/// The newest number tag layout this client reads: 3, the pet's and the
+/// merc's bits together on damage by a merc's own pet (for Mercenary
+/// Numbers); 2, the merc's bit (go-eqoa-server, petition 1613: "Is there a way that the text color for
 /// mercs damage be changed to be different than the chars?").
-pub const NUMBER_TAGS_LAYOUT: u8 = 2;
+pub const NUMBER_TAGS_LAYOUT: u8 = 3;
 /// go-eqoa-server's own: a damage meter, who in the player's group did how much
 /// damage in the fight and how fast (`dpsmeter`, the Extended page's DPS Meter;
 /// the server owner, 2026-11-10: "lets add dps meters, will work solo, group,
-/// raid"). The offer, server to client once the player is in the world: a u8, 1,
-/// [`OP_DPS_METER_DATA`]'s layout. CLIENT has no such case, so a PS2 ignores it;
-/// nothing is asked of a server that made no offer.
+/// raid"). The offer, server to client once the player is in the world: a u8,
+/// the newest [`OP_DPS_METER_DATA`] layout it writes. A PS2 ignores the offer.
 pub const OP_DPS_METER_OFFER: u16 = 0x7E3A;
 /// The answer to [`OP_DPS_METER_OFFER`], client to server, at once and whenever
-/// it changes (`agree_dps_meter`): a u8, 1 to be sent the meter, 0 to stop.
+/// it changes (`agree_dps_meter`): a u8, the layout to be sent the meter in (the
+/// offer's, at most [`DPS_METER_LAYOUT`]), 0 to stop. A server of layout 1
+/// alone reads any answer but 0 as 1.
 pub const OP_DPS_METER_ANSWER: u16 = 0x7E3B;
+/// The newest DPS meter layout this client reads.
+pub const DPS_METER_LAYOUT: u8 = 6;
+/// The first layout to distinguish mercenary contributions.
+pub const DPS_METER_MERC_LINES: u8 = 3;
+/// The first layout with each merc's own figures beside layout 4's rows
+/// ([`DpsMeter::merc_lines`]; Heirloom petition 3136).
+pub const DPS_METER_MERC_ROWS: u8 = 5;
+/// The first layout with the damage each line took and a merc line for every
+/// merc out in the group, of nothing too (Heirloom petition 3397).
+pub const DPS_METER_TAKEN: u8 = 6;
 /// The meter, from a server the client asked: the fight of the player's group
 /// at most once a second while it changes, and once more as it ends (the server
 /// ends it 10 s after the group's last damage). [`DpsMeter`] has the layout.
@@ -687,15 +870,54 @@ pub const OP_DPS_METER_DATA: u16 = 0x7E3C;
 /// A reset, client to server (`reset_dps_meter`): a u8, 1. The server drops the
 /// fight under way (nothing more is sent of it) and numbers its next another.
 pub const OP_DPS_METER_RESET: u16 = 0x7E3D;
+/// go-eqoa-server's own: the characters' surnames for the name plates (Live
+/// petition 5648, `/surname`). The offer, server to client at every world
+/// entry: a u8, the [`OP_SURNAMES`] layout (1); answered at once with a u8, 1.
+/// A PS2 ignores it.
+pub const OP_SURNAME_OFFER: u16 = 0x7EF8;
+/// The surnames, from a server the client answered: u8 layout (1), u16 count,
+/// and each a character's name (its own, no tag) and its surname (empty: it
+/// has none any more), each a u8 byte count and UTF-8. The whole list once
+/// after the answer, then a character at a time ([`Session::surname`]).
+pub const OP_SURNAMES: u16 = 0x7EF9;
+/// go-eqoa-server's own: one faction's standing on the HUD (`factiontrack`,
+/// Heirloom petition 3216: "track one chosen faction on screen, outside the
+/// faction window"). The offer, server to client at every world entry: a u8,
+/// the [`OP_FACTION_TRACK_DATA`] layout (1). A PS2 ignores it.
+pub const OP_FACTION_TRACK_OFFER: u16 = 0x7E86;
+/// The answer to [`OP_FACTION_TRACK_OFFER`], client to server, at once and
+/// whenever it changes (`agree_faction_track`): a wide string, the faction's
+/// name (any case), empty to follow none.
+pub const OP_FACTION_TRACK_ANSWER: u16 = 0x7E87;
+/// The standing, from a server the client named a faction: at once and whenever
+/// it changes. A u8 layout (1), a u8 known (0: the name is no one faction's,
+/// the standing 0), the wide name (the faction's own), a zigzag standing.
+pub const OP_FACTION_TRACK_DATA: u16 = 0x7E88;
 
-/// A fight on the meter ([`OP_DPS_METER_DATA`]): u8 layout (1), u32 its number
-/// (another number, another fight), u8 1 when it is over (its last message), u32
-/// its length in ms (from its first damage to its latest), u32 the damage of all
-/// its lines, u16 how many lines it has, u16 the player's own line's place among
-/// them (1 the most damage), u8 how many this message holds, then each
-/// [`DpsLine`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A fight on the meter ([`OP_DPS_METER_DATA`]): u8 layout (1 to 3), u32 its
+/// number (another number, another fight), u8 1 when it is over (its last
+/// message), u32 its length in ms (from its first damage to its latest), u32 the
+/// damage of all its lines, u16 how many lines it has, u16 the player's own
+/// line's place among them (1 the most damage); layout 2: u32 the healing of all
+/// its lines, u32 their power given, u16 the player's own place by healing, u16
+/// by power; then u8 how many lines this message holds, and each [`DpsLine`].
+/// Layout 3 is layout 2 with each merc's line apart from its owner's (its
+/// owner's line without it; the wholes the same).
+/// Layout 4 sends player rows and includes the mercenary shares in those
+/// rows. The header includes totals and the receiver's places for both views.
+/// Layout 5 is layout 4, then u8 how many merc lines and each: u8 flags (4, 8
+/// the player's own merc, 2 its owner no longer in the group), u8 class, u32
+/// damage, its own pet's share, healing, its pet's share, power, u8 its
+/// owner's place among the lines sent (0 the first), its name. Each merc's
+/// figures are in its owner's `merc_share` too.
+/// Layout 6 is layout 5 with the damage taken: after layout 4's places, u32
+/// the damage every line took and u16 the player's own place by its own; each
+/// line, last, u32 the damage it took (its mercs' left out) and u32 its mercs'
+/// share; each merc line, last, u32 the damage it took.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DpsMeter {
+    /// The layout it came in: 1 has no healing or power (each 0).
+    pub layout: u8,
     pub fight: u32,
     pub over: bool,
     pub length_ms: u32,
@@ -707,12 +929,41 @@ pub struct DpsMeter {
     pub count: u16,
     /// The player's own line's place among all of them, 1 the most damage.
     pub place: u16,
+    /// Layout 2: the healing and the power given of every line, and the
+    /// player's own places by each (1 the most).
+    pub heal_total: u32,
+    pub power_total: u32,
+    pub heal_place: u16,
+    pub power_place: u16,
+    pub without_mercs: Option<DpsRankedTotals>,
+    /// Layout 6: the damage every line took, and the player's own place by
+    /// its own (1 the most).
+    pub taken_total: u32,
+    pub taken_place: u16,
     pub lines: Vec<DpsLine>,
+    /// Layout 5: each merc's own line (`merc` set, `owner` its owner's line's
+    /// name), the most damage first; those the server had no room for are
+    /// left in their owner's `merc_share` alone.
+    pub merc_lines: Vec<DpsLine>,
 }
 
-/// A line of the meter: u8 flags (1 the player's own, 2 no longer in its group),
-/// u8 class, u32 damage (its pet's included), u32 its pet's share of that, and
-/// its name (a u8 byte count and UTF-8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DpsRankedTotals {
+    /// Damage, healing and power totals across the entire fight.
+    pub totals: [u32; 3],
+    /// The receiver's place in each metric, with 0 for no line.
+    pub places: [u16; 3],
+}
+
+/// A line of the meter: u8 flags (1 the player's own, 2 no longer in its group,
+/// 4 a merc's line, 8 the player's own merc's), u8 class, u32 damage (its pet's
+/// included), u32 its pet's share of that; layout 2: u32 its healing (what its
+/// heals restored, its pet's and merc's included: from layout 3 a merc's are on
+/// its own line), u32 their share of that, u32 the power it gave others; and its
+/// name (a u8 byte count and UTF-8); layout 3: its owner's name after it (the
+/// same: none but a merc's, and none in a message it would make too long).
+/// Layout 4 excludes mercenaries from the five row amounts and uses flag 4
+/// to mark a damage, healing and power u32 mercenary share after the name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DpsLine {
     pub own: bool,
@@ -720,24 +971,137 @@ pub struct DpsLine {
     pub class: u8,
     pub damage: u32,
     pub pet: u32,
+    pub heal: u32,
+    pub heal_pet: u32,
+    pub power: u32,
     pub name: String,
+    /// Layout 3: a merc's line (flag 4), the player's own merc's (flag 8), and
+    /// its owner's name (empty when the server left it out).
+    pub merc: bool,
+    pub own_merc: bool,
+    pub owner: String,
+    pub merc_share: [u32; 3],
+    /// Layout 6: the damage it took (a player's line: its own, its mercs'
+    /// apart in `taken_merc`).
+    pub taken: u32,
+    pub taken_merc: u32,
 }
 
-/// [`OP_DPS_METER_DATA`]'s body, or None when it is short or of another layout.
-fn read_dps_meter(r: &mut Reader) -> Option<DpsMeter> {
+/// [`OP_SURNAMES`]'s body: each (name, surname), or None when it is short or of
+/// another layout.
+fn read_surnames(r: &mut Reader) -> Option<Vec<(String, String)>> {
     if r.u8() != 1 {
         return None;
     }
+    let n = r.u16() as usize;
+    let mut out = Vec::with_capacity(n.min(512));
+    for _ in 0..n {
+        let a = r.u8() as usize;
+        let name = String::from_utf8_lossy(r.bytes(a)).into_owned();
+        let b = r.u8() as usize;
+        let surname = String::from_utf8_lossy(r.bytes(b)).into_owned();
+        if r.error {
+            return None;
+        }
+        out.push((name, surname));
+    }
+    (!r.error).then_some(out)
+}
+
+/// [`OP_FACTION_TRACK_DATA`]'s body: (known, name, standing), or None when it
+/// is short or of another layout. A standing is held to the window's -2000..2000.
+fn read_faction_track(r: &mut Reader) -> Option<(bool, String, i32)> {
+    if r.u8() != 1 {
+        return None;
+    }
+    let known = r.u8() != 0;
+    let name = r.wide(128);
+    let standing = r.signed().clamp(-2000, 2000) as i32;
+    (!r.error).then_some((known, name, standing))
+}
+
+/// [`OP_DPS_METER_DATA`]'s body, or None when it is short or of a layout this
+/// client does not read.
+fn read_dps_meter(r: &mut Reader) -> Option<DpsMeter> {
+    let layout = r.u8();
+    if !(1..=DPS_METER_LAYOUT).contains(&layout) {
+        return None;
+    }
     let (fight, over, length_ms, total, count, place) = (r.u32(), r.u8() == 1, r.u32(), r.u32(), r.u16(), r.u16());
+    let mut m = DpsMeter { layout, fight, over, length_ms, total, count, place, ..DpsMeter::default() };
+    if layout >= 2 {
+        (m.heal_total, m.power_total, m.heal_place, m.power_place) = (r.u32(), r.u32(), r.u16(), r.u16());
+    }
+    if layout >= 4 {
+        m.without_mercs = Some(DpsRankedTotals { totals: [r.u32(), r.u32(), r.u32()], places: [r.u16(), r.u16(), r.u16()] });
+    }
+    if layout >= DPS_METER_TAKEN {
+        (m.taken_total, m.taken_place) = (r.u32(), r.u16());
+    }
     let n = r.u8() as usize;
-    let mut lines = Vec::with_capacity(n);
+    m.lines = Vec::with_capacity(n);
     for _ in 0..n {
         let (flags, class, damage, pet) = (r.u8(), r.u8(), r.u32(), r.u32());
+        let (heal, heal_pet, power) = if layout >= 2 { (r.u32(), r.u32(), r.u32()) } else { (0, 0, 0) };
         let len = r.u8() as usize;
         let name = String::from_utf8_lossy(r.bytes(len)).into_owned();
-        lines.push(DpsLine { own: flags & 1 != 0, left: flags & 2 != 0, class, damage, pet, name });
+        let owner = if layout == DPS_METER_MERC_LINES {
+            let len = r.u8() as usize;
+            String::from_utf8_lossy(r.bytes(len)).into_owned()
+        } else {
+            String::new()
+        };
+        m.lines.push(DpsLine {
+            own: flags & 1 != 0,
+            left: flags & 2 != 0,
+            class,
+            damage,
+            pet,
+            heal,
+            heal_pet,
+            power,
+            name,
+            merc: layout == DPS_METER_MERC_LINES && flags & 4 != 0,
+            own_merc: layout == DPS_METER_MERC_LINES && flags & 8 != 0,
+            owner,
+            merc_share: if layout >= 4 && flags & 4 != 0 { [r.u32(), r.u32(), r.u32()] } else { [0; 3] },
+            ..DpsLine::default()
+        });
+        if layout >= DPS_METER_TAKEN
+            && let Some(l) = m.lines.last_mut()
+        {
+            (l.taken, l.taken_merc) = (r.u32(), r.u32());
+        }
     }
-    (!r.error).then_some(DpsMeter { fight, over, length_ms, total, count, place, lines })
+    if layout >= DPS_METER_MERC_ROWS {
+        let n = r.u8() as usize;
+        for _ in 0..n {
+            if r.error {
+                break;
+            }
+            let (flags, class, damage, pet, heal, heal_pet, power, at) = (r.u8(), r.u8(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.u8() as usize);
+            let len = r.u8() as usize;
+            let name = String::from_utf8_lossy(r.bytes(len)).into_owned();
+            let owner = m.lines.get(at).map(|l| l.name.clone()).unwrap_or_default();
+            let taken = if layout >= DPS_METER_TAKEN { r.u32() } else { 0 };
+            m.merc_lines.push(DpsLine {
+                taken,
+                left: flags & 2 != 0,
+                class,
+                damage,
+                pet,
+                heal,
+                heal_pet,
+                power,
+                name,
+                merc: true,
+                own_merc: flags & 8 != 0,
+                owner,
+                ..DpsLine::default()
+            });
+        }
+    }
+    (!r.error).then_some(m)
 }
 /// go-eqoa-server's own, no retail message: a raid's windows (`raid`; a
 /// GM's petitions 1448 and 1451: the leader's mark, the loot rolls' pop-up,
@@ -777,7 +1141,8 @@ pub struct NumberTag {
     pub kind: u8,
     /// Bit 7: the player's pet made it.
     pub pet: bool,
-    /// Bit 6 (layout 2): the player's merc made it. A server of layout 1 never
+    /// Bit 6 (layout 2): the player's merc made it; with bit 7 (layout 3),
+    /// that merc's own pet did. A server of layout 1 never
     /// sets it (its kinds end at 7), and tells a merc's hit as the pet's.
     pub merc: bool,
 }
@@ -814,15 +1179,73 @@ fn read_pet_effects(r: &mut Reader) -> Option<Vec<PetEffect>> {
     (!r.error).then_some(out)
 }
 
-/// [`OP_GROUP_EFFECTS_DATA`]'s body, each member's id and icons, or None when
+/// One effect on a group member ([`OP_GROUP_EFFECTS_DATA`]): its icon, and
+/// from a version 2 set its milliseconds left ([`crate::buffs::NO_END`]: no
+/// end, or a version 1 set's, which carries none) and its name (empty in
+/// version 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberEffect {
+    pub icon: u32,
+    pub left_ms: u32,
+    pub name: String,
+}
+
+/// One of the player's effects on a creature ([`OP_NPC_DEBUFFS_DATA`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NpcDebuff {
+    /// Its icon's DictID (UI.CSF's 32x32 surfaces).
+    pub icon: u32,
+    /// Whose it is ([`NPC_DEBUFF_MINE`], ...).
+    pub whose: u8,
+    /// What was left of it when the server sent it, in ms; [`crate::buffs::NO_END`]
+    /// for none (the wire's 0).
+    pub left_ms: u32,
+    pub name: String,
+}
+
+/// [`OP_NPC_DEBUFFS_DATA`]'s body, each creature's id and effects, or None when
 /// it is short.
-fn read_group_effects(r: &mut Reader) -> Option<Vec<(u32, Vec<u32>)>> {
+fn read_npc_debuffs(r: &mut Reader) -> Option<Vec<(u32, Vec<NpcDebuff>)>> {
     let n = r.u8() as usize;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.u32();
         let k = r.u8() as usize;
-        out.push((id, (0..k).map(|_| r.u32()).collect()));
+        let mut fx = Vec::with_capacity(k);
+        for _ in 0..k {
+            let (icon, whose, left) = (r.u32(), r.u8(), r.u32());
+            let len = r.u8() as usize;
+            let name = String::from_utf8_lossy(r.bytes(len)).into_owned();
+            fx.push(NpcDebuff { icon, whose, left_ms: if left == 0 { crate::buffs::NO_END } else { left }, name });
+        }
+        out.push((id, fx));
+    }
+    (!r.error).then_some(out)
+}
+
+/// [`OP_GROUP_EFFECTS_DATA`]'s body in `version` (1 icons, 2 times and
+/// names too), each member's id and effects, or None when it is short.
+fn read_group_effects(r: &mut Reader, version: u32) -> Option<Vec<(u32, Vec<MemberEffect>)>> {
+    let n = r.u8() as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let id = r.u32();
+        let k = r.u8() as usize;
+        let mut fx = Vec::with_capacity(k);
+        for _ in 0..k {
+            let icon = r.u32();
+            let (mut left_ms, mut name) = (crate::buffs::NO_END, String::new());
+            if version >= 2 {
+                left_ms = match r.u32() {
+                    0 => crate::buffs::NO_END,
+                    ms => ms,
+                };
+                let len = r.u8() as usize;
+                name = String::from_utf8_lossy(r.bytes(len)).into_owned();
+            }
+            fx.push(MemberEffect { icon, left_ms, name });
+        }
+        out.push((id, fx));
     }
     (!r.error).then_some(out)
 }
@@ -926,6 +1349,49 @@ pub const OP_CON_LEVEL_OFFER: u16 = 0x7E70;
 /// session (`world.og_accounts`) is sent bits 12 to 14 too: the map and links
 /// locked, no mouse, no touch.
 pub const OP_VANILLA_UI: u16 = 0x7EA0;
+
+/// go-eqoa-server's own: what it knows of its NPCs that a client cannot read off
+/// their names and flags, for the minimap's colours (Heirloom petition 3092:
+/// a spell merchant is a "Merchant" like any other, known only by what he
+/// sells). Server to client, to a client that answered the bug report offer
+/// (never to a PS2), at that answer: a u8 version (1), a u8 of flags (1 the
+/// first part: forget what the last said; 2 the last), a u16 count, then each
+/// NPC a u8 role (1 a spell merchant), a u8 class (0-14 the class whose scrolls
+/// it sells most, 255 none) and its name (u8-counted UTF-8). Answered nothing.
+pub const OP_NPC_ROLES: u16 = 0x7EE0;
+
+/// One [`OP_NPC_ROLES`] part: whether it is the first, and its spell merchants
+/// (name, class); none for another version or a part cut short.
+fn read_npc_roles(r: &mut crate::stream::Reader) -> Option<(bool, Vec<(String, u8)>)> {
+    let (version, flags, n) = (r.u8(), r.u8(), r.u16());
+    if r.error || version != 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let (role, class, len) = (r.u8(), r.u8(), r.u8());
+        let name = String::from_utf8_lossy(r.bytes(len as usize)).into_owned();
+        if r.error {
+            return None;
+        }
+        if role == 1 {
+            out.push((name, class));
+        }
+    }
+    Some((flags & 1 != 0, out))
+}
+
+/// go-eqoa-server's own: Spell Effects (jibrish, 2026-12-06), how many spell
+/// visuals a client plays at once. The offer, server to client once the player
+/// is in the world: a u8, the layout (1). CLIENT has no such case, so a PS2
+/// ignores it; nothing is told a server that made no offer.
+pub const OP_SPELL_EFFECTS_OFFER: u16 = 0x7EE8;
+/// The answer to [`OP_SPELL_EFFECTS_OFFER`], client to server, at the offer and
+/// whenever the setting changes (`agree_spell_effects`): a u8, the client's
+/// Spell Effects, 24 (the PS2's own playbacks, nothing past the game's) to 96.
+/// The server sends its PC-only visuals (plain 0x00B1s) only to a client that
+/// answered more than 24.
+pub const OP_SPELL_EFFECTS_ANSWER: u16 = 0x7EE9;
 
 /// go-eqoa-server's own: how many answers an NPC's box (0x0034) may hold (the
 /// owner, 2026-11-15: "lets increase the dialog box for heroic dungeons,
@@ -1053,6 +1519,9 @@ pub struct MarkQuest {
     pub detail: String,
     /// it gives the player's class an ability ([`QUEST_FLAG_ABILITY`])
     pub ability: bool,
+    /// a filter's quest for later: taken at its lowest level
+    /// ([`QUEST_FLAG_LATER`])
+    pub later: bool,
 }
 
 impl QuestMark {
@@ -1060,6 +1529,12 @@ impl QuestMark {
     /// is drawn in the ability quests' colour (`map::quests::ABILITY`).
     pub fn ability(&self) -> bool {
         self.quests.iter().any(|q| q.ability)
+    }
+
+    /// Whether every quest on it is for later ([`QUEST_FLAG_LATER`]): the
+    /// mark is drawn faded (`map::quests::LATER`).
+    pub fn later(&self) -> bool {
+        !self.quests.is_empty() && self.quests.iter().all(|q| q.later)
     }
 }
 
@@ -1079,7 +1554,7 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
             .map(|_| {
                 let name = text(r);
                 let levels = (r.u8(), r.u8());
-                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false }
+                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false, later: false }
             })
             .collect();
         out.push(QuestMark { kind, world, x, z, npc, quests });
@@ -1091,7 +1566,9 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
     let n: usize = out.iter().map(|m| m.quests.len()).sum();
     if r.data.len() >= r.pos + n {
         for q in out.iter_mut().flat_map(|m| m.quests.iter_mut()) {
-            q.ability = r.u8() & QUEST_FLAG_ABILITY != 0;
+            let f = r.u8();
+            q.ability = f & QUEST_FLAG_ABILITY != 0;
+            q.later = f & QUEST_FLAG_LATER != 0;
         }
     }
     Some(out)
@@ -1222,15 +1699,21 @@ pub enum Event {
     /// (-1 none).
     GearSet { slot: u8, name: String, main: u32, off: u32 },
     /// 0x0060 (`Msg0060`): the item with inventory id `id` at `hp`.
-    ItemHp { id: u32, hp: i32 },
+    ItemHp { id: u32, hp: i32, silent: bool },
     /// 0x0772 (`Msg0772`): the group's roster, ids and names.
     GroupRoster { ids: Vec<u32>, names: Vec<String> },
     /// [`OP_RAID_ROSTER`]: a message's part of the whole raid group.
     RaidRoster { total: usize, first: usize, rows: Vec<RaidMember> },
     /// [`OP_DPS_METER_DATA`]: the meter's fight as it stands.
     DpsMeter(DpsMeter),
+    /// [`OP_FACTION_TRACK_DATA`]: the followed faction's standing; `known`
+    /// false when the name asked is no one faction's.
+    FactionTrack { known: bool, name: String, standing: i32 },
     /// [`OP_RAID_STATE`]: the raid as it is now.
     RaidState(crate::raid::State),
+    /// [`crate::mobdetails::OP_DETAILS`]: the answer about a creature asked
+    /// about (`ask_mob_details`).
+    MobDetails(Box<crate::mobdetails::Answer>),
     /// [`OP_MOB_INFO`]: the monster the client knows by `id` has nothing to say;
     /// its name and level, for the target's details box.
     MobInfo { id: u32, level: u8, name: String, extra: Vec<String> },
@@ -1417,6 +1900,21 @@ pub struct Session {
     /// The server's answers to the crash reports sent ([`OP_CRASH_FILED`]):
     /// each report's number and its ticket (0 not kept), for the game.
     pub crash_filed: Vec<(u32, u32)>,
+    /// The server keeps the account's settings ([`OP_ACCOUNT_SETTINGS`]'s
+    /// offer), kept for the session; none from a server that never offers it,
+    /// which is then asked nothing.
+    pub account_settings: Option<AccountSettingsOffer>,
+    /// An offer came since the game last looked: it asks for the list
+    /// (`eqoa::acctsettings`).
+    pub account_list_due: bool,
+    /// The account's sets as the server last listed them, until the game
+    /// takes the list.
+    pub account_list: Option<Vec<AccountSet>>,
+    /// The sets the server sent as asked (a name and its bytes, none where
+    /// nothing is kept under it), until the game takes them.
+    pub account_sets_got: Vec<(String, Vec<u8>)>,
+    /// What the server said of each save and delete, until the game takes them.
+    pub account_results: Vec<AccountSetResult>,
     /// The server lets any member of a group invite into it
     /// ([`OP_MEMBER_INVITES`]). Kept for the session.
     pub member_invites: bool,
@@ -1427,10 +1925,14 @@ pub struct Session {
     /// ([`crate::mercwin::OP_MERC_WINDOW_OFFER`]): its states come as
     /// `Event::Opcode` for the game. Not at a new connection until offered again.
     pub merc_windows: bool,
+    pub merc_menu: bool,
     /// The group search's standing the server last told
     /// ([`OP_GROUP_REG_STATE`]); none from a server that never offered it, and
     /// at a new connection.
     pub group_reg: Option<GroupReg>,
+    /// The characters' surnames the server told ([`OP_SURNAMES`]), by their
+    /// names in lower case; none at a new connection until told again.
+    pub surnames: std::collections::HashMap<String, String>,
     /// What character creation takes past the game's, as the server last told
     /// it ([`OP_CREATION_RACES`]); none from a server that never offers it.
     pub creation: Option<crate::creation::Creation>,
@@ -1441,6 +1943,9 @@ pub struct Session {
     /// until the game takes it (`raceopts`), whatever screen is up: the
     /// pregame's, the world's, a script's straight login.
     pub race_looks: Option<Vec<u8>>,
+    /// The class labels the server last sent ([`OP_CLASS_LABELS_DATA`]), until
+    /// the game takes them (`classlabel`), whatever screen is up.
+    pub class_labels: Option<crate::classlabel::Labels>,
     /// The NPCs' body tints the server last sent ([`OP_NPC_TINTS`], by name as
     /// `crate::npctint::key` keys one), until the game takes them (`npctint`):
     /// the empty set at its offer and at a new connection, this client holding
@@ -1513,6 +2018,9 @@ pub struct Session {
     /// The server offered the combat record ([`OP_COMBAT_RECORD`]) and this
     /// client took it: Character > Combat Record. Kept for the session.
     pub combat_record: bool,
+    /// The server offered the bestiary ([`OP_BESTIARY`]) and this client took
+    /// it: Character > Bestiary. Kept for the session.
+    pub bestiary: bool,
     /// The server offered capes ([`OP_CAPES`]) and this client took them: a
     /// cape is worn in its slot and drawn. Kept for the session.
     pub capes: bool,
@@ -1551,11 +2059,13 @@ pub struct Session {
     /// map's Ctrl+click asks for its spot (`map_travel_to`); gone with the
     /// connection, as the GM's channel goes with its login.
     pub map_travel: bool,
-    /// Whether the server offered quest marks ([`OP_QUEST_MARKERS`]), what it
-    /// was last told (none since the offer), and the set it last sent
+    /// Whether the server offered quest marks ([`OP_QUEST_MARKERS`]), with a
+    /// filter taken ([`QUEST_MARKS_FILTERS`]), what it was last told (the
+    /// answer's u32; none since the offer), and the set it last sent
     /// ([`OP_QUEST_MARKERS_DATA`]).
     pub quest_marks_offer: bool,
-    quest_marks_asked: Option<bool>,
+    pub quest_marks_filters: bool,
+    quest_marks_asked: Option<u32>,
     pub quest_marks: Vec<QuestMark>,
     /// The same for the quest tracker ([`OP_QUEST_PROGRESS`],
     /// [`OP_QUEST_PROGRESS_DATA`]).
@@ -1571,20 +2081,44 @@ pub struct Session {
     pub pet_effects: Vec<PetEffect>,
     pub pet_effects_at: u32,
     /// The same for the group members' effects ([`OP_GROUP_EFFECTS`],
-    /// [`OP_GROUP_EFFECTS_DATA`]): each member's id and its icons
-    /// (`effects_of`).
+    /// [`OP_GROUP_EFFECTS_DATA`]): each member's id and its effects
+    /// (`effects_of`), counted down from when they came; and the version the
+    /// server offered and the one this client answered, which its sets are in.
     pub group_effects_offer: bool,
     group_effects_asked: Option<bool>,
-    pub group_effects: Vec<(u32, Vec<u32>)>,
+    pub group_effects: Vec<(u32, Vec<MemberEffect>)>,
+    pub group_effects_at: u32,
+    group_effects_offered: u32,
+    group_effects_version: u32,
+    /// The same for the player's effects on creatures ([`OP_NPC_DEBUFFS`],
+    /// [`OP_NPC_DEBUFFS_DATA`]): each creature's id and its effects, and when
+    /// (the session's clock) the set came, their time left counted down from
+    /// then (`npc_debuffs_left`).
+    pub npc_debuffs_offer: bool,
+    npc_debuffs_asked: Option<bool>,
+    pub npc_debuffs: Vec<(u32, Vec<NpcDebuff>)>,
+    pub npc_debuffs_at: u32,
     /// Whether the server offered the number tags ([`OP_NUMBER_TAGS_OFFER`])
     /// on this connection, and what it was last told (none since the offer).
     pub number_tags_offer: bool,
     /// The layout the offer named ([`OP_NUMBER_TAGS_OFFER`]).
     number_tags_layout: u8,
     number_tags_asked: Option<bool>,
-    /// The same for the damage meter ([`OP_DPS_METER_OFFER`]).
+    /// Whether the server offered to hear Spell Effects
+    /// ([`OP_SPELL_EFFECTS_OFFER`]) on this connection, and the number it was
+    /// last told (none since the offer).
+    pub spell_effects_offer: bool,
+    spell_effects_told: Option<u8>,
+    /// The same for the damage meter ([`OP_DPS_METER_OFFER`]), and the newest
+    /// layout it offered (2: healing and power too).
     pub dps_meter_offer: bool,
+    pub dps_meter_layout: u8,
     dps_meter_asked: Option<bool>,
+    /// Whether the server offered the faction tracker
+    /// ([`OP_FACTION_TRACK_OFFER`]) on this connection, and the name it was
+    /// last told (none since the offer).
+    pub faction_track_offer: bool,
+    faction_track_asked: Option<String>,
     /// Whether the server offered the raid's windows ([`OP_RAID_OFFER`]) on
     /// this connection, and what it was last told (none since the offer).
     pub raid_offer: bool,
@@ -1600,6 +2134,13 @@ pub struct Session {
     buffs_asked: Option<bool>,
     pub buffs: Vec<crate::buffs::Line>,
     pub buffs_at: u32,
+    /// Whether the server offered the Stat Window's offence and defence
+    /// figures ([`crate::statfig::OP_OFFER`]) on this connection, what it was
+    /// last told (none since the offer), and the figures it last sent
+    /// ([`crate::statfig::OP_FIGURES`]).
+    pub stat_figures_offer: bool,
+    stat_figures_asked: Option<bool>,
+    pub stat_figures: crate::statfig::Figures,
     /// Whether the server offered the quest marks over the NPCs' heads
     /// ([`crate::headmarks::OP_OFFER`]) on this connection, what it was last
     /// told (none since the offer), and the marks it last sent
@@ -1619,10 +2160,18 @@ pub struct Session {
     /// Whether the server offered its players their target's level
     /// ([`OP_CON_LEVEL_OFFER`]) on this connection: the target box draws it.
     pub con_level_offer: bool,
+    /// Whether the server offered a creature's details and loot chart
+    /// ([`crate::mobdetails::OP_OFFER`]) on this connection: a right click on
+    /// a creature asks for them (`eqoa`'s `mobwnd`).
+    pub mob_details_offer: bool,
     /// What the server turns off of this client's own additions
     /// ([`OP_VANILLA_UI`]) on this connection, a bit each; 0, everything on,
     /// until it says.
     pub qol_off: u32,
+    /// The spell merchants the server named ([`OP_NPC_ROLES`]) on this
+    /// connection, by name: the class whose scrolls each sells most (255
+    /// none); empty until it says.
+    pub spell_merchants: std::collections::HashMap<String, u8>,
     /// The worn looks the character hides, as the server told them
     /// (`crate::hidelook`): none offered until it does.
     pub hide_look: crate::hidelook::State,
@@ -1759,10 +2308,17 @@ impl Session {
             petition_text: PETITION_TEXT_DISC,
             crash_offer: None,
             crash_filed: Vec::new(),
+            account_settings: None,
+            account_list_due: false,
+            account_list: None,
+            account_sets_got: Vec::new(),
+            account_results: Vec::new(),
             member_invites: false,
             mercs: None,
             merc_windows: false,
+            merc_menu: false,
             group_reg: None,
+            surnames: std::collections::HashMap::new(),
             creation: None,
             server_worlds: None,
             worlds_building: None,
@@ -1773,6 +2329,7 @@ impl Session {
 
             race_options: None,
             race_looks: None,
+            class_labels: None,
             npc_tints: None,
             npc_tints_layout: 1,
             decor: None,
@@ -1792,6 +2349,7 @@ impl Session {
             raid_roster_groups: false,
             raid_roster_kinds: false,
             combat_record: false,
+            bestiary: false,
             capes: false,
             item_lists: [ITEM_LIST_DISC; 2],
             cape_list: Default::default(),
@@ -1805,6 +2363,7 @@ impl Session {
             jumps: false,
             map_travel: false,
             quest_marks_offer: false,
+            quest_marks_filters: false,
             quest_marks_asked: None,
             quest_marks: Vec::new(),
             quest_progress_offer: false,
@@ -1817,11 +2376,23 @@ impl Session {
             group_effects_offer: false,
             group_effects_asked: None,
             group_effects: Vec::new(),
+            group_effects_at: 0,
+            group_effects_offered: 0,
+            group_effects_version: 1,
+            npc_debuffs_offer: false,
+            npc_debuffs_asked: None,
+            npc_debuffs: Vec::new(),
+            npc_debuffs_at: 0,
             number_tags_offer: false,
             number_tags_layout: 0,
             number_tags_asked: None,
+            spell_effects_offer: false,
+            spell_effects_told: None,
             dps_meter_offer: false,
+            dps_meter_layout: 0,
             dps_meter_asked: None,
+            faction_track_offer: false,
+            faction_track_asked: None,
             raid_offer: false,
             raid_asked: None,
             ready_offer: false,
@@ -1830,6 +2401,9 @@ impl Session {
             buffs_asked: None,
             buffs: Vec::new(),
             buffs_at: 0,
+            stat_figures_offer: false,
+            stat_figures_asked: None,
+            stat_figures: Default::default(),
             head_marks_offer: false,
             head_marks_asked: None,
             head_marks: Default::default(),
@@ -1838,7 +2412,9 @@ impl Session {
             profanity_offer: false,
             profanity_asked: None,
             con_level_offer: false,
+            mob_details_offer: false,
             qol_off: 0,
+            spell_merchants: Default::default(),
             hide_look: crate::hidelook::State::default(),
             user: user.to_string(),
             token,
@@ -1984,6 +2560,18 @@ impl Session {
         true
     }
 
+    /// A page of the bestiary asked for now (its window opening, a page turned),
+    /// of a server that offered it ([`OP_BESTIARY`]); false, and nothing sent,
+    /// otherwise.
+    pub fn ask_bestiary(&mut self, page: u16) -> bool {
+        if self.bestiary {
+            let mut w = Writer::op(OP_BESTIARY_DATA);
+            w.u16(page);
+            self.send(&w.data);
+        }
+        self.bestiary
+    }
+
     /// The combat record asked for now (its window opening), of a server that
     /// offered it ([`OP_COMBAT_RECORD`]); false, and nothing sent, otherwise.
     pub fn ask_combat_record(&mut self) -> bool {
@@ -2069,6 +2657,110 @@ impl Session {
         self.send(&w.data);
     }
 
+    /// [`OP_ACCOUNT_SETTINGS`] with sub-op `sub`, then a name: whether it went
+    /// (not to a server that made no offer, nor with a name the server would
+    /// refuse).
+    fn account_settings_named(&mut self, sub: u8, name: &str, data: Option<&[u8]>) -> bool {
+        if self.account_settings.is_none() || !account_set_name_ok(name) {
+            return false;
+        }
+        let mut w = Writer::op(OP_ACCOUNT_SETTINGS);
+        w.u8(sub).u8(name.len() as u8).bytes(name.as_bytes());
+        if let Some(d) = data {
+            w.u32(d.len() as u32).bytes(d);
+        }
+        self.send(&w.data);
+        true
+    }
+
+    /// [`OP_ACCOUNT_SETTINGS`]'s list asked for: whether it was (a server that
+    /// made no offer is asked nothing).
+    pub fn ask_account_sets(&mut self) -> bool {
+        if self.account_settings.is_none() {
+            return false;
+        }
+        let mut w = Writer::op(OP_ACCOUNT_SETTINGS);
+        w.u8(ACCOUNT_SETTINGS_LIST);
+        self.send(&w.data);
+        true
+    }
+
+    /// The set kept under `name` asked for; it comes in
+    /// [`Session::account_sets_got`].
+    pub fn get_account_set(&mut self, name: &str) -> bool {
+        self.account_settings_named(ACCOUNT_SETTINGS_GET, name, None)
+    }
+
+    /// A set kept under `name`: not one empty, nor past the offer's most (and
+    /// [`ACCOUNT_SET_MOST`]); the result comes in [`Session::account_results`].
+    pub fn save_account_set(&mut self, name: &str, data: &[u8]) -> bool {
+        let most = self.account_settings.map_or(0, |o| o.most.min(ACCOUNT_SET_MOST));
+        if data.is_empty() || data.len() > most {
+            return false;
+        }
+        self.account_settings_named(ACCOUNT_SETTINGS_SAVE, name, Some(data))
+    }
+
+    /// The set kept under `name` let go; the result comes in
+    /// [`Session::account_results`].
+    pub fn delete_account_set(&mut self, name: &str) -> bool {
+        self.account_settings_named(ACCOUNT_SETTINGS_DELETE, name, None)
+    }
+
+    /// [`OP_ACCOUNT_SETTINGS`] from the server: the offer (kept, the list
+    /// then due), the list, a set and a result, each taken only whole and
+    /// only after an offer; anything short, a name that does not read, or a
+    /// sub-op this client does not know changes nothing.
+    fn account_settings_message(&mut self, r: &mut Reader) {
+        let sub = r.u8();
+        if r.error {
+            return;
+        }
+        if sub == ACCOUNT_SETTINGS_OFFER {
+            let (version, most, sets) = (r.u8(), r.u32(), r.u8());
+            if !r.error && version != 0 && most > 0 {
+                self.account_settings = Some(AccountSettingsOffer { version, most: (most as usize).min(ACCOUNT_SET_MOST), sets });
+                self.account_list_due = true;
+            }
+            return;
+        }
+        if self.account_settings.is_none() {
+            return;
+        }
+        match sub {
+            ACCOUNT_SETTINGS_LIST => {
+                let n = r.u8();
+                let mut list = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let Some(name) = read_name8(r).filter(|n| account_set_name_ok(n)) else { return };
+                    let (bytes, saved_at) = (r.u32(), r.u32());
+                    if r.error {
+                        return;
+                    }
+                    list.push(AccountSet { name, bytes, saved_at });
+                }
+                self.account_list = Some(list);
+            }
+            ACCOUNT_SETTINGS_GET => {
+                let Some(name) = read_name8(r) else { return };
+                let n = r.u32() as usize;
+                let b = r.bytes(n);
+                if !r.error {
+                    self.account_sets_got.push((name, b.to_vec()));
+                }
+            }
+            ACCOUNT_SETTINGS_SAVE => {
+                let op = r.u8();
+                let Some(name) = read_name8(r) else { return };
+                let status = r.u8();
+                if !r.error {
+                    self.account_results.push(AccountSetResult { op, name, status });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// [`OP_ENTITY_VIEW`] to the server: how many entity slots this client
     /// keeps and how far it draws them (a server that offered them fills that
     /// many from that far).
@@ -2083,17 +2775,24 @@ impl Session {
     /// stop when that changes; one that made no offer is told nothing, nor is
     /// one never asked for them (the Quest Helper off from the start: as a
     /// client without it, it answers nothing). Off, the set it sent is
-    /// forgotten.
-    pub fn agree_quest_marks(&mut self, want: bool) {
+    /// forgotten. `filter` is the map's quest filter (`map::quests::Filter`'s
+    /// bits, 0 every quest), told only to a server that takes one
+    /// ([`QUEST_MARKS_FILTERS`]) and again when it changes.
+    pub fn agree_quest_marks(&mut self, want: bool, filter: u8) {
         if !want {
             self.quest_marks.clear();
         }
-        if !self.quest_marks_offer || self.quest_marks_asked.unwrap_or(false) == want {
+        let value = match (want, self.quest_marks_filters) {
+            (false, _) => 0,
+            (true, true) => 1 | (filter as u32) << 8,
+            (true, false) => 1,
+        };
+        if !self.quest_marks_offer || self.quest_marks_asked.unwrap_or(0) == value {
             return;
         }
-        self.quest_marks_asked = Some(want);
+        self.quest_marks_asked = Some(value);
         let mut w = Writer::op(OP_QUEST_MARKERS);
-        w.u32(want as u32);
+        w.u32(value);
         self.send(&w.data);
     }
 
@@ -2132,8 +2831,9 @@ impl Session {
 
     /// Group Effects: a server that offered the members' effects
     /// ([`OP_GROUP_EFFECTS`]) is told whether to send them (`want`), as
-    /// [`Session::agree_pet_effects`] tells it of the pet's. Off, the set it
-    /// sent is forgotten.
+    /// [`Session::agree_pet_effects`] tells it of the pet's: wanted, with the
+    /// version it reads (the offer's, at most [`GROUP_EFFECTS_VERSION`]: a
+    /// server offering 1 is answered 1). Off, the set it sent is forgotten.
     pub fn agree_group_effects(&mut self, want: bool) {
         if !want {
             self.group_effects.clear();
@@ -2142,13 +2842,63 @@ impl Session {
             return;
         }
         self.group_effects_asked = Some(want);
-        self.send_op_int(OP_GROUP_EFFECTS, want as u32);
+        let version = self.group_effects_offered.clamp(1, GROUP_EFFECTS_VERSION);
+        if want {
+            self.group_effects_version = version;
+        }
+        self.send_op_int(OP_GROUP_EFFECTS, if want { version } else { 0 });
     }
 
-    /// The icons of the effects on group member `id` (as the roster names it)
-    /// the server last sent, in their order; none for a member it sent none of.
-    pub fn effects_of(&self, id: u32) -> &[u32] {
-        self.group_effects.iter().find(|(i, _)| *i == id).map_or(&[], |(_, icons)| icons.as_slice())
+    /// Debuff Icons: a server that offered the player's effects on creatures
+    /// ([`OP_NPC_DEBUFFS`]) is told whether to send them (`want`), as
+    /// [`Session::agree_group_effects`] tells it of the members'. Off, the set
+    /// it sent is forgotten.
+    pub fn agree_npc_debuffs(&mut self, want: bool) {
+        if !want {
+            self.npc_debuffs.clear();
+        }
+        if !self.npc_debuffs_offer || self.npc_debuffs_asked == Some(want) {
+            return;
+        }
+        self.npc_debuffs_asked = Some(want);
+        self.send_op_int(OP_NPC_DEBUFFS, want as u32);
+    }
+
+    /// The player's effects on creature `id` (as the entity channels name it)
+    /// the server last sent that are not over at `now` (`now`'s clock): each its
+    /// icon and the ms left of it ([`crate::buffs::NO_END`] for no end), in their
+    /// order; none for a creature it sent none of.
+    pub fn npc_debuffs_left(&self, id: u32, now: u32) -> Vec<(u32, u32)> {
+        self.npc_debuffs_of(id, now).into_iter().map(|e| (e.icon, e.left_ms)).collect()
+    }
+
+    /// [`Session::npc_debuffs_left`] whole: each effect as the server sent it
+    /// (its name too, for the target box's, petition 3020), its `left_ms` what
+    /// is left of it at `now`.
+    pub fn npc_debuffs_of(&self, id: u32, now: u32) -> Vec<NpcDebuff> {
+        let Some((_, fx)) = self.npc_debuffs.iter().find(|(i, _)| *i == id) else { return Vec::new() };
+        let gone = now.wrapping_sub(self.npc_debuffs_at);
+        // a clock read before the set came (none: it is read after) counts as no time gone
+        let gone = if (gone as i32) < 0 { 0 } else { gone };
+        fx.iter()
+            .filter(|e| e.left_ms == crate::buffs::NO_END || e.left_ms > gone)
+            .map(|e| NpcDebuff { left_ms: if e.left_ms == crate::buffs::NO_END { e.left_ms } else { e.left_ms - gone }, ..e.clone() })
+            .collect()
+    }
+
+    /// The effects on group member `id` (as the roster names it) the server
+    /// last sent that are not over at `now` (`now`'s clock), in their order,
+    /// each with what is left of it then (one with no end, or from a version 1
+    /// set, [`crate::buffs::NO_END`]); none for a member it sent none of.
+    pub fn effects_of(&self, id: u32, now: u32) -> Vec<MemberEffect> {
+        let gone = now.wrapping_sub(self.group_effects_at);
+        // a clock read before the set came counts as no time gone
+        let gone = if (gone as i32) < 0 { 0 } else { gone };
+        let Some((_, fx)) = self.group_effects.iter().find(|(i, _)| *i == id) else { return Vec::new() };
+        fx.iter()
+            .filter(|e| e.left_ms == crate::buffs::NO_END || e.left_ms > gone)
+            .map(|e| MemberEffect { left_ms: if e.left_ms == crate::buffs::NO_END { e.left_ms } else { e.left_ms - gone }, ..e.clone() })
+            .collect()
     }
 
     /// Number Colors: a server that offered the number tags
@@ -2167,6 +2917,20 @@ impl Session {
         self.send(&w.data);
     }
 
+    /// Spell Effects: a server that offered to hear it
+    /// ([`OP_SPELL_EFFECTS_OFFER`]) is told the client's number (`n`, 24 to
+    /// 96), at once and whenever it changes, and afresh at another offer; one
+    /// that made no offer is told nothing.
+    pub fn agree_spell_effects(&mut self, n: u8) {
+        if !self.spell_effects_offer || self.spell_effects_told == Some(n) {
+            return;
+        }
+        self.spell_effects_told = Some(n);
+        let mut w = Writer::op(OP_SPELL_EFFECTS_ANSWER);
+        w.u8(n);
+        self.send(&w.data);
+    }
+
     /// The DPS Meter: a server that offered a damage meter
     /// ([`OP_DPS_METER_OFFER`]) is told whether to send it (`want`), at once and
     /// whenever that changes, and afresh at another offer; one that made no offer
@@ -2177,7 +2941,21 @@ impl Session {
         }
         self.dps_meter_asked = Some(want);
         let mut w = Writer::op(OP_DPS_METER_ANSWER);
-        w.u8(want as u8);
+        w.u8(if want { self.dps_meter_layout.clamp(1, DPS_METER_LAYOUT) } else { 0 });
+        self.send(&w.data);
+    }
+
+    /// The faction tracker: a server that offered it ([`OP_FACTION_TRACK_OFFER`])
+    /// is told the faction followed (`name`, "" none), at once and whenever that
+    /// changes, and afresh at another offer; one that made no offer is told
+    /// nothing.
+    pub fn agree_faction_track(&mut self, name: &str) {
+        if !self.faction_track_offer || self.faction_track_asked.as_deref() == Some(name) {
+            return;
+        }
+        self.faction_track_asked = Some(name.to_string());
+        let mut w = Writer::op(OP_FACTION_TRACK_ANSWER);
+        w.wide(name);
         self.send(&w.data);
     }
 
@@ -2237,6 +3015,12 @@ impl Session {
         self.send(&crate::headmarks::answer(want));
     }
 
+    /// The character `name`'s surname (its own name, no tag), as the server
+    /// told it ([`OP_SURNAMES`]); None for none.
+    pub fn surname(&self, name: &str) -> Option<&str> {
+        self.surnames.get(&name.to_lowercase()).map(String::as_str)
+    }
+
     /// The mark over the entity `id`'s head, from a server that sends them
     /// (offered and asked): [`crate::headmarks::TAKE`], [`crate::headmarks::STEP`],
     /// or None.
@@ -2245,6 +3029,22 @@ impl Session {
             return None;
         }
         self.head_marks.get(&id).copied()
+    }
+
+    /// The Stat Window's figures: a server that offered them
+    /// ([`crate::statfig::OP_OFFER`]) is told whether to send them (`want`:
+    /// the window open), at once and whenever that changes, and afresh at
+    /// another offer; one that made no offer is told nothing. Off, the
+    /// figures it sent are forgotten.
+    pub fn agree_stat_figures(&mut self, want: bool) {
+        if !want {
+            self.stat_figures = Default::default();
+        }
+        if !self.stat_figures_offer || self.stat_figures_asked == Some(want) {
+            return;
+        }
+        self.stat_figures_asked = Some(want);
+        self.send(&crate::statfig::answer(want));
     }
 
     /// Whether the server sends the buff window's set (offered and asked).
@@ -2339,6 +3139,18 @@ impl Session {
             return false;
         }
         let m = crate::itemlink::say(route, text, target, links);
+        self.send(&m);
+        true
+    }
+
+    /// A creature's details and loot chart asked for
+    /// ([`crate::mobdetails::OP_ASK`]): false (nothing sent) where the server
+    /// offered none.
+    pub fn ask_mob_details(&mut self, id: u32) -> bool {
+        if !self.mob_details_offer {
+            return false;
+        }
+        let m = crate::mobdetails::ask(id);
         self.send(&m);
         true
     }
@@ -2681,10 +3493,14 @@ impl Session {
                 // the mercs and the group search's standing (offered again)
                 self.mercs = None;
                 self.merc_windows = false;
+                self.merc_menu = false;
                 self.group_reg = None;
+                // the surnames: the next world entry offers them again
+                self.surnames.clear();
                 // the old connection's channels go with it
                 self.early_states.clear();
                 self.quest_marks_offer = false;
+                self.quest_marks_filters = false;
                 self.quest_marks_asked = None;
                 // others' power: offered again at the next world entry
                 self.power_bars_offer = false;
@@ -2701,24 +3517,38 @@ impl Session {
                 self.pet_effects_asked = None;
                 self.pet_effects.clear();
                 self.group_effects_offer = false;
+                self.group_effects_offered = 0;
                 self.group_effects_asked = None;
                 self.group_effects.clear();
+                self.npc_debuffs_offer = false;
+                self.npc_debuffs_asked = None;
+                self.npc_debuffs.clear();
                 self.buffs_offer = false;
                 self.buffs_asked = None;
                 self.buffs.clear();
+                self.stat_figures_offer = false;
+                self.stat_figures_asked = None;
+                self.stat_figures = Default::default();
                 self.head_marks_offer = false;
                 self.head_marks_asked = None;
                 self.head_marks.clear();
                 self.number_tags_offer = false;
                 self.number_tags_asked = None;
+                self.spell_effects_offer = false;
+                self.spell_effects_told = None;
                 self.dps_meter_offer = false;
+                self.dps_meter_layout = 0;
                 self.dps_meter_asked = None;
+                self.faction_track_offer = false;
+                self.faction_track_asked = None;
                 self.item_links_offer = false;
                 self.item_links_asked = None;
                 self.profanity_offer = false;
                 self.profanity_asked = None;
                 self.con_level_offer = false;
+                self.mob_details_offer = false;
                 self.qol_off = 0;
+                self.spell_merchants.clear();
                 self.hide_look = crate::hidelook::State::default();
                 ev.push(Event::Promoted);
             }
@@ -2874,6 +3704,20 @@ impl Session {
                     self.send_op_int(OP_COMBAT_RECORD, 1);
                 }
             }
+            // the bestiary offered: taken (`bestiary`, Character > Bestiary)
+            OP_BESTIARY => {
+                if r.u32() != 0 && !r.error {
+                    self.bestiary = true;
+                    self.send_op_int(OP_BESTIARY, 1);
+                }
+            }
+            // the Board of Memories' window offered: taken, with the form
+            // (`memoryboard`, `memoryform`)
+            OP_MEMORY_BOARD => {
+                if r.u32() != 0 && !r.error {
+                    self.send_op_int(OP_MEMORY_BOARD, 3);
+                }
+            }
             // the live duel's messages offered: taken (the client has the
             // window, `duel`)
             OP_DUEL_WINDOW => {
@@ -2919,6 +3763,8 @@ impl Session {
                     self.crash_filed.push((number, ticket));
                 }
             }
+            // the account's settings kept on the server (`acctsettings`)
+            OP_ACCOUNT_SETTINGS => self.account_settings_message(&mut r),
             // a race's own words offered: taken (`racelabel`)
             OP_RACE_LABELS => {
                 if r.u32() != 0 && !r.error {
@@ -2965,7 +3811,7 @@ impl Session {
             // more of each character at select offered: taken (`selectinfo`)
             OP_SELECT_INFO => {
                 if r.u32() != 0 && !r.error {
-                    self.send_op_int(OP_SELECT_INFO, 1);
+                    self.send_op_int(OP_SELECT_INFO, u32::from(crate::selectinfo::APPEARANCE_VERSION));
                 }
             }
             OP_SELECT_INFO_DATA => match crate::selectinfo::read(&m.data[2.min(m.data.len())..]) {
@@ -2997,9 +3843,19 @@ impl Session {
             // creation's races offered: taken (the create pages offer them)
             OP_CREATION_OFFER => {
                 if r.u32() != 0 && !r.error {
-                    self.send_op_int(OP_CREATION_OFFER, 1);
+                    self.send_op_int(OP_CREATION_OFFER, CREATION_ANSWER);
                 }
             }
+            // a class's own words offered: taken (`classlabel`)
+            OP_CLASS_LABELS => {
+                if r.u32() != 0 && !r.error {
+                    self.send_op_int(OP_CLASS_LABELS, 1);
+                }
+            }
+            OP_CLASS_LABELS_DATA => match crate::classlabel::read(&m.data[2.min(m.data.len())..]) {
+                Some(l) => self.class_labels = Some(l),
+                None => debug_line(&format!("[net] class labels: {} bytes not read", m.data.len())),
+            },
             OP_CREATION_RACES => match crate::creation::read(&m.data[2.min(m.data.len())..]) {
                 Some(c) => self.creation = Some(c),
                 None => debug_line(&format!("[net] creation's races: {} bytes not read", m.data.len())),
@@ -3129,6 +3985,17 @@ impl Session {
                     self.qol_off = off;
                 }
             }
+            // the NPCs' roles (at the bug report answer): the spell merchants
+            // by name, a part at a time; another version, or a part cut short,
+            // is left alone whole
+            OP_NPC_ROLES => {
+                if let Some((first, named)) = read_npc_roles(&mut r) {
+                    if first {
+                        self.spell_merchants.clear();
+                    }
+                    self.spell_merchants.extend(named);
+                }
+            }
             // the server's most answers in a box offered (each world entry):
             // told this client's own at once
             OP_DIALOG_ROOM => {
@@ -3155,6 +4022,18 @@ impl Session {
             crate::hidelook::OP_OFFER | crate::hidelook::OP_STATE => {
                 self.hide_look.read(op, &m.data[2.min(m.data.len())..]);
             }
+            // a creature's details offered (each world entry), in the layout
+            // this client reads: a right click on a creature asks (`ask_mob_details`)
+            crate::mobdetails::OP_OFFER => {
+                let layout = r.u8();
+                if !r.error && layout == crate::mobdetails::LAYOUT {
+                    self.mob_details_offer = true;
+                }
+            }
+            crate::mobdetails::OP_DETAILS => match crate::mobdetails::read(&m.data[2.min(m.data.len())..]) {
+                Some(a) => ev.push(Event::MobDetails(Box::new(a))),
+                None => debug_line(&format!("[net] a creature's details: {} bytes not read", m.data.len())),
+            },
             OP_ITEM_LINKS => {
                 let layout = r.u8();
                 if !r.error && layout == crate::itemlink::LAYOUT {
@@ -3211,15 +4090,23 @@ impl Session {
                     self.send(&w.data);
                 }
             }
-            // the merc windows offered (each world entry): answered 1, the
-            // layout read (`mercwin`)
+            // the merc windows offered (each world entry): answered 2, the
+            // layout read (1's with the kind USE: `mercwin`)
             crate::mercwin::OP_MERC_WINDOW_OFFER => {
                 let layout = r.u8();
                 if !r.error && layout == crate::mercwin::LAYOUT {
                     let mut w = Writer::op(crate::mercwin::OP_MERC_WINDOW_OFFER);
-                    w.u8(crate::mercwin::LAYOUT);
+                    w.u8(crate::mercwin::LAYOUT_USE);
                     self.send(&w.data);
                     self.merc_windows = true;
+                }
+            }
+            crate::mercmenu::OFFER => {
+                if r.u8() == 1 && !r.error {
+                    self.merc_menu = true;
+                    let mut w = Writer::op(crate::mercmenu::OFFER);
+                    w.u8(2); // the menu with its stats page (1: without)
+                    self.send(&w.data);
                 }
             }
             OP_MERCS_DATA => match Mercs::read(&m.data[2.min(m.data.len())..]) {
@@ -3321,9 +4208,10 @@ impl Session {
             // entry): told afresh what the client wants (`agree_quest_marks`,
             // `agree_quest_progress`), the server's player being a new one
             OP_QUEST_MARKERS => {
-                r.u32();
+                let offer = r.u32();
                 if !r.error {
                     self.quest_marks_offer = true;
+                    self.quest_marks_filters = offer & QUEST_MARKS_FILTERS != 0;
                     self.quest_marks_asked = None;
                 }
             }
@@ -3363,15 +4251,33 @@ impl Session {
             // the members' effects offered (again at every world entry), as
             // the pet's: told afresh what the client wants (`agree_group_effects`)
             OP_GROUP_EFFECTS => {
-                r.u32();
+                let offered = r.u32();
                 if !r.error {
                     self.group_effects_offer = true;
+                    self.group_effects_offered = offered;
                     self.group_effects_asked = None;
                 }
             }
             OP_GROUP_EFFECTS_DATA => {
-                if let Some(set) = read_group_effects(&mut r) {
+                if let Some(set) = read_group_effects(&mut r, self.group_effects_version) {
                     self.group_effects = set;
+                    self.group_effects_at = self.now();
+                }
+            }
+            // the player's effects on creatures offered (again at every world
+            // entry), as the members': told afresh what the client wants
+            // (`agree_npc_debuffs`)
+            OP_NPC_DEBUFFS => {
+                r.u32();
+                if !r.error {
+                    self.npc_debuffs_offer = true;
+                    self.npc_debuffs_asked = None;
+                }
+            }
+            OP_NPC_DEBUFFS_DATA => {
+                if let Some(set) = read_npc_debuffs(&mut r) {
+                    self.npc_debuffs = set;
+                    self.npc_debuffs_at = self.now();
                 }
             }
             // the number tags offered (again at every world entry): told
@@ -3384,18 +4290,63 @@ impl Session {
                     self.number_tags_asked = None;
                 }
             }
+            // Spell Effects offered (each world entry): told the number afresh
+            // (`agree_spell_effects`)
+            OP_SPELL_EFFECTS_OFFER => {
+                r.u8();
+                if !r.error {
+                    self.spell_effects_offer = true;
+                    self.spell_effects_told = None;
+                }
+            }
+            // the surnames offered (each world entry): answered 1 at once, the
+            // whole list to come (`OP_SURNAMES`)
+            OP_SURNAME_OFFER => {
+                if !r.error && r.u8() == 1 && !r.error {
+                    let mut w = Writer::op(OP_SURNAME_OFFER);
+                    w.u8(1);
+                    self.send(&w.data);
+                }
+            }
+            OP_SURNAMES => match read_surnames(&mut r) {
+                Some(pairs) => {
+                    for (name, surname) in pairs {
+                        if surname.is_empty() {
+                            self.surnames.remove(&name.to_lowercase());
+                        } else {
+                            self.surnames.insert(name.to_lowercase(), surname);
+                        }
+                    }
+                }
+                None => debug_line(&format!("[net] the surnames: {} bytes not read", m.data.len())),
+            },
             // the damage meter offered (again at every world entry): told
             // afresh whether the client wants it (`agree_dps_meter`)
             OP_DPS_METER_OFFER => {
-                r.u8();
+                let layout = r.u8();
                 if !r.error {
                     self.dps_meter_offer = true;
+                    self.dps_meter_layout = layout;
                     self.dps_meter_asked = None;
                 }
             }
             OP_DPS_METER_DATA => {
                 if let Some(m) = read_dps_meter(&mut r) {
                     ev.push(Event::DpsMeter(m));
+                }
+            }
+            // the faction tracker offered (again at every world entry): told
+            // afresh which faction the client follows (`agree_faction_track`)
+            OP_FACTION_TRACK_OFFER => {
+                r.u8();
+                if !r.error {
+                    self.faction_track_offer = true;
+                    self.faction_track_asked = None;
+                }
+            }
+            OP_FACTION_TRACK_DATA => {
+                if let Some((known, name, standing)) = read_faction_track(&mut r) {
+                    ev.push(Event::FactionTrack { known, name, standing });
                 }
             }
             // the raid's windows offered (again at every world entry): told
@@ -3425,6 +4376,21 @@ impl Session {
                     self.buffs_asked = None;
                 }
             }
+            // the Stat Window's figures offered (again at every world entry),
+            // in the layout this client reads: told afresh whether its window
+            // is open (`agree_stat_figures`); another layout is no offer
+            crate::statfig::OP_OFFER => {
+                let layout = r.u8();
+                if !r.error && layout == crate::statfig::LAYOUT {
+                    self.stat_figures_offer = true;
+                    self.stat_figures_asked = None;
+                }
+            }
+            crate::statfig::OP_FIGURES => match crate::statfig::read(&m.data[2.min(m.data.len())..]) {
+                Some(f) if self.stat_figures_asked == Some(true) => self.stat_figures = f,
+                Some(_) => {}
+                None => eprintln!("net: stat figures of {} bytes not read", m.data.len()),
+            },
             // the quest marks over the NPCs' heads offered (again at every
             // world entry), in the layout this client reads: told afresh
             // whether the client wants them (`agree_head_marks`); another
@@ -3605,7 +4571,10 @@ impl Session {
             }
             0x0060 => {
                 let id = r.u32();
-                ev.push(Event::ItemHp { id, hp: r.signed() as i32 });
+                let hp = r.signed() as i32;
+                // Repair All adds a byte to every update after the first.
+                let silent = matches!(r.data.get(r.pos..), Some([1]));
+                ev.push(Event::ItemHp { id, hp, silent });
             }
             0x0772 => {
                 let _x = r.u32();
@@ -4001,6 +4970,18 @@ mod tests {
         ev
     }
 
+    #[test]
+    fn repair_all_durability_updates_can_be_silent() {
+        let mut s = session();
+        let mut w = Writer::op(0x0060);
+        w.u32(42).signed(100);
+        let events = deliver(&mut s, drdp::TYPE_GUARANTEED, w.data.clone());
+        assert!(matches!(events.as_slice(), [Event::ItemHp { id: 42, hp: 100, silent: false }]));
+        w.u8(1);
+        let events = deliver(&mut s, drdp::TYPE_GUARANTEED, w.data);
+        assert!(matches!(events.as_slice(), [Event::ItemHp { id: 42, hp: 100, silent: true }]));
+    }
+
     // 0x00B2 is the game's to answer, after its Respawn (`Play::msg_00b2`):
     // the session hands the move on with its token and sends nothing (it
     // answered at once until 2026-10-25, which with a world still loading
@@ -4102,6 +5083,43 @@ mod tests {
         assert_eq!(s.qol_off, 0, "a new connection forgets it");
     }
 
+    /// The NPCs' roles (go-eqoa-server's 0x7EE0, TestNpcRolesNameTheSpellMerchants'
+    /// layout): the spell merchants by name and class, a part at a time, the
+    /// first part forgetting the last list; answered nothing. The controls: a
+    /// part cut short or of another version is not taken, a new connection
+    /// forgets them.
+    #[test]
+    fn the_npcs_roles_are_kept_by_name() {
+        let part = |flags: u8, names: &[(&str, u8)]| {
+            let mut w = crate::stream::Writer::op(OP_NPC_ROLES);
+            w.u8(1).u8(flags).u16(names.len() as u16);
+            for (n, c) in names {
+                w.u8(1).u8(*c).u8(n.len() as u8).bytes(n.as_bytes());
+            }
+            w.data
+        };
+        let mut s = session();
+        s.record = Some(Vec::new());
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, part(1, &[("Merchant Timmerin", 13)]));
+        assert!(ev.is_empty(), "the message is the session's: {ev:?}");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, part(2, &[("Merchant Coridon", 12), ("Chemist Falen", 255)]));
+        assert_eq!(s.spell_merchants.len(), 3);
+        assert_eq!((s.spell_merchants["Merchant Timmerin"], s.spell_merchants["Chemist Falen"]), (13, 255));
+        let mut cut = part(3, &[("Merchant Verona", 10)]);
+        cut.pop();
+        deliver(&mut s, drdp::TYPE_GUARANTEED, cut);
+        assert_eq!(s.spell_merchants.len(), 3, "a part cut short is none, nor clears");
+        let mut other = part(3, &[("Merchant Verona", 10)]);
+        other[2] = 2;
+        deliver(&mut s, drdp::TYPE_GUARANTEED, other);
+        assert!(!s.spell_merchants.contains_key("Merchant Verona"), "another version is none");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, part(3, &[("Merchant Verona", 10)]));
+        assert_eq!(s.spell_merchants.keys().collect::<Vec<_>>(), vec!["Merchant Verona"], "a first part forgets the last list");
+        assert_eq!(s.record.as_ref().unwrap().len(), 0, "answered with nothing");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(s.spell_merchants.is_empty(), "a new connection forgets them");
+    }
+
     /// More answers in an NPC's box (go-eqoa-server's 0x7E71): an offer of
     /// more than CLIENT's six is answered at once with this client's room, a
     /// u32 (go-eqoa-server's TestDialogRoomOffer's bytes); one cut short, or of
@@ -4119,6 +5137,26 @@ mod tests {
         let sent = s.record.as_ref().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].1, vec![0x71, 0x7E, DIALOG_ROOM as u8, 0, 0, 0]);
+    }
+
+    /// A creature's details (go-eqoa-server's `world.mob_details`): asked only
+    /// of a server that offered them in this client's layout; the answer is its
+    /// event; a new connection forgets the offer. The control: before the offer
+    /// (and after another layout's) nothing is sent.
+    #[test]
+    fn mob_details_are_asked_only_of_a_server_that_offered_them() {
+        let mut s = session();
+        s.record = Some(Vec::new());
+        assert!(!s.ask_mob_details(9), "no offer: nothing");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFA, 0x7E, 2]);
+        assert!(!s.ask_mob_details(9), "another layout is not taken");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFA, 0x7E, 1]);
+        assert!(s.ask_mob_details(9));
+        assert_eq!(s.record.as_ref().unwrap()[..], [(drdp::TYPE_GUARANTEED, vec![0xFB, 0x7E, 1, 9, 0, 0, 0])]);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFC, 0x7E, 1, 9, 0, 0, 0, 2]);
+        assert!(matches!(&ev[..], [Event::MobDetails(a)] if a.id == 9 && a.status == crate::mobdetails::Status::TooSoon), "{ev:?}");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(!s.mob_details_offer, "a new connection: the next world entry's offer");
     }
 
     #[test]
@@ -4620,6 +5658,99 @@ mod tests {
         assert_eq!(s.crash_filed, [(7, 1000)], "an answer cut short is not kept");
     }
 
+    // The account's settings (0x7EB8): before an offer nothing is asked or
+    // sent and nothing the server sends is taken (the control, a server that
+    // never offers it); a short offer is not taken, a whole one is, its most
+    // held to this client's, the list then due. The list, a set and a result
+    // each taken whole, newest first as sent; one cut short, a list name the
+    // server would refuse, a name past ASCII or an unknown sub-op changes
+    // nothing (the list before it kept). The four requests as the wire has
+    // them; a save empty, past the offer's most or under a bad name not sent.
+    #[test]
+    fn account_settings_offer_list_get_save_and_delete() {
+        let mut s = session();
+        s.record = Some(Vec::new());
+        let sent = |s: &mut Session| -> Vec<Vec<u8>> { s.record.replace(Vec::new()).unwrap().into_iter().map(|(_, m)| m).collect() };
+        let msg = |sub: u8, body: &[u8]| -> Vec<u8> { [&[0xB8, 0x7E, sub][..], body].concat() };
+        let list = |entries: &[(&str, u32, u32)]| -> Vec<u8> {
+            let mut b = vec![entries.len() as u8];
+            for (n, bytes, at) in entries {
+                b.push(n.len() as u8);
+                b.extend(n.as_bytes());
+                b.extend(bytes.to_le_bytes());
+                b.extend(at.to_le_bytes());
+            }
+            b
+        };
+        // the control: no offer
+        assert!(!s.ask_account_sets() && !s.get_account_set("pc") && !s.save_account_set("pc", b"set") && !s.delete_account_set("pc"));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("pc", 10, 20)])));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 3, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c', 0]));
+        assert_eq!((s.account_settings, s.account_list_due, &s.account_list, s.account_sets_got.len(), s.account_results.len()), (None, false, &None, 0, 0), "nothing before an offer");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "nothing sent to a server that made no offer");
+        // the offer: short, then whole, then past this client's most
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xE0, 0x2E, 0, 0]));
+        assert_eq!(s.account_settings, None, "a short offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[0, 0xE0, 0x2E, 0, 0, 4]));
+        assert_eq!(s.account_settings, None, "version 0");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xE0, 0x2E, 0, 0, 4]));
+        assert_eq!(s.account_settings, Some(AccountSettingsOffer { version: 1, most: 12_000, sets: 4 }));
+        assert!(std::mem::take(&mut s.account_list_due), "the list due");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(0, &[1, 0xFF, 0xFF, 0xFF, 0, 4]));
+        assert_eq!(s.account_settings.map(|o| o.most), Some(ACCOUNT_SET_MOST), "at most this client's");
+        assert!(s.account_list_due, "due again at the next world entry's offer");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "the offer is not answered by the session");
+        // the requests
+        assert!(s.ask_account_sets());
+        assert!(s.get_account_set("touch"));
+        assert!(s.save_account_set("pc", b"EQS"));
+        assert!(s.delete_account_set("pad"));
+        assert_eq!(sent(&mut s), [
+            vec![0xB8, 0x7E, 1],
+            vec![0xB8, 0x7E, 2, 5, b't', b'o', b'u', b'c', b'h'],
+            vec![0xB8, 0x7E, 3, 2, b'p', b'c', 3, 0, 0, 0, b'E', b'Q', b'S'],
+            vec![0xB8, 0x7E, 4, 3, b'p', b'a', b'd'],
+        ]);
+        assert!(!s.save_account_set("pc", b""), "an empty set");
+        assert!(s.save_account_set("pc", &[7; ACCOUNT_SET_MOST]), "the most");
+        assert!(!s.save_account_set("pc", &[7; ACCOUNT_SET_MOST + 1]), "past the most");
+        for bad in ["", "PC", "my set", "seventeen-letters", "pé"] {
+            assert!(!s.get_account_set(bad) && !s.save_account_set(bad, b"x") && !s.delete_account_set(bad), "{bad:?}");
+        }
+        assert_eq!(sent(&mut s).len(), 1, "only the whole most went");
+        // the list
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("pc", 2100, 1_796_601_600), ("touch", 900, 1_796_500_000)])));
+        let two = vec![AccountSet { name: "pc".into(), bytes: 2100, saved_at: 1_796_601_600 }, AccountSet { name: "touch".into(), bytes: 900, saved_at: 1_796_500_000 }];
+        assert_eq!(s.account_list.as_ref(), Some(&two));
+        let whole = msg(1, &list(&[("pad", 1, 2)]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, whole[..whole.len() - 1].to_vec());
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &list(&[("Bad Name", 1, 2)])));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &[2, 2, b'p', b'c', 1, 0, 0, 0, 2, 0, 0, 0]));
+        assert_eq!(s.account_list.as_ref(), Some(&two), "a list cut short or with a bad name changes nothing");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(1, &[0]));
+        assert_eq!(s.account_list.take(), Some(Vec::new()), "none kept");
+        // a set, and none
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 3, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[3, b'p', b'a', b'd', 0, 0, 0, 0]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, b'p', b'c', 4, 0, 0, 0, 1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(2, &[2, 0xE9, b'c', 0, 0, 0, 0]));
+        assert_eq!(s.account_sets_got, [("pc".to_string(), vec![1, 2, 3]), ("pad".to_string(), Vec::new())], "a set cut short or past ASCII not kept");
+        // results
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c', AccountSetResult::FULL]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[4, 0, AccountSetResult::NOT_KEPT]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(3, &[3, 2, b'p', b'c']));
+        assert_eq!(s.account_results, [
+            AccountSetResult { op: 3, name: "pc".into(), status: AccountSetResult::FULL },
+            AccountSetResult { op: 4, name: String::new(), status: AccountSetResult::NOT_KEPT },
+        ], "a result cut short not kept");
+        // an unknown sub-op, and an empty message
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg(9, &[1, 2, 3]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xB8, 0x7E]);
+        assert_eq!((s.account_sets_got.len(), s.account_results.len(), s.account_list.is_none()), (2, 2, true), "nothing changed");
+        assert_eq!(sent(&mut s), Vec::<Vec<u8>>::new(), "nothing answered");
+    }
+
     // The most of a petition's text: a PS2's 511 from an offer that says
     // nothing more (a go-eqoa-server of before 2026-11-08), else what it says,
     // up to this client's form; a 0 or a second field cut short says nothing
@@ -4683,9 +5814,63 @@ mod tests {
         assert!(!s.merc_windows && ours(&mut s).is_empty(), "another layout: nothing");
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x72, 0x7E, 1]);
         assert!(s.merc_windows);
-        assert_eq!(ours(&mut s), vec![vec![0x72, 0x7E, 1]], "answered 1");
+        assert_eq!(ours(&mut s), vec![vec![0x72, 0x7E, 2]], "answered 2 (the kind USE read)");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x74, 0x7E, 1, 0]);
         assert!(matches!(&ev[..], [Event::Opcode { op: 0x7E74, data }] if data[..] == [1, 0]), "{ev:?}");
+    }
+
+    #[test]
+    fn mercenary_menu_offer_and_state_are_separate_from_surnames() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFD, 0x7E, 0]);
+        assert!(!s.merc_menu, "unsupported version is not accepted");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFD, 0x7E, 1]);
+        assert!(s.merc_menu);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xFF, 0x7E, 1, 2, 0, 0]);
+        assert!(matches!(&ev[..], [Event::Opcode { op: crate::mercmenu::STATE, data }] if data[..] == [1, 2, 0, 0]), "{ev:?}");
+        assert!(deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF8, 0x7E, 1]).is_empty(), "surname negotiation remains the session's");
+    }
+
+    // The surnames (0x7EF8/0x7EF9, go-eqoa-server's /surname, Live petition
+    // 5648): the offer answered 1 at once, another layout nothing; the list
+    // kept by name in any case, a surname emptied forgotten, a short list not
+    // taken; a new connection forgets them.
+    #[test]
+    fn surnames_offered_answered_and_kept() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let ours = |s: &mut Session| -> Vec<Vec<u8>> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).map(|(_, d)| d).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        ours(&mut s);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF8, 0x7E, 2]);
+        assert!(ours(&mut s).is_empty(), "another layout: nothing");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF8, 0x7E, 1]);
+        assert_eq!(ours(&mut s), vec![vec![0xF8, 0x7E, 1]], "answered 1");
+        let list = |pairs: &[(&str, &str)]| {
+            let mut m = vec![0xF9, 0x7E, 1, pairs.len() as u8, 0];
+            for (a, b) in pairs {
+                m.push(a.len() as u8);
+                m.extend_from_slice(a.as_bytes());
+                m.push(b.len() as u8);
+                m.extend_from_slice(b.as_bytes());
+            }
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, list(&[("Cora", "Stoneheart"), ("Dab", "Ironhand")]));
+        assert_eq!((s.surname("Cora"), s.surname("cora"), s.surname("Dab"), s.surname("Bert")), (Some("Stoneheart"), Some("Stoneheart"), Some("Ironhand"), None));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, list(&[("Cora", "")]));
+        assert_eq!((s.surname("Cora"), s.surname("Dab")), (None, Some("Ironhand")), "emptied: forgotten");
+        let mut short = list(&[("Bert", "Oakshield")]);
+        short.pop();
+        deliver(&mut s, drdp::TYPE_GUARANTEED, short);
+        assert_eq!(s.surname("Bert"), None, "a short list not taken");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert_eq!(s.surname("Dab"), None, "a new connection: none");
     }
 
     // The mercs (0x7E5A/0x7E5B) and the group search's standing (0x7E5D/
@@ -5180,13 +6365,13 @@ mod tests {
             sent.borrow_mut().clear();
             m
         };
-        s.agree_quest_marks(true);
+        s.agree_quest_marks(true, 0);
         assert_eq!(answers(&mut s), [], "no offer, nothing asked");
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 1, 0, 0, 0]);
-        s.agree_quest_marks(false);
+        s.agree_quest_marks(false, 0);
         assert_eq!(answers(&mut s), [], "the Quest Helper off from the start: nothing answered, as today's");
-        s.agree_quest_marks(true);
-        s.agree_quest_marks(true);
+        s.agree_quest_marks(true, 0);
+        s.agree_quest_marks(true, 0);
         assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "asked once");
 
         let text = |b: &mut Vec<u8>, t: &str| {
@@ -5211,7 +6396,7 @@ mod tests {
                 x: 25403.5,
                 z: 15725.5,
                 npc: "Malsis".into(),
-                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false }],
+                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false, later: false }],
             }]
         );
         assert!(!s.quest_marks[0].ability(), "a set without flags: none an ability quest");
@@ -5226,9 +6411,67 @@ mod tests {
         assert!(!s.quest_marks[0].ability(), "the control: a clear flag");
         deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 4].to_vec());
         assert_eq!(s.quest_marks.len(), 1, "a short set is not taken");
-        s.agree_quest_marks(false);
+        s.agree_quest_marks(false, 0);
         assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 0, 0, 0, 0])], "and stopped");
         assert!(s.quest_marks.is_empty(), "off: the set forgotten");
+    }
+
+    // The map's quest filters: a server whose offer has no filters bit is
+    // told 1 whatever the filter (the control: as before them); one with it
+    // is told the filter in the answer's second byte, again when it changes
+    // and not when it stays; a set's later flag read beside the ability's.
+    #[test]
+    fn quest_marks_filter_answer_and_later_flag() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0x03, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 1, 0, 0, 0]);
+        assert!(!s.quest_marks_filters);
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "no filters offered: 1");
+        s.agree_quest_marks(true, 8);
+        assert_eq!(answers(&mut s), [], "nor again for another filter");
+        // a server that takes them (offered again at a world entry)
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x03, 0x7E, 3, 0, 0, 0]);
+        assert!(s.quest_marks_offer && s.quest_marks_filters);
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 4, 0, 0])], "the filter in the second byte");
+        s.agree_quest_marks(true, 4);
+        assert_eq!(answers(&mut s), [], "the same: nothing");
+        s.agree_quest_marks(true, 0);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 1, 0, 0, 0])], "every quest again");
+        s.agree_quest_marks(false, 4);
+        assert_eq!(answers(&mut s), [(251, vec![0x03, 0x7E, 0, 0, 0, 0])], "off: 0 whatever the filter");
+
+        let text = |b: &mut Vec<u8>, t: &str| {
+            b.push(t.len() as u8);
+            b.extend_from_slice(t.as_bytes());
+        };
+        let mut m = vec![0x04, 0x7E, 1, 1, 0];
+        m.extend_from_slice(&0f32.to_le_bytes());
+        m.extend_from_slice(&0f32.to_le_bytes());
+        text(&mut m, "Guildmaster");
+        m.push(2);
+        for (name, lv) in [("Path", 40u8), ("Spark", 3)] {
+            text(&mut m, name);
+            m.extend_from_slice(&[lv, 60]);
+            text(&mut m, "");
+            text(&mut m, "");
+        }
+        m.extend_from_slice(&[QUEST_FLAG_LATER, QUEST_FLAG_ABILITY | QUEST_FLAG_LATER]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
+        let q = &s.quest_marks[0].quests;
+        assert!(q[0].later && !q[0].ability && q[1].later && q[1].ability, "{q:?}");
+        assert!(s.quest_marks[0].later(), "every quest for later: the mark's");
+        let n = m.len();
+        m[n - 2] = 0;
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m);
+        assert!(!s.quest_marks[0].later(), "the control: one to take now");
     }
 
     // The pet's effects (go-eqoa-server's 0x7E32/0x7E33): nothing asked with
@@ -5316,6 +6559,7 @@ mod tests {
         s.agree_group_effects(true);
         assert_eq!(answers(&mut s), [(251, vec![0xC0, 0x7E, 1, 0, 0, 0])], "asked once");
 
+        let icons = |s: &Session, id: u32| -> Vec<u32> { s.effects_of(id, s.group_effects_at).iter().map(|e| e.icon).collect() };
         let member = |m: &mut Vec<u8>, id: u32, icons: &[u32]| {
             m.extend_from_slice(&id.to_le_bytes());
             m.push(icons.len() as u8);
@@ -5327,12 +6571,13 @@ mod tests {
         member(&mut m, 100_001, &[0xA1B2_C3D4, 0x0BAD_F00D]);
         member(&mut m, 0x8000_1234, &[]);
         deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
-        assert_eq!(s.effects_of(100_001), [0xA1B2_C3D4, 0x0BAD_F00D], "in their order");
-        assert_eq!(s.effects_of(0x8000_1234), [] as [u32; 0], "a bare member");
-        assert_eq!(s.effects_of(7), [] as [u32; 0], "the control: one it left out has none");
+        assert_eq!(icons(&s, 100_001), [0xA1B2_C3D4, 0x0BAD_F00D], "in their order");
+        assert!(s.effects_of(100_001, s.group_effects_at + 3_600_000).iter().all(|e| e.left_ms == crate::buffs::NO_END && e.name.is_empty()), "version 1: no time, no name, never over");
+        assert_eq!(icons(&s, 0x8000_1234), [] as [u32; 0], "a bare member");
+        assert_eq!(icons(&s, 7), [] as [u32; 0], "the control: one it left out has none");
         deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 3].to_vec());
         assert_eq!(s.group_effects.len(), 2, "a short set is not taken");
-        assert_eq!(s.effects_of(100_001).len(), 2, "and the last kept");
+        assert_eq!(icons(&s, 100_001).len(), 2, "and the last kept");
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC1, 0x7E, 0]);
         assert!(s.group_effects.is_empty(), "out of the group: an empty set");
         deliver(&mut s, drdp::TYPE_GUARANTEED, m);
@@ -5346,6 +6591,121 @@ mod tests {
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC0, 0x7E, 1, 0, 0, 0]);
         s.agree_group_effects(true);
         assert_eq!(answers(&mut s), [(251, vec![0xC0, 0x7E, 1, 0, 0, 0])], "its offer answered");
+    }
+
+
+    // Version 2 of the members' effects (petition 2962): an offer of 2
+    // answered 2, a set read with each icon's time left and name (0: no end),
+    // counted down from when it came and an effect over left out, one with no
+    // end kept; a short version 2 set not taken. The control: a server
+    // offering 1 is answered 1 (above, `group_effects_offer_answer_and_set`),
+    // and an offer past what this client reads is answered with its newest.
+    #[test]
+    fn group_effects_version_2_names_and_times() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0xC0, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC0, 0x7E, 2, 0, 0, 0]);
+        s.agree_group_effects(true);
+        assert_eq!(answers(&mut s), [(251, vec![0xC0, 0x7E, 2, 0, 0, 0])], "offered 2, answered 2");
+
+        let fx = |m: &mut Vec<u8>, icon: u32, left: u32, name: &str| {
+            m.extend_from_slice(&icon.to_le_bytes());
+            m.extend_from_slice(&left.to_le_bytes());
+            m.push(name.len() as u8);
+            m.extend_from_slice(name.as_bytes());
+        };
+        let mut m = vec![0xC1, 0x7E, 1];
+        m.extend_from_slice(&100_001u32.to_le_bytes());
+        m.push(3);
+        fx(&mut m, 0xA1B2_C3D4, 90_000, "Courage");
+        fx(&mut m, 0x0BAD_F00D, 5_000, "Breeze");
+        fx(&mut m, 0x99, 0, "Marked");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
+        let at = s.group_effects_at;
+        let e = s.effects_of(100_001, at);
+        assert_eq!(e.iter().map(|e| (e.icon, e.left_ms, e.name.as_str())).collect::<Vec<_>>(),
+            [(0xA1B2_C3D4, 90_000, "Courage"), (0x0BAD_F00D, 5_000, "Breeze"), (0x99, crate::buffs::NO_END, "Marked")], "names and times, 0 no end");
+        let later = s.effects_of(100_001, at + 6_000);
+        assert_eq!(later.iter().map(|e| (e.icon, e.left_ms)).collect::<Vec<_>>(), [(0xA1B2_C3D4, 84_000), (0x99, crate::buffs::NO_END)], "counted down, Breeze over");
+        assert_eq!(s.effects_of(100_001, at.wrapping_sub(1_000))[0].left_ms, 90_000, "a clock before the set: no time gone");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 2].to_vec());
+        assert_eq!(s.effects_of(100_001, at).len(), 3, "a short set not taken, the last kept");
+
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC0, 0x7E, 9, 0, 0, 0]);
+        s.agree_group_effects(true);
+        assert_eq!(answers(&mut s), [(251, vec![0xC0, 0x7E, 2, 0, 0, 0])], "offered 9: answered the newest it reads");
+    }
+
+    // The player's effects on creatures (go-eqoa-server's 0x7EC2/0x7EC3):
+    // nothing asked with no offer (the control); an offer answered once; a set
+    // read whole (the wire's 0 as no end), each creature's effects counted down
+    // from when it came, one over left out, a creature it left out with none; a
+    // short set not taken; off, stopped and forgotten; a new connection asks
+    // nothing until it is offered again.
+    #[test]
+    fn npc_debuffs_offer_answer_and_set() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0xC2, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        s.agree_npc_debuffs(true);
+        assert_eq!(answers(&mut s), [], "no offer, nothing asked");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC2, 0x7E, 1, 0, 0, 0]);
+        s.agree_npc_debuffs(true);
+        s.agree_npc_debuffs(true);
+        assert_eq!(answers(&mut s), [(251, vec![0xC2, 0x7E, 1, 0, 0, 0])], "asked once");
+
+        let fx = |m: &mut Vec<u8>, icon: u32, whose: u8, left: u32, name: &str| {
+            m.extend_from_slice(&icon.to_le_bytes());
+            m.push(whose);
+            m.extend_from_slice(&left.to_le_bytes());
+            m.push(name.len() as u8);
+            m.extend_from_slice(name.as_bytes());
+        };
+        let mut m = vec![0xC3, 0x7E, 2];
+        m.extend_from_slice(&0x0133_E8A0u32.to_le_bytes());
+        m.push(3);
+        fx(&mut m, 0xA1B2_C3D4, NPC_DEBUFF_MINE, 50_000, "Weaken");
+        fx(&mut m, 0x0BAD_F00D, NPC_DEBUFF_PET, 900, "Pet Rot");
+        fx(&mut m, 0x0000_0042, NPC_DEBUFF_MERC, 0, "Forever");
+        m.extend_from_slice(&0x0200_0001u32.to_le_bytes());
+        m.push(0);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
+        let at = s.npc_debuffs_at;
+        let no_end = crate::buffs::NO_END;
+        assert_eq!(s.npc_debuffs[0].1[0].name, "Weaken");
+        assert_eq!(s.npc_debuffs_left(0x0133_E8A0, at), [(0xA1B2_C3D4, 50_000), (0x0BAD_F00D, 900), (0x42, no_end)], "as it came, 0 no end");
+        assert_eq!(s.npc_debuffs_left(0x0133_E8A0, at.wrapping_add(400)), [(0xA1B2_C3D4, 49_600), (0x0BAD_F00D, 500), (0x42, no_end)], "counted down");
+        assert_eq!(s.npc_debuffs_left(0x0133_E8A0, at.wrapping_add(900)), [(0xA1B2_C3D4, 49_100), (0x42, no_end)], "one over");
+        assert_eq!(s.npc_debuffs_left(0x0133_E8A0, at.wrapping_sub(5)), [(0xA1B2_C3D4, 50_000), (0x0BAD_F00D, 900), (0x42, no_end)], "a clock from before it: no time gone");
+        assert_eq!(s.npc_debuffs_left(0x0200_0001, at), [], "a bare creature");
+        assert_eq!(s.npc_debuffs_left(7, at), [], "the control: one it left out has none");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 3].to_vec());
+        assert_eq!(s.npc_debuffs.len(), 2, "a short set is not taken");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC3, 0x7E, 0]);
+        assert!(s.npc_debuffs.is_empty(), "every effect over: an empty set");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m);
+        s.agree_npc_debuffs(false);
+        assert_eq!(answers(&mut s), [(251, vec![0xC2, 0x7E, 0, 0, 0, 0])], "and stopped");
+        assert!(s.npc_debuffs.is_empty(), "off: the set forgotten");
+
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        s.agree_npc_debuffs(true);
+        assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xC2, 0x7E, 1, 0, 0, 0]);
+        s.agree_npc_debuffs(true);
+        assert_eq!(answers(&mut s), [(251, vec![0xC2, 0x7E, 1, 0, 0, 0])], "its offer answered");
     }
 
     // The number tags (go-eqoa-server's 0x7E38/0x7E39): nothing asked with no
@@ -5386,6 +6746,43 @@ mod tests {
         assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
     }
 
+    // Spell Effects (go-eqoa-server's 0x7EE8/0x7EE9): nothing told with no
+    // offer (the control); an offer told the number at once, a u8, and again
+    // only when it changes; the offer again told afresh; a new connection told
+    // nothing until it is offered again.
+    #[test]
+    fn spell_effects_offer_and_answer() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0xE9, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        s.agree_spell_effects(64);
+        assert_eq!(answers(&mut s), [], "no offer, nothing told");
+        assert!(!s.spell_effects_offer);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E]);
+        assert!(!s.spell_effects_offer, "a short offer is no offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E, 1]);
+        assert!(s.spell_effects_offer);
+        s.agree_spell_effects(64);
+        s.agree_spell_effects(64);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 64])], "told once");
+        s.agree_spell_effects(24);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 24])], "the PS2's: told");
+        s.agree_spell_effects(96);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 96])]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xE8, 0x7E, 1]);
+        s.agree_spell_effects(96);
+        assert_eq!(answers(&mut s), [(251, vec![0xE9, 0x7E, 96])], "a new offer is told again");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(!s.spell_effects_offer, "a new connection: no offer");
+        s.agree_spell_effects(40);
+        assert_eq!(answers(&mut s), [], "a new connection: nothing told before its offer");
+    }
+
     // The number tags' layout (go-eqoa-server's layout 2, the merc's bit): a
     // wanted answer names the layout read, the offer's when older (an offer of
     // 1, every server before, answered 1 as before), the newest this client
@@ -5393,7 +6790,7 @@ mod tests {
     // offer's, not a constant).
     #[test]
     fn number_tags_answer_names_the_layout() {
-        for (offer, want) in [(1u8, 1u8), (2, 2), (9, NUMBER_TAGS_LAYOUT), (0, 1)] {
+        for (offer, want) in [(1u8, 1u8), (2, 2), (3, 3), (9, NUMBER_TAGS_LAYOUT), (0, 1)] {
             let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
             deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x38, 0x7E, offer]);
@@ -5402,7 +6799,7 @@ mod tests {
             let got: Vec<_> = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0x39, 0x7E])).collect();
             assert_eq!(got, [(251, vec![0x39, 0x7E, want])], "offered {offer}");
         }
-        assert_eq!(NUMBER_TAGS_LAYOUT, 2);
+        assert_eq!(NUMBER_TAGS_LAYOUT, 3);
     }
 
     // The NPCs' body tints (go-eqoa-server's 0x7E3E-0x7E40): an offer is
@@ -5658,6 +7055,52 @@ mod tests {
         assert!(ev.is_empty(), "cut short: nothing: {ev:?}");
     }
 
+    /// The faction tracker: nothing asked before an offer (the control); after
+    /// it the name told at once as a wide string, again only when it changes, ""
+    /// to stop; another offer has it told afresh; the standing read as the
+    /// server writes it (go-eqoa-server's factionTrackBody), one of another
+    /// layout or cut short not taken.
+    #[test]
+    fn faction_track_offer_answer_and_standing() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<Vec<u8>> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.len() >= 2 && d[1] == 0x7E && d[0] == 0x87).map(|(_, d)| d).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let wide = |name: &str| {
+            let mut w = Writer::op(OP_FACTION_TRACK_ANSWER);
+            w.wide(name);
+            w.data
+        };
+        s.agree_faction_track("Citizens of Freeport");
+        assert_eq!(answers(&mut s), Vec::<Vec<u8>>::new(), "no offer, nothing asked");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x86, 0x7E]);
+        assert!(!s.faction_track_offer, "a short offer is no offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x86, 0x7E, 1]);
+        assert!(s.faction_track_offer);
+        s.agree_faction_track("Citizens of Freeport");
+        s.agree_faction_track("Citizens of Freeport");
+        assert_eq!(answers(&mut s), [wide("Citizens of Freeport")], "told once");
+        s.agree_faction_track("");
+        assert_eq!(answers(&mut s), [vec![0x87, 0x7E, 0, 0, 0, 0]], "none: an empty string");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x86, 0x7E, 1]);
+        s.agree_faction_track("");
+        assert_eq!(answers(&mut s), [vec![0x87, 0x7E, 0, 0, 0, 0]], "another offer: told afresh");
+        // layout 1, known, "Ab", -49 (zigzag 97)
+        let data = vec![0x88, 0x7E, 1, 1, 2, 0, 0, 0, b'A', 0, b'b', 0, 97];
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, data.clone());
+        assert!(matches!(&ev[..], [Event::FactionTrack { known: true, name, standing: -49 }] if name == "Ab"), "{ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, data[..data.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::FactionTrack { .. })), "cut short: {ev:?}");
+        let mut other = data.clone();
+        other[2] = 2;
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, other);
+        assert!(!ev.iter().any(|e| matches!(e, Event::FactionTrack { .. })), "another layout: {ev:?}");
+    }
+
     // The damage meter (go-eqoa-server's 0x7E3A-0x7E3D): nothing asked with no
     // offer (the control); an offer answered at once with what is wanted (0
     // too), a u8, and again only when that changes; the fight read as the server
@@ -5699,6 +7142,7 @@ mod tests {
         m.extend_from_slice(&body);
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
         let want = DpsMeter {
+            layout: 1,
             fight: 0x0102_0304,
             over: true,
             length_ms: 1500,
@@ -5706,17 +7150,147 @@ mod tests {
             count: 2,
             place: 1,
             lines: vec![
-                DpsLine { own: true, left: false, class: 3, damage: 1000, pet: 0, name: "Dab".into() },
-                DpsLine { own: false, left: true, class: 10, damage: 300, pet: 120, name: "Jib".into() },
+                DpsLine { own: true, left: false, class: 3, damage: 1000, pet: 0, name: "Dab".into(), ..Default::default() },
+                DpsLine { own: false, left: true, class: 10, damage: 300, pet: 120, name: "Jib".into(), ..Default::default() },
             ],
+            ..Default::default()
         };
         assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want), "{ev:?}");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 1].to_vec());
         assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "cut short: {ev:?}");
         let mut other = m.clone();
-        other[2] = 2;
+        other[2] = 3;
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, other);
         assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "another layout: {ev:?}");
+
+        // layout 2 (go-eqoa-server's TestDPSMeterLayoutTwoOnTheWire's bytes):
+        // the healing and power of all, the own places by each, each line's
+        // healing, its pet's share and its power
+        let body2 = [
+            2, 4, 3, 2, 1, 1, 0xDC, 5, 0, 0, 0x14, 5, 0, 0, 2, 0, 1, 0, 0xB6, 3, 0, 0, 40, 0, 0, 0, 2, 0, 2, 0, 2, //
+            1, 3, 0xE8, 3, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, b'D', b'a', b'b', //
+            2, 9, 0x2C, 1, 0, 0, 0x78, 0, 0, 0, 0x84, 3, 0, 0, 100, 0, 0, 0, 40, 0, 0, 0, 3, b'J', b'i', b'b',
+        ];
+        let mut m2 = vec![0x3C, 0x7E];
+        m2.extend_from_slice(&body2);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m2.clone());
+        let want2 = DpsMeter {
+            taken_total: 0,
+            taken_place: 0,
+            layout: 2,
+            fight: 0x0102_0304,
+            over: true,
+            length_ms: 1500,
+            total: 1300,
+            count: 2,
+            place: 1,
+            heal_total: 950,
+            power_total: 40,
+            heal_place: 2,
+            power_place: 2,
+            without_mercs: None,
+            merc_lines: Vec::new(),
+            lines: vec![
+                DpsLine { own: true, left: false, class: 3, damage: 1000, pet: 0, heal: 50, heal_pet: 0, power: 0, name: "Dab".into(), ..DpsLine::default() },
+                DpsLine { own: false, left: true, class: 9, damage: 300, pet: 120, heal: 900, heal_pet: 100, power: 40, name: "Jib".into(), ..DpsLine::default() },
+            ],
+        };
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want2), "layout 2: {ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m2[..m2.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "layout 2 cut short: {ev:?}");
+
+        // layout 3, byte for byte as go-eqoa-server's TestDPSMeterLayoutThreeOnTheWire
+        // writes it: each line its owner's name after its own, the merc's flagged
+        let mut m3 = vec![0x3C, 0x7E, 3, 4, 3, 2, 1, 1, 0xDC, 5, 0, 0, 0x14, 5, 0, 0, 2, 0, 1, 0, 0xB6, 3, 0, 0, 40, 0, 0, 0, 2, 0, 2, 0, 2];
+        m3.extend([1, 3, 0xE8, 3, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, b'D', b'a', b'b', 0]);
+        m3.extend([12, 9, 0x2C, 1, 0, 0, 0, 0, 0, 0, 0x84, 3, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 3, b'K', b'e', b'l', 3, b'D', b'a', b'b']);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m3.clone());
+        let want3 = DpsMeter {
+            layout: 3,
+            lines: vec![
+                DpsLine { own: true, class: 3, damage: 1000, heal: 50, name: "Dab".into(), ..DpsLine::default() },
+                DpsLine { class: 9, damage: 300, heal: 900, power: 40, name: "Kel".into(), merc: true, own_merc: true, owner: "Dab".into(), ..DpsLine::default() },
+            ],
+            ..want2.clone()
+        };
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want3), "layout 3: {ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m3[..m3.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "layout 3 cut short: {ev:?}");
+
+        // Same fixture as TestDPSMeterLayoutFourOnTheWire on the server.
+        let m4 = vec![
+            0x3C, 0x7E, 4, 4, 3, 2, 1, 1, 0xDC, 5, 0, 0, 0x14, 5, 0, 0, 2, 0, 1, 0,
+            0x2E, 4, 0, 0, 50, 0, 0, 0, 1, 0, 1, 0,
+            0xE8, 3, 0, 0, 170, 0, 0, 0, 10, 0, 0, 0, 1, 0, 2, 0, 2, 0, 2,
+            5, 3, 0xBC, 2, 0, 0, 120, 0, 0, 0, 50, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 3, b'D', b'a', b'b',
+            0x2C, 1, 0, 0, 0x84, 3, 0, 0, 40, 0, 0, 0,
+            2, 9, 0x2C, 1, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 3, b'J', b'i', b'b',
+        ];
+        let want4 = DpsMeter {
+            layout: 4, heal_total: 1070, power_total: 50, heal_place: 1, power_place: 1,
+            without_mercs: Some(DpsRankedTotals { totals: [1000, 170, 10], places: [1, 2, 2] }),
+            lines: vec![
+                DpsLine { own: true, class: 3, damage: 700, pet: 120, heal: 50, heal_pet: 10, name: "Dab".into(), merc_share: [300, 900, 40], ..DpsLine::default() },
+                DpsLine { left: true, class: 9, damage: 300, heal: 120, power: 10, name: "Jib".into(), ..DpsLine::default() },
+            ],
+            ..want2
+        };
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m4.clone());
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want4), "layout 4: {ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m4[..m4.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "layout 4 cut short: {ev:?}");
+
+        // Layout 5: layout 4 and its merc lines (TestDPSMeterLayoutFiveMercRows's
+        // on the server, the same rows with Dab's two mercs)
+        let mut m5 = m4.clone();
+        m5[2] = 5;
+        m5.extend([2u8,
+            4 | 8, 9, 200, 0, 0, 0, 0, 0, 0, 0, 0x84, 3, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 0, 3, b'K', b'e', b'l',
+            4 | 8, 0, 100, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, b'O', b'r', b'd',
+        ]);
+        let want5 = DpsMeter {
+            layout: 5,
+            merc_lines: vec![
+                DpsLine { class: 9, damage: 200, heal: 900, power: 40, name: "Kel".into(), merc: true, own_merc: true, owner: "Dab".into(), ..DpsLine::default() },
+                DpsLine { class: 0, damage: 100, pet: 10, name: "Ord".into(), merc: true, own_merc: true, owner: "Dab".into(), ..DpsLine::default() },
+            ],
+            ..want4.clone()
+        };
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m5.clone());
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want5), "layout 5: {ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m5[..m5.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "layout 5 cut short: {ev:?}");
+        let mut none = m4.clone();
+        none[2] = 5;
+        none.push(0);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, none);
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == DpsMeter { layout: 5, ..want4.clone() }), "layout 5 of no mercs: {ev:?}");
+
+        // Layout 6: layout 5 with the damage taken (TestDPSMeterLayoutSixFixture
+        // on the server, byte for byte)
+        let m6 = vec![
+            0x3C, 0x7E, 6, 4, 3, 2, 1, 1, 0xDC, 5, 0, 0, 0x14, 5, 0, 0, 2, 0, 1, 0,
+            0x2E, 4, 0, 0, 50, 0, 0, 0, 1, 0, 1, 0,
+            0xE8, 3, 0, 0, 170, 0, 0, 0, 10, 0, 0, 0, 1, 0, 2, 0, 2, 0,
+            0x54, 0x0B, 0, 0, 2, 0,
+            2,
+            5, 3, 0xBC, 2, 0, 0, 120, 0, 0, 0, 50, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 3, b'D', b'a', b'b',
+            0x2C, 1, 0, 0, 0x84, 3, 0, 0, 40, 0, 0, 0,
+            0x58, 2, 0, 0, 0x2C, 1, 0, 0,
+            2, 9, 0x2C, 1, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 3, b'J', b'i', b'b',
+            0xD0, 7, 0, 0, 0, 0, 0, 0,
+            2,
+            4 | 8, 9, 200, 0, 0, 0, 0, 0, 0, 0, 0x84, 3, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 0, 3, b'K', b'e', b'l', 0x2C, 1, 0, 0,
+            4 | 8, 0, 100, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, b'O', b'r', b'd', 0, 0, 0, 0,
+        ];
+        let mut want6 = DpsMeter { layout: 6, taken_total: 2900, taken_place: 2, ..want5.clone() };
+        (want6.lines[0].taken, want6.lines[0].taken_merc) = (600, 300);
+        want6.lines[1].taken = 2000;
+        want6.merc_lines[0].taken = 300;
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m6.clone());
+        assert!(matches!(&ev[..], [Event::DpsMeter(got)] if *got == want6), "layout 6: {ev:?}");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, m6[..m6.len() - 1].to_vec());
+        assert!(!ev.iter().any(|e| matches!(e, Event::DpsMeter(_))), "layout 6 cut short: {ev:?}");
 
         // the offer again (the next world entry): told afresh
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x3A, 0x7E, 1]);
@@ -5726,6 +7300,64 @@ mod tests {
         assert!(!s.dps_meter_offer, "a new connection: no offer");
         s.agree_dps_meter(true);
         assert!(!s.reset_dps_meter());
+        assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
+    }
+
+    // The DPS meter's answer names the layout offered, at most this client's
+    // newest (DPS_METER_LAYOUT): a server of layout 1 is answered 1, of 2 2, of
+    // 3 3, of 4 4, of 5 5, of 6 or above 6; off is 0 whatever was offered. A fresh
+    // connection each.
+    #[test]
+    fn dps_meter_answer_names_the_layout_offered() {
+        for (offer, answer) in [(1u8, 1u8), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (9, DPS_METER_LAYOUT)] {
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+            deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x3A, 0x7E, offer]);
+            assert_eq!(s.dps_meter_layout, offer);
+            s.agree_dps_meter(true);
+            s.flush();
+            let got: Vec<_> = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.len() >= 2 && d[1] == 0x7E && d[0] == 0x3B).collect();
+            assert_eq!(got, [(251, vec![0x3B, 0x7E, answer])], "offered {offer}");
+        }
+    }
+
+    // The Stat Window's figures (go-eqoa-server's 0x7E84/0x7E85): nothing
+    // asked with no offer; an offer of another layout is none; an offer
+    // answered with whether the window is open, again only when that changes;
+    // the figures taken only while asked, forgotten when closed; a new
+    // connection asks nothing until it is offered again.
+    #[test]
+    fn stat_figures_offer_answer_and_figures() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.len() >= 2 && d[1] == 0x7E && d[0] == 0x84).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let figures = vec![0x85, 0x7E, 4, 1, 12, 0, 0, 0, 2, 31, 0, 0, 0, 5, 4, 0, 0, 0, 6, 17, 0, 0, 0];
+        s.agree_stat_figures(true);
+        assert_eq!(answers(&mut s), [], "no offer, nothing asked");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x84, 0x7E, 2]);
+        assert!(!s.stat_figures_offer, "another layout is no offer");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x84, 0x7E, 1]);
+        assert!(s.stat_figures_offer);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, figures.clone());
+        assert!(!s.stat_figures.any(), "not asked: not taken");
+        s.agree_stat_figures(false);
+        assert_eq!(answers(&mut s), [(251, vec![0x84, 0x7E, 0])], "closed: told at once, 0");
+        s.agree_stat_figures(true);
+        s.agree_stat_figures(true);
+        assert_eq!(answers(&mut s), [(251, vec![0x84, 0x7E, 1])], "open: asked once");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, figures.clone());
+        assert_eq!((s.stat_figures.melee, s.stat_figures.ranged, s.stat_figures.defence), (Some([12, 31]), None, Some([4, 17])));
+        s.agree_stat_figures(false);
+        assert!(!s.stat_figures.any(), "closed: forgotten");
+        assert_eq!(answers(&mut s), [(251, vec![0x84, 0x7E, 0])]);
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(!s.stat_figures_offer, "a new connection: no offer");
+        s.agree_stat_figures(true);
         assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
     }
 
@@ -5743,6 +7375,9 @@ mod tests {
         assert_eq!(number_tag(&[0x41], true), Some(NumberTag { kind: 1, pet: false, merc: true }), "the merc's swing");
         assert_eq!(number_tag(&[0x46], true), Some(NumberTag { kind: 6, pet: false, merc: true }), "the merc's heal");
         assert_eq!(number_tag(&[0x40], true), None, "the merc's bit alone");
+        // layout 3: both bits, the merc's own pet's
+        assert_eq!(number_tag(&[0xC1], true), Some(NumberTag { kind: 1, pet: true, merc: true }), "the merc's pet's swing");
+        assert_eq!(number_tag(&[0xC0], true), None, "both bits alone");
         assert_eq!(number_tag(&[0x05], false), None, "no offer: a stray byte is no tag");
         assert_eq!(number_tag(&[], true), None);
         assert_eq!(number_tag(&[0x00], true), None);
@@ -5971,7 +7606,8 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the list answered nothing");
     }
 
-    // Creation's races (0x7E1E): the offer answered with 1 at once, and the races
+    // Creation's races (0x7E1E): the offer answered with 2 at once (version 2,
+    // the classes past the game's too: `CREATION_ANSWER`), and the races
     // (0x7E1F) kept on the session for the create pages, answering nothing and
     // passing nothing on. The controls: a session never offered one says nothing
     // and keeps none; an offer cut short or of 0 is not answered; races that do
@@ -5993,7 +7629,7 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the control: an offer of 0");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x1E, 0x7E, 1, 0, 0, 0]);
         assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
-        assert_eq!(answers(&mut s), [(251, vec![0x1E, 0x7E, 1, 0, 0, 0])]);
+        assert_eq!(answers(&mut s), [(251, vec![0x1E, 0x7E, 2, 0, 0, 0])]);
         let mut races = vec![0x1F, 0x7E, 1, 1, 1, 13, 2, 0, 0, 5, 10, 15, 0, 5, 0, 0x49, 0x7E, 0xE0, 0x08, 0x13, 0x6C, 0, 0, 0, 0];
         races.extend([6, b'G', b'o', b'b', b'l', b'i', b'n', 3, b'G', b'O', b'B', 4, 0, b'S', b'l', b'y', b'.']);
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, races);
@@ -6005,6 +7641,34 @@ mod tests {
         assert_eq!((g.like, g.class_mask, g.body_for(1), g.name.as_str(), g.desc.as_str()), (2, 0x7E49, 0x6C13_08E0, "Goblin", "Sly."));
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x1F, 0x7E, 1, 0, 1, 13]);
         assert_eq!(s.creation, Some(c), "the control: races cut short leave what was kept");
+    }
+
+    // The class labels (0x7E98): the offer answered with 1 at once, the list
+    // (0x7E99) kept on the session until the game takes it, passing nothing on.
+    // The controls: an offer of 0 is not answered; a list cut short keeps none.
+    #[test]
+    fn the_class_labels_offer_is_answered_and_its_list_kept() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x98, 0x7E, 0, 0, 0, 0]);
+        assert_eq!(answers(&mut s), [], "the control: an offer of 0");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x98, 0x7E, 1, 0, 0, 0]);
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(answers(&mut s), [(251, vec![0x98, 0x7E, 1, 0, 0, 0])]);
+        let mut list = vec![0x99, 0x7E];
+        list.extend(crate::classlabel::tests::list(&[(15, 8, "Totemcaller", "TOT", &["Totemguy"])]));
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, list.clone());
+        assert!(ev.is_empty(), "{ev:?}");
+        let l = s.class_labels.take().expect("kept");
+        assert_eq!(l["Totemguy"].long, "Totemcaller");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, list[..list.len() - 2].to_vec());
+        assert!(s.class_labels.is_none(), "the control: a list cut short keeps none");
     }
 
     fn ready_builder(w: &[crate::serverworlds::World]) -> std::sync::mpsc::Receiver<Vec<u8>> {
@@ -6287,6 +7951,61 @@ mod tests {
         assert_eq!(answers(&mut s), [], "the record answered nothing");
     }
 
+    // The bestiary (0x7EF4): the offer answered with 1 at once and kept, so a page
+    // may be asked for (0x7EF5, a u16); a page itself passed on for `bestiary`,
+    // answered with nothing. The controls: an offer cut short and an offer of 0 are
+    // neither answered nor kept, and a session never offered one asks nothing.
+    #[test]
+    fn the_bestiary_offer_is_answered() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        assert!(!s.ask_bestiary(0), "never offered: no ask");
+        assert_eq!(answers(&mut s), [], "never offered");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF4, 0x7E, 1, 0, 0]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF4, 0x7E, 0, 0, 0, 0]);
+        assert!(!s.bestiary, "the controls: cut short, or 0");
+        assert_eq!(answers(&mut s), []);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF4, 0x7E, 1, 0, 0, 0]);
+        assert!(ev.is_empty() && s.bestiary, "the offer is the session's: {ev:?}");
+        assert_eq!(answers(&mut s), [(251, vec![0xF4, 0x7E, 1, 0, 0, 0])]);
+        assert!(s.ask_bestiary(3));
+        assert_eq!(answers(&mut s), [(251, vec![0xF5, 0x7E, 3, 0])]);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xF5, 0x7E, 1, 0, 0]);
+        assert!(matches!(&ev[..], [Event::Opcode { op: OP_BESTIARY_DATA, data }] if data[..] == [1, 0, 0]), "{ev:?}");
+        assert_eq!(answers(&mut s), [], "the page answered nothing");
+    }
+
+    // The Board of Memories (0x7ED8): the offer answered with 3 at once (the window
+    // and the form); a part of its list (0x7ED9) passed on for `memoryboard`,
+    // answered with nothing. The
+    // controls: an offer cut short and an offer of 0 are not answered.
+    #[test]
+    fn the_memory_board_offer_is_answered() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 1, 0, 0]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 0, 0, 0, 0]);
+        assert_eq!(answers(&mut s), [], "cut short, or 0");
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD8, 0x7E, 1, 0, 0, 0]);
+        assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
+        assert_eq!(answers(&mut s), [(251, vec![0xD8, 0x7E, 3, 0, 0, 0])]);
+        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xD9, 0x7E, 1, 3, 0]);
+        assert!(matches!(&ev[..], [Event::Opcode { op: OP_MEMORY_BOARD_DATA, data }] if data[..] == [1, 3, 0]), "{ev:?}");
+        assert_eq!(answers(&mut s), [], "the list answered nothing");
+    }
+
     // Capes (0x7E25): the offer answered with 1 at once and kept; then the list's
     // capes (0x7E27, by server id) and those in view (0x7E26, by entity id) kept,
     // each message the whole of it, a style of 0 left out and a count of each.
@@ -6312,7 +8031,7 @@ mod tests {
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x67, 0x7E, 0, 0, 0, 0]);
         assert_eq!(answers(&mut s), [], "the controls: cut short, or 0");
         deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x67, 0x7E, 1, 0, 0, 0]);
-        assert_eq!(answers(&mut s), [(251, vec![0x67, 0x7E, 1, 0, 0, 0])]);
+        assert_eq!(answers(&mut s), [(251, vec![0x67, 0x7E, 2, 0, 0, 0])]);
         let mut m = OP_SELECT_INFO_DATA.to_le_bytes().to_vec();
         m.extend(crate::selectinfo::tests::sample());
         deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());

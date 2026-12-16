@@ -77,8 +77,17 @@
   <form id="gate" class="card" autocomplete="on">
     <h1>EverQuest Online Adventures</h1>
     <p class="lede">A client in your browser, from your own <i>Frontiers</i> disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game's own Station screen.</p>
+    <script>
+      // On eqoaclassic.com the page is the fan project's, not the game's own: its heading and
+      // first line say so (jib #1329 A8, 2026-12-08). Elsewhere (a local build) they stay.
+      if (/(^|\.)eqoaclassic\.com$/.test(location.hostname)) {
+        const g = document.getElementById('gate');
+        g.querySelector('h1').textContent = 'EQOA Classic: play in your browser';
+        g.querySelector('.lede').innerHTML = 'A fan-made client for <i>EverQuest Online Adventures: Frontiers</i>, run from your own disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game\'s own sign-in screen.';
+      }
+    </script>
     <div id="classic-account" hidden>
-      <p class="lede"><a class="link" href="https://eqoaclassic.com/terms?mode=create" target="_blank" rel="noopener">Create an account</a> or <a class="link" href="https://eqoaclassic.com/terms" target="_blank" rel="noopener">accept the Player Terms for your existing account</a> before game sign-in. <a class="link" href="https://eqoaclassic.com/privacy" target="_blank" rel="noopener">Privacy Notice</a></p>
+      <p class="lede" id="classic-terms" hidden><a class="link" href="https://eqoaclassic.com/terms?mode=create" target="_blank" rel="noopener">Create an account</a> or <a class="link" href="https://eqoaclassic.com/terms" target="_blank" rel="noopener">accept the Player Terms for your existing account</a> before signing in. <a class="link" href="https://eqoaclassic.com/privacy" target="_blank" rel="noopener">Privacy Notice</a></p>
       <p class="lede"><strong>Vanilla Test - Wipes</strong> (Live) characters and their progress will be wiped for testing. <strong>Sandbox Test - No Wipes</strong> (Heirloom) has no planned character wipes. Bugs or rollbacks can still erase progress on either server.</p>
     </div>
     <div class="online" id="online" hidden aria-live="polite"><span class="dot"></span><span id="online-text"></span></div>
@@ -136,6 +145,16 @@
   if (/(^|\.)eqoaclassic\.com$/i.test(location.hostname)) {
     document.getElementById('classic-account').hidden = false;
     document.getElementById('pw-link').hidden = false;
+    // The account server only serves these pages when Player Terms are enabled.
+    // Keep the test notice and password help available independently.
+    const terms = document.getElementById('classic-terms');
+    Promise.all(Array.from(terms.querySelectorAll('a'), (link) =>
+      fetch(link.href, { method: 'HEAD', cache: 'no-store', credentials: 'omit', redirect: 'error' })
+    )).then((pages) => {
+      if (pages.every((r) => r.status === 200 && /^text\/html\b/i.test(r.headers.get('content-type') || ''))) {
+        terms.hidden = false;
+      }
+    }).catch(() => {});
   }
   // a site that offers the PS2/PCSX2 loader at /ps2/ (eqoaclassic.com's EQOABOOT.ELF) is
   // linked from here; any other host shows nothing

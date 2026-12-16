@@ -726,7 +726,8 @@ impl Search {
             let c = UI_COLORS[(i == self.sel) as usize];
             w.text_box(vui, r, &e.name, 184, row, 110, 1, c, 2);
             w.text_box(vui, r, &race_short(art, e), 298, row, 84, 1, c, 2);
-            w.text_box(vui, r, &art.class_short[(e.class & 15) as usize], 386, row, 100, 1, c, 2);
+            let class = crate::classlabel::short(&e.name_string()).map_or_else(|| art.class_short[(e.class & 15) as usize].clone(), |s| s.encode_utf16().collect());
+            w.text_box(vui, r, &class, 386, row, 100, 1, c, 2);
             w.text_box(vui, r, &art.numbers[e.level as usize], 490, row, 92, 1, c, 2);
             if self.list_keys && i == self.sel {
                 w.tick_r(vui, r, 180, row, true);

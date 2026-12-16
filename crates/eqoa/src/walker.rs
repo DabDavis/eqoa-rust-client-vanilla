@@ -156,6 +156,11 @@ pub struct Walker {
     /// fall wholly in by its top (`jump::fall_by_top`), which a jump that
     /// reaches its top has already.
     in_jump: bool,
+    /// Feet on Slopes' fit of the character's legs (`feet`).
+    plant: crate::feet::Plant,
+    /// Freecam's camera while the mode is on (`freecam`): the view
+    /// drawn is its, the game's camera going on under it.
+    pub freecam: Option<crate::freecam::Cam>,
 }
 
 /// A jump's start speed upward (units a second): with the walk's own integrator,
@@ -508,7 +513,7 @@ impl Walker {
         cam.set_orbit_distance(dist);
         cam.set_orbit_angle_behind();
         let eye = cam.process(&mut scene);
-        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false }
+        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), freecam: None }
     }
 
     /// `Respawn`'s placing: the character stood at `pos` (on the ground
@@ -632,6 +637,11 @@ impl Walker {
         let lod = crate::lod::anim_level(&cs.h, &actor, &eye, crate::settings::client().lod);
         cs.h.process(lod, &self.anims);
         let model = cs.h.calc_trans_about_center(&actor, &self.anims);
+        // Feet on Slopes (`feet`): the legs fitted to the ground under each
+        // foot as drawn; on a floor, out of liquid, not in a jump or flying
+        let p = &self.cam.walk.phys;
+        let can = !self.flying && !self.in_jump && !cs.dead && !sea && p.flags & ON_FLOOR != 0 && p.flags & flags::LIQUID == 0;
+        self.plant.plant(cs, &model, can, self.anims.time, &mut crate::feet::world_ground(&mut self.scene));
         cs.h.set_blend_matrices();
         (model.to_cols(), cs.h.blend.iter().map(|m| m.to_cols()).collect())
     }
@@ -682,7 +692,26 @@ impl Walker {
         if self.flying {
             self.fly_pitch(c.walk_view.map(|v| v.tilt));
         }
+        // In the air against a wall or a slope (B1, `Move`'s bump, on no floor):
+        // the walk's `Run` and `Walk` thrust a body that has B1 as one on a
+        // floor, but `UpdatePhysics` damps it as one in the air (0.8 a second
+        // against the floor's 0.02), so each frame's run thrust (some 1.1 a
+        // frame) stays and the next adds to it: a jump into a wall or up a
+        // slope slid along it faster and faster, past 24 a second in a few
+        // jumps (Heirloom petition 3533). On a server that offers jumps the
+        // body in the air takes no thrust from the stick, as in the open air;
+        // elsewhere (no jumps, the game's walk) it is as it was.
+        let aloft = c.jumps && !self.flying && {
+            let p = &self.cam.walk.phys;
+            p.flags & flags::B1 != 0 && p.flags & (ON_FLOOR | flags::LIQUID) == 0
+        };
+        if aloft {
+            self.cam.walk.phys.flags &= !flags::B1;
+        }
         let changed = crate::controls::update_controls(self, keys, &c);
+        if aloft {
+            self.cam.walk.phys.flags |= flags::B1;
+        }
         if self.flying {
             self.fly_on_the_floor();
         }
@@ -709,8 +738,60 @@ impl Walker {
         } else {
             self.cam.effect.sample = next;
         }
+        self.freecam_frame(dt_s);
         self.keep_left();
         changed
+    }
+
+    /// Freecam (`freecam`): its camera begun as the mode comes on,
+    /// where the game's view is; stepped a frame `dt` seconds long on what
+    /// the viewer asked of it (`App::sticks`); and the view drawn made its,
+    /// but under the start menu's framing (camera style 1), which shows the
+    /// character as ever. Gone as the mode goes, the game's view drawn
+    /// again. A camera that cannot stay (the body moved out of its reach)
+    /// turns the mode off.
+    fn freecam_frame(&mut self, dt: f32) {
+        if !crate::freecam::on() {
+            self.freecam = None;
+            return;
+        }
+        let head = self.head();
+        let game = self.eye;
+        let actor = self.cam.walk.parm64;
+        let scene = &mut self.scene;
+        let c = self.freecam.get_or_insert_with(|| crate::freecam::Cam::start(&game, head, scene, actor));
+        c.under = game;
+        if !c.step(scene, head, actor, dt) {
+            self.freecam = None;
+            crate::freecam::set(false);
+            return;
+        }
+        if self.cam.camera_mode != 1 {
+            self.eye = c.eye();
+        }
+    }
+
+    /// Whether Freecam's view is the one drawn (`freecam`): its
+    /// camera up, and no start menu framing the character (camera style 1).
+    pub fn freecam_drawn(&self) -> bool {
+        self.freecam.is_some() && self.cam.camera_mode != 1
+    }
+
+    /// The character's head, where Freecam's reach is measured from and the
+    /// follow camera looks from (`render::Renderer::set_camera_focus`):
+    /// the walk's place as drawn, the camera's target height over it.
+    pub(crate) fn head(&self) -> Vec3 {
+        let p = &self.cam.walk.phys;
+        Vec3::new(p.position.x.0, (p.position.y + self.cam.target_height + p.height_offset).0, p.position.z.0)
+    }
+
+    /// Freecam ended here (a death): the game's view drawn again at
+    /// once, the mode off.
+    pub fn end_freecam(&mut self) {
+        if let Some(c) = self.freecam.take() {
+            self.eye = c.under;
+        }
+        crate::freecam::set(false);
     }
 
     /// The walk put back where the last console frame left it (`Kept`),
@@ -1109,14 +1190,31 @@ impl Walker {
     }
 
 
-    /// The projection and the view matrix through the game's camera: its far
-    /// plane the terrain profiles' at the eye (`CalcFarPlane`, through the
-    /// Extended page's Fog, `fog::far_plane`).
+    /// The projection and the view matrix the world is drawn through: the
+    /// game's camera at the Extended page's Field of View (`settings::fov`,
+    /// the game's 55 by default), its far plane the terrain profiles' at the
+    /// eye (`CalcFarPlane`, through the Extended page's Fog,
+    /// `fog::far_plane`). Everything that culls or projects what is drawn
+    /// (the scene's rooms and actors, flora, particles, shadows, lights, name
+    /// plates, damage numbers, the rings, the mouse) takes this one, so it
+    /// widens with the picture.
     pub fn view(&self, aspect: f32) -> (Mat4, Mat4) {
+        self.view_at(aspect, crate::settings::fov() as f32)
+    }
+
+    /// `view` at the game's own 55 degrees whatever Field of View says: what
+    /// the game measures through its camera (`TargetCentre`'s and
+    /// `CycleTarget`'s ranking off the centre line), so a wider view keeps
+    /// the console's picks.
+    pub fn game_view(&self, aspect: f32) -> (Mat4, Mat4) {
+        self.view_at(aspect, FOV)
+    }
+
+    fn view_at(&self, aspect: f32, fov: f32) -> (Mat4, Mat4) {
         let eye = Vec3::from(self.eye.position.to_array());
         let dir = Vec3::from(self.eye.direction.to_array());
         let far = crate::fog::far_plane(&self.scene, eye, crate::settings::fog());
-        (projection_to(aspect, far), glam::camera::rh::view::look_to_mat4(eye, dir.normalize_or(Vec3::Z), Vec3::Y))
+        (projection_at(aspect, far, fov), glam::camera::rh::view::look_to_mat4(eye, dir.normalize_or(Vec3::Z), Vec3::Y))
     }
 
     /// Where the camera is.
@@ -1168,15 +1266,23 @@ pub fn projection(aspect: f32) -> Mat4 {
 
 /// `projection` ending at `far` (the game's far plane, `fog::far_plane`).
 pub fn projection_to(aspect: f32, far: f32) -> Mat4 {
-    glam::camera::rh::proj::directx::perspective(fov_y(aspect), FRAME_ASPECT * aspect * 0.75, 0.3, far)
+    projection_at(aspect, far, FOV)
 }
 
-/// The height's field of view for a window `aspect` wide, in radians: the
-/// game's 55 degrees in a 4:3 window or a wider one; in a narrower one what
-/// keeps the 4:3 picture's view across the width (the frame fits the width
-/// there, `render::ui`), 55 degrees over the frame's height in the middle.
-fn fov_y(aspect: f32) -> f32 {
-    let fov = FOV.to_radians();
+/// `projection_to` with `fov` degrees up a 4:3 picture's height in place of
+/// the game's 55 (the Extended page's Field of View): the same matrix,
+/// every bit, at `FOV`; Hor+ past 4:3 and the width kept below it as ever.
+pub fn projection_at(aspect: f32, far: f32, fov: f32) -> Mat4 {
+    glam::camera::rh::proj::directx::perspective(fov_y(aspect, fov), FRAME_ASPECT * aspect * 0.75, 0.3, far)
+}
+
+/// The height's field of view for a window `aspect` wide, in radians: `fov`
+/// degrees (the game's 55) in a 4:3 window or a wider one; in a narrower one
+/// what keeps the 4:3 picture's view across the width (the frame fits the
+/// width there, `render::ui`), `fov` degrees over the frame's height in the
+/// middle.
+fn fov_y(aspect: f32, fov: f32) -> f32 {
+    let fov = fov.to_radians();
     if aspect >= 4.0 / 3.0 {
         return fov;
     }
@@ -1238,10 +1344,109 @@ mod view_tests {
             assert!(x > 1.2, "the control: the height's 55 degrees put the game's side at {x}");
         }
         // continuous at 4:3, and a 4:3 window is the game's
-        assert_eq!(fov_y(4.0 / 3.0), FOV.to_radians());
-        assert!((fov_y(4.0 / 3.0 - 1e-6) - FOV.to_radians()).abs() < 1e-5);
+        assert_eq!(fov_y(4.0 / 3.0, FOV), FOV.to_radians());
+        assert!((fov_y(4.0 / 3.0 - 1e-6, FOV) - FOV.to_radians()).abs() < 1e-5);
         assert_eq!(projection(640.0 / 480.0), glam::camera::rh::proj::directx::perspective(FOV.to_radians(), FRAME_ASPECT * (640.0 / 480.0) * 0.75, 0.3, 6000.0));
     }
+
+    /// Field of View at the game's 55 (`settings::FOV_GAME`, the default)
+    /// is the matrix the world was drawn through before the row, every bit,
+    /// at every window's shape and far plane; the walker's own `view` at the
+    /// default is its `game_view`. The control: a degree more is not.
+    #[test]
+    fn the_games_field_of_view_leaves_the_projection_as_it_was() {
+        crate::settings::testing::reset(false);
+        assert_eq!(crate::settings::fov(), crate::settings::FOV_GAME);
+        let before = |aspect: f32, far: f32| {
+            let fov = FOV.to_radians();
+            let y = if aspect >= 4.0 / 3.0 { fov } else { 2.0 * ((fov * 0.5).tan() * (4.0 / 3.0) / aspect).atan() };
+            glam::camera::rh::proj::directx::perspective(y, FRAME_ASPECT * aspect * 0.75, 0.3, far)
+        };
+        for aspect in [4.0 / 3.0, 16.0 / 9.0, 21.0 / 9.0, 1707.0 / 932.0, 798.0 / 828.0, 9.0 / 16.0] {
+            for far in [300.0, 800.0, 6000.0] {
+                let want = before(aspect, far);
+                assert_eq!(projection_to(aspect, far).to_cols_array().map(f32::to_bits), want.to_cols_array().map(f32::to_bits), "{aspect} {far}");
+                assert_eq!(projection_at(aspect, far, crate::settings::fov() as f32).to_cols_array().map(f32::to_bits), want.to_cols_array().map(f32::to_bits), "{aspect} {far}: the setting's");
+                assert_ne!(projection_at(aspect, far, 56.0), want, "the control: 56 degrees");
+            }
+        }
+    }
+
+    /// A wider Field of View: the picture's top at the wider angle's, its
+    /// side that times the frame's 10/7 times the window's over 4:3 (Hor+
+    /// kept), a narrower window's width kept at it; and the frustum the
+    /// culling takes (`particles::frustum`, which flora, particles, shadows
+    /// and lights cull by; the rooms' and actors' walk unprojects the same
+    /// matrix, `shadows::game_camera`) is that same projection's: a point just inside the wide
+    /// picture's edge, outside the game's 55, is kept, one just past it is
+    /// not. The control: the game's frustum culls the first.
+    #[test]
+    fn a_wider_field_of_view_widens_the_culling_with_the_picture() {
+        for fov in [crate::settings::FOV_MIN as f32, 75.0, crate::settings::FOV_MAX as f32] {
+            let t = (fov.to_radians() * 0.5).tan();
+            for aspect in [4.0f32 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+                let p = projection_at(aspect, 6000.0, fov);
+                let across = t * FRAME_ASPECT * aspect * 0.75;
+                let (x, y) = ndc(p, across, t);
+                assert!((x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4, "{fov} at {aspect}: ({x}, {y})");
+                let planes = crate::particles::frustum(p);
+                let inside = |v: Vec3| planes.iter().all(|pl| pl.dot(v.extend(1.0)) >= 0.0);
+                // 100 ahead, at 0.99 and 1.01 of the picture's side and top
+                for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    let at = |k: f32| Vec3::new(dx * across * k * 100.0, dy * t * k * 100.0, -100.0);
+                    assert!(inside(at(0.99)), "{fov} at {aspect}: kept just inside ({dx}, {dy})");
+                    assert!(!inside(at(1.01)), "{fov} at {aspect}: culled just past ({dx}, {dy})");
+                }
+                let game = crate::particles::frustum(projection_to(aspect, 6000.0));
+                let edge = Vec3::new(across * 0.99 * 100.0, 0.0, -100.0);
+                let game_keeps = game.iter().all(|pl| pl.dot(edge.extend(1.0)) >= 0.0);
+                assert_eq!(game_keeps, fov < FOV, "{fov} at {aspect}: the control, the game's frustum at the wide edge");
+            }
+            // a narrower window keeps the width at the wider angle
+            let tall = projection_at(540.0 / 960.0, 6000.0, fov);
+            let (x, _) = ndc(tall, t * FRAME_ASPECT, t);
+            assert!((x - 1.0).abs() < 1e-4, "{fov}: a narrow window's side at {x}");
+        }
+    }
+}
+
+/// Strafe Speed's Match Forward (Live petition 5633: "a way to increase
+/// strafe speed? It is super slow"): `VIWalkControl::Move` as the game runs it
+/// (`WalkControl::move_stick`, untouched), then the sidestep's thrust topped up
+/// from the walk's to the pace forward would go. The game's `Run` pushes a
+/// sidestep at the run's pace only while running forward too; alone, or
+/// beside a step back, at the walk's (its `else`), so a sidestep goes at 3 where
+/// a run goes 8.8. Here, where the stick runs (past `m_runThreshold`) and its
+/// forward part does not, the side part gets what `Run` gives forward: the
+/// run's on land (the walk's in mud, `SLOW_RUN`), the run's in water, the
+/// walk's in mud's liquid. Walking (under the threshold, or `Walk` itself), the
+/// game's. The pace is the server's own run speed (0x00F8), so its movement
+/// check (go-eqoa-server's `movecheck`, a distance per second at the run speed
+/// whatever the way) takes it as any run.
+pub fn move_stick_matched(w: &mut WalkControl<Ee>, x: F<Ee>, y: F<Ee>) {
+    use flags::{AT_MUD_SURFACE, B1, IN_MUD, LIQUID, SLOW_RUN};
+    w.move_stick(x, y);
+    let mut v = vi::vect::Vect2::new(x, y);
+    let m = v.magnitude();
+    if !(w.move_deadzone < m && w.run_threshold < m) {
+        return;
+    }
+    v.normalize();
+    let f = w.phys.flags;
+    // `Run`'s own case: running forward, the side already at the run's pace;
+    // nothing pushes off a floor or out of a liquid
+    if w.run_threshold < v.x || f & (ON_FLOOR | B1 | LIQUID) == 0 {
+        return;
+    }
+    let forward = if f & LIQUID == 0 {
+        if f & SLOW_RUN == 0 { w.run_accel } else { w.walk_accel }
+    } else if f & (IN_MUD | AT_MUD_SURFACE) == 0 {
+        w.run_accel
+    } else {
+        w.walk_accel
+    };
+    let right = w.right;
+    w.phys.force.add_scaled(&right, (forward - w.walk_accel) * v.y);
 }
 
 impl crate::controls::Walk for Walker {
@@ -1267,7 +1472,12 @@ impl crate::controls::Walk for Walker {
         !self.flying && self.cam.walk.is_at_liquid_surface()
     }
     fn move_stick(&mut self, x: F<Ee>, y: F<Ee>) {
-        self.cam.walk.move_stick(x, y);
+        // Strafe Speed's Match Forward (Live petition 5633), else the game's
+        if crate::settings::strafe_match() {
+            move_stick_matched(&mut self.cam.walk, x, y);
+        } else {
+            self.cam.walk.move_stick(x, y);
+        }
     }
     fn walk(&mut self, x: F<Ee>, y: F<Ee>) {
         self.cam.walk.walk(x, y);
@@ -1428,7 +1638,8 @@ pub(crate) mod tests {
     /// The disc's TUNARIA.ESF with the zones round (x, z) read and the
     /// collision world made; None without `run/eqoa.iso`.
     pub(crate) fn tunaria_round(x: f32, z: f32) -> Option<World<Ee>> {
-        let iso = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let iso = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso"));
         if !iso.exists() {
             eprintln!("SKIP: no run/eqoa.iso");
             return None;
@@ -3541,6 +3752,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// Jumps into the rocks south of the road at (19323, 30480), the spot of
+    /// Heirloom petition 3533 ("When jumping against walls and inclines, player
+    /// speed while airborne is increased exponentially"), run at for 5 s with a
+    /// jump asked every third frame, at the console's rate and drawn at 144: the
+    /// body slides along them in the air (B1 on no floor) many frames, and its
+    /// speed stays the run's: its velocity never past the run speed, and no
+    /// half second moving farther than the run speed allows. Before the fix the
+    /// run's thrust stayed in the air's damping and grew 1.1 a frame, to 24 a
+    /// second and 29 drawn. The control: the jumps were taken (it left the
+    /// floor) and it met the rocks in the air.
+    #[test]
+    fn a_jump_against_a_wall_or_a_slope_keeps_the_run_speed() {
+        let go = Controls { fwd: 1.0, ..Default::default() };
+        let (x, z, heading) = (19330.0f32, 30470.0f32, 14.0 * std::f32::consts::PI / 8.0);
+        for hz in [1000.0 / CONSOLE_FRAME_MS, 144.0] {
+            let Some(mut world) = tunaria_round(x, z) else { return };
+            let sy = floor_under(&mut world, x, z, 56.0, 8.0).expect("the ground there");
+            let mut w = Walker::arrive(world, Spawn { pos: [x, sy, z], heading, placing: Placing::AsGiven });
+            w.cam.set_camera_mode(2);
+            let run = w.cam.walk.run_speed.0;
+            let t0 = w.scene.time;
+            let (mut fastest, mut window, mut against, mut aloft) = (0.0f32, 0.0f32, 0, 0);
+            let mut trail: Vec<(i64, f32, f32)> = Vec::new();
+            for k in 1..=(hz * 5.0) as u64 {
+                let now = drawn_at(t0, hz, 0.0, k);
+                if k % 3 == 0 {
+                    w.ask_jump();
+                }
+                w.frame_with(go.axes(), now, &jumper(), true);
+                let p = w.cam.walk.phys;
+                fastest = fastest.max((p.velocity.x.0.powi(2) + p.velocity.z.0.powi(2)).sqrt());
+                aloft += (p.flags & ON_FLOOR == 0) as u32;
+                against += (p.flags & (ON_FLOOR | flags::B1) == flags::B1) as u32;
+                trail.push((now, p.position.x.0, p.position.z.0));
+                if let Some(o) = trail.iter().find(|q| now - q.0 <= 500)
+                    && now - o.0 >= 400
+                {
+                    let d = ((p.position.x.0 - o.1).powi(2) + (p.position.z.0 - o.2).powi(2)).sqrt();
+                    window = window.max(d * 1000.0 / (now - o.0) as f32);
+                }
+            }
+            eprintln!("{hz:.0} Hz: fastest {fastest:.2}, over half a second {window:.2}, run {run}; {aloft} frames aloft, {against} against the rocks");
+            assert!(aloft > 10 && against > 3, "{hz} Hz, the control: jumps into the rocks ({aloft} aloft, {against} against)");
+            assert!(fastest <= run + 0.05, "{hz} Hz: the velocity {fastest} past the run speed {run}");
+            assert!(window <= run + 0.05, "{hz} Hz: {window} a second over half a second, past the run speed {run}");
+        }
+    }
+
     /// With nobody jumping the walk is as it was: a run with a turn, drawn at
     /// 165, from a client that may jump keeps every console frame bit for bit as
     /// one that may not (the game's walk, untouched). The control: a jump asked
@@ -3557,5 +3816,81 @@ pub(crate) mod tests {
         let Some(plain) = frames(&crate::controls::Client::default(), -1) else { return };
         assert_eq!(frames(&jumper(), -1).unwrap(), plain, "a client that may jump, not jumping");
         assert_ne!(frames(&jumper(), 1500).unwrap().1, plain.1, "the control: a jump asked");
+    }
+}
+
+#[cfg(test)]
+mod strafe_tests {
+    use super::*;
+    use vi::walk::flags::{IN_MUD, IN_WATER, SLOW_RUN};
+
+    /// The thrust a stick (x forward, y right) gives a body with `flags`, the
+    /// game's or Match Forward's: its part along Right and along Forward.
+    fn thrust(matched: bool, flags: u32, x: f32, y: f32) -> (f32, f32) {
+        let mut w = WalkControl::<Ee>::default();
+        w.init_parms();
+        w.init_intermediate();
+        w.phys.flags = flags;
+        let (x, y) = (F::new(x), F::new(y));
+        if matched {
+            move_stick_matched(&mut w, x, y);
+        } else {
+            w.move_stick(x, y);
+        }
+        let dot = |d: Vect3<Ee>| w.phys.force.x.0 * d.x.0 + w.phys.force.y.0 * d.y.0 + w.phys.force.z.0 * d.z.0;
+        (dot(w.right), dot(w.forward))
+    }
+
+    /// Strafe Speed (Live petition 5633): the game's sidestep alone pushes at
+    /// the walk's pace (its `Run`'s `else`); Match Forward's at the run's, so
+    /// its terminal speed is the run speed. Running forward, walking, and off
+    /// the floor, both are the game's bit for bit (the controls); in mud (and
+    /// `SLOW_RUN`) the walk's, in water the run's, as forward goes there.
+    #[test]
+    fn match_forward_sidesteps_at_the_forward_pace() {
+        let mut w = WalkControl::<Ee>::default();
+        w.init_parms();
+        w.init_intermediate();
+        let (walk, run) = (w.walk_accel.0, w.run_accel.0);
+        assert!((run / walk - vi::walk::RUN_SPEED / 3.0).abs() < 1e-4, "the accelerations go as the speeds: {run} / {walk}");
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3 * b.abs().max(1.0);
+        // the game's: a sidestep alone at the walk's
+        let (side, fwd) = thrust(false, ON_FLOOR, 0.0, 1.0);
+        assert!(near(side, walk) && fwd.abs() < 1e-3, "the game's sidestep: {side} (walk {walk})");
+        // Match Forward: at the run's, either way
+        let (side, fwd) = thrust(true, ON_FLOOR, 0.0, 1.0);
+        assert!(near(side, run) && fwd.abs() < 1e-3, "matched: {side} (run {run})");
+        let (side, _) = thrust(true, ON_FLOOR, 0.0, -1.0);
+        assert!(near(side, -run), "matched, the other way: {side}");
+        // a step back and aside: its side part at the run's, its back part the game's
+        let (side, back) = thrust(true, ON_FLOOR, -0.7071, 0.7071);
+        let (_, back_game) = thrust(false, ON_FLOOR, -0.7071, 0.7071);
+        assert!(near(side, run * 0.7071) && back == back_game, "back and aside: {side}, {back} (game {back_game})");
+        // the controls: the game's bit for bit where it already runs, walks, or cannot push
+        for (flags, x, y, what) in [(ON_FLOOR, 1.0, 0.0, "a run forward"), (ON_FLOOR, 0.7071, 0.7071, "forward and aside"), (ON_FLOOR, 0.0, 0.5, "a walk's stick aside"), (0, 0.0, 1.0, "in the air")] {
+            assert_eq!(thrust(true, flags, x, y), thrust(false, flags, x, y), "{what}");
+        }
+        // as forward goes: the walk's in mud and where the run is slowed, the run's in water
+        assert!(near(thrust(true, ON_FLOOR | SLOW_RUN, 0.0, 1.0).0, walk), "SLOW_RUN");
+        assert!(near(thrust(true, IN_WATER, 0.0, 1.0).0, run), "in water");
+        assert!(near(thrust(true, IN_MUD, 0.0, 1.0).0, walk), "in mud");
+    }
+
+    /// The setting picks the walk's path: the game's unless Match Forward is
+    /// on, and never where the server turns the automation off
+    /// (`qol::AUTO_CAST`).
+    #[test]
+    fn strafe_speed_is_the_settings_and_locked_with_the_automation() {
+        crate::settings::testing::reset(false);
+        assert!(!crate::settings::strafe_match(), "Retail by default");
+        let mut c = crate::settings::client();
+        c.strafe_match = true;
+        crate::settings::set_client(c);
+        assert!(crate::settings::strafe_match());
+        crate::settings::qol::set_off(crate::settings::qol::AUTO_CAST);
+        assert!(!crate::settings::strafe_match(), "the game's own UI: Retail");
+        crate::settings::qol::set_off(0);
+        assert!(crate::settings::strafe_match(), "the player's choice kept");
+        crate::settings::testing::reset(false);
     }
 }

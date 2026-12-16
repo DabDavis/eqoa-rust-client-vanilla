@@ -13,9 +13,12 @@ impl Play {
         crate::settings::buff_window() && self.session.buffs_on()
     }
 
-    /// The set now, each with its time left.
+    /// The set now, each with its time left; a vampire's blood first (Blood
+    /// Count, `buffwnd::blood_line`).
     fn buff_lines(&self) -> Vec<Line> {
-        self.session.buffs_left(self.session.now())
+        let set = self.session.buffs_left(self.session.now());
+        let blood = crate::settings::blood_count().then(|| crate::buffwnd::blood_line(self.abilities.values().map(|a| a.name.as_str()), &self.dump.inventory.items)).flatten();
+        blood.into_iter().chain(set).collect()
     }
 
     /// The bar takes the d-pad (R2 held and L2, the keyboard's C and Z), or lets it go when it
@@ -104,9 +107,27 @@ impl Play {
     /// the effects' piece's place (`hudlayout`).
     pub(super) fn draw_buffs(&mut self, vui: &vi::ui::Vui, r: &mut crate::ui::UiRaster) {
         let lines = self.buff_lines();
-        let now = self.session.now() as i64;
         let pieces = self.buffs.pieces(vui, &lines, crate::settings::pet_effects(), [0.0; 2]);
         crate::hud::draw_fx_pieces(vui, r, &pieces, 1.0);
-        self.buffs.draw_info(vui, r, now);
+        if crate::settings::buff_timers() {
+            crate::hud::draw_icon_times(r, &self.buffs.timers(), crate::hud::IconTimes::Buffs);
+        }
+        crate::hud::draw_icon_stacks(r, &self.buffs.stacks());
+    }
+
+    /// The lit or hovered buff's name box (`BuffWnd::draw_info`), after the
+    /// rest of the HUD so no bar covers it (petition 2944), in the effects'
+    /// piece's place but not counted in it.
+    pub(super) fn draw_buff_info(&mut self, vui: &vi::ui::Vui, r: &mut crate::ui::UiRaster) {
+        let now = self.session.now() as i64;
+        crate::hud::draw_effect_tooltip(r, crate::hudlayout::Piece::Effects, |r, screen| self.buffs.draw_info(vui, r, now, screen));
+    }
+
+    /// The mouse moved to frame point `f` (none: it left the window): the
+    /// buff under it named (`BuffWnd::hover`, petition 2924), where the bar
+    /// is up in play and the HUD shown.
+    pub(super) fn buff_hover(&mut self, f: Option<[f32; 2]>) {
+        let up = matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.buff_window_on() && crate::influence::shown(self.mode);
+        self.buffs.hover(f.filter(|_| up));
     }
 }

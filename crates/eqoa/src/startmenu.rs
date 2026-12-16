@@ -433,7 +433,8 @@ impl MainMenu {
                 vui.blit_bar(r, &word(menu.x04), white, [(640 - w) / 2, 8], 33, 34, w, 0, 1.0, 0, true);
             }
         } else if !self.sub2 {
-            let class = vui.words.get(165 + st.class.clamp(0, 14), vui.language).to_string();
+            // your own class, a class the game does not have by the server's word (`classlabel`)
+            let class = crate::classlabel::long(&st.name).unwrap_or_else(|| vui.words.get(165 + st.class.clamp(0, 14), vui.language).to_string());
             let s = wide(&format!("{}: {} {} {}", st.name, vui.words.get(503, vui.language), st.level, class));
             let w = vui.string_width(r, &s) + 64;
             vui.blit_bar(r, &s, white, [(640 - w) / 2, 8], 33, 34, w, 0, 1.0, 0, true);
@@ -1024,12 +1025,17 @@ impl StartData {
     /// `DoAction` 0xAB000001) and Surrender (1865, 0xAB000002)), put in every
     /// Community menu (title word 420) or taken out. The disc has none; the
     /// client shows it while the server lets the player duel (`duelplay`).
-    pub fn set_duels(&mut self, on: bool) {
-        use crate::client_image::MenuEntry;
+    pub fn set_duels(&mut self, on: bool, arena: bool) {
+        use crate::client_image::{Label, MenuEntry};
         let duel = *self.duel_menu.get_or_insert_with(|| {
             let entry = |word: i32, msg: u32| MenuEntry { word, msg, id: 0, ..Default::default() };
             self.menus.push(Menu { x00: -1, x04: 1864, entries: vec![entry(86, crate::duel::MSG_INVITE), entry(1865, crate::duel::MSG_SURRENDER)] })
         });
+        let msg = crate::duel::MSG_INSTANCED;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide("Instanced duel"), ..Default::default() });
+        let entries = &mut self.menus.list[duel].entries;
+        entries.retain(|entry| entry.msg != msg);
+        if arena { entries.insert(1, MenuEntry { msg, id: 0, ..Default::default() }); }
         for m in self.menus.list.iter_mut().filter(|m| m.x04 == 420) {
             let at = m.entries.iter().position(|e| e.sub == Some(duel));
             match (on, at) {
@@ -1054,6 +1060,26 @@ impl StartData {
         use crate::client_image::{Label, MenuEntry};
         let msg = crate::record::MSG_RECORD;
         self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::record::ENTRY), ..Default::default() });
+        for m in self.menus.list.iter_mut().filter(|m| m.x04 == 415) {
+            let at = m.entries.iter().position(|e| e.msg == msg);
+            match (on, at) {
+                (true, None) => m.entries.push(MenuEntry { msg, id: 0, ..Default::default() }),
+                (false, Some(k)) => {
+                    m.entries.remove(k);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Character > Bestiary (`bestiary`), the client's own entry, put last in every
+    /// Character menu (title word 415), after Combat Record when it is there, or taken
+    /// out. Its words are set at run time (`Menus::labels`): the game has none. The
+    /// client shows it while the server offers the bestiary (`bestiaryplay`).
+    pub fn set_bestiary(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::bestiary::MSG_BESTIARY;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::bestiary::ENTRY), ..Default::default() });
         for m in self.menus.list.iter_mut().filter(|m| m.x04 == 415) {
             let at = m.entries.iter().position(|e| e.msg == msg);
             match (on, at) {
@@ -1159,6 +1185,22 @@ impl StartData {
     pub fn pick(&mut self, bank: bool, expansion: u32) {
         let k = bank as usize * 2 + (expansion & 2 != 0) as usize;
         self.menu.main.menu = self.tables[k];
+    }
+
+    /// The owner's mercenary menu, immediately below Inventory on every
+    /// retail/expansion/bank/GM root. Offered servers alone get the entry.
+    pub fn set_native_mercenaries(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::mercenarymenu::MESSAGE;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide("Mercenaries"), ..Default::default() });
+        let roots: std::collections::BTreeSet<_> = self.tables.iter().chain(&self.tables_test).copied().collect();
+        for root in roots {
+            let entries = &mut self.menus.list[root].entries;
+            entries.retain(|e| e.msg != msg);
+            if on && let Some(at) = entries.iter().position(|e| e.msg == 0x0200_0000) {
+                entries.insert(at + 1, MenuEntry { msg, id: 0, ..Default::default() });
+            }
+        }
     }
 
     /// `pick`, with the first entry (TEST) kept when `test`
@@ -1587,6 +1629,30 @@ pub(crate) mod tests {
         assert_eq!(d.bounds[0].map(|b| b[1] - b[0] >= 0), Some(true));
     }
 
+    #[test]
+    fn mercenary_entry_follows_inventory_on_every_root() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let roots: std::collections::BTreeSet<_> = d.tables.iter().chain(&d.tables_test).copied().collect();
+        let originals: Vec<_> = roots.iter().map(|i| d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>()).collect();
+        d.set_native_mercenaries(true);
+        d.set_native_mercenaries(true);
+        for i in &roots {
+            let entries = &d.menus.list[*i].entries;
+            let inventory = entries.iter().position(|e| e.msg == 0x0200_0000).expect("Inventory on the root");
+            assert_eq!(entries[inventory + 1].msg, crate::mercenarymenu::MESSAGE);
+            assert_eq!(entries.iter().filter(|e| e.msg == crate::mercenarymenu::MESSAGE).count(), 1);
+        }
+        d.set_native_mercenaries(false);
+        for (i, original) in roots.iter().zip(originals) {
+            assert_eq!(d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>(), original);
+        }
+    }
+
     /// Character > Combat Record: put last in the Character menu on every table
     /// (on the disc Summary and Tradeskills, Class Mastery and Factions with the
     /// expansion's, the control), with
@@ -1621,6 +1687,36 @@ pub(crate) mod tests {
             let ch = root.entries.iter().find(|e| e.word == 415).and_then(|e| e.sub).expect("Character in the root");
             assert_eq!(d.menus.list[ch].entries.last().map(|e| e.msg), Some(msg), "reached from table {bank} {x}");
         }
+        d.set_record(false);
+        assert_eq!(character(&d), disc, "taken out");
+    }
+
+    /// Character > Bestiary: put last in the Character menu on every table, after
+    /// Combat Record when it is there, once however often it is set, its words set at
+    /// run time; taken out again, the record's entry left (the control: the disc's
+    /// Character menu). Needs `run/client.bin` (SKIPs without).
+    #[test]
+    fn the_bestiary_entry_goes_in_character() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let character = |d: &StartData| -> Vec<Vec<u32>> {
+            d.menus.list.iter().filter(|m| m.x04 == 415).map(|m| m.entries.iter().map(|e| e.msg).collect()).collect()
+        };
+        let disc = character(&d);
+        d.set_record(true);
+        d.set_bestiary(true);
+        d.set_bestiary(true);
+        let (rec, msg) = (crate::record::MSG_RECORD, crate::bestiary::MSG_BESTIARY);
+        for (m, before) in character(&d).iter().zip(&disc) {
+            assert_eq!(m.len(), before.len() + 2, "once");
+            assert_eq!(m[m.len() - 2..], [rec, msg], "after Combat Record, last");
+        }
+        assert_eq!(d.menus.labels.get(&(msg, 0)).map(|l| String::from_utf16_lossy(&l.text)), Some("Bestiary".into()));
+        d.set_bestiary(false);
         d.set_record(false);
         assert_eq!(character(&d), disc, "taken out");
     }

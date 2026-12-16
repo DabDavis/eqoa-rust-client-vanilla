@@ -20,6 +20,7 @@
 use crate::pointer::{Hits, MOVED, key};
 use crate::startmenu::KeyFlash;
 use crate::textlist::{Message, PROMPT_YESNO, TextList};
+use crate::wholist::OptionList;
 use net::dump::Mastery;
 use net::stream::{Reader, Writer};
 use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
@@ -165,6 +166,10 @@ pub struct Part {
     pub skills: Vec<Skill>,
     pub node: Option<Node>,
     pub pending: i32,
+    /// The client's, not the game's: the seven base statistics (STR..CHA)
+    /// as the stat channel (0x42) last gave them, before gear and before the
+    /// masteries' (`m.stats`), for "Buy all available ranks"
+    pub base: [i32; 7],
 }
 
 /// How long the window waits for the server's answer to a request (its box
@@ -458,6 +463,76 @@ fn chain(skills: &[Skill], input: &mut Vec<usize>) -> Option<Vec<usize>> {
     Some(out)
 }
 
+/// The client's "Buy all available ranks" choice (no WORDS.TXT row says it).
+pub const BUY_ALL: &str = "Buy all available ranks";
+
+/// "Buy all available ranks" (jibrish, 2026-12-07): the ranks it may buy,
+/// in rank order: the rank `id` and the ranks after it in its chain (each
+/// the one of its category whose `parent` names the last one's `x00`), up
+/// to the first one owned, and as far as `points` (the points shown) pay
+/// for them all. Whether each one after the first is available is learnt
+/// only as the run reaches it (`Run`).
+fn buy_all_plan(skills: &[Skill], id: i32, points: i64) -> Vec<i32> {
+    let Some(mut k) = skills.iter().position(|s| s.id == id) else { return Vec::new() };
+    let category = skills[k].category;
+    let (mut out, mut paid) = (Vec::new(), 0i64);
+    loop {
+        let s = &skills[k];
+        paid += s.cost as i64;
+        if s.on || paid > points || out.contains(&s.id) {
+            return out;
+        }
+        out.push(s.id);
+        match skills.iter().position(|n| n.parent == s.x00 && n.category == category) {
+            Some(n) => k = n,
+            None => return out,
+        }
+    }
+}
+
+/// A "Buy all available ranks" under way, one request at a time, each sent
+/// when the last is answered (`ClassMastery::pump`).
+///
+/// "Available" is the game's own `known` (CLIENT's `m_x05`): the server
+/// flags a rank known when every requirement but the points is met, its
+/// rank below owned among them (go-eqoa-server's `cmBlockLocked`, the
+/// flags of Recv05, Recv07 and Recv08), so a later rank is known only once
+/// the one below it is bought. Each later rank is therefore taken only when
+/// the purchase before it has made it known, and only if its own minimum
+/// statistics and points spent (its node, sub-op 5's answer) were met when
+/// the choice was made: a rank that a rank bought in the run unlocked by
+/// raising a statistic or the points spent is not bought (his words: "If
+/// the base stat increases from those unlocks beauty 3, just give one and
+/// two").
+#[derive(Clone, Debug)]
+struct Run {
+    /// `buy_all_plan`'s ranks
+    ids: Vec<i32>,
+    /// the points spent and the statistics the ranks' minimums are held to
+    /// (the base and the masteries', as the server holds them), when chosen
+    spent: i64,
+    stats: [i64; 7],
+    /// the rank waited for: its purchase's answer, or (`node`) its node's
+    at: usize,
+    node: bool,
+    /// when its request went out
+    since: i64,
+}
+
+impl Run {
+    /// The run of `ids`, the first one's purchase sent.
+    fn new(part: &Part, ids: Vec<i32>, now: i64) -> Run {
+        let stats = std::array::from_fn(|i| part.base[i] as i64 + part.m.stats[i]);
+        Run { ids, spent: part.m.x10, stats, at: 0, node: false, since: now }
+    }
+
+    /// Whether a rank's node asks no more statistics or points spent than
+    /// there were when the run was chosen.
+    fn met(&self, n: &Node) -> bool {
+        n.x18 as i64 <= self.spent && n.mins.iter().zip(self.stats).all(|(&need, have)| need <= 0 || need as i64 <= have)
+    }
+}
+
 /// Which of the windows has the keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Focus {
@@ -588,6 +663,10 @@ pub struct ClassMastery {
     percent: i32,
     inspect: Pages,
     message: Message,
+    /// the client's: the buy prompt with a third choice, "Buy all available
+    /// ranks" (`VIWndMessage` has two at most), and that choice under way
+    buy_menu: OptionList,
+    run: Option<Run>,
     require: Pages,
     /// the category's halves; the window over the list (-1) and its halves
     hits: Hits,
@@ -622,6 +701,8 @@ impl ClassMastery {
                 }
             }
             Focus::Inspect if self.message.visible => self.message.point(p).into_iter().collect(),
+            // the buy menu: a click off it cancels it, as the memory board's
+            Focus::Inspect if self.buy_menu.visible => self.buy_menu.point(p).map_or(vec![key::TRIANGLE], |k| k.into_iter().collect()),
             _ => match self.child_hits.at(p) {
                 Some(-1) => Vec::new(),
                 Some(k) => vec![k],
@@ -635,6 +716,8 @@ impl ClassMastery {
         self.busy = false;
         self.focus = Focus::Main;
         self.message.visible = false;
+        self.buy_menu.visible = false;
+        self.run = None;
         self.window.init(vui, r, [320, 180], 480, 14, 0);
         self.window.set_title(Some(&wide("Class Mastery")));
         self.window.open(true);
@@ -747,6 +830,10 @@ impl ClassMastery {
         let Some(node) = part.node.as_ref() else { return false };
         if !up {
             return false;
+        }
+        if self.run.is_some() {
+            // a rank a run of purchases opened: kept for the run, not shown
+            return true;
         }
         let list = if self.column == 0 { &self.owned } else { &self.available };
         if list.sel == -1 {
@@ -889,6 +976,26 @@ impl ClassMastery {
                 cues.push(8);
                 return m.map(CmUp::Send);
             }
+            Focus::Inspect if self.buy_menu.visible => {
+                if !down {
+                    return None;
+                }
+                // Yes, Buy all available ranks, No; △ is No
+                let (sel, ok) = self.buy_menu.key(key, now, cues)?;
+                let node = part.node.clone()?;
+                if !ok || sel == 2 {
+                    return None;
+                }
+                // the run planned again as the choice is made (the snapshot)
+                let ids = if sel == 1 { buy_all_plan(&part.skills, node.x08, part.m.x0c) } else { Vec::new() };
+                let m = part.send02(node.x08);
+                if m.is_some() && ids.len() > 1 && ids[0] == node.x08 {
+                    self.run = Some(Run::new(part, ids, now));
+                }
+                self.focus = Focus::Main;
+                cues.push(8);
+                return m.map(CmUp::Send);
+            }
             Focus::Inspect | Focus::Require => {
                 let require = self.focus == Focus::Require;
                 let p = if require { &mut self.require } else { &mut self.inspect };
@@ -923,6 +1030,18 @@ impl ClassMastery {
                             if node.x10 == MASTER_CLASS && part.refuses_master_class(node.x08, node.x0c) {
                                 return Some(CmUp::Warn(1840));
                             }
+                            // An ordinary rank with a rank after it that the
+                            // points pay for too: the client's menu of three
+                            // (the game's box has two choices at most), on No
+                            // as the box opens. Not a Master Class's
+                            if node.x10 != MASTER_CLASS && buy_all_plan(&part.skills, node.x08, part.m.x0c).len() > 1 {
+                                self.buy_menu.setup(vui, &*r, &w(1663), vec![w(21), wide(BUY_ALL), w(22)], center, 300);
+                                self.buy_menu.visible = true;
+                                self.buy_menu.focus(vui, &*r);
+                                self.buy_menu.sel = 2;
+                                cues.push(15);
+                                return None;
+                            }
                             let text = if node.x10 == MASTER_CLASS { wide(&format!("{} {}", vui.words.get(1807, vui.language), vui.words.get(1664, vui.language))) } else { w(1664) };
                             self.message.setup(vui, r, &w(1663), &text, PROMPT_YESNO, center, 350);
                             cues.push(15);
@@ -937,6 +1056,50 @@ impl ClassMastery {
             }
         }
         None
+    }
+
+    /// A "Buy all available ranks" under way (`Run`): once the request out is
+    /// answered, the next one. A rank bought makes the run open the next
+    /// rank (sub-op 5) if the server now flags it known; its node, if it asks
+    /// no more than there was at the choice, buys it (Send02, the window's own
+    /// purchase). Anything else ends the run: a purchase refused (the
+    /// server's refusal shown as for any purchase), the next rank not known,
+    /// asking more, past the plan, or an answer lost (`expire_wait`).
+    pub fn pump(&mut self, part: &mut Part, now: i64) -> Option<CmUp> {
+        let run = self.run.as_mut()?;
+        if part.pending != 0 {
+            return None;
+        }
+        let id = run.ids[run.at];
+        let sent = if run.node {
+            match part.node.as_ref() {
+                Some(n) if n.x08 == id && run.met(n) => part.send02(id).inspect(|_| run.node = false),
+                // the node not here yet: the purchase's Recv05 came after its
+                // list again (Recv08), ending this wait
+                None if now >= run.since && now - run.since < WAIT_MS => return None,
+                _ => None,
+            }
+        } else {
+            let owned = |id: i32| part.find(id).is_some_and(|k| part.skills[k].on);
+            let known = |id: i32| part.find(id).is_some_and(|k| part.skills[k].known != 0 && !part.skills[k].on);
+            match run.ids.get(run.at + 1).copied() {
+                Some(next) if owned(id) && known(next) => part.browse(next).inspect(|_| {
+                    run.at += 1;
+                    run.node = true;
+                }),
+                _ => None,
+            }
+        };
+        match sent {
+            Some(m) => {
+                run.since = now;
+                Some(CmUp::Send(m))
+            }
+            None => {
+                self.run = None;
+                None
+            }
+        }
     }
 
     /// `OnDrawSelf`, and the windows over it.
@@ -981,7 +1144,11 @@ impl ClassMastery {
             }
         }
         let dots = ".".repeat(self.dots as usize + 1);
-        let msg = match part.pending {
+        // a run of purchases (`pump`) is one purchase waited for, from its
+        // first request to its last answer: its box up, the lists made again
+        // once at its end
+        let waiting = if self.run.is_some() { 2 } else { part.pending };
+        let msg = match waiting {
             0 => {
                 if self.busy {
                     self.refresh_kept(part);
@@ -1077,6 +1244,9 @@ impl ClassMastery {
                 }
                 if self.message.visible {
                     self.message.draw(vui, r);
+                }
+                if self.buy_menu.visible {
+                    self.buy_menu.draw(vui, r);
                 }
             }
         }
@@ -1471,5 +1641,240 @@ mod tests {
         assert!(same_chain(&sk, 30, 10) && same_chain(&sk, 10, 30) && same_chain(&sk, 20, 10));
         assert!(!same_chain(&sk, 40, 10) && !same_chain(&sk, 10, 10));
         assert!(same_chain(&sk, 50, 60) && !same_chain(&sk, 50, 10), "a cycle ends");
+    }
+
+    /// jibrish's Beauty 1-3 (ids 11-13, keys 1-3), a chain of category 2,
+    /// each costing 2. `owned` ranks are owned; the lowest not owned is
+    /// known (go-eqoa-server flags no rank known before its rank below).
+    fn beauty(owned: usize, points: i64, base_cha: i32) -> Part {
+        let mut part = Part::default();
+        for k in 0..3 {
+            let on = k < owned;
+            part.skills.push(Skill { x00: k as i32 + 1, on, known: (k == owned) as i32, id: 11 + k as i32, parent: if k == 0 { 1000 } else { k as i32 }, category: 2, cost: 2, name: wide(&format!("Beauty {}", k + 1)) });
+        }
+        part.m.x0c = points;
+        part.base[6] = base_cha;
+        part
+    }
+
+    /// The inspector opened on rank `id` (its node: known, or owned with
+    /// `owned`, of `category`) from the category's Available list and ✕
+    /// pressed: the window, with its prompt.
+    fn buy_prompt(part: &mut Part, id: i32, owned: bool, category: u8) -> ClassMastery {
+        use crate::pointer::testing::{NullRaster, vui};
+        let (vui, mut r) = (vui(), NullRaster);
+        part.node = Some(Node { x04: owned as u8, x05: !owned as u8, x08: id, x10: category, text: wide("t"), ..Default::default() });
+        let mut c = ClassMastery::default();
+        c.open(&vui, &r, part);
+        c.select_category(part, category as i32);
+        c.set_column(1);
+        assert!(c.show_node(&vui, &mut r, part, true));
+        assert_eq!(c.focus, Focus::Inspect);
+        assert_eq!(c.key(&vui, &mut r, part, key::CROSS, true, 0, &mut Vec::new()), None);
+        c
+    }
+
+    /// The menu's choice `sel` (0 Yes, 1 Buy all available ranks, 2 No) by
+    /// the pad, from the No it opens on.
+    fn choose(c: &mut ClassMastery, part: &mut Part, sel: i32) -> Option<CmUp> {
+        use crate::pointer::testing::{NullRaster, vui};
+        let (vui, mut r) = (vui(), NullRaster);
+        assert!(c.buy_menu.visible && c.buy_menu.sel == 2, "the menu, on No");
+        for _ in sel..2 {
+            assert_eq!(c.key(&vui, &mut r, part, 138, true, 0, &mut Vec::new()), None);
+        }
+        c.key(&vui, &mut r, part, key::CROSS, true, 0, &mut Vec::new())
+    }
+
+    /// go-eqoa-server for Beauty 1-3: a rank is known when not owned, its
+    /// rank below owned and the CHA it needs met by the base and the
+    /// masteries' (`cmBlockLocked`); each rank bought gives 5 CHA.
+    struct Shop {
+        need: [i64; 3],
+        base: i64,
+        owned: Vec<i32>,
+        cha: i64,
+        points: i64,
+        spent: i64,
+        refuse: i32,
+    }
+
+    impl Shop {
+        fn of(part: &Part, need: [i64; 3]) -> Shop {
+            let owned = part.skills.iter().filter(|s| s.on).map(|s| s.id).collect();
+            Shop { need, base: part.base[6] as i64, owned, cha: 0, points: part.m.x0c, spent: part.m.x10, refuse: 0 }
+        }
+
+        fn known(&self, id: i32) -> bool {
+            !self.owned.contains(&id) && (id == 11 || self.owned.contains(&(id - 1))) && self.base + self.cha >= self.need[(id - 11) as usize]
+        }
+
+        /// Recv05 (the points, the masteries' CHA, every rank's flag), or
+        /// Recv02 for a refusal
+        fn buy(&mut self, id: i32) -> Vec<u8> {
+            if id == self.refuse || !self.known(id) || self.points < 2 {
+                return vec![2, 0x55, 0, 0, 0];
+            }
+            self.owned.push(id);
+            (self.cha, self.points, self.spent) = (self.cha + 5, self.points - 2, self.spent + 2);
+            let mut w = Writer::default();
+            w.u8(5).u32(0x55).u32(id as u32).u32(self.points as u32).u32(self.spent as u32).u32(0x410D5555);
+            for i in 0..29 {
+                w.signed(if i == 6 { self.cha } else { 0 });
+            }
+            for _ in 0..7 {
+                w.signed(0);
+            }
+            w.u32(3);
+            for k in 11..14 {
+                w.u32(k as u32).u32(self.known(k) as u32);
+            }
+            w.data
+        }
+
+        /// Recv09: the rank's node, its CHA needed
+        fn node(&self, id: i32) -> Vec<u8> {
+            let mut w = Writer::default();
+            w.u8(9).u32(0x55);
+            w.signed(id as i64).u8(self.owned.contains(&id) as u8).u8(self.known(id) as u8).signed(id as i64).signed(id as i64 - 11).u8(2).u8(1).signed(2).signed(0);
+            for i in 0..7 {
+                w.signed(if i == 6 { self.need[(id - 11) as usize] } else { 0 });
+            }
+            w.wide("Beauty").signed(0).wide("Beauty").wide("t").signed(0).signed(0).signed(0);
+            w.data
+        }
+    }
+
+    /// The requests a choice sends, each answered by `shop` as the game's
+    /// loop runs them (the replies, a node shown, the run's next request,
+    /// the window drawn), as (sub-op, id), until the window sends no more.
+    fn shop_run(c: &mut ClassMastery, part: &mut Part, shop: &mut Shop, first: Option<CmUp>) -> Vec<(u8, i32)> {
+        use crate::pointer::testing::{NullRaster, vui};
+        let (vui, mut r) = (vui(), NullRaster);
+        let (mut sent, mut up, mut now) = (Vec::new(), first, 0);
+        while let Some(CmUp::Send(m)) = up.take() {
+            let (sub, id) = (m[2], i32::from_le_bytes(m[7..11].try_into().unwrap()));
+            sent.push((sub, id));
+            assert!(sent.len() < 20, "a run ends");
+            let reply = if sub == 2 { shop.buy(id) } else { shop.node(id) };
+            if part.recv(&reply) == Some(PartUp::Node) {
+                assert!(c.show_node(&vui, &mut r, part, true), "a run's node: kept");
+            }
+            now += 100;
+            up = c.pump(part, now);
+            c.draw(&vui, &mut r, part, &mut Vec::new());
+            assert_eq!(c.focus, Focus::Main, "no window opened over the list");
+            assert_eq!(c.busy, c.run.is_some(), "one wait, box up, for the whole run");
+        }
+        assert!(c.run.is_none());
+        sent
+    }
+
+    /// The snapshot (jibrish, 2026-12-07: "if you have 100 base cha and that
+    /// unlocks beauty 1 and 2 ... purchase all buys beauty 1 and 2. If the
+    /// base stat increases from those unlocks beauty 3, just give one and
+    /// two"): Beauty 2 needs 100 CHA, Beauty 3 110, each gives 5. With 100,
+    /// Beauty 1 and 2 are bought; Beauty 2's own CHA made Beauty 3 known
+    /// (the server's flag) but it needs more than there was at the choice,
+    /// so it is opened and not bought. The control: with 110 at the choice,
+    /// all three.
+    #[test]
+    fn buy_all_buys_what_was_available_at_the_choice() {
+        let mut part = beauty(0, 10, 100);
+        let mut shop = Shop::of(&part, [0, 100, 110]);
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        let first = choose(&mut c, &mut part, 1);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first), [(2, 11), (5, 12), (2, 12), (5, 13)]);
+        assert_eq!(shop.owned, [11, 12], "Beauty 1 and 2");
+        assert!(shop.known(13), "Beauty 3 unlocked by them, not bought");
+        assert_eq!((part.m.x0c, part.m.x10), (6, 4));
+        assert_eq!(c.shown[0], vec![12], "the lists made again: Beauty 2 the chain's highest owned");
+        // the control
+        let mut part = beauty(0, 10, 110);
+        let mut shop = Shop::of(&part, [0, 100, 110]);
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        let first = choose(&mut c, &mut part, 1);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first).len(), 5);
+        assert_eq!(shop.owned, [11, 12, 13]);
+        // Yes buys the one rank, No and △ nothing
+        let mut part = beauty(0, 10, 110);
+        let mut shop = Shop::of(&part, [0, 0, 0]);
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        let first = choose(&mut c, &mut part, 0);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first), [(2, 11)]);
+        let mut c = buy_prompt(&mut part, 12, false, 2);
+        assert_eq!(choose(&mut c, &mut part, 2), None);
+        assert!(!c.buy_menu.visible && c.focus == Focus::Inspect, "No: back in the inspector");
+    }
+
+    /// The points shown pay for the ranks bought: with 5, Beauty 1 and 2
+    /// (2 each), and Beauty 3 is neither opened nor bought. A rank refused
+    /// ends the run there (the server's red text is all it says).
+    #[test]
+    fn buy_all_stops_where_the_points_run_out_or_a_rank_is_refused() {
+        let part = beauty(0, 0, 100);
+        let plan = |points| buy_all_plan(&part.skills, 11, points);
+        assert_eq!((plan(6), plan(5), plan(2), plan(1)), (vec![11, 12, 13], vec![11, 12], vec![11], vec![]));
+        let mut part = beauty(0, 5, 100);
+        let mut shop = Shop::of(&part, [0, 0, 0]);
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        let first = choose(&mut c, &mut part, 1);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first), [(2, 11), (5, 12), (2, 12)]);
+        assert_eq!((shop.owned.as_slice(), part.m.x0c), (&[11, 12][..], 1));
+        // refused
+        let mut part = beauty(0, 10, 100);
+        let mut shop = Shop { refuse: 12, ..Shop::of(&part, [0, 0, 0]) };
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        let first = choose(&mut c, &mut part, 1);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first), [(2, 11), (5, 12), (2, 12)]);
+        assert_eq!(shop.owned, [11]);
+        // the points spent a rank needs are held to the choice's too
+        let run = Run { ids: vec![11, 12], spent: 10, stats: [0; 7], at: 0, node: false, since: 0 };
+        assert!(run.met(&Node { x18: 10, ..Default::default() }));
+        assert!(!run.met(&Node { x18: 12, ..Default::default() }), "points spent the run's own purchases reach");
+    }
+
+    /// From the lowest rank not owned: Beauty 1 owned, Buy all on Beauty 2
+    /// buys 2 and 3.
+    #[test]
+    fn buy_all_starts_at_the_rank_chosen() {
+        let mut part = beauty(1, 10, 100);
+        assert_eq!(buy_all_plan(&part.skills, 12, 10), [12, 13]);
+        assert!(buy_all_plan(&part.skills, 11, 10).is_empty(), "an owned rank");
+        let mut shop = Shop::of(&part, [0, 0, 0]);
+        let mut c = buy_prompt(&mut part, 12, false, 2);
+        let first = choose(&mut c, &mut part, 1);
+        assert_eq!(shop_run(&mut c, &mut part, &mut shop, first), [(2, 12), (5, 13), (2, 13)]);
+        assert_eq!(shop.owned, [11, 12, 13]);
+    }
+
+    /// The third choice is offered only for an ordinary rank with a rank
+    /// after it the points pay for too: not for a switch (an owned rank's
+    /// Remove box), a Master Class's rank, the last rank of a chain or points
+    /// for one rank only, each of which keeps the game's Yes/No box.
+    #[test]
+    fn buy_all_is_offered_for_an_ordinary_rank_only() {
+        let offered = |mut part: Part, id: i32, owned: bool, category: u8| {
+            let c = buy_prompt(&mut part, id, owned, category);
+            assert_ne!(c.buy_menu.visible, c.message.visible, "one prompt");
+            c.buy_menu.visible
+        };
+        assert!(offered(beauty(0, 10, 100), 11, false, 2), "the control: an ordinary rank");
+        assert!(!offered(beauty(1, 10, 100), 11, true, 2), "a switch");
+        let mut mc = beauty(0, 10, 100);
+        for s in &mut mc.skills {
+            s.category = MASTER_CLASS;
+        }
+        assert!(!offered(mc, 11, false, MASTER_CLASS), "a Master Class");
+        assert!(!offered(beauty(2, 10, 100), 13, false, 2), "the chain's last rank");
+        assert!(!offered(beauty(0, 3, 100), 11, false, 2), "points for one");
+        // its choices: Yes, Buy all available ranks, No; a click off it is △
+        use crate::pointer::testing::{NullRaster, vui};
+        let mut part = beauty(0, 10, 100);
+        let mut c = buy_prompt(&mut part, 11, false, 2);
+        c.draw(&vui(), &mut NullRaster, &part, &mut Vec::new());
+        assert_eq!(c.point([5.0, 5.0]), vec![key::TRIANGLE]);
+        assert_eq!(c.key(&vui(), &mut NullRaster, &mut part, key::TRIANGLE, true, 0, &mut Vec::new()), None);
+        assert!(!c.buy_menu.visible && part.pending == 0, "nothing sent");
     }
 }

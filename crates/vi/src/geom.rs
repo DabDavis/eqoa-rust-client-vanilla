@@ -89,6 +89,17 @@ impl<M: Model> Matrix44<M> {
         Matrix44 { m: [row(&a.m[0]), row(&a.m[1]), row(&a.m[2]), row(&a.m[3])] }
     }
 
+    /// One row of `mul(a, b)`, `r` a's row, without the other three: the
+    /// same operations in the same order (`row` in `mul`), so the same bits.
+    pub fn mul_row(r: &Vect4<M>, b: &Self) -> Vect4<M> {
+        let lanes = |v: &Vect4<M>| [v.x.0, v.y.0, v.z.0, v.w.0];
+        let s = M::mul4(lanes(&b.m[0]), [r.x.0; 4]);
+        let s = M::add4(s, M::mul4(lanes(&b.m[1]), [r.y.0; 4]));
+        let s = M::add4(s, M::mul4(lanes(&b.m[2]), [r.z.0; 4]));
+        let s = M::add4(s, M::mul4(lanes(&b.m[3]), [r.w.0; 4]));
+        Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
+    }
+
     /// `Transform(const VIVect3 &hpr, float scale, const VIVect3 &t)`: the
     /// rotation from (heading, pitch, roll) = (v.x, v.y, v.z), scaled, then
     /// the translation row.
@@ -359,6 +370,34 @@ mod tests {
     /// Four lanes at once are the scalar operations bit for bit, on the
     /// console's arithmetic and on IEEE's; the control (the same sum in
     /// another order) differs on many of the same inputs.
+    /// `mul_row` is `mul`'s row bit for bit, every row, on both arithmetics
+    /// and floats of every kind (Round Shadows read a slot's place by it).
+    #[test]
+    fn mul_row_is_muls_row() {
+        fn rows<M: Model>(n: usize) {
+            let mut seed = 11u64;
+            let mut mat = |seed: &mut u64| {
+                let mut m = Matrix44::<M>::identity();
+                for r in m.m.iter_mut() {
+                    *r = Vect4::new(F::new(floats(seed)), F::new(floats(seed)), F::new(floats(seed)), F::new(floats(seed)));
+                }
+                m
+            };
+            for _ in 0..n {
+                let (a, b) = (mat(&mut seed), mat(&mut seed));
+                let whole = Matrix44::mul(&a, &b);
+                for k in 0..4 {
+                    let (got, want) = (Matrix44::mul_row(&a.m[k], &b), whole.m[k]);
+                    for (g, w) in [(got.x, want.x), (got.y, want.y), (got.z, want.z), (got.w, want.w)] {
+                        assert!(g.0.to_bits() == w.0.to_bits() || (g.0.is_nan() && w.0.is_nan()), "row {k}: {:e} against {:e}", g.0, w.0);
+                    }
+                }
+            }
+        }
+        rows::<Ee>(50_000);
+        rows::<Ieee>(50_000);
+    }
+
     #[test]
     fn apply_is_the_scalar_sum_lane_by_lane() {
         let n = 200_000;

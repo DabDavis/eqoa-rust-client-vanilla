@@ -428,7 +428,7 @@ impl GroupSearch {
             let i = self.list.add_string(&wide(&p.name));
             self.list.set_columns(i, &COLUMNS);
             self.list.set_column_string(i, 1, &crate::racelabel::short(&p.name).map_or_else(|| wd(race_short(p.race)), |s| wide(&s)));
-            self.list.set_column_string(i, 2, &wd(class_short(p.class)));
+            self.list.set_column_string(i, 2, &crate::classlabel::short(&p.name).map_or_else(|| wd(class_short(p.class)), |s| wide(&s)));
             self.list.set_column_string(i, 3, &wide(&p.level.to_string()));
         }
         self.list.set_cur_sel(0);

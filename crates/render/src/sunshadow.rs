@@ -11,7 +11,10 @@
 //! frame the sun is up (`Sun::draw`), from what the frame draws
 //! (`suncast.wgsl`): the zones' groups from bundles recorded at their upload
 //! in clusters of members near one another (`GroupSun`, each culled against
-//! a cascade's box) and the models (characters, what they hold, the boids;
+//! a cascade's box), a zone's terrain (one instance the zone's size) by its
+//! chunks, each drawn only where it can land in the cascade's map
+//! (`Member::chunks`, `Cascade::reaches_chunk`: the map the same texel for
+//! texel), and the models (characters, what they hold, the boids;
 //! not one cleared of casting, `GpuModel::casts`: a Wisp's) by their world
 //! box, every opaque layer of a material whose first layer is
 //! opaque, both faces, a vertex turned from the sun put back a little
@@ -52,7 +55,7 @@
 //! of their own (lit.wgsl's text with its sun line changed, `receivers_wgsl`),
 //! so the lit pipelines Dynamic Lighting draws with alone are untouched.
 
-use crate::{DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit};
+use crate::{Chunk, DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
@@ -111,6 +114,23 @@ pub const CASTER_HEIGHT: f64 = 150.0;
 /// which culling those faces would have lost.
 pub const BACK_PUSH: f64 = 0.5;
 
+/// How far across the light, in a cascade's texels, from a point of its slice
+/// of the view a fragment there can read the map (`sunshadow.wgsl`): its
+/// lookup moved along its normal by up to `SUN_NORMAL_OFFSET` (1.5) texels,
+/// then four bilinear comparisons half a texel off it, each reading the
+/// texels within one more: 3, and as much again to spare
+/// (`Cascade::sampled`).
+pub const SAMPLED_MARGIN: f64 = 6.0;
+
+/// The share of the slice before a cascade's (the last of the nearer one's)
+/// from which a fragment may read this cascade too: a lookup that blends a
+/// cascade into the next across the end of its slice (`SUN_BLEND` in
+/// sunshadow.wgsl, where it has one) reads the next from there. Each
+/// cascade's hull (`Cascade::foot`) starts that far back, so no texel such a
+/// lookup reads is left out, blended or not
+/// (`the_hull_reaches_back_as_far_as_the_shader_blends`).
+pub const SLICE_BLEND: f64 = 0.12;
+
 /// A side of each cascade's map: 2,048 natively, 1,024 in a page and on
 /// Android (a quarter of the memory and fill), never past the device's
 /// largest texture.
@@ -156,6 +176,14 @@ pub struct Cascade {
     /// Along the light, the nearest a cluster of casters no taller than
     /// [`CASTER_HEIGHT`] over its sphere can be and shadow it.
     pub casters_from: f64,
+    /// Its slice of the view across the light (along `axes` 0 and 1): the
+    /// hull of the slice's eight corners (its near ones [`SLICE_BLEND`] of
+    /// the slice before it nearer), counter-clockwise, its first `feet`
+    /// points. A fragment reads this cascade only for a point of its own
+    /// slice (its depth before the camera) or of that end of the one before,
+    /// and only the texels within [`SAMPLED_MARGIN`] of it (`sampled`).
+    pub foot: [[f64; 2]; 8],
+    pub feet: usize,
 }
 
 impl Cascade {
@@ -169,6 +197,91 @@ impl Cascade {
     /// sphere: its box short of the end toward the sun.
     pub fn reaches_casters(&self, b: (Vec3, Vec3)) -> bool {
         self.inside(b, self.casters_from)
+    }
+
+    /// Whether a terrain's chunk (`Member::chunks`) in the world box `b`
+    /// can land in the cascade's map: inside it across the light, and not
+    /// wholly short of its end toward the sun by more than a vertex turned
+    /// from the sun is put back (`suncast.wgsl`'s push, [`BACK_PUSH`]).
+    /// Past its far end is not ruled out: such a vertex is put back to the
+    /// far plane itself (its clip z at most 1), and drawn there.
+    pub fn reaches_chunk(&self, (lo, hi): (Vec3, Vec3)) -> bool {
+        let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+        let (c, e) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        (0..3).all(|k| {
+            let a = self.axes[k];
+            let mid = c.dot(a);
+            let r = e.x * a.x.abs() + e.y * a.y.abs() + e.z * a.z.abs();
+            if k == 2 { mid + r >= self.lo[2] - BACK_PUSH } else { mid + r >= self.lo[k] && mid - r <= self.hi[k] }
+        })
+    }
+
+    /// Whether what the world box `(lo, hi)` casts can land on a texel a
+    /// fragment of the view reads in this cascade: across the light, the box
+    /// widened by [`SAMPLED_MARGIN`] texels meets the slice's hull (`foot`).
+    /// Outside it, what a caster writes into the map is never read, and the
+    /// frame is the same without it. A hull of under three points (none
+    /// found) rules nothing out.
+    pub fn sampled(&self, (lo, hi): (Vec3, Vec3)) -> bool {
+        let pts = &self.foot[..self.feet.min(8)];
+        if pts.len() < 3 {
+            return true;
+        }
+        let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+        let (c, e) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        let m = SAMPLED_MARGIN * self.texel as f64;
+        let (mut a, mut b) = ([0.0; 2], [0.0; 2]);
+        for k in 0..2 {
+            let ax = self.axes[k];
+            let (mid, r) = (c.dot(ax), e.x * ax.x.abs() + e.y * ax.y.abs() + e.z * ax.z.abs() + m);
+            (a[k], b[k]) = (mid - r, mid + r);
+        }
+        // apart along the box's own axes
+        for k in 0..2 {
+            if pts.iter().all(|p| p[k] < a[k]) || pts.iter().all(|p| p[k] > b[k]) {
+                return false;
+            }
+        }
+        // or wholly outside one of the hull's edges
+        for i in 0..pts.len() {
+            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+            let n = [q[1] - p[1], p[0] - q[0]];
+            let nearest = n[0] * if n[0] >= 0.0 { a[0] } else { b[0] } + n[1] * if n[1] >= 0.0 { a[1] } else { b[1] };
+            if nearest > n[0] * p[0] + n[1] * p[1] {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The rectangle of the map's texels (x, y, width, height, in a map of
+    /// `size` a side) a fragment of the view can read in this cascade: round
+    /// the slice's hull (`foot`), [`SAMPLED_MARGIN`] texels wider and one more
+    /// for rounding, within the map. `None` (the whole map) with no hull.
+    pub fn read_rect(&self, size: u32) -> Option<[u32; 4]> {
+        let pts = &self.foot[..self.feet.min(8)];
+        if pts.len() < 3 {
+            return None;
+        }
+        let s = size as f64;
+        let m = SAMPLED_MARGIN + 1.0;
+        let along = |k: usize, v: f64| if k == 0 { (v - self.lo[0]) / (self.hi[0] - self.lo[0]) * s } else { (self.hi[1] - v) / (self.hi[1] - self.lo[1]) * s };
+        let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for p in pts {
+            for k in 0..2 {
+                let t = along(k, p[k]);
+                r[k] = r[k].min(t);
+                r[k + 2] = r[k + 2].max(t);
+            }
+        }
+        let lo = |v: f64| (v - m).floor().clamp(0.0, s) as u32;
+        let hi = |v: f64| (v + m).ceil().clamp(0.0, s) as u32;
+        let (x0, y0, x1, y1) = (lo(r[0]), lo(r[1]), hi(r[2]), hi(r[3]));
+        // nothing of it in the map: drawn whole (never so for a slice the map was fitted round)
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some([x0, y0, x1 - x0, y1 - y0])
     }
 
     fn inside(&self, (lo, hi): (Vec3, Vec3), from: f64) -> bool {
@@ -228,11 +341,14 @@ pub fn fit_to(view_proj: Mat4, eye: Vec3, sun_dir: Vec3, size: u32, grid: &mut G
     let fwd = (dehom(inv * DVec4::new(0.0, 0.0, 0.0, 1.0)) - apex).normalize_or(DVec3::NEG_Z);
     // the frustum's widest reach across, a unit of depth before the camera
     let mut k2: f64 = 0.0;
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+    // and the rays to them, a unit of depth each (`Cascade::foot`)
+    let mut rays = [None; 4];
+    for (i, (x, y)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
         let q = dehom(inv * DVec4::new(x, y, 0.0, 1.0)) - apex;
         let along = q.dot(fwd);
         if along > 1e-9 {
             k2 = k2.max((q / along - fwd).length_squared());
+            rays[i] = Some(q / along);
         }
     }
     let ax = axes(sun_dir.as_dvec3().normalize_or(DVec3::NEG_Y));
@@ -267,6 +383,12 @@ pub fn fit_to(view_proj: Mat4, eye: Vec3, sun_dir: Vec3, size: u32, grid: &mut G
         let row = |a: DVec3, at: f64, scale: f64| DVec4::new(a.x / scale, a.y / scale, a.z / scale, (eye.dot(a) - at) / scale);
         let (x0, y0) = (x0 + off[0], y0 + off[1]);
         let m = DMat4::from_cols(row(ax[0], x0, half), row(ax[1], y0, half), row(ax[2], z0, depth), DVec4::W).transpose();
+        // the slice's corners across the light (`Cascade::foot`), a little
+        // nearer and farther than its ends, the near ones from where a blend
+        // may read it (`SLICE_BLEND`)
+        let corners = rays.map(|q| q.map(|q| [n * (1.0 - SLICE_BLEND) * 0.999 - 0.01, f * 1.001 + 0.01].map(|t| eye + apex + q * t.max(0.0)).map(|p| [p.dot(ax[0]), p.dot(ax[1])])));
+        // (a corner's ray not before the camera: no hull, nothing ruled out)
+        let (foot, feet) = if rays.iter().all(Option::is_some) { hull(corners.iter().flatten().flatten().copied()) } else { ([[0.0; 2]; 8], 0) };
         Cascade {
             m: m.as_mat4(),
             texel: t as f32,
@@ -275,8 +397,37 @@ pub fn fit_to(view_proj: Mat4, eye: Vec3, sun_dir: Vec3, size: u32, grid: &mut G
             lo: [x0 - half, y0 - half, z0],
             hi: [x0 + half, y0 + half, z1],
             casters_from: zm - r - reach,
+            foot,
+            feet,
         }
     })
+}
+
+/// The convex hull of `points` (at most eight), counter-clockwise, and how
+/// many of its points there are (monotone chain; points on an edge left out).
+fn hull(points: impl Iterator<Item = [f64; 2]>) -> ([[f64; 2]; 8], usize) {
+    let mut p: Vec<[f64; 2]> = points.collect();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut h: Vec<[f64; 2]> = Vec::with_capacity(2 * p.len());
+    for pass in 0..2 {
+        let start = h.len();
+        let it: Box<dyn Iterator<Item = &[f64; 2]>> = if pass == 0 { Box::new(p.iter()) } else { Box::new(p.iter().rev()) };
+        for &q in it {
+            while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+                h.pop();
+            }
+            h.push(q);
+        }
+        h.pop();
+    }
+    let mut out = [[0.0; 2]; 8];
+    if h.len() > 8 || h.len() < 3 {
+        return (out, 0);
+    }
+    out[..h.len()].copy_from_slice(&h);
+    (out, h.len())
 }
 
 /// `sunshadow.wgsl`'s `SunShadow`.
@@ -316,8 +467,8 @@ struct CascadeUniform {
 
 /// The sun's line of lit.wgsl, and a radial flora plant's return, as the
 /// receivers change them (`receivers_wgsl`).
-const SUN_LINE: &str = "    light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * i.base.w;\n";
-const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * min(i.base.w, sun_shadow(i, n));\n";
+const SUN_LINE: &str = "    light += frame.sun.rgb * sunlight * i.base.w;\n";
+const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * sunlight * min(i.base.w, sun_shadow(i, n));\n";
 const PLANT_RETURN: &str = "        return min(light, vec3<f32>(1.0));\n";
 const PLANT_RETURN_SHADOWED: &str = "        return min(light - frame.sun.rgb * (0.15 * (1.0 - sun_shadow(i, vec3<f32>(0.0, 1.0, 0.0)))), vec3<f32>(1.0));\n";
 
@@ -369,7 +520,13 @@ const CAST_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", include_str!(
 /// run, Freeport's cascades drew three times the world's draws; by cluster,
 /// a cascade draws what its box reaches.
 pub(crate) struct GroupSun {
+    /// Its members cut into chunks (a zone's terrain, `Member::chunks`),
+    /// drawn into each cascade as far as they reach it (`draw_chunks`), not
+    /// in a cluster's bundles.
+    chunked: Vec<usize>,
     clusters: Vec<Cluster>,
+    /// Its bottom levels instead, while Sun Shadows are traced (`rt`).
+    pub(crate) rt: Option<rt::GroupRt>,
 }
 
 struct Cluster {
@@ -418,6 +575,8 @@ pub(crate) struct Sun {
     /// map, its comparison sampler and the uniform; and those three, for
     /// Light Shadows' receivers with the sun's map (`lightshadow`).
     pub(crate) bg: wgpu::BindGroup,
+    /// `bg`'s layout, which Improved Water's pipelines take too (`water`).
+    pub(crate) layout3: wgpu::BindGroupLayout,
     pub(crate) buf: wgpu::Buffer,
     pub(crate) whole: wgpu::TextureView,
     pub(crate) cmp: wgpu::Sampler,
@@ -436,11 +595,26 @@ pub(crate) struct Sun {
     pub(crate) drawn: std::cell::Cell<(u32, u32)>,
     /// Where the cascades' texels lie as the sun moves (`fit`).
     grid: std::cell::Cell<Grid>,
+    /// Traced instead (the options' Ray Tracing, `rt`): the acceleration
+    /// structure the receivers trace through; no cascade is drawn, and the
+    /// map is a texel, made only for the struct's sake.
+    pub(crate) rt: Option<rt::Rt>,
+    /// Traced, the receivers' group 0: the frame's uniform and the top
+    /// level (`rt::frame_entries`), in place of the renderer's frame group.
+    pub(crate) frame: Option<wgpu::BindGroup>,
+    /// Traced, a group 3 with the top level in it too (`rt::layout_entries`)
+    /// and its layout: Improved Water's lit layer's, whose group 0 is its
+    /// own (`water`). Its few draws bind it; the models' keep `bg`.
+    pub(crate) water3: Option<(wgpu::BindGroupLayout, wgpu::BindGroup)>,
+    /// Whether `water3`'s top level gives a hit's vertices back: Improved
+    /// Water's reflections traced (`rt::reflect_on`, `waterrt.wgsl`).
+    pub(crate) water_rf: bool,
 }
 
 impl Sun {
-    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], lit: &lit::Lit, format: wgpu::TextureFormat) -> Option<Sun> {
-        let size = map_size(device);
+    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], frame_buf: &wgpu::Buffer, lit: &lit::Lit, format: wgpu::TextureFormat, traced: bool) -> Option<Sun> {
+        let rt = if traced { Some(rt::Rt::new(device)?) } else { None };
+        let size = if traced { 1 } else { map_size(device) };
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadows"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
@@ -475,39 +649,53 @@ impl Sun {
         });
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sun shadows"),
-            size: size_of::<ShadowUniform>() as u64,
+            size: size_of::<ShadowUniform>().max(size_of::<rt::Uniform>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let fs = wgpu::ShaderStages::FRAGMENT;
-        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lights and sun shadows"),
-            entries: &[
-                crate::uniform_entry(0, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry { binding: 2, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
-                crate::uniform_entry(3, fs),
-            ],
-        });
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lights and sun shadows"),
-            layout: &recv_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() },
+        let mut entries = vec![crate::uniform_entry(0, fs)];
+        // traced, the top level in group 0 (`rt::frame_entries`)
+        entries.extend(if rt.is_some() { rt::group3_entries() } else { Self::entries_for(false) });
+        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
+        let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
+        let tlas = rt.as_ref().map(|rt| rt.tlas.borrow());
+        let mut frame = None;
+        let mut frame_layout = None;
+        let mut water3 = None;
+        let water_rf = rt.is_some() && rt::reflect_on(device);
+        match (&rt, &tlas) {
+            (Some(rt), Some(tlas)) => {
+                let mut w = vec![crate::uniform_entry(0, fs)];
+                w.extend(rt::water_entries(water_rf));
+                let wl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
+                let mut wb = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
+                wb.extend(rt.bind_entries(tlas, &buf));
+                let wg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows, water's"), layout: &wl, entries: &wb });
+                water3 = Some((wl, wg));
+                bound.extend(rt.group3_bind_entries(&buf));
+                let l = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
+                frame = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("frame, traced"),
+                    layout: &l,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: tlas.as_binding() }],
+                }));
+                frame_layout = Some(l);
+            }
+            _ => bound.extend([
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&whole) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&cmp) },
                 wgpu::BindGroupEntry { binding: 3, resource: buf.as_entire_binding() },
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(receivers_wgsl()?.into()) });
+            ]),
+        }
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows"), layout: &recv_layout, entries: &bound });
+        drop(bound);
+        drop(tlas);
+        let text = if rt.is_some() { rt::receivers_wgsl()? } else { receivers_wgsl()? };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadowed model"),
-            bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
+            bind_group_layouts: &[Some(frame_layout.as_ref().unwrap_or(layouts[0])), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
             immediate_size: 0,
         });
         let make = |fs: &str| (0..5).map(|m| crate::model_pipeline(device, &layout, &module, ("vs_lit", fs), m, false, format)).collect();
@@ -563,11 +751,52 @@ impl Sun {
                 multisample: Default::default(),
                 fragment: fs.map(|fs| wgpu::FragmentState { module: &cast_module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[] }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         };
         let (caster, solid) = (cast_pipeline("vs_cast", Some("fs_cast")), cast_pipeline("vs_cast_solid", None));
-        Some(Sun { pipelines, bg, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default() })
+        Some(Sun { pipelines, bg, layout3: recv_layout, buf, whole, cmp, caster, solid, cascades, cascade_buf, stride, layers, size, drawn: Default::default(), grid: Default::default(), rt, frame, water3, water_rf })
+    }
+
+    /// The receivers' group 3 entries for the sun past the lights' (0):
+    /// the map, its sampler and the uniform; or, traced, `rt`'s.
+    pub(crate) fn entries_for(traced: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+        if traced {
+            return rt::layout_entries();
+        }
+        let fs = wgpu::ShaderStages::FRAGMENT;
+        vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry { binding: 2, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+            crate::uniform_entry(3, fs),
+        ]
+    }
+
+    /// Light Shadows' receivers' group 3 with the sun's (`lightshadow`):
+    /// its entries' layout and what they hold, and the WGSL of its term.
+    pub(crate) fn sun_layout(&self) -> Vec<wgpu::BindGroupLayoutEntry> {
+        Self::entries_for(self.rt.is_some())
+    }
+
+    pub(crate) fn sun_bind_group_entries<'a>(&'a self, tlas: Option<&'a wgpu::Tlas>) -> Vec<wgpu::BindGroupEntry<'a>> {
+        match (&self.rt, tlas) {
+            (Some(rt), Some(tlas)) => rt.bind_entries(tlas, &self.buf),
+            _ => vec![
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.whole) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.cmp) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.buf.as_entire_binding() },
+            ],
+        }
+    }
+
+    /// Whether the sun's term is traced (`rt`), for the receivers' WGSL.
+    pub(crate) fn traced(&self) -> bool {
+        self.rt.is_some()
     }
 
     /// A group's casters, in clusters: its members that draw an opaque
@@ -575,10 +804,19 @@ impl Sun {
     /// order), at most `CLUSTER_MOST` a cluster, each recorded into every
     /// cascade.
     pub(crate) fn casters(&self, r: &Renderer, device: &wgpu::Device, g: &GpuGroup) -> GroupSun {
+        // traced: its bottom levels, no cluster drawn
+        if let Some(rt) = &self.rt {
+            return GroupSun { chunked: Vec::new(), clusters: Vec::new(), rt: Some(rt.group(r, g)) };
+        }
         let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
         let mut keyed: Vec<(i64, usize)> = Vec::new();
+        let mut chunked = Vec::new();
         for (k, m) in g.members.iter().enumerate() {
             if m.instances == 0 || !m.batches.iter().any(|(_, p)| opaque(p)) {
+                continue;
+            }
+            if !m.chunks.is_empty() {
+                chunked.push(k);
                 continue;
             }
             let Some((lo, hi)) = m.bounds else { continue };
@@ -639,13 +877,64 @@ impl Sun {
                                 }
                             }
                         }
-                        Some(e.finish(&wgpu::RenderBundleDescriptor { label: Some("sun shadow casters") }))
+                        crate::finish_bundle(device, e, "sun shadow casters")
                     })
                     .collect();
                 clusters.push(Cluster { bounds, bundles, draws, wide: same[0].0 == i64::MAX });
             }
         }
-        GroupSun { clusters }
+        GroupSun { chunked, clusters, rt: None }
+    }
+
+    /// A group's terrains (`GroupSun::chunked`) into cascade `c`: each opaque
+    /// layer of a batch whose first is opaque, as `casters` records them,
+    /// over the chunks that reach the cascade (`Cascade::reaches_chunk`).
+    /// Sets every state it draws with. Returns the draw calls.
+    fn draw_chunks(&self, r: &Renderer, pass: &mut wgpu::RenderPass<'_>, g: &GpuGroup, members: &[usize], c: usize, cascade: &Cascade) -> u32 {
+        let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
+        let mut draws = 0;
+        let mut bound = false;
+        let mut current: Option<bool> = None;
+        let mut layer_bound = false;
+        for &k in members {
+            let m = &g.members[k];
+            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
+                let ranges = match m.chunks.get(b) {
+                    Some(ch) => Chunk::visible(ch, |ch| cascade.reaches_chunk((ch.lo, ch.hi)) && cascade.sampled((ch.lo, ch.hi))),
+                    _ => vec![indices.clone()],
+                };
+                if ranges.is_empty() {
+                    continue;
+                }
+                if !bound {
+                    pass.set_bind_group(0, &r.frame_bg, &[]);
+                    pass.set_bind_group(2, &r.identity_palette, &[]);
+                    pass.set_bind_group(3, &self.cascades[c], &[]);
+                    pass.set_vertex_buffer(0, g.vertices.slice(..));
+                    pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                let (i0, n) = (m.instance0 as u64, m.instances as u64);
+                pass.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
+                pass.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
+                for p in passes.iter().filter(|p| p.blend == 0) {
+                    if current != Some(p.solid) {
+                        pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
+                        current = Some(p.solid);
+                    }
+                    // a solid layer's vertex reads no layer: any bound will do
+                    if !p.solid || !layer_bound {
+                        pass.set_bind_group(1, &p.bg, &[]);
+                        layer_bound = true;
+                    }
+                    for range in &ranges {
+                        pass.draw_indexed(range.clone(), 0, 0..m.instances);
+                        draws += 1;
+                    }
+                }
+            }
+        }
+        draws
     }
 
     /// Draws the frame's casters into the map for `view`, and sets the
@@ -661,9 +950,43 @@ impl Sun {
     pub(crate) fn draw(&self, r: &Renderer, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &View, items: &[Draw]) -> bool {
         let dir = view.sun_dir.normalize_or(Vec3::NEG_Y);
         let k = strength(dir);
-        if k <= 0.0 || view.sun.max_element() < 0.5 / 255.0 {
+        // the look test traces its light with no sun too (a dungeon, the
+        // night): its sky, lamps and glow
+        let look = self.rt.is_some() && rt::look().is_some();
+        // and Traced Light its sky and bounces (`rtgi`)
+        let gi = self.rt.as_ref().is_some_and(|r| r.gi.is_some());
+        // and Light Shadows traced, the lamps' rays (by night above all)
+        let lamps = self.rt.is_some() && r.lamps_traced() && view.lights.is_some();
+        // and Improved Water's reflections traced (`waterrt.wgsl`)
+        let reflect = self.water_rf && r.water();
+        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect {
+            // traced, the structure Light Shadows' receivers still bind is
+            // built once, if empty
+            if let Some(rt) = &self.rt {
+                rt.ensure_built(encoder);
+            }
             self.drawn.set((0, 0));
             return false;
+        }
+        // traced: the acceleration structure brought up to the frame, and no
+        // cascade drawn
+        if let Some(rt) = &self.rt {
+            let off = rt.update(r, queue, encoder, view, items);
+            let mut u = rt.uniform(view, k, off);
+            let inside = if lamps { lamps_inside(view, items) } else { 0 };
+            rt.lamps.set((lamps, inside));
+            if lamps {
+                // the fixed lamps' shadows Traced Light made last frame (`rtgi`)
+                let made = rt.gi.as_ref().is_some_and(|g| g.lamps_made());
+                u.lamps = [1, inside, 0, made as u32];
+            }
+            // Traced Reflections' debug view (`rt::reflect_debug`)
+            u.lamps[2] = rt::reflect_debug();
+            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+            let t = rt.traced.get();
+            let _ = t;
+            self.drawn.set((0, 0));
+            return true;
         }
         let mut grid = self.grid.get();
         let ends = ends(r.shadow_scale);
@@ -689,12 +1012,19 @@ impl Sun {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // only the texels a fragment of the view reads (`Cascade::read_rect`;
+            // a bundle executed keeps it)
+            if let Some([x, y, w, h]) = cascade.read_rect(self.size) {
+                pass.set_scissor_rect(x, y, w, h);
+            }
             let mut bound = false;
             let mut current: Option<bool> = None;
+            // some layer bound in group 1 (`encode_model`)
+            let mut layer = false;
             for item in items {
                 match item {
                     Draw::Group(g) => {
-                        let reached = g.sun.iter().flat_map(|s| &s.clusters).filter(|k| if k.wide { cascade.reaches(k.bounds) } else { cascade.reaches_casters(k.bounds) });
+                        let reached = g.sun.iter().flat_map(|s| &s.clusters).filter(|k| (if k.wide { cascade.reaches(k.bounds) } else { cascade.reaches_casters(k.bounds) }) && cascade.sampled(k.bounds));
                         let bundles: Vec<&wgpu::RenderBundle> = reached.filter_map(|k| {
                             draws += k.draws;
                             k.bundles[c].as_ref()
@@ -704,12 +1034,26 @@ impl Sun {
                             pass.execute_bundles(bundles);
                             bound = false;
                             current = None;
+                            layer = false;
+                        }
+                        // and its terrains, as far as they reach the cascade
+                        if let Some(s) = g.sun.as_ref().filter(|s| !s.chunked.is_empty()) {
+                            draws += self.draw_chunks(r, &mut pass, g, &s.chunked, c, cascade);
+                            bound = false;
+                            current = None;
+                            layer = false;
                         }
                     }
                     Draw::Model(m) => {
                         // a model cleared of casting (`GpuModel::casts`: a
                         // Wisp's) is drawn into no cascade
-                        if !m.casts || m.world.get().is_some_and(|b| !cascade.reaches(b)) {
+                        if !m.casts || m.world.get().is_some_and(|b| !cascade.reaches(b) || !cascade.sampled(b)) {
+                            continue;
+                        }
+                        // and as it stands (`GpuModel::posed_box`): a vertex
+                        // turned from the sun put back as far as BACK_PUSH
+                        // toward the cascade, as a terrain chunk's
+                        if m.posed_box().is_some_and(|b| !cascade.reaches_chunk(b) || !cascade.sampled(b)) {
                             continue;
                         }
                         if !bound {
@@ -718,7 +1062,7 @@ impl Sun {
                             bound = true;
                             current = None;
                         }
-                        draws += self.encode_model(&mut pass, m, &mut current);
+                        draws += self.encode_model(&mut pass, m, &mut current, &mut layer);
                     }
                     // the radial flora casts nothing
                     Draw::Instances(..) => {}
@@ -734,6 +1078,10 @@ impl Sun {
     /// with the sun's map still draw through (`lightshadow`): their sun term
     /// then the strip programs' alone.
     pub(crate) fn unshadowed(&self, queue: &wgpu::Queue) {
+        if self.rt.is_some() {
+            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
+            return;
+        }
         let mut u = ShadowUniform::zeroed();
         u.params = [0.0, FADE_FROM, RANGE, 1.0 / self.size as f32];
         queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
@@ -742,8 +1090,10 @@ impl Sun {
     /// One model's opaque layers into a cascade (groups 0 and 3 set; the
     /// pipeline set, solid or alpha tested, `current`): the batches of its
     /// level drawn whose first layer is opaque, as `encode_model` draws them
-    /// in the first pass. Returns the draw calls.
-    fn encode_model<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel, current: &mut Option<bool>) -> u32 {
+    /// in the first pass. A solid layer's vertex reads no layer (`vs_cast_solid`),
+    /// so it binds none of its own where one is bound already (`layer`), as
+    /// `draw_chunks` does. Returns the draw calls.
+    fn encode_model<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel, current: &mut Option<bool>, layer: &mut bool) -> u32 {
         if !Renderer::draws_anything(m) {
             return 0;
         }
@@ -767,7 +1117,10 @@ impl Sun {
                     pass.set_pipeline(if solid { &self.solid } else { &self.caster });
                     *current = Some(solid);
                 }
-                pass.set_bind_group(1, &p.bg, &[]);
+                if !solid || !*layer {
+                    pass.set_bind_group(1, p.bind_group(), &[]);
+                    *layer = true;
+                }
                 pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                 draws += 1;
             }
@@ -776,9 +1129,75 @@ impl Sun {
     }
 }
 
+/// The frame's lights (a bit each, in the order the receivers take them:
+/// `lit::listed`) inside a drawn model's box, whose traced shadows the
+/// zones' groups alone cast (`rt::Uniform::lamps`): a spell's light in its
+/// target, a big body's lantern, a lamp model's flame; as Light Shadows'
+/// maps leave out a body that holds its light.
+fn lamps_inside(view: &View, items: &[Draw]) -> u32 {
+    let Some(l) = view.lights.as_ref() else { return 0 };
+    let boxes: Vec<(Vec3, Vec3)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Draw::Model(m) if m.casts && m.visible => m.world.get(),
+            _ => None,
+        })
+        .collect();
+    let mut inside = 0u32;
+    for (j, p) in lit::listed(view.point, l).as_slice().iter().enumerate().take(32) {
+        if boxes.iter().any(|&(lo, hi)| p.at.cmpge(lo).all() && p.at.cmple(hi).all()) {
+            inside |= 1 << j;
+        }
+    }
+    inside
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terrain's chunk is left out of a cascade (`Sun::draw_chunks`,
+    /// `Cascade::reaches_chunk`) only where none of it lands in the
+    /// cascade's map: points round the eye, each as it is and as a vertex
+    /// turned from the sun is put back (`suncast.wgsl`: clip z plus
+    /// BACK_PUSH over the cascade's depth, at most 1); any the cascade's
+    /// matrix takes inside its map is reached by the test. Over noon, a low
+    /// sun and a sun across the view, some land in each cascade, some not.
+    #[test]
+    fn a_chunk_left_out_of_a_cascade_draws_nothing_in_it() {
+        let eye = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let proj = glam::camera::rh::proj::directx::perspective(55f32.to_radians(), 16.0 / 9.0, 0.3, 6000.0);
+        let mut seed = 0x85EB_CA6Bu32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        for sun in [Vec3::new(0.1, -1.0, 0.05), Vec3::new(1.0, -0.15, 0.3), Vec3::new(-0.3, -0.6, 1.0)] {
+            let view = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(1.0, -0.3, 0.4), Vec3::Y);
+            let cascades = fit(proj * view, eye, sun.normalize(), 2048, &mut Grid::default());
+            let mut landed = [0u32; CASCADES];
+            let mut out = [0u32; CASCADES];
+            for _ in 0..40_000 {
+                let rel = (Vec3::new(rand(), rand(), rand()) * 2.0 - 1.0) * Vec3::new(900.0, 300.0, 900.0) * rand();
+                let p = eye + rel;
+                for (c, cascade) in cascades.iter().enumerate() {
+                    let push = BACK_PUSH as f32 / cascade.depth;
+                    let k = cascade.m * rel.extend(1.0);
+                    for z in [k.z, (k.z + push).min(1.0)] {
+                        if k.x.abs() <= 1.0 - 1e-5 && k.y.abs() <= 1.0 - 1e-5 && (1e-6..=1.0).contains(&z) {
+                            landed[c] += 1;
+                            assert!(cascade.reaches_chunk((p, p)), "sun {sun}, cascade {c}: {p} lands in it at {k} (z {z})");
+                        } else {
+                            out[c] += 1;
+                        }
+                    }
+                }
+            }
+            assert!(landed.iter().all(|&n| n > 100) && out.iter().all(|&n| n > 100), "sun {sun}: landed {landed:?}, out {out:?}");
+        }
+    }
 
     /// lit.wgsl's sun line and a plant's return are there to change, once
     /// each: a change to either (another branch's) fails here, not as
@@ -821,6 +1240,109 @@ mod tests {
         // depth before the camera is clip w, linear along the ray
         let w = |p: DVec3| (vp.as_dmat4() * p.extend(1.0)).w;
         near + (far - near) * ((d - w(near)) / (w(far) - w(near)))
+    }
+
+    /// What a cascade leaves out is never read: for fragments all over each
+    /// cascade's slice of the view and the end of the one before it that a
+    /// blend reads it from (`SLICE_BLEND`), looked up as sunshadow.wgsl looks
+    /// them up (along a normal 1.5 texels, four taps half a texel off it,
+    /// each bilinear), every texel read is inside the cascade's rectangle
+    /// (`Cascade::read_rect`) and a caster on it is drawn (`sampled`): near
+    /// the origin and at Freeport, under a high sun, a low one and one across
+    /// the view. The controls: a point 20 texels past the slice's hull across
+    /// the light is left out of every cascade, and each cascade's rectangle
+    /// is smaller than its map at least once.
+    #[test]
+    fn what_a_cascade_leaves_out_is_never_read() {
+        let mut seed = 0x2545_F491u32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f64 / u32::MAX as f64
+        };
+        let size = 2048u32;
+        let s = size as f64;
+        let mut smaller = [false; CASCADES];
+        let mut read = [0u32; CASCADES];
+        for eye in [Vec3::new(0.0, 5.0, 0.0), Vec3::new(25_300.0, 60.0, 15_700.0)] {
+            let look = Vec3::new(1.0, -0.3, 0.4);
+            let vp = view(eye, eye + look);
+            for sun in [Vec3::new(0.1, -1.0, 0.05), Vec3::new(1.0, -0.15, 0.3), Vec3::new(-0.3, -0.6, 1.0)] {
+                let cs = fit(vp, eye, sun.normalize(), size, &mut Grid::default());
+                for (c, k) in cs.iter().enumerate() {
+                    assert!(k.feet >= 3, "cascade {c}: a hull");
+                    let rect = k.read_rect(size).expect("a rectangle");
+                    smaller[c] |= rect[2] < size || rect[3] < size;
+                    let t = k.texel as f64;
+                    let along = |p: DVec3, i: usize| p.dot(k.axes[i]);
+                    let n0 = if c == 0 { 0.3 } else { ENDS[c - 1] as f64 * (1.0 - SLICE_BLEND) };
+                    for _ in 0..2000 {
+                        let (x, y) = (rand() * 2.0 - 1.0, rand() * 2.0 - 1.0);
+                        let p = corner(vp, x, y, n0 + (ENDS[c] as f64 - n0) * rand());
+                        let nrm = DVec3::new(rand() - 0.5, rand() - 0.5, rand() - 0.5).normalize_or(DVec3::Y);
+                        let q = p + nrm * (1.5 * t);
+                        let u = (along(q, 0) - k.lo[0]) / (k.hi[0] - k.lo[0]) * s;
+                        let v = (k.hi[1] - along(q, 1)) / (k.hi[1] - k.lo[1]) * s;
+                        for (du, dv) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+                            // bilinear: the four texels whose middles are round the tap
+                            let (i0, j0) = ((u + du - 0.5).floor(), (v + dv - 0.5).floor());
+                            for (i, j) in [(i0, j0), (i0 + 1.0, j0), (i0, j0 + 1.0), (i0 + 1.0, j0 + 1.0)] {
+                                if !(0.0..s).contains(&i) || !(0.0..s).contains(&j) {
+                                    continue;
+                                }
+                                read[c] += 1;
+                                let (x0, y0) = (rect[0] as f64, rect[1] as f64);
+                                assert!(
+                                    (x0..x0 + rect[2] as f64).contains(&i) && (y0..y0 + rect[3] as f64).contains(&j),
+                                    "sun {sun} at {eye}, cascade {c}: texel ({i}, {j}) read, outside {rect:?}"
+                                );
+                                // a caster on that texel's middle, as deep along the light as the fragment
+                                let w = k.axes[0] * (k.lo[0] + (i + 0.5) / s * (k.hi[0] - k.lo[0])) + k.axes[1] * (k.hi[1] - (j + 0.5) / s * (k.hi[1] - k.lo[1])) + k.axes[2] * along(q, 2);
+                                let w = w.as_vec3();
+                                assert!(k.sampled((w, w)), "sun {sun} at {eye}, cascade {c}: a caster on texel ({i}, {j}), read, left out");
+                            }
+                        }
+                    }
+                    // the control: 20 texels past the hull across the light
+                    let far = k.foot[..k.feet].iter().map(|p| p[0]).fold(f64::MIN, f64::max) + 20.0 * t;
+                    let mid = k.foot[..k.feet].iter().map(|p| p[1]).sum::<f64>() / k.feet as f64;
+                    let out = (k.axes[0] * far + k.axes[1] * mid).as_vec3();
+                    assert!(!k.sampled((out, out)), "the control, sun {sun} at {eye}, cascade {c}: 20 texels past its slice, left out");
+                }
+            }
+        }
+        assert!(smaller.iter().all(|&b| b), "each cascade's rectangle smaller than its map at least once: {smaller:?}");
+        assert!(read.iter().all(|&n| n > 10_000), "texels read: {read:?}");
+    }
+
+    /// The hull reaches back as far as the shader blends: where sunshadow.wgsl
+    /// blends a cascade into the next across the end of its slice
+    /// (`SUN_BLEND`, the share read from both), every hull starts at least
+    /// that far back (`SLICE_BLEND`); a shader with no blend reads each
+    /// cascade in its own slice alone. The control: a line written as the
+    /// shader writes it is read.
+    #[test]
+    fn the_hull_reaches_back_as_far_as_the_shader_blends() {
+        let blend = |src: &str| src.lines().find_map(|l| l.trim().strip_prefix("const SUN_BLEND: f32 =")).and_then(|v| v.trim().trim_end_matches(';').trim().parse::<f64>().ok());
+        assert_eq!(blend("// a comment\nconst SUN_BLEND: f32 = 0.12;\n"), Some(0.12), "the control");
+        let shader = include_str!("sunshadow.wgsl");
+        if shader.contains("SUN_BLEND") {
+            let b = blend(shader).expect("sunshadow.wgsl's SUN_BLEND, read");
+            assert!(b <= SLICE_BLEND, "sunshadow.wgsl blends the last {b} of a slice; the hulls reach back {SLICE_BLEND}");
+        }
+    }
+
+    /// The hull of a slice's corners: counter-clockwise, its corners alone
+    /// (a point inside it and one on an edge left out, a repeated one once).
+    #[test]
+    fn a_hull_keeps_its_corners_alone() {
+        let pts = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0], [2.0, 1.0], [4.0, 1.5], [0.0, 0.0], [4.0, 3.0]];
+        let (h, n) = hull(pts.into_iter());
+        assert_eq!(&h[..n], &[[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]);
+        let area: f64 = (0..n).map(|i| h[i][0] * h[(i + 1) % n][1] - h[(i + 1) % n][0] * h[i][1]).sum::<f64>() * 0.5;
+        assert!(area > 0.0, "counter-clockwise: {area}");
+        assert_eq!(hull([[1.0, 1.0]; 4].into_iter()).1, 0, "a point is no hull");
     }
 
     /// Each cascade's box holds its slice of the view: every corner of the

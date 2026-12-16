@@ -39,6 +39,100 @@ fn floor(normals: [[f32; 3]; 4], alpha: f32) -> esf::Model {
 
 const UP: [[f32; 3]; 4] = [[0.0, 1.0, 0.0]; 4];
 
+// Painted vertical bands stand in for a local texture. The two edges
+// should take opposite sides of a moving light, including mirrored UVs.
+#[test]
+fn material_detail_follows_the_surface_and_can_be_switched_live() {
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    r.set_dynamic_lighting(&g.device, true);
+    assert!(r.dynamic_lighting() && !r.material_detail);
+    let texture = |id: i32| {
+        let rgba = (0..16 * 16).flat_map(|k| {
+            if id == 2 { return [206, 206, 206, 255]; }
+            if id == 3 { return [206, 100, 52, 255]; }
+            let x = k % 16;
+            let c = if (4..12).contains(&x) { 185 } else { 86 };
+            [c, c, c, 255]
+        }).collect();
+        Some(esf::Image { width: 16, height: 16, rgba, alpha: false })
+    };
+    let mut mesh = floor(UP, 1.0);
+    mesh.uv = vec![[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+    mesh.batches[0].layers[0].texture = 1;
+    let model = r.upload(&g.device, &g.queue, &mesh, &[render::IDENTITY], &texture);
+    let sun = |x: f32| View { sun: Vec3::splat(0.68), sun_dir: Vec3::new(x, -0.6, 0.0), lights: Some(Lights::default()), ..view(0.12) };
+    let pair = |r: &mut Renderer, m: &render::GpuModel, v: &View| {
+        r.material_detail = false;
+        let a = shot(&g, r, v, &[Draw::Model(m)]);
+        r.material_detail = true;
+        let b = shot(&g, r, v, &[Draw::Model(m)]);
+        (a, b)
+    };
+    let (plain, left) = pair(&mut r, &model, &sun(0.8));
+    let (control, right) = pair(&mut r, &model, &sun(-0.8));
+    assert!(plain == control, "no relief when disabled");
+    let delta = |a: &[u8], b: &[u8], x| red(b, x, 32) - red(a, x, 32);
+    assert!(delta(&plain, &left, 17) > 0.035 && delta(&plain, &right, 17) < -0.035, "rising edge");
+    assert!(delta(&plain, &left, 46) < -0.035 && delta(&plain, &right, 46) > 0.035, "falling edge");
+    assert!(plain.chunks_exact(4).zip(left.chunks_exact(4)).all(|(a,b)| a[3] == b[3]));
+    r.material_detail = false;
+    assert!(shot(&g, &mut r, &sun(0.8), &[Draw::Model(&model)]) == plain, "instant rollback");
+    let point = View { lights: Some(Lights::default()), point: Some((Vec3::new(-17.0, 6.0, 0.0), 40.0, Vec3::ONE)), ..view(0.12) };
+    let (a, b) = pair(&mut r, &model, &point);
+    assert!(delta(&a, &b, 17) > 0.035, "the personal light moves over the same relief");
+    let unlit = View { lights: None, ..sun(0.8) };
+    let (a, b) = pair(&mut r, &model, &unlit);
+    assert!(a == b, "the per-vertex path is unchanged");
+    for case in ["mirror", "flat UV", "emissive", "scroll", "blend", "neutral", "warm"] {
+        let mut m = mesh.clone();
+        let layer = &mut m.batches[0].layers[0];
+        match case {
+            "mirror" => for uv in &mut m.uv { uv[0] = 1.0 - uv[0]; },
+            "flat UV" => m.uv.fill([0.25, 0.25]),
+            "emissive" => layer.emissive[1] = 16,
+            "scroll" => layer.uv_rate[0] = 1.0,
+            "blend" => layer.blend = 1,
+            "neutral" => layer.texture = 2,
+            _ => layer.texture = 3,
+        }
+        r.scroll_time = Some(0.0);
+        let v = if layer.texture > 1 { sun(0.0) } else { sun(0.8) };
+        let m = r.upload(&g.device, &g.queue, &m, &[render::IDENTITY], &texture);
+        let (a, b) = pair(&mut r, &m, &v);
+        match case {
+            "mirror" => assert!(delta(&a, &b, 17) > 0.035, "the mirrored ridge faces the same way"),
+            "neutral" => assert!(delta(&a, &b, 32) > 0.065, "polished highlight"),
+            "warm" => assert!((0.0..0.025).contains(&delta(&a, &b, 32)), "matte finish"),
+            _ => assert!(a == b, "{case} should keep the original shading"),
+        }
+    }
+}
+
+#[test]
+fn wet_surfaces_affect_only_the_world_and_clear_on_the_next_frame() {
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    r.set_dynamic_lighting(&g.device, true);
+    let mut model = floor(UP,1.0);
+    model.batches[0].layers[0].texture = 7;
+    let tex = |_:i32| Some(esf::Image { width:4, height:4, rgba:[165,142,95,255].repeat(16), alpha:false });
+    let part = GroupPart { model:&model, instances:&[render::IDENTITY], statics:&[], moves:false, baked:false };
+    let zone = r.upload_group(&g.device,&g.queue,&[part],&tex);
+    let actor = r.upload(&g.device,&g.queue,&model,&[render::IDENTITY],&tex);
+    for lights in [None,Some(Lights::default())] {
+        let v = View { lights, sun:Vec3::splat(0.45), ..view(0.3) };
+        let dry = shot(&g,&mut r,&v,&[Draw::Group(&zone)]);
+        let person = shot(&g,&mut r,&v,&[Draw::Model(&actor)]);
+        r.wetness = 1.0;
+        let wet = shot(&g,&mut r,&v,&[Draw::Group(&zone)]);
+        assert!(red(&dry,32,32) - red(&wet,32,32) > 0.04, "wet ground darkens");
+        assert!(shot(&g,&mut r,&v,&[Draw::Model(&actor)]) == person);
+        r.wetness = 0.0;
+        assert!(shot(&g,&mut r,&v,&[Draw::Group(&zone)]) == dry);
+    }
+}
+
 /// The camera HALF over the floor's centre, looking down, +x to the right.
 fn view(ambient: f32) -> View {
     let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 1000.0);
@@ -110,7 +204,7 @@ fn a_light_pool_lands_between_the_vertices() {
     }
     // lit: the personal light per fragment, then the same light from the list
     let personal = View { lights: Some(Lights::default()), ..ps2 };
-    let listed = View { point: None, lights: Some(Lights::new(&[PointLight { at: lamp, range, color: red_light, fixed: true, key: 0 }])), ..ps2 };
+    let listed = View { point: None, lights: Some(Lights::new(&[PointLight { at: lamp, range, color: red_light, fixed: true, over_bake: false, key: 0 }])), ..ps2 };
     for (what, v) in [("the personal light", &personal), ("a listed light", &listed)] {
         let px = shot(&g, &mut r, v, &[Draw::Model(&m)]);
         for (x, y) in PROBES {
@@ -137,7 +231,7 @@ fn the_tiles_cull_no_light_a_pixel_takes() {
     let m = r.upload(&g.device, &g.queue, &floor(UP, 1.0), &[render::IDENTITY], &none);
     let lamp = Vec3::new(-9.0, 1.5, 6.0);
     let behind = Vec3::new(0.0, 25.0, 0.0);
-    let v = View { lights: Some(Lights::new(&[PointLight { at: lamp, range: 8.0, color: Vec3::X, fixed: false, key: 0 }, PointLight { at: behind, range: 4.0, color: Vec3::Y, fixed: false, key: 0 }])), ..view(0.1) };
+    let v = View { lights: Some(Lights::new(&[PointLight { at: lamp, range: 8.0, color: Vec3::X, fixed: false, over_bake: false, key: 0 }, PointLight { at: behind, range: 4.0, color: Vec3::Y, fixed: false, over_bake: false, key: 0 }])), ..view(0.1) };
     let px = shot(&g, &mut r, &v, &[Draw::Model(&m)]);
     let (mut lit, mut worst) = (0, 0.0f32);
     for y in 0..SIZE {
@@ -205,19 +299,23 @@ fn a_baked_instance_takes_no_fixed_light() {
     let mut m = r.upload(&g.device, &g.queue, &floor(UP, 1.0), &[render::IDENTITY], &none);
     m.baked = true;
     let lamp = Vec3::new(0.0, 2.0, 0.0);
-    let light = |fixed| View { lights: Some(Lights::new(&[PointLight { at: lamp, range: 10.0, color: Vec3::X, fixed, key: 0 }])), ..view(0.1) };
-    let px = shot(&g, &mut r, &light(true), &[Draw::Model(&m)]);
+    let light = |fixed, over_bake| View { lights: Some(Lights::new(&[PointLight { at: lamp, range: 10.0, color: Vec3::X, fixed, over_bake, key: 0 }])), ..view(0.1) };
+    let px = shot(&g, &mut r, &light(true, false), &[Draw::Model(&m)]);
     assert!(close(red(&px, 32, 32), 0.1), "a fixed light on a baked instance: {}", red(&px, 32, 32));
     let pool = 0.1 + point_term(at(32, 32), lamp, 10.0);
-    let px = shot(&g, &mut r, &light(false), &[Draw::Model(&m)]);
+    let px = shot(&g, &mut r, &light(false, false), &[Draw::Model(&m)]);
     assert!(close(red(&px, 32, 32), pool), "a light of the moment (a spell's) on it: {} want {pool}", red(&px, 32, 32));
+    // a fixed light the bake holds too little of (a lantern's blue flame)
+    // lights it over the bake
+    let px = shot(&g, &mut r, &light(true, true), &[Draw::Model(&m)]);
+    assert!(close(red(&px, 32, 32), pool), "a fixed light over the bake: {} want {pool}", red(&px, 32, 32));
     // the personal light lights it, as the console's one point light lights
     // baked geometry
     let personal = View { point: Some((lamp, 10.0, Vec3::X)), lights: Some(Lights::default()), ..view(0.1) };
     let px = shot(&g, &mut r, &personal, &[Draw::Model(&m)]);
     assert!(close(red(&px, 32, 32), pool), "the personal light on a baked instance: {}", red(&px, 32, 32));
     m.baked = false;
-    let px = shot(&g, &mut r, &light(true), &[Draw::Model(&m)]);
+    let px = shot(&g, &mut r, &light(true, false), &[Draw::Model(&m)]);
     assert!(close(red(&px, 32, 32), pool), "the control: unbaked, the fixed light: {}", red(&px, 32, 32));
 }
 
@@ -231,7 +329,7 @@ fn a_group_draws_lit_once_relit() {
     // uploaded while Dynamic Lighting is off: the PS2's bundles alone
     let mut plain = r.upload_group(&g.device, &g.queue, &[part(false)], &none);
     r.set_dynamic_lighting(&g.device, true);
-    let lit = View { lights: Some(Lights::new(&[PointLight { at: Vec3::new(0.0, 2.0, 0.0), range: 10.0, color: Vec3::X, fixed: true, key: 0 }])), ..view(0.1) };
+    let lit = View { lights: Some(Lights::new(&[PointLight { at: Vec3::new(0.0, 2.0, 0.0), range: 10.0, color: Vec3::X, fixed: true, over_bake: false, key: 0 }])), ..view(0.1) };
     let px = shot(&g, &mut r, &lit, &[Draw::Group(&plain)]);
     assert!(close(red(&px, 32, 32), 0.1), "before relight: the PS2's way: {}", red(&px, 32, 32));
     r.relight(&g.device, &mut plain);
@@ -297,7 +395,7 @@ fn a_plant_takes_its_lights_as_strip6() {
     r.set_instances(&g.queue, &plant, &[Mat4::from_scale_rotation_translation(Vec3::splat(2.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, -1.0)).to_cols_array_2d()]);
     r.set_static_lights(&g.queue, &plant, &[[0.0, 0.0, 0.0, 1.0]]);
     let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.1, 1000.0);
-    let lamp = PointLight { at: Vec3::new(0.0, 0.0, 9.0), range: 20.0, color: Vec3::ONE, fixed: true, key: 0 };
+    let lamp = PointLight { at: Vec3::new(0.0, 0.0, 9.0), range: 20.0, color: Vec3::ONE, fixed: true, over_bake: false, key: 0 };
     let v = View { sun: Vec3::new(1.0, 0.5, 0.25), ambient: Vec3::new(0.1, 0.2, 0.3), sun_dir: Vec3::new(0.0, 0.0, 1.0), clear: Vec3::ZERO, lights: Some(Lights::new(&[lamp])), ..View::daylight(proj) };
     let px = render::capture(&g.device, &g.queue, &mut r, 4, 4, &v, &[Draw::Instances(&plant, 0..1)], None);
     let got = [0, 1, 2].map(|c| px[(2 * 4 + 2) * 4 + c] as f32 / 255.0);
@@ -311,7 +409,7 @@ fn a_plant_takes_its_lights_as_strip6() {
 
 #[test]
 fn a_frame_takes_sixteen_lights() {
-    let many: Vec<PointLight> = (0..20).map(|k| PointLight { at: Vec3::splat(k as f32), range: 1.0, color: Vec3::ONE, fixed: false, key: 0 }).collect();
+    let many: Vec<PointLight> = (0..20).map(|k| PointLight { at: Vec3::splat(k as f32), range: 1.0, color: Vec3::ONE, fixed: false, over_bake: false, key: 0 }).collect();
     let l = Lights::new(&many);
     assert_eq!(l.len(), render::MAX_LIGHTS);
     assert_eq!(l.as_slice(), &many[..16], "the first sixteen, in order");

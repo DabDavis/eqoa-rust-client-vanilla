@@ -21,11 +21,33 @@ pub struct BankPlay {
     search_open: Option<u32>,
     open: bool,
     keys: Vec<(i32, bool)>,
+    /// Until when a page turn's item messages play no sound (petition 3530:
+    /// a turn takes every record of the page off with 0x1250 and puts the
+    /// next page's on with 0x1251, and a sound each made a din; the turn's
+    /// own click, cue 11, is its sound)
+    page_quiet: Option<web_time::Instant>,
+}
+
+/// How long after a page turn its items come and go in silence.
+const PAGE_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl BankPlay {
+    /// Whether an item's coming or going plays its sound now: not while a
+    /// page turn's items arrive (`page_quiet`).
+    fn item_sound(&mut self) -> bool {
+        match self.page_quiet {
+            Some(t) if web_time::Instant::now() < t => false,
+            _ => {
+                self.page_quiet = None;
+                true
+            }
+        }
+    }
 }
 
 impl Default for BankPlay {
     fn default() -> Self {
-        BankPlay { state: 0, auction: crate::auction::Auction::new(), wnd: Bank::default(), search: Default::default(), search_open: None, open: false, keys: Vec::new() }
+        BankPlay { state: 0, auction: crate::auction::Auction::new(), wnd: Bank::default(), search: Default::default(), search_open: None, open: false, keys: Vec::new(), page_quiet: None }
     }
 }
 
@@ -75,6 +97,12 @@ impl Play {
     /// A pointer at frame point `f` on the bank (its pages and the auction's
     /// sell form) or the auction search (`pointer`), as their keys go: what
     /// is under it selected, and the keys to press.
+    /// The pointer over the bank's window (frame points), or gone: its
+    /// item under it described and compared (`Bank::hover`, petition 3903).
+    pub(super) fn bank_hover(&mut self, f: Option<[f32; 2]>) {
+        self.bank.wnd.hover(f);
+    }
+
     pub fn bank_point(&mut self, f: [f32; 2]) -> Vec<i32> {
         match self.mode {
             11 => self.bank.wnd.point(f),
@@ -110,7 +138,9 @@ impl Play {
                 let item = net::dump::read_net_item(&mut r);
                 let limit = item.item.max_stack;
                 crate::inventory::add_item(&mut self.dump.bank.items, &item, limit, crate::inventory::bank_cap());
-                self.cues.push(crate::sound::Cue::Ui(5));
+                if self.bank.item_sound() {
+                    self.cues.push(crate::sound::Cue::Ui(5));
+                }
                 self.bank.state = 0;
             }
             0x1250 => {
@@ -120,7 +150,9 @@ impl Play {
                 if slot < self.dump.bank.items.items.len() {
                     crate::inventory::took(&mut self.dump.bank.items, slot, n);
                 }
-                self.cues.push(crate::sound::Cue::Ui(5));
+                if self.bank.item_sound() {
+                    self.cues.push(crate::sound::Cue::Ui(5));
+                }
                 self.bank.state = 0;
             }
             0x1206 => {
@@ -197,6 +229,7 @@ impl Play {
                 inv: &self.dump.inventory,
                 hp: [self.stats.stat[7], self.stats.stat[8], self.stats.stat[9], self.stats.stat[10]],
                 base: &self.stats.base,
+                cur: Some(&self.stats.stat),
                 class,
                 level,
                 attack_words: &attack_words,
@@ -205,6 +238,7 @@ impl Play {
             let icon = |it: &net::dump::NetItem| crate::inventory::item_icon(it, flags) as i32;
             let can_use = |it: &net::dump::NetItem| crate::inventory::can_use(it, class, race, level);
             let b = &mut self.bank;
+            b.wnd.set_player(class, race, level);
             for (k, down) in std::mem::take(&mut b.keys) {
                 // the requests a key makes count at once (IsIdle)
                 let v = View { idle: b.state == 0 && !out.iter().any(|o| matches!(o, BankOut::Move(..) | BankOut::MoveMoney(..))), ..view };
@@ -251,6 +285,12 @@ impl Play {
                     let text = self.words.as_ref().map_or_else(String::new, |w| w.get(1727, 0).to_string());
                     self.add_chat(text, [1.0, 0.25, 0.25, 1.0]);
                 }
+                // the bank's page (petition 3297): the server's own "/bank
+                // next" or "/bank prev", sent as the chat line sends it typed
+                BankOut::Page(d) => {
+                    self.bank.page_quiet = Some(web_time::Instant::now() + PAGE_QUIET);
+                    self.chat_line(crate::bank::page_line(d))
+                }
             }
         }
     }
@@ -263,12 +303,13 @@ impl Play {
         let icon = |it: &net::dump::NetItem| crate::inventory::item_icon(it, flags) as i32;
         let can_use = |it: &net::dump::NetItem| crate::inventory::can_use(it, class, race, level);
         let attack_words = self.start.as_ref().map(|s| s.attack_words.clone()).unwrap_or_default();
+        let compare = |it: &net::dump::NetItem| crate::compare::Inspection::new(&self.dump.inventory, it, class, race, level);
         let mut cues = Vec::new();
         let mut out = Vec::new();
         let b = &mut self.bank;
         let now = self.session.now() as i64;
         for (k, down) in std::mem::take(&mut b.keys) {
-            let v = crate::auctionwnd::View { bank: &self.dump.bank, idle: b.state == 0, searching: b.state == 5, player: id, now, icon: &icon, can_use: &can_use, attack_words: &attack_words };
+            let v = crate::auctionwnd::View { bank: &self.dump.bank, idle: b.state == 0, searching: b.state == 5, player: id, now, icon: &icon, can_use: &can_use, attack_words: &attack_words, compare: Some(&compare) };
             b.search.key(vui, r, &mut b.auction, &v, k, down, &mut cues, &mut out);
             for o in &out {
                 if let crate::auctionwnd::SearchOut::Send(_, st) = o {
@@ -276,7 +317,7 @@ impl Play {
                 }
             }
         }
-        let v = crate::auctionwnd::View { bank: &self.dump.bank, idle: b.state == 0, searching: b.state == 5, player: id, now, icon: &icon, can_use: &can_use, attack_words: &attack_words };
+        let v = crate::auctionwnd::View { bank: &self.dump.bank, idle: b.state == 0, searching: b.state == 5, player: id, now, icon: &icon, can_use: &can_use, attack_words: &attack_words, compare: Some(&compare) };
         b.search.draw(vui, r, &b.auction, &v, &mut cues);
         self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
         for o in out {
@@ -320,5 +361,60 @@ mod tests {
         assert!(row(None, true) && !row(None, false), "the disc: the dump's flag");
         assert!(row(Some(0x1B), false), "bit 0x01");
         assert!(!row(Some(0x10), true), "the control: a word without 0x01");
+    }
+    /// The bank's pages (petition 3297): R1 on the item page sends the
+    /// server's own "/bank next" as the chat line sends it typed (0x000B,
+    /// the line, the target), L1 "/bank prev". The control: the menu's
+    /// R1 sends nothing.
+    #[test]
+    fn a_page_turn_is_the_bank_line_said() {
+        use crate::pointer::key;
+        let (vui, mut r) = (vui(), NullRaster);
+        crate::settings::testing::reset(false);
+        let mut p = crate::play::liveplay::tests::play();
+        let said = |p: &mut crate::play::Play| -> Vec<Vec<u8>> { p.session.record.as_mut().map(std::mem::take).unwrap_or_default().into_iter().map(|(_, d)| d).filter(|d| d.starts_with(&0x000Bu16.to_le_bytes())).collect() };
+        let line = |text: &str, target: u32| {
+            let mut w = net::stream::Writer::op(0x000B);
+            w.wide(text).u32(target);
+            w.data
+        };
+        p.mode = 11;
+        p.bank.open = true;
+        p.run_bank(&vui, &mut r);
+        said(&mut p);
+        p.bank_key(key::R1, true);
+        p.run_bank(&vui, &mut r);
+        assert!(said(&mut p).is_empty(), "the control: the menu's R1 says nothing");
+        for k in [key::DOWN, key::CROSS] {
+            p.bank_key(k, true);
+        }
+        p.run_bank(&vui, &mut r);
+        p.bank_key(key::R1, true);
+        p.run_bank(&vui, &mut r);
+        let target = p.target;
+        assert_eq!(said(&mut p), vec![line("/bank next", target)]);
+        p.bank_key(key::L1, true);
+        p.run_bank(&vui, &mut r);
+        assert_eq!(said(&mut p), vec![line("/bank prev", target)]);
+    }
+}
+
+#[cfg(test)]
+mod page_quiet_tests {
+    use super::*;
+
+    /// Petition 3530: a page turn's items come and go in silence for a
+    /// while (the turn's own click is its sound); otherwise, and once that
+    /// is over, each plays its sound as ever.
+    #[test]
+    fn a_page_turns_items_play_no_sound() {
+        let mut b = BankPlay::default();
+        assert!(b.item_sound(), "no turn: an item's sound plays");
+        b.page_quiet = Some(web_time::Instant::now() + PAGE_QUIET);
+        assert!(!b.item_sound(), "during a turn: none");
+        assert!(!b.item_sound());
+        b.page_quiet = Some(web_time::Instant::now() - std::time::Duration::from_millis(1));
+        assert!(b.item_sound(), "after it: plays again");
+        assert!(b.page_quiet.is_none());
     }
 }

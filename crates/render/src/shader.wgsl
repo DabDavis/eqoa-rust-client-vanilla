@@ -50,7 +50,7 @@ struct Frame {
     fog_color: vec4<f32>,  // w: on
     fog: vec4<f32>,        // near, far, 0, w: 1 a storm's (storm_fog)
     point: vec4<f32>,      // the point light: xyz, range (0: none)
-    point_color: vec4<f32>,
+    point_color: vec4<f32>, // w: Material Detail plus 1/4 of the rain film
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -65,18 +65,24 @@ struct Frame {
 // distance from the eye, unlike the depth, is the same whichever way the
 // camera faces. The game's own fog (fog.w 0) stays the strip programs' value.
 fn storm_fog(per_vertex: f32, rel: vec3<f32>) -> f32 {
-    // the sky in a storm (fog.w 2, fog.z the storm's share): by elevation,
-    // all fog low and the share overhead (`render::storm_sky_share`), the
-    // stars and the moon with it, and where the storm's far plane left a
-    // wall out, fog, not sky
+    // the sky in a storm (fog.w 2 and how much the fog is the storm's, fog.z
+    // the storm's share): by elevation, that much of it low (all of it in a
+    // storm) and the share overhead (`render::storm_sky_share`), the stars
+    // and the moon with it, and where the storm's far plane left a wall out,
+    // fog, not sky
     if (frame.fog.w > 1.5) {
         let t = smoothstep(0.34, 0.57, normalize(rel).y);
-        return 1.0 - mix(1.0, frame.fog.z, t);
+        return 1.0 - mix(clamp(frame.fog.w - 2.0, 0.0, 1.0), frame.fog.z, t);
     }
-    if (frame.fog.w > 0.5) {
-        return clamp((frame.fog.y - length(rel)) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+    // mixed with the game's per-vertex value by how much the fog is the
+    // storm's (fog.w, 0 to 1), so a storm's faint edge is barely any
+    // different from none (Heirloom petitions 4246 and 4247)
+    let w = clamp(frame.fog.w, 0.0, 1.0);
+    if (w <= 0.0) {
+        return per_vertex;
     }
-    return per_vertex;
+    let d = clamp((frame.fog.y - length(rel)) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+    return mix(per_vertex, d, w);
 }
 
 struct Layer {
@@ -89,6 +95,168 @@ struct Layer {
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 @group(1) @binding(2) var<uniform> layer: Layer;
+
+// A texel as the GS takes it (TEX1, above): at the level `lod` of the depth
+// before the camera, the base always with the options' Mipmaps off
+// (frame.eye.w 0). The GS's level goes by depth alone, so on a surface seen
+// at a slant (a road, a floor far ahead) a pixel's footprint stretches along
+// the slant over many of the level's texels, and one sample of them
+// shimmers as the camera moves. With the options' Texture Filtering (eye.w
+// past 1: at most that many samples, 2 to 16) the footprint is gathered: as
+// many samples as it is the level's texels long, spread along it at the
+// GS's level, and past that many a level up so they still cover it. The
+// footprint is the GS's across the slant (`exp2(lod)` texels of the base)
+// and that times the pixel's own stretch (its texture coordinates' change a
+// pixel across and down, `dx`, `dy`) along it; a surface faced square, or
+// within a texel, is the one sample as before. Explicit levels only, so the
+// same on every GPU, WebGL2's included.
+fn gs_texel(uv: vec2<f32>, depth: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    if (frame.eye.w < 0.5) {
+        return textureSampleLevel(tex, samp, uv, -16.0);
+    }
+    let lod = log2(max(depth, 1e-6)) + layer.flags.z;
+    if (frame.eye.w < 1.5) {
+        return textureSampleLevel(tex, samp, uv, lod);
+    }
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let gx = dx * size;
+    let gy = dy * size;
+    let lx = length(gx);
+    let ly = length(gy);
+    let major = max(lx, ly);
+    let minor = max(min(lx, ly), 1e-6);
+    // the footprint along the slant, in texels of the base and of the level
+    // sampled (the base's when the GS magnifies it)
+    let along = exp2(lod) * (major / minor);
+    let span = along / exp2(max(lod, 0.0));
+    if (span <= 1.0) {
+        return textureSampleLevel(tex, samp, uv, lod);
+    }
+    let most = frame.eye.w;
+    let n = min(ceil(span), most);
+    let level = lod + log2(max(span / most, 1.0));
+    // the footprint's length along the slant, in texture coordinates
+    var axis = gy / max(ly, 1e-6);
+    if (lx >= ly) {
+        axis = gx / max(lx, 1e-6);
+    }
+    let reach = axis * along / size;
+    var sum = vec4<f32>(0.0);
+    for (var k = 0.0; k < n; k += 1.0) {
+        sum += textureSampleLevel(tex, samp, uv + reach * ((k + 0.5) / n - 0.5), level);
+    }
+    return sum / n;
+}
+
+// HDR Lighting (frame.sun_dir.w 1, lit.wgsl's `lit_range`): Dynamic
+// Lighting's scene lights (fires, placed lights, spells, glowing weapons; not
+// the sun nor the personal light) may light a surface past full, to
+// HDR_MOST, and what they
+// add past full brightens its colour toward white (a channel's 1), softly,
+// instead of being cut off; the colour as the PS2 lights it is kept as it is,
+// so a surface no light takes past full is drawn exactly as without.
+const HDR_MOST: f32 = 4.0;
+
+fn hdr_on() -> bool {
+    return frame.sun_dir.w > 0.5;
+}
+
+// `c`, the colour lit to full at most, with `extra` (the texel times the
+// light past full) added: as much at first, then less and less, never past 1.
+fn hdr_add(c: vec3<f32>, extra: vec3<f32>) -> vec3<f32> {
+    let room = max(vec3<f32>(1.0) - c, vec3<f32>(1e-4));
+    return c + room * (vec3<f32>(1.0) - exp(-extra / room));
+}
+
+// --- sky tint: Improved Sky's look, shared with its own pass (skyglow.rs) ---
+// The sky in direction `d` (unit, y up) for a sky of the hour's colour `s`,
+// as a multiplier and an addition (sky = s·mul + add; the dome, the game's
+// texture in `s`, is multiplied as it is): overhead deeper and a little
+// richer, by the horizon paler and lighter, the hour's own colour between;
+// at sunrise and sunset the far side cooler, a warm band low on the sun's
+// side and round it; by day a halo round the sun; by night a halo round the
+// moon (opposite the sun). `to_sun` points at the sun, `sun` is its colour,
+// `clear` (0 overcast to 1) takes the halos and bands, `k` the whole (0 the
+// game's sky).
+struct SkyTint {
+    mul: vec3<f32>,
+    add: vec3<f32>,
+};
+
+fn st_luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+fn st_sat(c: vec3<f32>, k: f32) -> vec3<f32> {
+    let l = st_luma(c);
+    return max(vec3<f32>(l) + (c - vec3<f32>(l)) * k, vec3<f32>(0.0));
+}
+
+fn sky_tint(d: vec3<f32>, s: vec3<f32>, to_sun: vec3<f32>, sun: vec3<f32>, clear: f32, k: f32) -> SkyTint {
+    let e = to_sun.y;
+    let day = smoothstep(-0.10, 0.20, e);
+    let night = 1.0 - smoothstep(-0.22, 0.02, e);
+    let twi = smoothstep(-0.30, -0.04, e) * (1.0 - smoothstep(0.10, 0.38, e));
+    let y = clamp(d.y, 0.0, 1.0);
+    let w = pow(smoothstep(0.0, 0.85, y), 0.7);
+    let zen = st_sat(s, mix(1.45, 0.95, night)) * mix(0.74, 0.50, night);
+    let hor = st_sat(s, mix(0.80, 0.72, night)) * mix(1.12, 1.22, night);
+    var t = mix(hor, zen, w);
+    // which side of the sky the sun is on: 1 its side, 0 the far side
+    let fd = vec3<f32>(d.x, 0.0, d.z);
+    let fs = vec3<f32>(to_sun.x, 0.0, to_sun.z);
+    var az = 0.5;
+    if (length(fd) > 1e-4 && length(fs) > 1e-4) {
+        az = dot(normalize(fd), normalize(fs)) * 0.5 + 0.5;
+    }
+    // at sunrise and sunset: low on the sun's side the colour turns warmer
+    // and deeper (not brighter: the game's sky there is bright already), the
+    // far side a little darker
+    let low = exp(-y * 5.0);
+    t *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.82, 0.58), low * az * az * twi * clear);
+    t *= 1.0 - 0.12 * (1.0 - az) * twi * clear;
+    var o: SkyTint;
+    // round the sun the game's own colour, so its sun and corona look as
+    // they do (they are drawn over it, and a brighter sky under them only
+    // widens their white)
+    let cs = max(dot(d, to_sun), 1e-6);
+    let keep = smoothstep(0.82, 0.97, cs);
+    t = mix(t, s, keep);
+    let m = min(t / max(s, vec3<f32>(1e-3)), vec3<f32>(4.0));
+    o.mul = mix(vec3<f32>(1.0), m, k);
+    // what a channel the sky has none of cannot be multiplied into
+    let rest = max(t - s * m, vec3<f32>(0.0));
+    let hue = sun / max(max(sun.r, max(sun.g, sun.b)), 0.05);
+    let warm = mix(hue, vec3<f32>(1.0, 0.52, 0.24), 0.55);
+    var glow = warm * (0.05 * pow(cs, 6.0) + 0.02 * pow(cs, 2.0)) * twi;
+    glow += hue * (0.04 * pow(cs, 16.0) + 0.02 * pow(cs, 4.0)) * day;
+    glow *= 1.0 - keep;
+    let cm = max(dot(d, -to_sun), 1e-6);
+    glow += vec3<f32>(0.55, 0.62, 0.80) * (0.16 * pow(cm, 40.0) + 0.05 * pow(cm, 6.0)) * night;
+    o.add = (rest + glow * clear) * k;
+    return o;
+}
+// --- end sky tint ---
+
+// `base` (the fog's colour, or the sky's) as Improved Sky shades it seen
+// toward `rel` (less the eye), by the horizon below it: frame.ambient.w 1 or
+// more while it is on (its whole part the strength in hundredths, its
+// fraction how clear the sky is; `skyglow::frame_word`), else `base`.
+fn sky_look(rel: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let a = frame.ambient.w;
+    if (a < 1.0) {
+        return base;
+    }
+    let t = sky_tint(normalize(rel + vec3<f32>(0.0, 1e-5, 0.0)), base, -frame.sun_dir.xyz, frame.sun.rgb, fract(a), min(floor(a), 100.0) / 100.0);
+    return base * t.mul + t.add;
+}
+
+// The fog's colour seen toward `rel`: the sky's by the horizon there, so the
+// distance meets the sky without a seam (Improved Sky; else the game's one
+// colour).
+fn fog_rgb(rel: vec3<f32>) -> vec3<f32> {
+    return sky_look(rel, frame.fog_color.rgb);
+}
 
 // The skin palette, `VIRStrip4`'s: four node matrices per vertex, weighted.
 // Unskinned models carry identities and bone 255 (unused). Its size is
@@ -128,6 +296,69 @@ struct VsOut {
     @location(6) rel: vec3<f32>,
 };
 
+// Layer kind (flags.w): 1 radial plant, 0 regular, -1 zone, -2 transition
+// strip, -3 blade. The generated vertices are already in world coordinates.
+fn ground_position(p: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if (layer.flags.w > -2.5) { return p; }
+    let d = length(p.xz - frame.eye.xz);
+    let fade = 1.0 - smoothstep(17.0, 30.0, d);
+    let wind = sin(dot(p.xz, vec2<f32>(0.46, 0.27)) + frame.sun.w * 1.8)
+        + 0.35 * sin(p.z * 1.3 - frame.sun.w * 2.5);
+    let bend = wind * uv.y * uv.y * fade;
+    return p + vec3<f32>(0.32 * bend, (fade - 1.0) * uv.y, 0.13 * bend);
+}
+
+fn ground_clip(p: vec4<f32>) -> vec4<f32> {
+    // Bias depth alone to stop coplanar strips fighting the base. Shifting
+    // x or y would sample the wrong ground texture at the shared edge.
+    if (layer.flags.w != -2.0) { return p; }
+    return vec4<f32>(p.xy, p.z - 0.000001 * p.w, p.w);
+}
+
+fn ground_colour(rgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if (layer.flags.w > -2.5) { return rgb; }
+    // Individual blades carry their own hue and height above the root.
+    let tip = mix(vec3<f32>(0.32, 0.43, 0.19), vec3<f32>(0.60, 0.59, 0.32), uv.x);
+    return mix(vec3<f32>(0.16, 0.20, 0.075), tip, smoothstep(0.0, 0.34, uv.y));
+}
+
+fn ground_alpha(a: f32, rel: vec3<f32>) -> f32 {
+    if (layer.flags.w == -2.0) {
+        // Both triangles meet at equal weight. Vary the falloff without
+        // moving the join, so the result stays continuous across the edge.
+        let p = rel.xz + frame.eye.xz;
+        let t = clamp(a, 0.0, 1.0);
+        let noise = sin(p.x * 2.8 + p.y * 1.6) * sin(p.y * 4.2 - p.x);
+        let f = smoothstep(0.0, 1.0, t + 0.65 * noise * t * (1.0 - t));
+        return 0.5 * f * (1.0 - smoothstep(34.0, 58.0, length(rel.xz)));
+    }
+    if (layer.flags.w == -3.0 && dot(rel.xz, rel.xz) >= 900.0) { return 0.0; }
+    return a;
+}
+
+// Darkening of a rain-soaked diffuse surface plus the sky's broad
+// reflection at grazing angles. Avoid adding light to unlit areas.
+fn wet_ground(rgb: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let rain = fract(frame.point_color.w) * 4.0;
+    let kind = layer.flags.w;
+    if (rain <= 0.0 || (kind != -1.0 && kind != -2.0) ||
+        (kind == -1.0 && layer.flags.y > 0.5) || layer.flags.x < 0.5 ||
+        any(layer.emissive.rgb > vec3<f32>(0.0)) || any(layer.uv1.zw != vec2<f32>(0.0))) {
+        return rgb;
+    }
+    let n = normal * inverseSqrt(max(dot(normal, normal), 1e-12));
+    let up = smoothstep(0.25, 0.93, n.y);
+    let v = -rel * inverseSqrt(max(dot(rel, rel), 1e-10));
+    let p = rel.xz + frame.eye.xz;
+    let film = (0.82 + 0.18 * sin(p.x * 1.23 + sin(p.y * 0.8)) * sin(p.y * 1.9 + p.x * 0.38)) * rain * up;
+    let rim = 1.0 - clamp(dot(n, v), 0.0, 1.0);
+    let sky = (frame.ambient.rgb + frame.sun.rgb * 0.45) * vec3<f32>(0.68, 0.81, 1.0);
+    let light = smoothstep(0.0, 0.14, dot(rgb, vec3<f32>(0.25, 0.625, 0.125)));
+    let cloud = select(sky, max(sky, frame.fog_color.rgb * 0.68), frame.fog_color.w > 0.5);
+    let reflection = cloud * light * (0.022 + 0.72 * rim * rim * rim);
+    return rgb * (1.0 - 0.32 * film) + reflection * film;
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
@@ -157,8 +388,9 @@ fn vs_main(v: VsIn) -> VsOut {
     // the world out of it only while the compiler multiplied the matrices
     // first: Mesa's GLSL (GL, and WebGL2 in Firefox on Linux) multiplies
     // `model * pos` first, and the obelisks' glow came through their stone.
+    pos = vec4<f32>(ground_position(pos.xyz, v.uv), pos.w);
     let rel = v.m0.xyz * pos.x + v.m1.xyz * pos.y + v.m2.xyz * pos.z + (v.m3.xyz - frame.eye.xyz);
-    o.clip = frame.view_proj * vec4<f32>(rel, 1.0);
+    o.clip = ground_clip(frame.view_proj * vec4<f32>(rel, 1.0));
     o.fog = clamp((frame.fog.y - o.clip.w) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
     o.depth = o.clip.w;
     o.rel = rel;
@@ -183,7 +415,7 @@ fn vs_main(v: VsIn) -> VsOut {
     }
     let ambient = frame.ambient.rgb + layer.emissive.rgb;
     o.light = clamp(v.color.rgb + ambient + sun + v.static_light.rgb + point, vec3<f32>(0.0), vec3<f32>(1.0));
-    o.fade = 1.0;
+    o.fade = select(1.0, f32(v.bones.x) / 255.0, layer.flags.w == -2.0);
     if (layer.flags.w > 0.5) {
         let k = 0.15;
         var pt = vec3<f32>(0.0);
@@ -213,21 +445,21 @@ fn tinted(t: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(i.uv);
+    let dy = dpdy(i.uv);
+    let face = cross(dpdy(i.rel), dpdx(i.rel));
     var texel = vec4<f32>(1.0);
     if (layer.flags.x > 0.5) {
-        var lod = -16.0;
-        if (frame.eye.w > 0.5) {
-            lod = log2(max(i.depth, 1e-6)) + layer.flags.z;
-        }
-        texel = textureSampleLevel(tex, samp, i.uv, lod);
+        texel = gs_texel(i.uv, i.depth, dx, dy);
     }
-    let alpha = texel.a * layer.tint.a * i.fade;
+    let alpha = texel.a * layer.tint.a * ground_alpha(i.fade, i.rel);
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    var rgb = tinted(texel.rgb) * i.light;
+    var rgb = ground_colour(tinted(texel.rgb), i.uv) * i.light;
+    rgb = wet_ground(rgb, i.rel, select(face, -face, dot(face, i.rel) > 0.0));
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(frame.fog_color.rgb, rgb, storm_fog(i.fog, i.rel));
+        rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
     }
     return vec4<f32>(rgb, alpha);
 }

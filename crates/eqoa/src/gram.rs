@@ -128,6 +128,8 @@ pub struct Grams {
     pub shown: Vec<i32>,
     /// the server takes the live client's forms (its offer)
     pub live: bool,
+    /// the server reads a name with a server's mark, "v.Bob" (its offer)
+    pub realms: bool,
     /// live: the gram opened's To line (`m_message`'s `to`, +0xB0)
     pub to: Vec<u16>,
     /// live: the last send's names (+0x08, `VIArray<char[24]>`): the ones
@@ -148,8 +150,13 @@ pub struct Grams {
 /// speaks the live forms from then on (`Grams::live`). The server tells the
 /// two by the request itself (a disc request carries the envelope, `06 41 0D
 /// <sub>` after the sub-op, which a live one cannot), so the answer only says
-/// what is coming. A PS2 ignores the offer, as it ignores 0x7E00's.
+/// what is coming. A PS2 ignores the offer, as it ignores 0x7E00's. Its bit
+/// [`MAIL_REALMS`], either way, is for names with a server's mark: offered by one
+/// whose mail goes to another server, answered by this client (`Grams::realms`).
 pub const OP_LIVE_MAIL: u16 = 0x7E0A;
+
+/// [`OP_LIVE_MAIL`]'s bit for names with a server's mark.
+pub const MAIL_REALMS: u32 = 2;
 
 /// `VIMAIL_RECIPIENTS_LENGTH`: the live compose's To, 512 characters with
 /// its terminator (`m_to`, +0x840; the disc's took 24).
@@ -157,7 +164,7 @@ pub const RECIPIENTS: usize = 512;
 
 impl Default for Grams {
     fn default() -> Self {
-        Grams { state: 0, x08: 0, count: -1, headers: Vec::new(), message: Header::default(), text: Vec::new(), out: Vec::new(), shown: Vec::new(), live: false, to: Vec::new(), names: Vec::new(), codes: Vec::new(), delivered: false, attach: Default::default() }
+        Grams { state: 0, x08: 0, count: -1, headers: Vec::new(), message: Header::default(), text: Vec::new(), out: Vec::new(), shown: Vec::new(), live: false, realms: false, to: Vec::new(), names: Vec::new(), codes: Vec::new(), delivered: false, attach: Default::default() }
     }
 }
 
@@ -167,31 +174,41 @@ impl Default for Grams {
 /// dropped and every other character skipped; each name capitalised
 /// (`strlwr(name + 1)`). A name given twice is kept twice, and there is no
 /// cap on how many.
-pub fn parse_recipients(to: &[u16]) -> Vec<Vec<u8>> {
-    let mut names = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
+///
+/// With `realms` (`Grams::realms`; not the live client's) a name may begin with
+/// its server's mark, as a tell's does: "v." or "vanilla.", "s." or "sandbox.",
+/// kept as "v." or "s." in the name's 23. Any other dot is skipped as ever. Without
+/// it a reply to "v.Bob" would go to "Vbob", who may be someone else.
+pub fn parse_recipients(to: &[u16], realms: bool) -> Vec<Vec<u8>> {
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let (mut mark, mut cur): (&[u8], Vec<u8>) = (b"", Vec::new());
     let bytes = crate::admin::str16to8(to);
-    for c in bytes.iter().take(RECIPIENTS - 1).map(|c| c.to_ascii_uppercase()) {
+    // a last ';' ends the last name
+    for c in bytes.iter().take(RECIPIENTS - 1).map(|c| c.to_ascii_uppercase()).chain([b';']) {
         match c {
             b'A'..=b'Z' => {
-                if cur.len() + 1 < 24 {
+                if mark.len() + cur.len() + 1 < 24 {
                     cur.push(c);
                 }
             }
+            b'.' if realms && mark.is_empty() => {
+                mark = match &cur[..] {
+                    b"V" | b"VANILLA" => b"v.",
+                    b"S" | b"SANDBOX" => b"s.",
+                    _ => continue,
+                };
+                cur.clear();
+            }
             b',' | b';' => {
                 if !cur.is_empty() {
-                    names.push(std::mem::take(&mut cur));
+                    cur[1..].make_ascii_lowercase();
+                    names.push([mark, &cur].concat());
                 }
+                mark = b"";
                 cur.clear();
             }
             _ => {}
         }
-    }
-    if !cur.is_empty() {
-        names.push(cur);
-    }
-    for n in &mut names {
-        n[1..].make_ascii_lowercase();
     }
     names
 }
@@ -317,6 +334,16 @@ impl Grams {
             w.string(n);
         }
         w.wide(&String::from_utf16_lossy(subject)).wide(&String::from_utf16_lossy(text));
+        self.out.push(w.data);
+    }
+
+    /// A letter to the player of row `id` of the Board of Memories
+    /// (`memoryboard`), which the server sends to its characters: no name is
+    /// in it. Its answer is a send's.
+    pub fn send_friend(&mut self, id: i64, subject: &[u16], text: &[u16]) {
+        self.state = 3;
+        let mut w = Writer::op(net::session::OP_MEMORY_BOARD_DATA);
+        w.u8(2).signed(id).wide(&String::from_utf16_lossy(subject)).wide(&String::from_utf16_lossy(text));
         self.out.push(w.data);
     }
 
@@ -799,6 +826,10 @@ pub struct Compose {
     /// name) and tunar
     pub item: Option<(u32, i64, String)>,
     pub tunar: u32,
+    /// The row of the Board of Memories the letter is for (`memoryboard`): To
+    /// is who it was, not a name to send to, so it is not edited, the letter
+    /// goes by the row (`Grams::send_friend`) and carries nothing.
+    pub friend: Option<i64>,
     /// Attach's pick of the pack's records, and how many of a stack
     picker: OptionList,
     picks: Vec<PackItem>,
@@ -835,7 +866,7 @@ impl Compose {
         let mut mbox = MBox::default();
         mbox.kind = 1;
         mbox.pos = [100, 100];
-        Compose { reply, visible: false, sel: 0, to: Vec::new(), subject: Vec::new(), body: Vec::new(), x7b4: 0, window: Window::default(), status: Window::default(), edit: EditBox::default(), editing: false, message: Message::default(), mbox, mbox_up: false, dots: Dots::default(), hits: Hits::default(), time: 0, busy: false, live: false, said: Vec::new(), attaching: false, laid: false, item: None, tunar: 0, picker: OptionList::default(), picks: Vec::new(), qty: Quantity::default(), qty_pick: None }
+        Compose { reply, visible: false, sel: 0, to: Vec::new(), subject: Vec::new(), body: Vec::new(), x7b4: 0, window: Window::default(), status: Window::default(), edit: EditBox::default(), editing: false, message: Message::default(), mbox, mbox_up: false, dots: Dots::default(), hits: Hits::default(), time: 0, busy: false, live: false, said: Vec::new(), attaching: false, laid: false, item: None, tunar: 0, friend: None, picker: OptionList::default(), picks: Vec::new(), qty: Quantity::default(), qty_pick: None }
     }
 
     /// The Send row: after Attach and Tunar when the gram may carry
@@ -847,7 +878,7 @@ impl Compose {
     /// The window: 14 rows, 18 with Attach and Tunar.
     fn lay_out(&mut self, vui: &Vui, r: &dyn Raster) {
         self.window.init(vui, r, [320, 180], 500, if self.laid { 18 } else { 14 }, 0);
-        let title = wide(&word(vui, if self.reply { 894 } else { 895 }));
+        let title = wide(&word(vui, if self.reply && self.friend.is_none() { 894 } else { 895 }));
         self.window.set_title(Some(&title));
         self.window.open(true);
     }
@@ -944,7 +975,7 @@ impl Compose {
 
     pub fn key(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &mut Grams, key: i32, down: bool, now: i64, cues: &mut Vec<i32>) -> Option<ComposeUp> {
         self.live = grams.live;
-        self.attaching = grams.live && grams.attach.offer.is_some();
+        self.attaching = grams.live && grams.attach.offer.is_some() && self.friend.is_none();
         if self.qty.visible {
             match self.qty.key(key, down, cues) {
                 Some(QuantityUp::Value(n, _)) => {
@@ -1070,6 +1101,7 @@ impl Compose {
     fn select(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &mut Grams, now: i64) -> Option<ComposeUp> {
         let center = self.window.center;
         match self.sel {
+            0 if self.friend.is_some() => {}
             3 if self.attaching => self.open_picker(vui, r, grams),
             4 if self.attaching => {
                 let t = if self.tunar > 0 { wide(&self.tunar.to_string()) } else { Vec::new() };
@@ -1096,11 +1128,17 @@ impl Compose {
                     return Some(ComposeUp::Warn(1632));
                 } else if self.subject.is_empty() {
                     return Some(ComposeUp::Warn(1808));
-                } else if self.body.is_empty() {
+                } else if self.body.is_empty() && !(self.live && self.attaching && (self.item.is_some() || self.tunar > 0)) {
+                    // a gram that carries something needs no text
+                    // (`mailattach`; Heirloom petition 3341)
                     return Some(ComposeUp::Warn(873));
                 }
+                if let Some(id) = self.friend {
+                    grams.send_friend(id, &self.subject, &self.body);
+                    return None;
+                }
                 if self.live {
-                    let names = parse_recipients(&self.to);
+                    let names = parse_recipients(&self.to, grams.realms);
                     if names.is_empty() {
                         return Some(ComposeUp::Warn(1632));
                     }
@@ -1164,7 +1202,7 @@ impl Compose {
     /// and -2 and -3 are no state of its.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, grams: &Grams, now: i64, cues: &mut Vec<i32>) -> Option<ComposeUp> {
         self.live = grams.live;
-        self.attaching = grams.live && grams.attach.offer.is_some();
+        self.attaching = grams.live && grams.attach.offer.is_some() && self.friend.is_none();
         if self.attaching != self.laid {
             self.laid = self.attaching;
             self.lay_out(vui, r);
@@ -1248,6 +1286,14 @@ impl Compose {
                     up = Some(ComposeUp::Sent);
                 }
             }
+            // a letter by the board, refused: the server said why in the chat
+            -4 if self.friend.is_some() => {
+                if self.x7b4 == 1 {
+                    self.x7b4 = -4;
+                    let (t, s) = (wide(&word(vui, 889)), wide("Your letter was not sent. The chat says why."));
+                    self.message.setup(vui, r, &t, &s, PROMPT_OK, [320, 180], 300);
+                }
+            }
             // a send that carried something, refused: the server's words
             -4 if grams.attach.refusal.is_some() => {
                 if self.x7b4 == 1 {
@@ -1265,7 +1311,7 @@ impl Compose {
             -5 => fail(self, vui, r, 893, -3),
             0 if self.x7b4 != 0 => {
                 self.x7b4 = 0;
-                if self.live {
+                if self.live && self.friend.is_none() {
                     // ShowText(839): the live window says it, not RecvSend
                     self.said.push((word(vui, 839), WHITE));
                 }
@@ -1321,6 +1367,8 @@ pub struct Read {
     pub me: Vec<u8>,
     /// the live window (set before its focus)
     pub live: bool,
+    /// the server reads a name's mark (`Grams::realms`, set with `live`)
+    pub realms: bool,
     full: Vec<u16>,
     dirty: bool,
     rows: i32,
@@ -1352,7 +1400,7 @@ enum ReadAct {
 
 impl Default for Read {
     fn default() -> Self {
-        Read { visible: false, from: Vec::new(), subject: Vec::new(), date: Vec::new(), text: Vec::new(), to: Vec::new(), id: 0, me: Vec::new(), live: false, full: Vec::new(), dirty: true, rows: 0, top: 0, deleting: 0, window: Window::default(), status: Window::default(), options: OptionList::default(), message: Message::default(), compose: Compose::new(true), keys: KeyFlash::default(), dots: Dots::default(), acts: Vec::new(), carried: String::new() }
+        Read { visible: false, from: Vec::new(), subject: Vec::new(), date: Vec::new(), text: Vec::new(), to: Vec::new(), id: 0, me: Vec::new(), live: false, realms: false, full: Vec::new(), dirty: true, rows: 0, top: 0, deleting: 0, window: Window::default(), status: Window::default(), options: OptionList::default(), message: Message::default(), compose: Compose::new(true), keys: KeyFlash::default(), dots: Dots::default(), acts: Vec::new(), carried: String::new() }
     }
 }
 
@@ -1387,7 +1435,7 @@ impl Read {
     /// (`strcasecmp`) made the sender's, or the sender added at the end
     /// when none is; joined with ";" in 1,024 bytes.
     pub fn reply_all_to(&self) -> Vec<u16> {
-        let mut names = parse_recipients(&self.to);
+        let mut names = parse_recipients(&self.to, self.realms);
         let from = crate::admin::str16to8(&self.from).into_iter().take(23).collect::<Vec<u8>>();
         match names.iter().position(|n| n.eq_ignore_ascii_case(&self.me)) {
             Some(i) => names[i] = from,
@@ -1816,6 +1864,7 @@ impl Inbox {
                 self.read.set_text(&text);
                 // live (0x013610B8): its To line too
                 self.read.live = grams.live;
+                self.read.realms = grams.realms;
                 if grams.live {
                     self.read.set_to(&grams.to);
                 }
@@ -2193,12 +2242,29 @@ mod tests {
     /// capitalised; empty names dropped, one given twice kept twice.
     #[test]
     fn recipients_parse_as_the_live_client() {
-        let p = |s: &str| parse_recipients(&wide(s)).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        let p = |s: &str| parse_recipients(&wide(s), false).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        assert_eq!(p("v.bob; s.Ann"), ["Vbob", "Sann"], "a dot is skipped");
         assert_eq!(p("bob, ANN;;  carl-x;d4e,;"), ["Bob", "Ann", "Carlx", "De"]);
         assert_eq!(p("Ann;ann"), ["Ann", "Ann"]);
         assert_eq!(p(" ,;;"), Vec::<String>::new());
         assert_eq!(p(&"a".repeat(30)), ["A".to_string() + &"a".repeat(22)]);
         assert_eq!(p("Zo\u{eb} Bo"), ["Zobo"], "a letter past A-Z is skipped, a space too");
+    }
+
+    /// On a server whose mail goes to another, a name keeps its server's mark, in
+    /// either spelling and any case, within its 23; any other dot, a second one
+    /// and a mark with no name are skipped, and every other name is as above. What
+    /// is read is written as it was: a reply's To is read again as it is sent.
+    #[test]
+    fn recipients_keep_a_servers_mark() {
+        let p = |s: &str| parse_recipients(&wide(s), true).into_iter().map(|n| String::from_utf8(n).unwrap()).collect::<Vec<_>>();
+        assert_eq!(p("v.bob; S.ANN,vanilla.cy;SandBox. dee"), ["v.Bob", "s.Ann", "v.Cy", "s.Dee"]);
+        assert_eq!(p("x.bob;sv.ann;v.s.bob;v.bob.ann;.cy"), ["Xbob", "Svann", "v.Sbob", "v.Bobann", "Cy"]);
+        assert_eq!(p("v.;s. ;v;Vbob"), ["V", "Vbob"]);
+        assert_eq!(p("bob, ANN;;  carl-x;d4e,;"), ["Bob", "Ann", "Carlx", "De"]);
+        assert_eq!(p(&format!("v.{0};{0}", "a".repeat(30))), [format!("v.A{}", "a".repeat(20)), format!("A{}", "a".repeat(22))]);
+        let names = parse_recipients(&wide("v.bob;ann;s.cy"), true);
+        assert_eq!(parse_recipients(&join_names(&names, 1024), true), names);
     }
 
     /// `JoinNames` (0x0133DF80): ";" between, in the bytes given.
@@ -2226,6 +2292,11 @@ mod tests {
         assert_eq!(to("Bob;Me;Me"), "Bob;Ann;Me", "the first only");
         assert_eq!(to("Bob, Cy"), "Bob;Cy;Ann", "not in it: the sender last");
         assert_eq!(to(""), "Ann");
+        // from the other server, on one that reads its mark: each goes back there
+        rd.realms = true;
+        rd.set_from(&wide("s.Ann"));
+        rd.set_to(&wide("s.Me;Me;Bob;s.Cy"));
+        assert_eq!(String::from_utf16_lossy(&rd.reply_all_to()), "s.Me;s.Ann;Bob;s.Cy", "s.Me is someone else");
     }
 
     /// The live compose: a To of several names (512 long), sent to each
@@ -2319,6 +2390,92 @@ mod tests {
         d.sel = 3;
         d.key(&vui, &mut r, &mut g2, 13, true, 0, &mut cues);
         assert_eq!(g2.out.pop().unwrap()[..3], [0x01, 0x0D, 1]);
+    }
+
+    /// Heirloom petition 3341: a To and a Subject, no body, and an item
+    /// picked (with the mouse, as with the pad) shows on the Attach row and
+    /// goes: a gram that carries something needs no text. The control: with
+    /// nothing attached an empty body is still refused (873), as retail.
+    #[test]
+    fn a_gram_that_carries_something_needs_no_body() {
+        let (vui, mut r) = (mail_vui(), NullRaster);
+        let mut cues = Vec::new();
+        let mut g = live();
+        g.attach.offer = Some(crate::mailattach::Offer { items: 1, postage: 0 });
+        g.attach.pack = (0..90).map(|i| PackItem { key: i, name: format!("Thing {i}"), quantity: 1 }).collect();
+        g.attach.pack.push(PackItem { key: 247, name: "Sandals of Power".into(), quantity: 1 });
+        let mut c = Compose::new(false);
+        c.visible = true;
+        c.focus(&vui, &NullRaster);
+        c.draw(&vui, &mut r, &g, 0, &mut cues);
+        c.set_to(&wide("Bob"));
+        c.subject = wide("Gear");
+        assert!(c.body.is_empty());
+        // the mouse: the Attach row clicked twice (selected, then used), then
+        // the sandals' line
+        let at = |hits: &Hits, what: i32| hits.middle_of(what).expect("drawn");
+        for _ in 0..2 {
+            let p = at(&c.hits, 3);
+            for k in c.point(p) {
+                if k != crate::pointer::MOVED {
+                    c.key(&vui, &mut r, &mut g, k, true, 0, &mut cues);
+                    c.key(&vui, &mut r, &mut g, k, false, 0, &mut cues);
+                }
+            }
+            c.draw(&vui, &mut r, &g, 16, &mut cues);
+        }
+        assert!(c.picker.visible, "the pick is up");
+        // a pack longer than the screen (Live petition 6112): the window
+        // stays on it, its last records past the rows until scrolled to
+        let frame = at(&c.picker.hits, 1);
+        assert!(c.picker.hits.middle_of(91).is_none(), "the sandals are below the rows shown");
+        for _ in 0..91 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::DOWN, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert!(c.picker.hits.middle_of(1).is_none());
+        let p = at(&c.picker.hits, 91);
+        assert!(p[1] > frame[1] && p[1] < 360.0, "the last row is on the screen: {p:?}");
+        // and back up by pages, to the top
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::LEFT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert_eq!((c.picker.sel, at(&c.picker.hits, 1)), (0, frame));
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::RIGHT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        let p = at(&c.picker.hits, 91);
+        for k in c.point(p) {
+            c.key(&vui, &mut r, &mut g, k, true, 0, &mut cues);
+            c.key(&vui, &mut r, &mut g, k, false, 0, &mut cues);
+        }
+        assert!(!c.picker.visible);
+        assert_eq!(c.item, Some((247, 1, "Sandals of Power".to_string())));
+        // Send, no body: it goes
+        c.sel = 5;
+        assert_eq!(c.key(&vui, &mut r, &mut g, 13, true, 0, &mut cues), None);
+        assert_eq!(g.out.pop().unwrap(), crate::mailattach::send(&[b"Bob".to_vec()], &wide("Gear"), &[], 0, Some((247, 1))));
+        // the pad, the same pick (the send answered)
+        g.state = 0;
+        let mut d = Compose::new(false);
+        d.visible = true;
+        d.focus(&vui, &NullRaster);
+        d.draw(&vui, &mut r, &g, 0, &mut cues);
+        d.set_to(&wide("Bob"));
+        d.subject = wide("Gear");
+        d.sel = 3;
+        d.key(&vui, &mut r, &mut g, 13, true, 0, &mut cues);
+        for _ in 0..91 {
+            d.key(&vui, &mut r, &mut g, 20, true, 0, &mut cues);
+        }
+        d.key(&vui, &mut r, &mut g, 13, true, 0, &mut cues);
+        assert_eq!(d.item, Some((247, 1, "Sandals of Power".to_string())));
+        // the control: nothing attached, no body: refused as retail refuses it
+        d.item = None;
+        d.sel = 5;
+        assert_eq!(d.key(&vui, &mut r, &mut g, 13, true, 0, &mut cues), Some(ComposeUp::Warn(873)));
     }
 
     /// The reader shows what a gram carries and offers Take first; Take asks

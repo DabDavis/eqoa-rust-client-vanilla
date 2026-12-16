@@ -14,9 +14,11 @@
 //!   that draws BCn (`render::packed::compressed_textures`): its levels are
 //!   slices of the file mapped read-only. A PNG (and any other DDS) is
 //!   decoded and its chain made, then, with Pack Compression on (or Auto, a
-//!   pack larger than the card's budget), each level compressed to BC3 (a
-//!   quarter of the RGBA: texpresso's range fit; BC3's alpha block keeps the
-//!   GS's 0x80 exact).
+//!   pack larger than the card's budget), each level compressed to BC7 (a
+//!   quarter of the RGBA, `bc7`: BC3 until 2026-12-09, whose colour was
+//!   blockier; each block's solid and clear alpha kept exact, as BC3's alpha
+//!   block kept the GS's 0x80). A BC3 one cached by an older client is made
+//!   again as BC7 (`parse`).
 //! - **On the disk** (`Disk`): a prepared file that cost a decode is written
 //!   to the cache folder (`dir`: `eqoa-rs/texpack` in the platform's cache
 //!   directory, never the pack's folder), keyed by the file's path, size and
@@ -93,7 +95,7 @@ impl Prepared {
 pub struct Want {
     /// The pack's largest side (`render::PackLimits::max_side`).
     pub max_side: u32,
-    /// A decoded one compressed to BC3 (Pack Compression).
+    /// A decoded one compressed to BC7 (Pack Compression).
     pub compress: bool,
     /// The card draws BCn: a DDS's blocks kept as they are.
     pub bc: bool,
@@ -161,23 +163,23 @@ pub fn whole_chain(mut levels: Vec<esf::Image>) -> Vec<esf::Image> {
     levels
 }
 
-/// A level compressed to BC3 (texpresso's range fit: the quick one; its
-/// alpha block keeps a constant alpha such as the GS's 0x80 exactly).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn bc3(l: &esf::Image) -> Vec<u8> {
-    let f = texpresso::Format::Bc3;
-    let mut out = vec![0u8; f.compressed_size(l.width as usize, l.height as usize)];
-    let params = texpresso::Params { algorithm: texpresso::Algorithm::RangeFit, ..Default::default() };
-    f.compress(&l.rgba, l.width as usize, l.height as usize, params, &mut out);
-    out
+/// A level compressed to BC7 (`bc7`: a block of one alpha, such as the GS's
+/// 0x80, and a cutout's solid and clear kept exactly).
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn bc7(l: &esf::Image) -> Vec<u8> {
+    crate::bc7::encode(l.width, l.height, &l.rgba)
 }
 
-/// A page has neither the encoder nor a card that draws BCn
-/// (`from_images` never asks it there).
-#[cfg(target_arch = "wasm32")]
-pub fn bc3(_l: &esf::Image) -> Vec<u8> {
-    unreachable!("no BCn in a page")
+/// A page and a phone have no encoder (and draw no BCn): `from_images`
+/// never asks it there, a PNG there kept RGBA (a DDS's own blocks are still
+/// kept where the device draws them).
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub fn bc7(_l: &esf::Image) -> Vec<u8> {
+    unreachable!("no BC7 encoder here")
 }
+
+/// Whether this build has the BC7 encoder (`bc7`).
+const ENCODES: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
 
 /// A file read whole (a page has no files to map).
 #[cfg(target_arch = "wasm32")]
@@ -202,7 +204,7 @@ fn map_file(path: &Path) -> Result<Arc<dyn AsRef<[u8]> + Send + Sync>, String> {
 /// A pack's file made ready (module doc): off the disk cache where it has
 /// it, else as a DDS's own blocks (`want.bc`, a chain to one texel, its base
 /// within the largest side a whole number of blocks), else decoded, its
-/// chain made, compressed to BC3 if `want.compress` (and `want.bc`), and
+/// chain made, compressed to BC7 if `want.compress` (and `want.bc`), and
 /// written to the disk cache.
 pub fn prepare(path: &Path, want: Want, disk: Option<&Disk>) -> Result<Prepared, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -235,9 +237,9 @@ pub fn from_images(levels: Vec<esf::Image>, want: Want) -> Prepared {
     let skip = crate::texpack::over(base, want.max_side).min(chain.len() - 1);
     chain.drain(..skip);
     let amin = chain.iter().flat_map(|l| l.rgba.chunks_exact(4).map(|p| p[3])).min().unwrap_or(255);
-    let compress = cfg!(not(target_arch = "wasm32")) && want.compress && want.bc && chain[0].width % 4 == 0 && chain[0].height % 4 == 0;
+    let compress = ENCODES && want.compress && want.bc && chain[0].width % 4 == 0 && chain[0].height % 4 == 0;
     let (format, levels) = if compress {
-        (Format::Bc3, chain.iter().map(|l| Level { width: l.width, height: l.height, data: Bytes::owned(bc3(l)) }).collect())
+        (Format::Bc7, chain.iter().map(|l| Level { width: l.width, height: l.height, data: Bytes::owned(bc7(l)) }).collect())
     } else {
         (Format::Rgba8, chain.into_iter().map(|l| Level { width: l.width, height: l.height, data: Bytes::owned(l.rgba) }).collect())
     };
@@ -487,8 +489,11 @@ fn parse(bytes: &Arc<dyn AsRef<[u8]> + Send + Sync>, hash: u64, len: u64, time: 
         return None;
     }
     let (format, amin, compress) = (Format::from_code(b[36])?, b[37], b[38] != 0);
-    // the form: compressed as asked (a BC3 only where the card draws it)
-    if compress != want.compress || (format.compressed() && !want.bc) {
+    // the form: compressed as asked (BCn only where the card draws it); a
+    // compressed one an older client made, BC3, made again as BC7 (the only
+    // compressed form the cache keeps is its own: a DDS's blocks are mapped
+    // from the pack, never cached)
+    if compress != want.compress || (format.compressed() && !want.bc) || (compress && format == Format::Bc3) {
         return None;
     }
     let (base, skip, n) = ((u32_at(40)?, u32_at(44)?), u32_at(48)?, u32_at(52)? as usize);
@@ -839,6 +844,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    /// A compressed cache file an older client wrote (BC3) is not used but
+    /// made again as BC7, written over it; the control: the BC7 one is then
+    /// read off the cache, and an RGBA one of the same file is untouched.
+    #[test]
+    fn an_older_clients_bc3_made_again_as_bc7() {
+        let t = temp("bc3");
+        let src = t.join("c.png");
+        let pic = img(32, 32, |x, y| [(x * 8) as u8, (y * 8) as u8, 60, 0x80]);
+        crate::texpack::write_png(&src, 32, 32, &pic.rgba).unwrap();
+        let disk = Disk::open(t.join("cache")).unwrap();
+        let bc = Want { compress: true, bc: true, ..WANT };
+        let meta = std::fs::metadata(&src).unwrap();
+        // what an older client wrote: the same chain, as BC3 blocks
+        let made = from_images(vec![pic.clone()], bc);
+        let levels = made.packed.levels.iter().map(|l| Level { width: l.width, height: l.height, data: Bytes::owned(vec![0; l.data.len()]) }).collect();
+        let old = Prepared { packed: Arc::new(Packed { format: Format::Bc3, levels, alpha_min: 0x80 }), ..made };
+        assert!(disk.store(&src, &meta, bc, &old));
+        let p = prepare(&src, bc, Some(&disk)).unwrap();
+        assert_eq!((p.how, p.packed.format), (How::Decoded, Format::Bc7), "the BC3 one made again");
+        let again = prepare(&src, bc, Some(&disk)).unwrap();
+        assert_eq!((again.how, again.packed.format), (How::Cached, Format::Bc7), "the control: BC7 read off the cache");
+        assert_eq!(prepare(&src, WANT, Some(&disk)).unwrap().how, How::Decoded, "RGBA its own file");
+        assert_eq!(prepare(&src, WANT, Some(&disk)).unwrap().how, How::Cached);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     /// One writer: a second cache on the same folder (another client) finds
     /// the lock held and writes nothing, but reads what the first wrote.
     #[test]
@@ -860,21 +891,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
-    /// A PNG compressed: BC3, a quarter of the RGBA, its alpha of 0x80 kept
+    /// A PNG compressed: BC7, a quarter of the RGBA, its alpha of 0x80 kept
     /// exactly and its colours near; a base not a whole number of blocks is
     /// left RGBA, as is every one where the card has no BCn (the control).
     #[test]
-    fn compressed_to_bc3() {
+    fn compressed_to_bc7() {
         let pic = img(128, 64, |x, y| [(x * 2) as u8, (y * 4) as u8, 100, 0x80]);
         let on = Want { compress: true, bc: true, ..WANT };
         let p = from_images(vec![pic.clone()], on);
-        assert_eq!(p.packed.format, Format::Bc3);
+        assert_eq!(p.packed.format, Format::Bc7);
         let rgba = from_images(vec![pic.clone()], WANT);
         assert_eq!(p.packed.levels[0].data.len() * 4, rgba.packed.levels[0].data.len());
         let back = images(&p.packed);
         assert!(back[0].rgba.chunks_exact(4).all(|px| px[3] == 0x80), "alpha exact");
         let err = back[0].rgba.iter().zip(&pic.rgba).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
-        assert!(err <= 12, "colours near: {err}");
+        assert!(err <= 6, "colours near: {err}");
+        assert!(back.iter().all(|l| l.rgba.chunks_exact(4).all(|px| px[3] == 0x80)), "every level's alpha exact, 2 x 2 and 1 x 1 too");
         assert_eq!(from_images(vec![img(6, 6, |_, _| [0, 0, 0, 0x80])], on).packed.format, Format::Rgba8, "not whole blocks");
         assert_eq!(from_images(vec![pic], Want { bc: false, ..on }).packed.format, Format::Rgba8, "no BCn on the card");
     }
@@ -985,7 +1017,7 @@ mod tests {
 /// ready on `workers()` threads as the frame's reader made it before
 /// 2026-11-18 (decoded, its levels made, one thread) and as now: decoded and
 /// written to a disk cache, then read off it (mapped), and compressed to
-/// BC3 then read off it; each pass's time, and the memory the pack's
+/// BC7 then read off it; each pass's time, and the memory the pack's
 /// textures take in each form.
 #[cfg(test)]
 mod bench {
@@ -1033,7 +1065,7 @@ mod bench {
         println!("before (one reader, decoded each run): {:.2} s, {:.0} MB RGBA (base levels only)", before.0, mb(before.1));
         let nodisk = pass(&paths, n, |p| prepare(p, Want { max_side: 2048, compress: false, bc: true }, None).unwrap().bytes());
         println!("now without a disk cache: {:.2} s ({n} workers, decode + whole chain)", nodisk.0);
-        for (name, want) in [("RGBA", Want { max_side: 2048, compress: false, bc: true }), ("BC3", Want { max_side: 2048, compress: true, bc: true })] {
+        for (name, want) in [("RGBA", Want { max_side: 2048, compress: false, bc: true }), ("BC7", Want { max_side: 2048, compress: true, bc: true })] {
             let disk = Disk::open(cache.join(name)).unwrap();
             let first = pass(&paths, n, |p| prepare(p, want, Some(&disk)).unwrap().bytes());
             let again = pass(&paths, n, |p| {
@@ -1046,7 +1078,7 @@ mod bench {
                 }).sum()
             });
             let (disk_bytes, _) = disk.size();
-            println!("{name}: first run {:.2} s ({} workers, decode{} + write), later runs {:.2} s (mapped off the cache); {:.0} MB in memory/GPU with levels, cache {:.0} MB on disk", first.0, n, if want.compress { " + BC3" } else { "" }, again.0, mb(first.1), mb(disk_bytes));
+            println!("{name}: first run {:.2} s ({} workers, decode{} + write), later runs {:.2} s (mapped off the cache); {:.0} MB in memory/GPU with levels, cache {:.0} MB on disk", first.0, n, if want.compress { " + BC7" } else { "" }, again.0, mb(first.1), mb(disk_bytes));
         }
         let _ = std::fs::remove_dir_all(&cache);
     }

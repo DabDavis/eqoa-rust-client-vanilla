@@ -81,12 +81,20 @@ pub fn pad_only() -> bool {
 /// terminator past its 256 characters and over its own stack: a gram of 360
 /// characters of `|+` killed the game as it was opened (tried in the tracer,
 /// 2026-11-07, through the read window's `CountLines`).
+///
+/// `#` too, though a console's keyboard has none (Live petition 5607: "Cant
+/// type the pound sign into any chat within the client"): a console draws it
+/// as any other letter (ARIAL's glyph; only `|` is a text box's code), and
+/// go-eqoa-server reads a line that starts with it as a GM's command, which
+/// it refuses anyone else.
 pub fn typable(c: char) -> bool {
-    c.is_ascii_alphanumeric() || " !\"%'()*+,-./:;=?@_~".contains(c)
+    c.is_ascii_alphanumeric() || " !\"#%'()*+,-./:;=?@_~".contains(c)
 }
 
-/// The most of a clipboard read: past any editor's length (512).
-const PASTE_MOST: usize = 4096;
+/// The most of a clipboard read: past any editor's length (512), and a
+/// settings code's longest (`acctsettings::CODE_MOST`, Settings Transfer's
+/// paste box).
+pub const PASTE_MOST: usize = 16_384;
 
 /// A clipboard's text as an edit box takes it: a line end a space (a Windows
 /// `\r\n` one), or itself where the box has lines (`lines`: a mail's body and a
@@ -214,6 +222,9 @@ pub struct EditBox {
     pub purpose: u32,
     /// The physical keyboard opened this chat line in the HUD.
     pub inline_chat: bool,
+    /// On a touch browser, keep the letter grid for a controller-opened chat.
+    #[cfg(target_arch = "wasm32")]
+    pub controller_chat: bool,
     /// `m_x18C`: every character drawn as a star (STATION's password
     /// fields; CLIENT never sets it)
     pub password: bool,
@@ -251,6 +262,8 @@ impl Default for EditBox {
             title: Vec::new(),
             purpose: 0,
             inline_chat: false,
+            #[cfg(target_arch = "wasm32")]
+            controller_chat: false,
             password: false,
             pos: [16, 40],
             alpha: 0.0,
@@ -387,6 +400,10 @@ impl EditBox {
     /// `OnMessage` 295: the focus starts a fresh session.
     pub fn focus(&mut self, now: i64) {
         self.inline_chat = false;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.controller_chat = false;
+        }
         self.time = now;
         self.alpha = 0.0;
         self.pulse = 0.0;
@@ -520,7 +537,7 @@ impl EditBox {
                 return EditUp::Done(self.purpose);
             }
             4 => return EditUp::Done(self.purpose),
-            32 | 33 | 34 | 37 | 39 | 40 | 41 | 43 | 44 | 45 | 46 | 47 | 58 | 59 | 61 | 63 | 64 | 95 | 126 => {
+            32 | 33 | 34 | 35 | 37 | 39 | 40 | 41 | 43 | 44 | 45 | 46 | 47 | 58 | 59 | 61 | 63 | 64 | 95 | 126 => {
                 let ok = self.insert(c, now);
                 Self::sound(ok, cues);
             }
@@ -694,6 +711,16 @@ impl EditBox {
     /// triangle cancel). `Some(None)` on the box elsewhere, `None` off it.
     pub fn point(&mut self, p: [f32; 2]) -> Option<Option<i32>> {
         self.point_with(p, !pad_only())
+    }
+
+    fn text_rect(&self) -> ([i32; 2], [i32; 2]) {
+        ([self.pos[0] + 16, self.pos[1] + 16], [420, self.rows * 17 + 8])
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn text_contains(&self, at: [f32; 2]) -> bool {
+        let ([left, top], [width, height]) = self.text_rect();
+        (left as f32..(left + width) as f32).contains(&at[0]) && (top as f32..(top + height) as f32).contains(&at[1])
     }
 
     /// `point`, with the soft keyboard showing or not.
@@ -1047,7 +1074,8 @@ impl EditBox {
         let fp3 = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
         vui.blit_rect(r, 51, pos, size, 3, a);
         vui.blit_frame(r, pos, size, &fp0, 3, a, true);
-        vui.blit_fill_frame(r, [pos[0] + 16, pos[1] + 16], [420, rows * 17 + 8], &fp3, 96, 3, a, true);
+        let (text_pos, text_size) = self.text_rect();
+        vui.blit_fill_frame(r, text_pos, text_size, &fp3, 96, 3, a, true);
         let word = |id: i32| vui.words.get(id, vui.language).to_string();
         if !pad_only() {
             // the legend under the box: Done, Cancel, Space, Newline, Back
@@ -1285,10 +1313,11 @@ mod tests {
         for c in soft {
             assert!(typable(c), "the soft keyboard's {c:?}");
         }
-        for c in "abcxyzABCXYZ0189!\"%'()+,-./:;=?@_~".chars() {
+        // and `#` (Live petition 5607), past the console's own
+        for c in "abcxyzABCXYZ0189!\"#%'()+,-./:;=?@_~".chars() {
             assert!(typable(c), "the keyboard's {c:?}");
         }
-        for c in "|#$&<>[]\\^`{}\n\r\t\u{0}\u{7f}\u{e9}\u{4e2d}\u{1f600}".chars() {
+        for c in "|$&<>[]\\^`{}\n\r\t\u{0}\u{7f}\u{e9}\u{4e2d}\u{1f600}".chars() {
             assert!(!typable(c), "{c:?}");
         }
     }
@@ -1302,7 +1331,7 @@ mod tests {
         // the character that brings a console down, and the rest of what it has no key for
         assert_eq!(paste_chars("|+|+|t||x|", false), "++tx");
         assert_eq!(paste_chars("|+|+|t||x|", true), "++tx");
-        assert_eq!(paste_chars("a#b$c&d<e>f[g]h\\i^j`k{l}m", false), "abcdefghijklm");
+        assert_eq!(paste_chars("a#b$c&d<e>f[g]h\\i^j`k{l}m", false), "a#bcdefghijklm");
         // line ends and tabs as spaces, one for a Windows line end
         assert_eq!(paste_chars("one\r\ntwo\nthree\rfour\tfive", false), "one two three four five");
         // where the box has lines they stay lines, the tab still a space

@@ -26,18 +26,20 @@
 //! commit's program is put in place as at the start, or found there already
 //! (another window of the game put it there, or the start's own download came
 //! after the title); the program the update started (`EQOA_UPDATED`) watches
-//! too, without the start's check. Then the game asks the player, in its own
-//! Yes/No box (`Offer`, `VIWndMBox`'s; it starts on No), whether to restart
-//! now: it comes up only while nothing else is on the screen and nothing is
-//! being typed (`Play::quiet`, `Pregame::quiet`), and takes only its own keys
-//! (Enter, Escape, left and right; the pad's ✕, △ and the d-pad's left and
-//! right) and clicks on its buttons, so a key meant for the game is never
-//! taken; a window or an edit box of the game's put up meanwhile puts it
-//! away until it can come back. Yes logs out as the start menu's Quit does
-//! (0x09B0), the window closes, and `relaunch_if_requested` starts the
-//! program in place; No, or the box left `BOX_MS`, asks again after `LATER`.
-//! Each window of several asks its own player. A page asks its player itself
-//! (`web/main.js`: `version.json`, Reload / Later).
+//! too, without the start's check. Then the game tells the player, in a
+//! notice at the top of the screen in the middle (`Offer`,
+//! `updatewnd::NotesWnd`), with what is new in it and the choices Restart now
+//! and Later: it comes up only while nothing else is on the screen, nothing
+//! is being typed and no fight is on (`Play::quiet`, `Pregame::quiet`), and
+//! it takes no key, no stick and no button of the pad, only a click or a tap
+//! on it, so the game goes on under it as if it were not there; a window or
+//! an edit box of the game's put up meanwhile puts it away until it can come
+//! back. Restart now logs out as the start menu's Quit does (0x09B0), the
+//! window closes, and `relaunch_if_requested` starts the program in place;
+//! Later, or the notice left `BOX_MS`, brings it again after `LATER`, and
+//! the program in place starts the next time the game does anyway. Each
+//! window of several tells its own player. A page tells its player itself
+//! (`web/main.js`: `version.json`, Reload / Later, in the same place).
 //!
 //! An Android app cannot put another program in its own place, and Android
 //! installs nothing unasked: its update is a new APK the player lets Android
@@ -95,10 +97,10 @@ pub const FIRST: Duration = Duration::from_secs(3 * 60);
 pub const EVERY: Duration = Duration::from_secs(10 * 60);
 pub const LATER: Duration = Duration::from_secs(30 * 60);
 
-/// How long the question stands with nothing done in it before it counts
-/// as a Later (ms; each input puts it off, and the last ten seconds are
-/// counted down by its choices).
-pub const BOX_MS: i64 = 180_000;
+/// How long the notice stands with nothing done in it before it goes, a
+/// Later (ms; a scroll of its list puts it off, and the last ten seconds are
+/// counted down beside its choices).
+pub const BOX_MS: i64 = 60_000;
 
 /// `FIRST`, `EVERY` and `LATER`, or a test's (`EQOA_UPDATE_EVERY`'s
 /// seconds, the last three times them).
@@ -339,9 +341,9 @@ pub struct Moment {
 pub const QUIET_MS: i64 = 2_000;
 
 #[cfg(not(target_arch = "wasm32"))]
-/// The question once a newer program is in place (`ready`), with what is
-/// new in it (`updatewnd::NotesWnd`, starting on Later): up only once the
-/// moment has been quiet `QUIET_MS`, taking only its own input.
+/// The notice once a newer program is in place (`ready`), with what is new
+/// in it (`updatewnd::NotesWnd`): up only once the moment has been quiet
+/// `QUIET_MS`, taking only a pointer's press on it and the wheel over it.
 pub struct Offer {
     wnd: crate::updatewnd::NotesWnd,
     shown: bool,
@@ -408,26 +410,8 @@ impl Offer {
         std::mem::take(&mut self.install_asked)
     }
 
-    /// Whether a key is one the window takes, the game's code: `VIKeyboard`'s
-    /// 13 Enter, 27 Escape, 17 to 20 the cursor keys, 21 to 24 Page Up, Page
-    /// Down, End, Home; the pad's 134 ✕, 132 △ and 136 to 139 the d-pad.
-    pub fn takes(key: i32) -> bool {
-        matches!(key, 13 | 27 | 17..=24 | 134 | 132 | 136..=139)
-    }
-
-    /// A key pressed: true when the window took it (it is up, and the key is
-    /// one of its own).
-    pub fn key(&mut self, key: i32, now: i64) -> bool {
-        if !self.shown || !Self::takes(key) {
-            return false;
-        }
-        let a = self.wnd.key(key, now);
-        self.answer(a, now);
-        true
-    }
-
     /// A press at frame point `p`: on a choice, that choice; on the list, a
-    /// drag begun. True when it was the window's.
+    /// drag begun; elsewhere on it, nothing. True when it was on the window.
     pub fn click(&mut self, p: [f32; 2], now: i64) -> bool {
         if !self.shown {
             return false;
@@ -455,9 +439,11 @@ impl Offer {
         self.wnd.release()
     }
 
-    /// The wheel's `lines` (up positive): the list's while the window is up.
-    pub fn wheel(&mut self, lines: f32, now: i64) -> bool {
-        if !self.shown {
+    /// The wheel's `lines` (up positive) with the pointer at frame point
+    /// `p`: the list's while the window is up and the pointer on it (else
+    /// the game's: the camera's zoom).
+    pub fn wheel(&mut self, p: [f32; 2], lines: f32, now: i64) -> bool {
+        if !self.shown || self.wnd.part(p).is_none() {
             return false;
         }
         if lines != 0.0 {
@@ -465,14 +451,6 @@ impl Offer {
             self.timeout = now + BOX_MS;
         }
         true
-    }
-
-    /// A stick's up and down (down positive) held `dt` seconds: the list's.
-    pub fn stick(&mut self, y: f32, dt: f32, now: i64) {
-        if self.shown && y != 0.0 {
-            self.wnd.stick(y, dt);
-            self.timeout = now + BOX_MS;
-        }
     }
 
     /// The window over the frame (the 2D layer's, frame pixels), and its time
@@ -568,20 +546,8 @@ pub fn offer_shown() -> bool {
     false
 }
 
-/// A key pressed, the game's code (`Offer::takes`): the sounds to play when
-/// the window took it. A Restart now makes the program in place the one to
-/// start.
-pub fn offer_key(key: i32, now: i64) -> Option<Vec<i32>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return answered(|o| o.key(key, now));
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (key, now);
-        None
-    }
-}
-
-/// A press at frame point `p`: the sounds to play when the window took it.
+/// A press at frame point `p`: the sounds to play when it was on the
+/// window. A Restart now makes the program in place the one to start.
 pub fn offer_click(p: [f32; 2], now: i64) -> Option<Vec<i32>> {
     #[cfg(not(target_arch = "wasm32"))]
     return answered(|o| o.click(p, now));
@@ -633,25 +599,16 @@ pub fn offer_release() -> bool {
     false
 }
 
-/// The wheel's lines (up positive): true when the window took them (it is
-/// up).
-pub fn offer_wheel(lines: f32, now: i64) -> bool {
+/// The wheel's lines (up positive), the pointer at frame point `p`: true
+/// when the window took them (it is up, and the pointer on it).
+pub fn offer_wheel(p: [f32; 2], lines: f32, now: i64) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    return with_offer(|o| o.wheel(lines, now));
+    return with_offer(|o| o.wheel(p, lines, now));
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (lines, now);
+        let _ = (p, lines, now);
         false
     }
-}
-
-/// A stick's up and down (down positive) held `dt` seconds, while the window
-/// is up.
-pub fn offer_stick(y: f32, dt: f32, now: i64) {
-    #[cfg(not(target_arch = "wasm32"))]
-    with_offer(|o| o.stick(y, dt, now));
-    #[cfg(target_arch = "wasm32")]
-    let _ = (y, dt, now);
 }
 
 /// The window over the frame, when it is up.
@@ -1743,11 +1700,23 @@ mod tests {
         o.frame(ready, None, quiet(t + QUIET_MS));
     }
 
-    /// The question comes up only with a program ready and the moment quiet
-    /// for `QUIET_MS`; it starts on Later, so Enter alone (or ✕) is a Later,
-    /// which keeps it down until `LATER`; left then Enter restarts.
+    /// The notice drawn (`NotesWnd::draw`, its choices and list placed),
+    /// and the middle of a rectangle of it.
+    fn drawn(o: &mut Offer, now: i64) {
+        use crate::pointer::testing::{NullRaster, vui};
+        let (vui, mut r) = (vui(), NullRaster);
+        o.draw(&vui, &mut r, now);
+    }
+
+    fn mid(b: [i32; 4]) -> [f32; 2] {
+        [(b[0] + b[2]) as f32 / 2.0, (b[1] + b[3]) as f32 / 2.0]
+    }
+
+    /// The notice comes up only with a program ready and the moment quiet
+    /// for `QUIET_MS`; a click on Later keeps it down until `LATER`, and one
+    /// on Restart now restarts.
     #[test]
-    fn the_question_starts_on_later_and_comes_back() {
+    fn the_notice_comes_up_when_quiet_and_comes_back_after_a_later() {
         let later = 1000;
         let mut o = Offer::new(Duration::from_millis(later as u64));
         settle(&mut o, false, 0);
@@ -1759,34 +1728,29 @@ mod tests {
         o.frame(true, None, quiet(t));
         o.frame(true, None, quiet(t + QUIET_MS - 1));
         assert!(!o.shown(), "quiet, not for long enough");
-        assert!(!o.key(13, t), "a key while it is down is not its");
         let t = t + QUIET_MS;
         o.frame(true, None, quiet(t));
         assert!(o.shown());
-        // keys not its own go by
-        assert!(!o.key(119, t) && !o.key(32, t) && !o.key(144, t) && o.shown());
-        // Enter on Later
-        assert!(o.key(13, t));
-        assert!(!o.shown() && !o.restart());
+        drawn(&mut o, t);
+        let [restart, later_at] = o.wnd.choices();
+        assert!(o.click(mid(later_at), t));
+        assert!(!o.shown() && !o.restart(), "Later");
+        assert!(!o.click(mid(later_at), t), "down: a press there is the game's");
         o.frame(true, None, quiet(t + later - 1));
         assert!(!o.shown(), "not again before LATER");
         o.frame(true, None, quiet(t + later));
         assert!(o.shown(), "again after it");
-        // the pad: the d-pad's left to Restart now, ✕
-        assert!(o.key(136, t + later) && o.shown());
-        assert!(o.key(134, t + later));
+        drawn(&mut o, t + later);
+        assert!(o.click(mid(restart), t + later));
         assert!(o.restart() && !o.shown());
         o.frame(true, None, quiet(t + later + 10_000));
-        assert!(!o.shown(), "restarting: no more questions");
-        // △ is a Later too
-        let mut o = Offer::new(Duration::from_millis(later as u64));
-        settle(&mut o, true, 0);
-        assert!(o.key(132, QUIET_MS) && !o.shown() && !o.restart());
+        assert!(!o.shown(), "restarting: no more notices");
     }
 
     /// A window or an edit box of the game's put up meanwhile puts the
-    /// question away, unanswered: it is back once the moment has been quiet
-    /// again (where a Later keeps it down).
+    /// notice away, unanswered: it is back once the moment has been quiet
+    /// again (where a Later keeps it down). A fight starting while it is up
+    /// leaves it up: it stops nothing.
     #[test]
     fn a_window_of_the_games_puts_it_away_unanswered() {
         let mut o = Offer::new(LATER);
@@ -1799,13 +1763,14 @@ mod tests {
         settle(&mut o, true, QUIET_MS + 20);
         assert!(o.shown(), "back once quiet again: it was not answered");
         // the control: a Later keeps it down
-        o.key(27, 2 * QUIET_MS + 30);
+        drawn(&mut o, 2 * QUIET_MS + 30);
+        assert!(o.click(mid(o.wnd.choices()[1]), 2 * QUIET_MS + 30));
         settle(&mut o, true, 2 * QUIET_MS + 40);
         assert!(!o.shown());
     }
 
     /// Update Notices off (the Extended page): a program ready never brings
-    /// the question up, and one up goes away unanswered (no Later, no
+    /// the notice up, and one up goes away unanswered (no Later, no
     /// restart); on again, it comes up at the next quiet moment. The control:
     /// with them on, the same moments bring it up.
     #[test]
@@ -1830,21 +1795,19 @@ mod tests {
         crate::settings::testing::reset(false);
     }
 
-    /// Left standing it counts as a Later; any input puts that off.
+    /// Left standing it goes, a Later; a scroll of its list puts that off.
     #[test]
     fn left_standing_it_is_a_later() {
-        use crate::pointer::testing::{NullRaster, vui};
-        let (vui, mut r) = (vui(), NullRaster);
         let mut o = Offer::new(Duration::from_millis(500));
         settle(&mut o, true, 0);
         let t = QUIET_MS;
-        o.draw(&vui, &mut r, t + BOX_MS - 1);
+        drawn(&mut o, t + BOX_MS - 1);
         assert!(o.shown(), "the control: not yet");
-        assert!(o.key(139, t + BOX_MS - 1), "a scroll");
-        o.draw(&vui, &mut r, t + BOX_MS + 1);
+        assert!(o.wheel(mid(o.wnd.list_rect()), -1.0, t + BOX_MS - 1), "a scroll");
+        drawn(&mut o, t + BOX_MS + 1);
         assert!(o.shown(), "put off by it");
         let t = t + 2 * BOX_MS;
-        o.draw(&vui, &mut r, t);
+        drawn(&mut o, t);
         assert!(!o.shown() && !o.restart());
         o.frame(true, None, quiet(t + 100));
         assert!(!o.shown(), "a Later's wait");
@@ -1854,50 +1817,40 @@ mod tests {
 
     /// A press on a choice takes it (a pointer, `pointer`): Restart now's
     /// restarts, Later's is a Later; a press on the list is the window's (a
-    /// drag) and answers nothing; anywhere else is not the window's.
+    /// drag) and answers nothing, as one on the rest of it is; anywhere else
+    /// is not the window's, the game's under it.
     #[test]
     fn a_press_on_its_choices_and_its_list() {
-        use crate::pointer::testing::{NullRaster, vui};
-        let (vui, mut r) = (vui(), NullRaster);
-        let mid = |b: [i32; 4]| [(b[0] + b[2]) as f32 / 2.0, (b[1] + b[3]) as f32 / 2.0];
         let mut o = Offer::new(LATER);
         settle(&mut o, true, 0);
-        assert!(!o.click([320.0, 380.0], QUIET_MS), "nothing drawn yet: nowhere to press");
-        o.draw(&vui, &mut r, QUIET_MS);
+        assert!(!o.click([320.0, 60.0], QUIET_MS), "nothing drawn yet: nowhere to press");
+        drawn(&mut o, QUIET_MS);
         assert!(!o.click([2.0, 2.0], QUIET_MS) && o.shown(), "the control: off the window");
+        assert!(!o.click([320.0, 300.0], QUIET_MS) && o.shown(), "the middle of the screen: the game's");
         let [restart, later] = o.wnd.choices();
+        let [x0, y0, x1, _] = o.wnd.rect();
+        assert!(o.click([(x0 + x1) as f32 / 2.0, (y0 + 4) as f32], QUIET_MS) && o.shown() && !o.restart(), "its title: its own, no answer");
         assert!(o.click(mid(later), QUIET_MS));
         assert!(!o.shown() && !o.restart(), "Later's choice");
         let mut o = Offer::new(LATER);
         settle(&mut o, true, 0);
-        o.draw(&vui, &mut r, QUIET_MS);
+        drawn(&mut o, QUIET_MS);
         assert!(o.click(mid(o.wnd.list_rect()), QUIET_MS) && o.shown() && !o.restart(), "the list: a drag, no answer");
         assert!(o.release() && !o.release(), "the drag let go once");
         assert!(o.click(mid(restart), QUIET_MS));
         assert!(o.restart(), "Restart now's choice");
     }
 
-    /// The window's keys are the game's: Enter, Escape, the cursor keys,
-    /// Page Up and Down, Home and End; the pad's ✕, △ and the d-pad.
+    /// The wheel is the list's only while the notice is up and the pointer
+    /// on it; anywhere else it is the game's (the camera's zoom).
     #[test]
-    fn the_question_takes_only_its_own_keys() {
-        for k in [13, 27, 17, 18, 19, 20, 21, 22, 23, 24, 134, 132, 136, 137, 138, 139] {
-            assert!(Offer::takes(k), "{k}");
-        }
-        for k in [8, 9, 32, 97, 119, 128, 131, 133, 135, 140, 144] {
-            assert!(!Offer::takes(k), "{k}");
-        }
-    }
-
-    /// The wheel and a stick are the window's while it is up, and nobody's
-    /// while it is down.
-    #[test]
-    fn the_wheel_and_a_stick_are_its_while_it_is_up() {
+    fn the_wheel_is_its_only_over_it() {
         let mut o = Offer::new(LATER);
-        assert!(!o.wheel(1.0, 0), "down: not its");
+        assert!(!o.wheel([320.0, 40.0], 1.0, 0), "down: not its");
         settle(&mut o, true, 0);
-        assert!(o.wheel(-1.0, QUIET_MS), "up: its");
-        o.stick(1.0, 0.1, QUIET_MS);
+        drawn(&mut o, QUIET_MS);
+        assert!(o.wheel(mid(o.wnd.list_rect()), -1.0, QUIET_MS), "up, on its list: its");
+        assert!(!o.wheel([320.0, 300.0], -1.0, QUIET_MS), "up, the pointer in the world: the game's");
         assert!(o.shown());
     }
 
@@ -2099,16 +2052,17 @@ mod tests {
         assert!(matches!(look_apk(&base, &d, ME, "android", Some(&sha(b"older")), &[]).unwrap(), ApkLook::Ready { .. }), "the control");
     }
 
-    /// Android's question: Install now hands the APK on once and asks
-    /// again after LATER (a cancel, or no leave to install); it never
-    /// restarts; Later is a Later.
+    /// Android's notice: a tap on Install now hands the APK on once and
+    /// brings the notice again after LATER (a cancel, or no leave to
+    /// install); it never restarts; Later is a Later.
     #[test]
     fn install_now_asks_again_later_and_never_restarts() {
         let later = 1000;
         let mut o = Offer::installing(Duration::from_millis(later as u64), true);
         settle(&mut o, true, 0);
         assert!(o.shown());
-        assert!(o.key(136, QUIET_MS) && o.key(134, QUIET_MS), "left to Install now, ✕");
+        drawn(&mut o, QUIET_MS);
+        assert!(o.click(mid(o.wnd.choices()[0]), QUIET_MS), "Install now");
         assert!(!o.shown() && !o.restart(), "no restart");
         assert!(o.take_install(), "the APK to the installer");
         assert!(!o.take_install(), "once");
@@ -2116,11 +2070,13 @@ mod tests {
         assert!(!o.shown(), "not again before LATER");
         o.frame(true, None, quiet(QUIET_MS + later));
         assert!(o.shown(), "again after it: the install did not happen");
-        assert!(o.key(13, QUIET_MS + later) && !o.take_install(), "Later: nothing installed");
+        drawn(&mut o, QUIET_MS + later);
+        assert!(o.click(mid(o.wnd.choices()[1]), QUIET_MS + later) && !o.take_install(), "Later: nothing installed");
         // the control: the desktop's restarts
         let mut d = Offer::installing(Duration::from_millis(later as u64), false);
         settle(&mut d, true, 0);
-        assert!(d.key(136, QUIET_MS) && d.key(134, QUIET_MS));
+        drawn(&mut d, QUIET_MS);
+        assert!(d.click(mid(d.wnd.choices()[0]), QUIET_MS));
         assert!(d.restart() && !d.take_install());
     }
 }

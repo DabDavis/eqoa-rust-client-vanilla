@@ -72,17 +72,21 @@ pub fn keeps_its_blend(jumps: bool, c: &net::entity::Creature, was: [f32; 3]) ->
     aloft(jumps, c) && c.velocity == was
 }
 
-/// `ExtrapolateGround` for a creature (`skel` its skeleton's type); for one
-/// `aloft`, onto the floor only once it has come down to one (the cast finds a
-/// floor at or over its feet), else left at its height, upright. Whether it
-/// was stood on the floor (one not aloft always is).
-pub fn ground<S: Scene<Ee>>(scene: &mut S, skel: i32, aloft: bool, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
+/// `ExtrapolateGround` for a creature (`skel` its skeleton's type, `actor` its
+/// own actor or -1); for one `aloft`, onto the floor only once it has come down
+/// to one (the cast finds a floor at or over its feet), else left at its
+/// height, upright. Whether it was stood on the floor (one not aloft always
+/// is). The cast passes the creature's own actor, as CLIENT's
+/// `VIAIExtrapolateFilter` does: a body that is not a character's (a zone's
+/// sled taken for a creature before the decorations' set says it is art) is
+/// never stood on its own top, a step higher each frame.
+pub fn ground<S: Scene<Ee>>(scene: &mut S, actor: i32, skel: i32, aloft: bool, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
     if !aloft {
-        vi::creature::extrapolate_ground(scene, -1, skel, None, pos, hpr);
+        vi::creature::extrapolate_ground(scene, actor, skel, None, pos, hpr);
         return true;
     }
     let (mut p, mut h) = (*pos, *hpr);
-    vi::creature::extrapolate_ground(scene, -1, skel, None, &mut p, &mut h);
+    vi::creature::extrapolate_ground(scene, actor, skel, None, &mut p, &mut h);
     if pos.y <= p.y {
         (*pos, *hpr) = (p, h);
         true
@@ -100,11 +104,11 @@ const GRAVITY: f32 = 19.6;
 /// stands it. For one aloft, `vy` is its speed up or down (its update's, then
 /// carried), which the walk's gravity slows the while, in place of `vel`'s; with
 /// none, CLIENT's own, call for call. Whether it was stood on a floor
-/// (`ground`).
+/// (`ground`; `actor` the creature's own, which the cast passes over).
 #[allow(clippy::too_many_arguments)]
-pub fn extrapolate_move<S: Scene<Ee>>(scene: &mut S, skel: i32, vy: Option<&mut F<Ee>>, vel: &Vect3<Ee>, dt: F<Ee>, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
+pub fn extrapolate_move<S: Scene<Ee>>(scene: &mut S, actor: i32, skel: i32, vy: Option<&mut F<Ee>>, vel: &Vect3<Ee>, dt: F<Ee>, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
     let Some(vy) = vy else {
-        vi::creature::extrapolate_move(scene, -1, skel, None, vel, dt, pos, hpr);
+        vi::creature::extrapolate_move(scene, actor, skel, None, vel, dt, pos, hpr);
         return true;
     };
     let g = F::<Ee>::new(GRAVITY);
@@ -112,7 +116,7 @@ pub fn extrapolate_move<S: Scene<Ee>>(scene: &mut S, skel: i32, vy: Option<&mut 
     pos.y += *vy * dt - g * dt * dt * F::new(0.5);
     pos.z += vel.z * dt;
     *vy -= g * dt;
-    ground(scene, skel, true, pos, hpr)
+    ground(scene, actor, skel, true, pos, hpr)
 }
 
 /// The landing's gait: what `UpdateSprite` gives a body the moment it comes
@@ -399,14 +403,14 @@ mod tests {
         assert!((on_floor.y.0 - floor).abs() < 0.2, "the control: CLIENT stands it at {:?} on {floor}", on_floor.y);
 
         let (mut p, mut h) = (Vect3::of(x, floor + 0.8, z), Vect3::of(1.0, 0.3, 0.2));
-        ground(&mut world, 0, true, &mut p, &mut h);
+        ground(&mut world, -1, 0, true, &mut p, &mut h);
         assert_eq!((p.y.0, h.x.0, h.y.0, h.z.0), (floor + 0.8, 1.0, 0.0, 0.0), "aloft at its height, upright");
         let (mut q, mut hq) = (Vect3::of(x, floor + 0.8, z), Vect3::of(1.0, 0.3, 0.2));
-        ground(&mut world, 0, false, &mut q, &mut hq);
+        ground(&mut world, -1, 0, false, &mut q, &mut hq);
         assert_eq!(q.y.bits(), on_floor.y.bits(), "the control: not aloft, CLIENT's");
 
         let (mut p, mut h) = (Vect3::of(x, floor - 0.3, z), Vect3::default());
-        ground(&mut world, 0, true, &mut p, &mut h);
+        ground(&mut world, -1, 0, true, &mut p, &mut h);
         assert_eq!(p.y.bits(), on_floor.y.bits(), "sunk under the floor: stood on it");
 
         // carried across, rising at its speed up, which gravity slows: at 2.94 up
@@ -415,7 +419,7 @@ mod tests {
         let mut vy = F::new(2.94);
         let (mut top, mut at) = (p.y.0, 0);
         for k in 1..=10 {
-            extrapolate_move(&mut world, 0, Some(&mut vy), &Vect3::of(2.0, 2.94, 0.0), F::new(0.03), &mut p, &mut h);
+            extrapolate_move(&mut world, -1, 0, Some(&mut vy), &Vect3::of(2.0, 2.94, 0.0), F::new(0.03), &mut p, &mut h);
             if p.y.0 > top {
                 (top, at) = (p.y.0, k);
             }
@@ -427,21 +431,21 @@ mod tests {
         // the control: not aloft, CLIENT's own stands it on the floor
         let (mut q, mut hq) = (Vect3::of(x, floor + 0.5, z), Vect3::default());
         for _ in 1..=5 {
-            extrapolate_move(&mut world, 0, None, &Vect3::of(0.0, 2.94, 0.0), F::new(0.03), &mut q, &mut hq);
+            extrapolate_move(&mut world, -1, 0, None, &Vect3::of(0.0, 2.94, 0.0), F::new(0.03), &mut q, &mut hq);
         }
         assert!(q.y.0 < floor + 0.2, "the control: not aloft, on the floor at {:?}", q.y);
         // falling, a frame at a time (60 a second): past the floor, on it, and
         // kept there
         let mut vy = F::new(-3.0);
         for _ in 0..30 {
-            extrapolate_move(&mut world, 0, Some(&mut vy), &Vect3::of(0.0, -3.0, 0.0), F::new(1.0 / 60.0), &mut p, &mut h);
+            extrapolate_move(&mut world, -1, 0, Some(&mut vy), &Vect3::of(0.0, -3.0, 0.0), F::new(1.0 / 60.0), &mut p, &mut h);
         }
         assert!((p.y.0 - floor).abs() < 0.2, "fallen past the floor: on it at {:?}", p.y);
 
         let (vel, dt) = (Vect3::of(1.5, 0.4, -2.0), F::new(0.07));
         let (mut a, mut ha) = (Vect3::of(x, floor + 0.8, z), Vect3::of(0.5, 0.0, 0.0));
         let (mut b, mut hb) = (a, ha);
-        extrapolate_move(&mut world, 0, None, &vel, dt, &mut a, &mut ha);
+        extrapolate_move(&mut world, -1, 0, None, &vel, dt, &mut a, &mut ha);
         vi::creature::extrapolate_move(&mut world, -1, 0, None, &vel, dt, &mut b, &mut hb);
         assert_eq!([a.x.bits(), a.y.bits(), a.z.bits(), ha.y.bits()], [b.x.bits(), b.y.bits(), b.z.bits(), hb.y.bits()], "not aloft: CLIENT's own");
     }

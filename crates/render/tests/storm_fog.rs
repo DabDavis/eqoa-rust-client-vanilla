@@ -44,8 +44,8 @@ fn forward(yaw: f32) -> Vec3 {
 }
 
 /// The camera at (0, EYE_Y, 0) facing `yaw`, the floor black and the fog
-/// white; `storm` the fog's kind.
-fn view(yaw: f32, storm: bool) -> (View, Mat4) {
+/// white; `storm` how much the fog is a storm's (0 the game's, 1 a storm's).
+fn view(yaw: f32, storm: f32) -> (View, Mat4) {
     let proj = glam::camera::rh::proj::directx::perspective(FOV.to_radians(), 1.0, 0.1, 1000.0);
     let eye = Vec3::new(0.0, EYE_Y, 0.0);
     let v = glam::camera::rh::view::look_at_mat4(eye, eye + forward(yaw), Vec3::Y);
@@ -105,7 +105,7 @@ fn a_storms_fog_is_the_same_whichever_way_the_camera_faces() {
     let mut storm_seen = Vec::new();
     let mut game_seen = Vec::new();
     for yaw in YAWS {
-        let (v, inv) = view(yaw, true);
+        let (v, inv) = view(yaw, 1.0);
         let px = render::capture(&g.device, &g.queue, &mut r, SIZE, SIZE, &v, &[Draw::Model(&m)], None);
         let mut row = Vec::new();
         for (x, y) in PROBES {
@@ -116,7 +116,7 @@ fn a_storms_fog_is_the_same_whichever_way_the_camera_faces() {
             row.push(got);
         }
         storm_seen.push(row);
-        let (v, _) = view(yaw, false);
+        let (v, _) = view(yaw, 0.0);
         let px = render::capture(&g.device, &g.queue, &mut r, SIZE, SIZE, &v, &[Draw::Model(&m)], None);
         game_seen.push(PROBES.iter().map(|&(x, y)| red(&px, x, y)).collect::<Vec<_>>());
     }
@@ -134,4 +134,36 @@ fn a_storms_fog_is_the_same_whichever_way_the_camera_faces() {
         })
         .fold(0.0, f32::max);
     assert!(spread > 0.1, "the control: the per-vertex fog did not move with the yaw ({game_seen:?})");
+}
+
+/// A storm's look comes in with its weight (`View::storm_fog` between 0 and
+/// 1): the fog is the game's per-vertex value and the storm's per-fragment
+/// one mixed by it, so a storm's faint edge is barely different from no storm
+/// and a step across it changes nothing at once (Heirloom petitions 4246 and
+/// 4247: the whole storm look flipped on and off there). The control: the two
+/// ends differ on these probes.
+#[test]
+fn a_storms_fog_comes_in_with_its_weight() {
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    let none = |_: i32| None;
+    let m = r.upload(&g.device, &g.queue, &floor(), &[render::IDENTITY], &none);
+    let mut apart = 0.0f32;
+    for yaw in YAWS {
+        let shot = |w: f32, r: &mut Renderer| {
+            let (v, _) = view(yaw, w);
+            let px = render::capture(&g.device, &g.queue, r, SIZE, SIZE, &v, &[Draw::Model(&m)], None);
+            PROBES.iter().map(|&(x, y)| red(&px, x, y)).collect::<Vec<f32>>()
+        };
+        let (game, storm) = (shot(0.0, &mut r), shot(1.0, &mut r));
+        for w in [0.02, 0.5] {
+            let mixed = shot(w, &mut r);
+            for i in 0..PROBES.len() {
+                let want = game[i] + (storm[i] - game[i]) * w;
+                assert!((mixed[i] - want).abs() <= 3.0 / 255.0, "yaw {yaw} probe {i} at weight {w}: {} want {want} (game {}, storm {})", mixed[i], game[i], storm[i]);
+            }
+        }
+        apart = apart.max(game.iter().zip(&storm).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
+    }
+    assert!(apart > 0.1, "the control: the game's fog and the storm's alike on every probe");
 }

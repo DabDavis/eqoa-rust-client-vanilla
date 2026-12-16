@@ -85,8 +85,10 @@
 //!   `camreach` keeps and eases the camera back out to after something
 //!   pulled it in; past the closest it goes into first person (`Zoom::In`,
 //!   as P's style 0), and out of first person back to the camera it came
-//!   from (`Zoom::Out`, `Play::wheel_style`). The follow camera, which does
-//!   not zoom, goes into first person on the wheel's first notch in.
+//!   from (`Zoom::Out`, `Play::wheel_style`). The Follow camera (the game
+//!   options' 3rd Person Camera: Follow) zooms as the other orbit does, out
+//!   to Camera Distance (petition 2909; the game's does not zoom), and into
+//!   first person past its closest.
 //! - a click (a press let go unmoved, within a few pixels) targets the
 //!   creature under it; a double click or a right click also talks to it,
 //!   or opens its corpse (`InteractWithTarget`, or `ToggleAutoAttack`'s loot
@@ -115,7 +117,7 @@ const REFUSED: Duration = Duration::from_millis(500);
 const WARP_NEAR: f64 = 24.0;
 /// The look's turn for a pixel of motion (radians): half a turn over 390.
 /// The orbit, the steered body and first person turn alike.
-const LOOK_PER_PIXEL: f32 = 0.008;
+pub(crate) const LOOK_PER_PIXEL: f32 = 0.008;
 /// A pixel of drag as the stick's push for a sixtieth of a second (a frame
 /// at 60 Hz, where it was set). The push acts for the frame it is given in
 /// (`UpdateControls`' thrusts are integrated over the frame), so it is
@@ -178,12 +180,12 @@ fn shortest(a: f32) -> f32 {
 }
 
 /// The wheel's `lines` (in positive) on `cam`: whether it changes the
-/// camera's style rather than zooming. An orbit already at its closest goes
-/// into first person; first person comes out.
+/// camera's style rather than zooming. An orbit (or the Follow camera,
+/// petition 2909) already at its closest goes into first person; first
+/// person comes out.
 pub fn zoom_step(cam: &WalkCamera<Ee>, lines: f32) -> Zoom {
     match cam.camera_mode {
-        1 | 3 if lines > 0.0 && cam.cur.dist <= cam.min_orbit_distance => Zoom::In,
-        2 if lines > 0.0 => Zoom::In,
+        1..=3 if lines > 0.0 && cam.cur.dist <= cam.min_orbit_distance => Zoom::In,
         0 if lines < 0.0 => Zoom::Out,
         _ => Zoom::None,
     }
@@ -722,6 +724,13 @@ impl Mouse {
         look
     }
 
+    /// This frame's drag and the wheel's notches, taken (Freecam's look
+    /// and push, `freecam`).
+    pub fn take_drag(&mut self) -> ((f64, f64), f32) {
+        let wheel = std::mem::take(&mut self.wheel);
+        (self.take_look(), wheel)
+    }
+
     /// This frame's drag and wheel let go of (a window up, the camera held),
     /// and the view the walk kept (`walk_view`) with them: the walk goes by
     /// the camera's own again.
@@ -900,8 +909,10 @@ pub fn aim(cam: &mut WalkCamera<Ee>, dx: f32, dy: f32, inverted: bool) {
 /// the follow orbit in from where the camera is (a wall's pull included)
 /// and out from the distance chosen (`camreach::Reach`), the choice kept and
 /// the camera there at once, unless that is out past a pull, which the
-/// camera eases back from when there is room (`Reach`); the other orbit at
-/// once.
+/// camera eases back from when there is room (`Reach`), nearer than the
+/// game's closest collision distance too once the wheel has asked it out
+/// (`Reach::asked`: with the choice already at its ceiling a notch out had
+/// done nothing at all, Heirloom 2900); the other orbit at once.
 pub fn zoom(cam: &mut WalkCamera<Ee>, reach: &mut crate::camreach::Reach, lines: f32) {
     let k = 0.9f32.powf(lines);
     match cam.camera_mode {
@@ -912,9 +923,14 @@ pub fn zoom(cam: &mut WalkCamera<Ee>, reach: &mut crate::camreach::Reach, lines:
             reach.chosen = Some(to);
             if to < cam.cur.dist || chosen <= cam.cur.dist {
                 cam.set_orbit_distance(to);
+            } else if lines < 0.0 {
+                reach.asked = true;
             }
         }
-        1 => {
+        // the other orbit, and the Follow camera (petition 2909: "allow
+        // camera distance to work"), at once, within Camera Distance's
+        // ceiling (`Play`'s frame sets the Follow camera's)
+        1 | 2 => {
             let d = cam.cur.dist.0 * k;
             cam.set_orbit_distance(F::new(d));
         }
@@ -956,6 +972,11 @@ pub fn look_cam(cam: &mut WalkCamera<Ee>, dx: f32, dy: f32, wheel: f32, inverted
     } else {
         stick[0] = (dx * per_pixel).clamp(-1.0, 1.0);
         stick[1] = (dy * per_pixel).clamp(-1.0, 1.0);
+        // the Follow camera's distance by the pinch too (petition 2909)
+        if mode == 2 && wheel != 0.0 {
+            let d = cam.cur.dist.0 * 0.9f32.powf(wheel);
+            cam.set_orbit_distance(F::new(d));
+        }
     }
     stick
 }
@@ -1593,10 +1614,24 @@ mod tests {
         assert_eq!((cam.camera_mode, cam.cur.dist.0), (3, 1.5), "the orbit at its closest again");
         assert_eq!(cam.def_orbit_pitch, tilt, "the tilt kept");
         assert_eq!(cam.cur.orbit.y, tilt);
-        // the follow camera does not zoom: in is first person at once
+        // the Follow camera zooms too (petition 2909), within its ceiling,
+        // and is first person only past its closest
         crate::camstyle::set_style(&mut cam, 2, None, &mut Open);
-        assert_eq!(zoom_step(&cam, 0.5), Zoom::In);
+        cam.max_orbit_distance = F::new(crate::camstyle::FOLLOW_MAX_DISTANCE);
+        assert_eq!(cam.cur.dist.0, 3.38, "the game's distance to begin with");
+        assert_eq!(zoom_step(&cam, 0.5), Zoom::None, "a notch in zooms");
         assert_eq!(zoom_step(&cam, -0.5), Zoom::None);
+        look_cam(&mut cam, 0.0, 0.0, -40.0, false, 1.0 / 60.0);
+        assert_eq!(cam.cur.dist.0, 11.0, "out to Camera Distance");
+        let mut reach = crate::camreach::Reach::default();
+        zoom(&mut cam, &mut reach, 40.0);
+        assert_eq!(cam.cur.dist.0, 1.5, "in to the closest");
+        assert_eq!(zoom_step(&cam, 0.5), Zoom::In, "past it, first person");
+        let back = crate::camstyle::zoom_in(&mut cam, None, &mut Open);
+        assert_eq!(cam.camera_mode, 0);
+        let back = crate::camstyle::ZoomBack { preset: crate::camstyle::Preset { distance: F::new(6.0), ..back.preset }, ..back };
+        crate::camstyle::zoom_out(&mut cam, &back, None, &mut Open);
+        assert_eq!((cam.camera_mode, cam.cur.dist.0), (2, 6.0), "out of first person at the distance it left");
     }
 
     /// A wall `.1` behind the head at time `.0`: any sweep reaching further

@@ -38,6 +38,13 @@ pub struct HudState {
     pub target_level: Option<i32>,
     /// The target's +0x19.
     pub target_hp: i32,
+    /// Debuff Icons in the target box (Heirloom petition 3020): the player's
+    /// effects on the targeted creature the server sent, drawn as the group's
+    /// bars carry their tiny icons, beside its con (`target_effects_pieces`);
+    /// none unless Extended's Debuff Icons says Target Window.
+    pub target_effects: Vec<MemberFx>,
+    /// Public encounter buff, independent of personal debuff and timer settings.
+    pub sacrifice_stacks: u8,
     /// `m_targetInfoValid` and `m_targetDisposition`.
     pub target_info: Option<u8>,
     /// The player has targeted themselves and has +0x2C (`m_p2C > 0`).
@@ -77,6 +84,9 @@ pub struct HudState {
     /// tracker, above the chat box; a pointer on its title shows its other
     /// view or resets it, on its rows pages through them.
     pub meter: Option<crate::dpsmeter::Shown>,
+    /// The faction tracker (`factiontrack`), while it is up: drawn above the
+    /// DPS meter (or the chat box), under the quest tracker.
+    pub faction: Option<crate::factiontrack::Shown>,
     /// `m_selfId` and `m_target`.
     pub self_id: Option<u32>,
     pub target: u32,
@@ -112,11 +122,25 @@ pub struct MemberState {
     /// server last sent it (`Session::power_of`), none when there is none to
     /// show.
     pub power: Option<u8>,
-    /// The client's own (Extended's Group Effects): the icons (DictIDs) of the
-    /// effects on it in their order, as the server last sent them
-    /// (`Session::effects_of`), drawn tiny beside its gauges
-    /// (`member_effects_pieces`); none with Group Effects off.
-    pub effects: Vec<u32>,
+    /// The client's own (Extended's Group Effects): the effects on it in their
+    /// order, as the server last sent them (`Session::effects_of`), drawn tiny
+    /// beside its gauges (`member_effects_pieces`); none with Group Effects
+    /// off.
+    pub effects: Vec<MemberFx>,
+}
+
+/// One effect on a group member as its bar shows it (Extended's Group
+/// Effects): its icon (a DictID), and from a server that sends them its name
+/// (empty from one that does not) and its time left at this frame
+/// (`net::buffs::NO_END`: none), the name shown under the mouse and the time
+/// on the icon with Buff Timers on (Heirloom petition 2962, Graga: "the buff
+/// icons of group members should reveal the buff when mouse hovering and have
+/// timers like the new buff timers").
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberFx {
+    pub icon: u32,
+    pub name: String,
+    pub left_ms: u32,
 }
 
 /// What `DrawPet` reads: `GetPetName`, whether the pet is the target, and
@@ -220,6 +244,43 @@ pub fn pet_number(at: [i32; 2], pet: &PetState) -> Option<HealthNumber> {
 pub fn target_number(at: [i32; 2], s: &HudState) -> Option<HealthNumber> {
     s.target_name.as_ref()?;
     health_number([at[0] + GAUGE_IN[0], at[1] + 25 + GAUGE_IN[1]], s.target_hp)
+}
+
+/// The target box's bar (25 under "Target" at `at`) and how many of its status
+/// icons show (the con's while the target's disposition is known, the
+/// self-target flag's), as `draw_target` draws them.
+fn target_bar(at: [i32; 2], s: &HudState) -> ([i32; 2], usize) {
+    let status = (s.target_info.is_some() && s.target_name.is_some()) as usize + s.self_targeted_flag as usize;
+    ([at[0], at[1] + 25], status)
+}
+
+/// Debuff Icons in the target box (Heirloom petition 3020, Cucumber: "It
+/// should be moved to their target/con area to align with the group buffs"):
+/// the player's effects on the target as a group member's tiny icons sit on its
+/// bar (`member_effects_pieces`: the same size, rows and room), right of the
+/// health gauge and past the con; none without a creature targeted.
+pub fn target_effects_pieces(at: [i32; 2], s: &HudState) -> Vec<FxPiece> {
+    if s.target_name.is_none() {
+        return Vec::new();
+    }
+    let (bar, status) = target_bar(at, s);
+    let slots = status + usize::from(s.sacrifice_stacks > 0);
+    // Beside both con and Sacrifice, 48 pixels remain. Keep all twelve
+    // personal effects in view even when both rows would otherwise fill.
+    let compact = s.sacrifice_stacks > 0 && slots == 2 && s.target_effects.len() > 8;
+    bar_effects_pieces(bar, slots, &s.target_effects.iter().map(|e| e.icon).collect::<Vec<_>>(), compact)
+}
+
+pub(crate) const SACRIFICE_ICON: u32 = 0xF343_993F;
+
+/// One full status slot beside the con, ahead of the two rows of small debuffs.
+fn sacrifice_piece(at: [i32; 2], s: &HudState) -> Option<FxPiece> {
+    s.target_name.as_ref()?;
+    if s.sacrifice_stacks == 0 { return None; }
+    let (bar, status) = target_bar(at, s);
+    let x = bar[0] + MEMBER_FX_AT[0] + 25 * status as i32;
+    let y = bar[1] + MEMBER_FX_AT[1];
+    Some(FxPiece { art: FxArt::Icon(SACRIFICE_ICON), r: [x as f32, y as f32, 21.0, 21.0] })
 }
 
 /// The player's own health gauge's number (the gauge at `PLAYER_GAUGE`),
@@ -344,26 +405,160 @@ const MEMBER_FX_SHADE: f32 = 0.5;
 /// icons (0 to 2), in the order they went on, left to right and the first row
 /// first: each icon's rectangle, which is its tile's too.
 pub fn member_effects_pieces(at: [i32; 2], status: usize, icons: &[u32]) -> Vec<FxPiece> {
-    let x0 = at[0] + MEMBER_FX_AT[0] + 25 * status.min(2) as i32;
-    let per_row = ((MEMBER_FX_RIGHT + MEMBER_FX_STEP - MEMBER_FX - MEMBER_FX_AT[0] - 25 * status.min(2) as i32) / MEMBER_FX_STEP).max(0) as usize;
+    bar_effects_pieces(at, status.min(2), icons, false)
+}
+
+fn bar_effects_pieces(at: [i32; 2], slots: usize, icons: &[u32], compact: bool) -> Vec<FxPiece> {
+    let x0 = at[0] + MEMBER_FX_AT[0] + 25 * slots as i32;
+    let (size, step) = if compact { (8, 8) } else { (MEMBER_FX, MEMBER_FX_STEP) };
+    let per_row = ((at[0] + MEMBER_FX_RIGHT + step - size - x0) / step).max(0) as usize;
     let most = per_row * MEMBER_FX_ROWS;
     let mut out = Vec::new();
     for (i, &icon) in icons.iter().take(most).enumerate() {
         let (col, row) = ((i % per_row) as i32, (i / per_row) as i32);
-        let (x, y) = (x0 + col * MEMBER_FX_STEP, at[1] + MEMBER_FX_AT[1] + row * MEMBER_FX_STEP);
-        out.push(FxPiece { art: FxArt::Icon(icon), r: [x as f32, y as f32, MEMBER_FX as f32, MEMBER_FX as f32] });
+        let (x, y) = (x0 + col * step, at[1] + MEMBER_FX_AT[1] + row * MEMBER_FX_STEP);
+        out.push(FxPiece { art: FxArt::Icon(icon), r: [x as f32, y as f32, size as f32, size as f32] });
     }
     out
 }
 
 /// A member's tiny icons drawn: each one's translucent tile, then the icons
-/// whole.
-fn draw_member_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], status: usize, icons: &[u32]) {
-    let pieces = member_effects_pieces(at, status, icons);
-    for p in &pieces {
-        ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [MEMBER_FX, MEMBER_FX], 3, MEMBER_FX_SHADE);
+/// whole, then with `timers` (Buff Timers) each time left on its icon
+/// (`member_fx_times`). The pieces, for a pointer.
+fn draw_member_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], status: usize, fx: &[MemberFx], timers: bool) -> Vec<FxPiece> {
+    let icons: Vec<u32> = fx.iter().map(|e| e.icon).collect();
+    let pieces = member_effects_pieces(at, status, &icons);
+    draw_tiny_pieces(vui, ui, &pieces, fx, timers);
+    pieces
+}
+
+/// Tiny icons' `pieces` drawn (a member's, the target box's): each one's
+/// translucent tile, the icons whole, then with `timers` their times.
+fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool) {
+    for p in pieces {
+        ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [p.r[2] as i32, p.r[3] as i32], 3, MEMBER_FX_SHADE);
     }
-    draw_fx_pieces(vui, ui, &pieces, 1.0);
+    draw_fx_pieces(vui, ui, pieces, 1.0);
+    if timers {
+        draw_icon_times(ui, &member_fx_times(pieces, fx), IconTimes::Tiny);
+    }
+}
+
+/// Buff Timers on a member's tiny icons: each icon (as `member_effects_pieces`
+/// placed it) whose effect has an end, with its time left as the buff
+/// window's icons carry theirs (`buffwnd::short_time`: "45s", "12m", "2h").
+pub fn member_fx_times(pieces: &[FxPiece], fx: &[MemberFx]) -> Vec<([f32; 4], String)> {
+    pieces
+        .iter()
+        .zip(fx)
+        .filter_map(|(p, e)| {
+            let t = crate::buffwnd::short_time(e.left_ms);
+            (!t.is_empty()).then_some((p.r, t))
+        })
+        .collect()
+}
+
+/// The member's effect whose tiny icon (`pieces`, as drawn) is under frame
+/// point `f`, each icon's corners where `placed` puts them on the screen: its
+/// rectangle as drawn, its name and its time left; none off the icons or on
+/// one the server sent no name for (a server sending icons alone).
+pub fn member_fx_at(pieces: &[FxPiece], fx: &[MemberFx], f: [f32; 2], placed: impl Fn([f32; 2]) -> [f32; 2]) -> Option<([f32; 4], String, u32)> {
+    pieces.iter().zip(fx).find_map(|(p, e)| {
+        let (a, b) = (placed([p.r[0], p.r[1]]), placed([p.r[0] + p.r[2], p.r[1] + p.r[3]]));
+        let on = f[0] >= a[0] && f[0] < b[0] && f[1] >= a[1] && f[1] < b[1];
+        (on && !e.name.is_empty()).then(|| (p.r, e.name.clone(), e.left_ms))
+    })
+}
+
+/// Which icons times are drawn on (`draw_icon_times`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IconTimes {
+    /// the buff window's: a third of the icon high (8 pixels at least), at
+    /// the foot of its cell's frame (the icon hangs 4 of its 32 below it), so
+    /// the words stand on the icon, not on the world under the bar
+    Buffs,
+    /// a member's tiny icons (`MEMBER_FX` square): 6 pixels high at the
+    /// icon's foot, narrowed to the icon's width and a pixel each side, so a
+    /// time stays on its own icon
+    Tiny,
+}
+
+/// Times drawn on icons (Buff Timers): each at its icon's foot, right
+/// aligned, outlined in black; white, yellow in its last minute.
+pub fn draw_icon_times(r: &mut UiRaster, times: &[([f32; 4], String)], kind: IconTimes) {
+    let Some(font) = r.assets.font else { return };
+    let fh = r.ui.fonts[font].height.max(1) as f32;
+    for (icon, t) in times {
+        let w = wide(t);
+        let full = r.ui.fonts[font].string_width(&w) as f32;
+        let (h, foot) = match kind {
+            IconTimes::Buffs => ((icon[3] * 0.36).max(8.0), icon[3] * 26.0 / 32.0),
+            IconTimes::Tiny => (6.0, icon[3]),
+        };
+        let mut scale = h / fh;
+        if kind == IconTimes::Tiny && full > 0.0 {
+            scale = scale.min((icon[2] + 2.0) / full);
+        }
+        let tw = full * scale;
+        let (x, y) = (icon[0] + icon[2] - tw - if kind == IconTimes::Tiny { 0.0 } else { 1.0 }, icon[1] + foot - fh * scale);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            r.ui.text_scaled(font, x + dx, y + dy, scale, [0.0, 0.0, 0.0, 0.9], &w);
+        }
+        let color = if t.ends_with('s') { [1.0, 0.9, 0.3, 1.0] } else { [1.0; 4] };
+        r.ui.text_scaled(font, x, y, scale, color, &w);
+    }
+}
+
+/// Stacks drawn on icons (`BuffWnd::stacks`): each count at its icon's top
+/// right, about half the icon high, gold in a heavy black outline (all eight
+/// ways), so it reads apart from the time at the foot (`draw_icon_times`).
+pub fn draw_icon_stacks(r: &mut UiRaster, stacks: &[([f32; 4], String)]) {
+    let Some(font) = r.assets.font else { return };
+    let fh = r.ui.fonts[font].height.max(1) as f32;
+    for (icon, n) in stacks {
+        let w = wide(n);
+        let scale = (icon[3] * 0.45).max(9.0) / fh;
+        let tw = r.ui.fonts[font].string_width(&w) as f32 * scale;
+        let (x, y) = (icon[0] + icon[2] - tw - 2.0, icon[1] + 1.0);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            r.ui.text_scaled(font, x + dx, y + dy, scale, [0.0, 0.0, 0.0, 0.9], &w);
+        }
+        r.ui.text_scaled(font, x, y, scale, [1.0, 0.85, 0.2, 1.0], &w);
+    }
+}
+
+/// Draw a buff tooltip at its bar's position and scale, outside its measured
+/// bounds. The frame clip follows the bar when moved or scaled and can cut
+/// off a box above it. The box already fits `screen_rect`, so clip just
+/// these quads to the display.
+pub(crate) fn draw_effect_tooltip(ui: &mut UiRaster, piece: Piece, draw: impl FnOnce(&mut UiRaster, [i32; 4])) {
+    let m = crate::hudlayout::begin(ui.ui, piece);
+    let m = crate::hudlayout::seal(ui.ui, m);
+    let screen = crate::hudlayout::screen_rect(ui.ui, &m);
+    let from = ui.ui.quads.len();
+    draw(ui, screen);
+    for q in &mut ui.ui.quads[from..] {
+        q.clip = Some(render::ui::WHOLE);
+    }
+    crate::hudlayout::end(ui.ui, m);
+}
+
+/// The name of a member's effect under the mouse (`Hud::member_fx_hover`), as
+/// the buff window names its own (`BuffWnd::draw_info`): its name and its time
+/// left (`buffwnd::time_text`; none with no end) in a box under its tiny icon
+/// `cell`, over it where the screen ends first, within `screen`.
+fn draw_member_fx_name(vui: &Vui, r: &mut UiRaster, cell: [f32; 4], name: &str, left_ms: u32, screen: [i32; 4]) {
+    let fh = vui.font_height(r);
+    let (name, left) = (wide(name), wide(&crate::buffwnd::time_text(left_ms)));
+    let lw = vui.string_width(r, &left);
+    let w = vui.string_width(r, &name) + lw + if lw > 0 { 36 } else { 20 };
+    let h = fh + 10;
+    let at = crate::buffwnd::info_at(cell, [w, h], screen);
+    r.blit(icon_id("black"), 0, at, [0, 0], [w, h], 3, 0.8);
+    let fp = vi::ui::FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
+    vui.blit_frame(r, at, [w, h], &fp, 3, 1.0, true);
+    vui.draw_string_ex(r, &name, at[0] + 10, at[1] + 5, [1.0, 1.0, 0.0, 1.0], true);
+    vui.draw_string_ex(r, &left, at[0] + w - 10 - lw, at[1] + 5, [1.0; 4], true);
 }
 
 /// Pieces of an effects' row drawn (the pet's, `buffwnd`'s), each at `alpha`.
@@ -451,6 +646,12 @@ pub struct Hud {
     /// Where the DPS meter's panel lay at the last frame, how many items it
     /// showed and how far its list steps (`Hud::meter_wheel`, `meter_page`).
     meter_panel: Option<([f32; 4], usize, usize)>,
+    /// The mouse's frame point while it may name a member's tiny icon (or the
+    /// target box's, petition 3020) (`Hud::member_fx_hover`), and the icon it is
+    /// over as last drawn: the piece it is in, its rectangle there, its name
+    /// and time left.
+    fx_point: Option<[f32; 2]>,
+    fx_named: Option<(Piece, [f32; 4], String, u32)>,
 }
 
 /// What a pointer finds on the HUD's left side (`Hud::pick`): the player's
@@ -476,9 +677,50 @@ pub enum Pick {
 
 /// Where `DrawGroup` starts the group's bars and `DrawTarget` the target's.
 const GROUP_AT: [i32; 2] = [20, 93];
-const TARGET_AT: [i32; 2] = [20, 348];
-/// The PC pet's fixed origin, matching the old solo position for saved offsets.
-const PC_PET_AT: [i32; 2] = [20, 93];
+pub(crate) const TARGET_AT: [i32; 2] = [20, 348];
+const TARGET_NAMEPLATE_WIDTH: i32 = 174;
+/// The pet's fixed origin, its solo position: saved offsets are from it. The
+/// Controller's goes down under the group by `hudlayout::stack_pet`.
+const PET_AT: [i32; 2] = GROUP_AT;
+
+// Leave room below the target's disposition icon in the Controller layout.
+pub(crate) const TARGET_OF_TARGET_AT: [f32; 2] = [46.0, 422.0];
+const TARGET_OF_TARGET_ART_SCALE: f32 = 0.70;
+pub(crate) const TARGET_OF_TARGET_WIDTH: f32 = TARGET_NAMEPLATE_WIDTH as f32 * TARGET_OF_TARGET_ART_SCALE;
+
+/// The target's nameplate and health gauge at a smaller natural size.
+pub(crate) fn draw_target_of_target(vui: &Vui, ui: &mut UiRaster, health: Option<(&str, u8)>) {
+    let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
+    ui.ui.anchor = Anchor::Left;
+    ui.ui.vertical = Vertical::Bottom;
+    let mark = crate::hudlayout::begin(ui.ui, Piece::TargetOfTarget);
+
+    // Draw the stock art within the original frame's clipping bounds, then
+    // align its scaled top left with the new piece's position.
+    let at = [TARGET_AT[0], TARGET_AT[1] + 25];
+    let corner = ui.ui.placed(TARGET_OF_TARGET_AT);
+    ui.ui.hud_scale.factor *= TARGET_OF_TARGET_ART_SCALE;
+    let art_corner = ui.ui.placed(at.map(|v| v as f32));
+    for axis in 0..2 {
+        ui.ui.shift[axis] += corner[axis] - art_corner[axis];
+    }
+
+    let (name, hp) = health.unwrap_or(("", 0));
+    let mut name = wide(name);
+    while !name.is_empty() && vui.string_width(ui, &name) > TARGET_NAMEPLATE_WIDTH - 16 {
+        name.pop();
+    }
+    vui.blit_bar(ui, &name, [0.0, 0.0, 0.0, 1.0], at, 25, 26, TARGET_NAMEPLATE_WIDTH, 3, 1.0, 0, false);
+    let gauge = [at[0] + GAUGE_IN[0], at[1] + GAUGE_IN[1]];
+    draw_gauge(vui, ui, 7, 136, gauge, health.is_some(), f32::from(hp) / 255.0);
+    if health.is_some() {
+        let at = [gauge[0] + GAUGE[0] / 2, gauge[1] + GAUGE[1] / 2];
+        draw_health_number(ui, &HealthNumber { at, text: health_text(hp) });
+    }
+
+    crate::hudlayout::end(ui.ui, mark);
+    (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
+}
 
 impl Hud {
     pub fn new() -> Self {
@@ -498,7 +740,17 @@ impl Hud {
             raid_panel: None,
             raid_more: 0,
             meter_panel: None,
+            fx_point: None,
+            fx_named: None,
         }
+    }
+
+    /// The mouse at frame point `p` (none: off the window, or the HUD not
+    /// there to point at): the group member's tiny icon under it named in a
+    /// box at the next frame (`draw_member_fx_name`), where the server sent
+    /// its name.
+    pub fn member_fx_hover(&mut self, p: Option<[f32; 2]>) {
+        self.fx_point = p;
     }
 
     /// The wheel's `lines` (up positive) over the DPS meter at frame point `p`,
@@ -558,6 +810,7 @@ impl Hud {
     /// its bottom (the target's bar: `Vertical`).
     pub fn draw(&mut self, vui: &Vui, ui: &mut UiRaster, s: &HudState) {
         self.update_glow();
+        self.fx_named = None;
         ui.ui.anchor = Anchor::Left;
         ui.ui.vertical = Vertical::Top;
         self.hits.clear();
@@ -624,10 +877,14 @@ impl Hud {
             self.raid_panel = Some(([a[0], a[1], c[0], c[1]], self.raid_more));
             b[3] + 2
         };
+        let corner = |x: i32, y: i32| ui.ui.placed([x as f32, y as f32]);
+        let (a, z) = (corner(GROUP_AT[0], GROUP_AT[1]), corner(GROUP_AT[0] + 174, stacked_pet_y));
         crate::hudlayout::end(ui.ui, m);
+        let down = if pc { 0 } else { stacked_pet_y - GROUP_AT[1] };
+        let b = crate::hudlayout::Beyond { side: ui.ui.side(), top: ui.ui.top() };
+        crate::hudlayout::stack_pet(down, [PET_AT[0], PET_AT[1], PET_AT[0] + 174, PET_AT[1] + 46], [a[0], a[1], z[0], z[1]], b);
         let m = crate::hudlayout::begin(ui.ui, Piece::Pet);
-        let pet_at = if pc { PC_PET_AT } else { [GROUP_AT[0], stacked_pet_y] };
-        self.draw_pet(vui, ui, pet_at, s);
+        self.draw_pet(vui, ui, PET_AT, s);
         crate::hudlayout::end(ui.ui, m);
         ui.ui.vertical = Vertical::Bottom;
         let p = [-3, 331];
@@ -654,16 +911,44 @@ impl Hud {
             let (a, b) = (ui.ui.placed([f[0] as f32, f[1] as f32]), ui.ui.placed([f[2] as f32, f[3] as f32]));
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
             crate::hudlayout::end(ui.ui, m);
+            // The tooltip has a variable size and an automatic starting
+            // position. Measure its offset from the screen's top left.
+            if let Some(r) = crate::map::mini::tip_drawn() {
+                crate::hudlayout::note(Piece::MapTooltip, r, [r[0] + ui.ui.side(), r[1] + ui.ui.top()]);
+            }
         }
         // the DPS meter (`dpsmeter`) on the column's bottom, above the chat
-        // box, at most half of it under the quest tracker's quests; the
-        // tracker over what is left, both placed the same way
+        // box, in what the quest tracker's quests leave it (`dpsmeter::room`);
+        // the tracker over what is left, both placed the same way. Moved off
+        // the column (Move HUD), it takes none of it
         let col = crate::tracker::COLUMN;
+        let b = crate::hudlayout::Beyond { side: ui.ui.side(), top: ui.ui.top() };
+        let placed = |p: Piece| crate::hudlayout::layout().get(p).map_or([0.0; 2], |at| at.shift(p, b));
+        let apart = |p: Piece| {
+            let (a, o) = (placed(Piece::Meter), placed(p));
+            (a[0] - o[0]).abs() >= (col[2] - col[0]) as f32 || (a[1] - o[1]).abs() >= (col[3] - col[1]) as f32
+        };
         let meter = s.meter.as_ref().map(|m| {
-            let room = if s.tracker.is_empty() { col[3] - col[1] } else { (col[3] - col[1]) / 2 };
-            (m, crate::dpsmeter::panel(m, room))
+            let quests = if apart(Piece::Quests) { 0 } else { crate::tracker::height(ui, &s.tracker) };
+            let faction = match &s.faction {
+                Some(f) if !apart(Piece::Faction) => {
+                    let r = crate::factiontrack::panel(f, 0).rect;
+                    r[3] - r[1] + crate::factiontrack::GAP
+                }
+                _ => 0,
+            };
+            (m, crate::dpsmeter::panel(m, crate::dpsmeter::room(m.most_rows, quests, faction, placed(Piece::Meter) != [0.0; 2] && apart(Piece::Quests))))
         });
-        let bottom = meter.as_ref().map_or(col[3], |(_, p)| p.rect[1] - crate::dpsmeter::GAP);
+        let under = |p: Piece| meter.as_ref().filter(|_| !apart(p)).map_or(col[3], |(_, p)| p.rect[1] - crate::dpsmeter::GAP);
+        // the faction tracker (`factiontrack`) on what is left, the quest
+        // tracker over it
+        let faction = s.faction.as_ref().map(|f| (f, crate::factiontrack::panel(f, under(Piece::Faction))));
+        let bottom = faction.as_ref().map_or_else(|| under(Piece::Quests), |(_, p)| p.rect[1] - crate::factiontrack::GAP);
+        if let Some((f, p)) = &faction {
+            let mark = crate::hudlayout::begin(ui.ui, Piece::Faction);
+            crate::factiontrack::draw(ui, f, p);
+            crate::hudlayout::end(ui.ui, mark);
+        }
         let m = crate::hudlayout::begin(ui.ui, Piece::Quests);
         if let Some(r) = crate::tracker::draw(ui, &s.tracker, bottom) {
             self.note(ui, r, Pick::Quests);
@@ -675,6 +960,9 @@ impl Hud {
             crate::dpsmeter::draw(ui, m, &p);
             self.note(ui, p.view, Pick::Meter(crate::dpsmeter::Hit::View));
             self.note(ui, p.reset, Pick::Meter(crate::dpsmeter::Hit::Reset));
+            if let Some(filter) = p.merc_filter {
+                self.note(ui, filter, Pick::Meter(crate::dpsmeter::Hit::HideMercs));
+            }
             self.note(ui, p.rows, Pick::Meter(crate::dpsmeter::Hit::Rows));
             let (a, b) = (ui.ui.placed([p.rect[0] as f32, p.rect[1] as f32]), ui.ui.placed([p.rect[2] as f32, p.rect[3] as f32]));
             self.meter_panel = Some(([a[0], a[1], b[0], b[1]], p.shown.len(), p.room));
@@ -688,6 +976,15 @@ impl Hud {
             vui.blit_bar(ui, &wide("Settings"), [1.0; 4], at, 25, 26, 94, 3, 1.0, 0, true);
             self.note(ui, [at[0], at[1], at[0] + 94, at[1] + 25], Pick::Settings);
             crate::hudlayout::end(ui.ui, mark);
+        }
+        // the member's icon under the mouse named, over the rest of the HUD,
+        // at the group's place (or the target box's) but not counted in it
+        if let Some((piece, cell, name, left)) = self.fx_named.take() {
+            let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
+            ui.ui.anchor = Anchor::Left;
+            ui.ui.vertical = if piece == Piece::Target { Vertical::Bottom } else { Vertical::Top };
+            draw_effect_tooltip(ui, piece, |ui, screen| draw_member_fx_name(vui, ui, cell, &name, left, screen));
+            (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
         }
     }
 
@@ -714,7 +1011,14 @@ impl Hud {
             }
             if !m.effects.is_empty() {
                 let status = m.hp.map_or(0, |(_, f4, f8)| f4 as usize + f8 as usize);
-                draw_member_effects(vui, ui, start, status, &m.effects);
+                let pieces = draw_member_effects(vui, ui, start, status, &m.effects, crate::settings::buff_timers());
+                // the icon under the mouse, where placed, if the server named it
+                if let Some(f) = self.fx_point {
+                    let ui = &*ui;
+                    if let Some((r, name, left)) = member_fx_at(&pieces, &m.effects, f, |q| ui.ui.placed(q)) {
+                        self.fx_named = Some((Piece::Group, r, name, left));
+                    }
+                }
             }
             if let Some((hp, f4, f8)) = m.hp {
                 p = [p[0] + GAUGE_IN[0], p[1] + GAUGE_IN[1]];
@@ -790,12 +1094,12 @@ impl Hud {
         // where the bar under it ends (Live petition 5130)
         if let (Some(level), true) = (s.target_level, has) {
             let text = wide(&target_level_text(vui.words.get(503, vui.language), level));
-            let x = p[0] + 174 - vui.string_width(ui, &text);
+            let x = p[0] + TARGET_NAMEPLATE_WIDTH - vui.string_width(ui, &text);
             vui.draw_string_ex(ui, &text, x, p[1], [1.0, 1.0, 1.0, self.glow0], true);
         }
         p[1] += 25;
-        vui.blit_bar(ui, &[], [0.0; 4], p, 25, 26, 174, 3, self.glow0, 0, true);
-        self.scroll.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 0, 1);
+        vui.blit_bar(ui, &[], [0.0; 4], p, 25, 26, TARGET_NAMEPLATE_WIDTH, 3, self.glow0, 0, true);
+        self.scroll.init(vui, ui, [p[0] + TARGET_NAMEPLATE_WIDTH / 2, p[1] + 12], 160, 0, 1);
         self.scroll.window.open(true);
         if name.is_empty() {
             self.scroll.reset();
@@ -818,6 +1122,30 @@ impl Hud {
         }
         if s.self_targeted_flag {
             vui.blit_ex(ui, 211, p, 3, self.glow0, 0);
+        }
+        if let Some(icon) = sacrifice_piece(at, s) {
+            let count = s.sacrifice_stacks;
+            ui.blit(icon_id("black"), 0, [icon.r[0] as i32, icon.r[1] as i32], [0, 0], [21, 21], 3, MEMBER_FX_SHADE);
+            draw_fx_pieces(vui, ui, &[icon], 1.0);
+            draw_icon_stacks(ui, &[(icon.r, count.to_string())]);
+            if let Some(f) = self.fx_point {
+                let fx = MemberFx { icon: SACRIFICE_ICON, name: format!("Sacrifice ({count}/15)"), left_ms: net::buffs::NO_END };
+                if let Some((r, name, left)) = member_fx_at(&[icon], &[fx], f, |q| ui.ui.placed(q)) {
+                    self.fx_named = Some((Piece::Target, r, name, left));
+                }
+            }
+        }
+        // Debuff Icons (petition 3020): the player's effects on the target
+        // beside its con, as a member's bar carries its tiny icons
+        let pieces = target_effects_pieces(at, s);
+        if !pieces.is_empty() {
+            draw_tiny_pieces(vui, ui, &pieces, &s.target_effects, crate::settings::buff_timers());
+            if let Some(f) = self.fx_point {
+                let ui = &*ui;
+                if let Some((r, name, left)) = member_fx_at(&pieces, &s.target_effects, f, |q| ui.ui.placed(q)) {
+                    self.fx_named = Some((Piece::Target, r, name, left));
+                }
+            }
         }
     }
 
@@ -1044,6 +1372,82 @@ mod tests {
         assert!(member_effects_pieces(at, 0, &[]).is_empty(), "the control: none, nothing");
     }
 
+    /// Debuff Icons in the target box (Heirloom petition 3020: "It should be
+    /// moved to their target/con area to align with the group buffs"): the
+    /// target's effects sit on its bar (25 under "Target") as a member's tiny
+    /// icons sit on its bar, the same size, rows and room: right of the health
+    /// gauge, pushed past the con (and the self-target flag) when shown, inside
+    /// the bar's 174 by 46. The control: no creature targeted, none.
+    #[test]
+    fn the_targets_debuffs_sit_beside_its_con_as_a_members_icons() {
+        use super::{MemberFx, TARGET_AT, target_effects_pieces};
+        let fx: Vec<MemberFx> = (1..=16).map(|i| MemberFx { icon: i, name: format!("Debuff {i}"), left_ms: 30_000 }).collect();
+        let icons: Vec<u32> = fx.iter().map(|e| e.icon).collect();
+        let bar = [TARGET_AT[0], TARGET_AT[1] + 25];
+        let s = HudState { target_name: Some("a gnoll".into()), target_effects: fx.clone(), ..Default::default() };
+        let p = target_effects_pieces(TARGET_AT, &s);
+        assert_eq!(p, member_effects_pieces(bar, 0, &icons), "a member's layout on the target's bar");
+        assert_eq!(p[0].r, [(bar[0] + 76) as f32, (bar[1] + 25) as f32, 10.0, 10.0], "right of the gauge, level with it, the group's size");
+        for q in &p {
+            assert!(q.r[0] + q.r[2] <= (bar[0] + 174) as f32 && q.r[1] + q.r[3] <= (bar[1] + 46) as f32, "inside the bar: {:?}", q.r);
+        }
+        let con = HudState { target_info: Some(2), ..s.clone() };
+        let p = target_effects_pieces(TARGET_AT, &con);
+        assert_eq!((p[0].r[0], p.len()), ((bar[0] + 101) as f32, 12), "past the con (115-117, 25 on)");
+        let both = HudState { self_targeted_flag: true, ..con.clone() };
+        assert_eq!(target_effects_pieces(TARGET_AT, &both)[0].r[0], (bar[0] + 126) as f32, "and past the self-target flag");
+        assert!(target_effects_pieces(TARGET_AT, &HudState { target_name: None, ..con }).is_empty(), "the control: no creature targeted");
+    }
+
+    #[test]
+    fn sacrifice_stacks_have_their_own_slot_even_without_personal_debuffs() {
+        use super::{MemberFx, TARGET_AT, sacrifice_piece, target_effects_pieces};
+        let mut s = HudState { target_name: Some("The Named King".into()), target_info: Some(2), ..Default::default() };
+        assert!(sacrifice_piece(TARGET_AT, &s).is_none());
+        s.sacrifice_stacks = 1;
+        let icon = sacrifice_piece(TARGET_AT, &s).unwrap();
+        assert_eq!(icon.art, FxArt::Icon(0xF343_993F));
+        assert_eq!(icon.r, [(TARGET_AT[0] + 101) as f32, (TARGET_AT[1] + 50) as f32, 21.0, 21.0]);
+        s.sacrifice_stacks = 15;
+        s.target_effects = vec![MemberFx { icon: 1, name: "Slow".into(), left_ms: 9_000 }; 12];
+        assert_eq!(sacrifice_piece(TARGET_AT, &s), Some(icon));
+        let pieces = target_effects_pieces(TARGET_AT, &s);
+        assert_eq!(pieces.len(), 12, "no personal debuffs lost to the stack count");
+        assert!(pieces.iter().all(|p| p.r[0] >= icon.r[0] + icon.r[2] && p.r[0] + p.r[2] <= (TARGET_AT[0] + 174) as f32));
+        s.target_name = None;
+        assert!(sacrifice_piece(TARGET_AT, &s).is_none());
+    }
+
+    /// Group Effects' names and times (Heirloom petition 2962): each tiny icon
+    /// carries its time left as the buff window's icons do (`short_time`), none
+    /// for an effect with no end; the mouse over an icon, where the piece was
+    /// placed (here moved and scaled twice), finds its name and time, and
+    /// between two icons, off them, or on one with no name (a server sending
+    /// icons alone: the control) finds none.
+    #[test]
+    fn a_members_tiny_icons_carry_times_and_names() {
+        use super::{MemberFx, member_fx_at, member_fx_times};
+        use net::buffs::NO_END;
+        let at = GROUP_AT;
+        let fx = vec![
+            MemberFx { icon: 1, name: "Courage".into(), left_ms: 44_100 },
+            MemberFx { icon: 2, name: "Breeze".into(), left_ms: 12 * 60_000 },
+            MemberFx { icon: 3, name: "Marked".into(), left_ms: NO_END },
+            MemberFx { icon: 4, name: String::new(), left_ms: NO_END },
+        ];
+        let p = member_effects_pieces(at, 0, &fx.iter().map(|e| e.icon).collect::<Vec<_>>());
+        let t = member_fx_times(&p, &fx);
+        assert_eq!(t, [(p[0].r, "45s".to_string()), (p[1].r, "12m".to_string())], "the times on their icons, none with no end");
+        let placed = |q: [f32; 2]| [q[0] * 2.0 + 100.0, q[1] * 2.0 + 50.0];
+        let centre = |r: [f32; 4]| placed([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]);
+        assert_eq!(member_fx_at(&p, &fx, centre(p[1].r), placed), Some((p[1].r, "Breeze".to_string(), 12 * 60_000)), "the second icon named");
+        assert_eq!(member_fx_at(&p, &fx, centre(p[2].r), placed).map(|n| n.1), Some("Marked".to_string()), "no end, still named");
+        assert_eq!(member_fx_at(&p, &fx, [p[0].r[0] + p[0].r[2] / 2.0, p[0].r[1] + p[0].r[3] / 2.0], placed), None, "unplaced, the frame point is elsewhere");
+        let gap = placed([p[0].r[0] + p[0].r[2] + 0.5, p[0].r[1] + 2.0]);
+        assert_eq!(member_fx_at(&p, &fx, gap, placed), None, "between two icons");
+        assert_eq!(member_fx_at(&p, &fx, centre(p[3].r), placed), None, "the control: no name sent, nothing to show");
+    }
+
     /// Health Numbers (Live petition 5393, Spoony: "add the option to overlay
     /// health as a number, or percentage, over party bars. Including pets."):
     /// with it on, each group member whose health is known, a creature pet, the
@@ -1164,6 +1568,79 @@ mod tests {
             assert_eq!(hud.pick(row), want, "{} effects", effects.len());
             assert_eq!(hud.pick([60.0, 100.0]), Some(Pick::Pet), "the bar itself");
         }
+    }
+
+    /// Heirloom petition 4717: the Controller's pet bar, placed by the player,
+    /// was pushed down by every group member. Placed it stays; so it does when
+    /// the group is moved clear of it; dragged off the group's foot it starts
+    /// from where it was. The controls: with neither moved, or the group only
+    /// nudged, it is under the group as ever.
+    #[test]
+    fn the_controllers_pet_bar_stays_where_it_was_put_as_the_group_changes() {
+        use crate::hudlayout::{self, Beyond, Piece};
+
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let vui = strip_vui();
+        let assets = crate::ui::UiAssets::default();
+        let size = (640, 480);
+        let beyond = Beyond::of(size);
+        let mut hud = Hud::new();
+        let mut draw = |hud: &mut Hud, n: i32| {
+            let s = HudState {
+                pet: Some(PetState { name: "Grand Animation".into(), creature: Some((255, false, false)), ..Default::default() }),
+                group_count: if n == 0 { 0 } else { n + 1 },
+                group: (0..n).map(|i| MemberState { id: 100 + i as u32, name: "Mercenary".into(), ..Default::default() }).collect(),
+                ..Default::default()
+            };
+            ui.begin(size);
+            hudlayout::frame_begin();
+            hud.draw(&vui, &mut assets.raster(&mut ui), &s);
+            // the bar's own art is not here: noted where it lies, for the press
+            let (a, z) = (hudlayout::frame_point(Piece::Pet, [20.0, 93.0], beyond), hudlayout::frame_point(Piece::Pet, [194.0, 139.0], beyond));
+            hudlayout::note(Piece::Pet, [a[0], a[1], z[0], z[1]], hudlayout::shift(Piece::Pet, beyond));
+            hudlayout::frame_end();
+        };
+        let pet = || hudlayout::frame_point(Piece::Pet, [40.0, 105.0], beyond);
+        for (layout, stacks) in [
+            ("", true),
+            ("group l 12 t 5\n", true),
+            ("pet l 245 t 125\n", false),
+            ("size pet 75\ngroup l 12 t 25\npet l 245 t 125\n", false),
+            ("group l 300 t 0\n", false),
+        ] {
+            assert!(crate::settings::save_hud_layout(layout));
+            hudlayout::testing_reset();
+            draw(&mut hud, 0);
+            let alone = pet();
+            for n in [1, 3, 1, 0] {
+                draw(&mut hud, n);
+                let down = if stacks { 48.0 * n as f32 } else { 0.0 };
+                assert_eq!(pet(), [alone[0], alone[1] + down], "{n} other members, layout {layout:?}");
+                assert_eq!(hud.pick(pet()), Some(Pick::Pet), "{n} other members, layout {layout:?}");
+            }
+        }
+        // dragged from under a group of three: it goes with the pointer, and
+        // stays there as they leave
+        assert!(crate::settings::save_hud_layout(""));
+        hudlayout::testing_reset();
+        draw(&mut hud, 2);
+        let from = pet();
+        hudlayout::set_unlocked(true);
+        assert_eq!(hudlayout::press(from, beyond), hudlayout::Press::Piece(Piece::Pet));
+        hudlayout::drag_to([from[0] + 200.0, from[1] + 30.0], beyond);
+        assert!(hudlayout::release());
+        hudlayout::set_unlocked(false);
+        for n in [2, 3, 0] {
+            draw(&mut hud, n);
+            assert_eq!(pet(), [from[0] + 200.0, from[1] + 30.0], "{n} other members after the drag");
+        }
+        hudlayout::reset();
     }
 
     #[test]
@@ -1372,7 +1849,7 @@ mod tests {
         let fight = |n: u32| {
             let mut m = crate::dpsmeter::Meter::default();
             let lines = (0..n).map(|i| net::session::DpsLine { own: i == 0, class: 1, damage: 1000 - i, name: format!("N{i}"), ..Default::default() }).collect();
-            m.take(net::session::DpsMeter { fight: 1, over: false, length_ms: 5000, total: 3000, count: n as u16, place: 1, lines });
+            m.take(net::session::DpsMeter { fight: 1, over: false, length_ms: 5000, total: 3000, count: n as u16, place: 1, lines, ..Default::default() });
             m.shown(crate::dpsmeter::View::Fight, "")
         };
         // three lines: the panel 14 + 3 x 13 + 2 high on the column's bottom (336)
@@ -1389,9 +1866,15 @@ mod tests {
             if side + up > 0.0 {
                 assert_eq!(hud.pick(view), None, "{size:?}: not at the frame's own place");
             }
-            // twenty lines: ten show, the wheel and a click step them
             ui.begin(size);
-            hud.draw(&vui, &mut assets.raster(&mut ui), &HudState { meter: Some(fight(20)), ..Default::default() });
+            let shown = crate::dpsmeter::Shown { hide_mercs: Some(false), ..fight(3) };
+            hud.draw(&vui, &mut assets.raster(&mut ui), &HudState { meter: Some(shown), ..Default::default() });
+            assert_eq!(hud.pick(at(view)), Some(Pick::Meter(Hit::HideMercs)), "{size:?}");
+            assert_eq!(hud.pick(at(row)), Some(Pick::Meter(Hit::Rows)), "{size:?}");
+            // twenty lines, DPS Meter Lines 10: ten show, the wheel and a click step them
+            ui.begin(size);
+            let ten = crate::dpsmeter::Shown { most_rows: 10, ..fight(20) };
+            hud.draw(&vui, &mut assets.raster(&mut ui), &HudState { meter: Some(ten), ..Default::default() });
             let r = at([450.0, 300.0]);
             assert_eq!(hud.pick(r), Some(Pick::Meter(Hit::Rows)), "{size:?}");
             assert_eq!(hud.meter_wheel(r, -3.0, 0), Some(3), "{size:?}");

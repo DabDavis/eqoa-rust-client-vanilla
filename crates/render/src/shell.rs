@@ -228,7 +228,7 @@ impl Pipeline {
                 targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         let (pipeline, dark) = (make(crate::blend_state(1)), make(Some(DARK_BLEND)));
         Pipeline { pipeline, dark, layout }

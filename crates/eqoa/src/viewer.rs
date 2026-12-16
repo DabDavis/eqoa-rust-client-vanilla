@@ -6,6 +6,9 @@
 //! Walking: WASD is the left stick, ←/→ orbit and ↑/↓ zoom (the right stick),
 //! drag orbits too. Esc quits.
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod cutscene_preview;
+
 use crate::scene::{self, Scene};
 use crate::stream::{self, Streamer};
 use crate::walker::{Controls, Placing, Spawn, Walker};
@@ -72,6 +75,8 @@ pub fn lit(
     let o = weather.as_deref().map_or(F::ZERO, |w| w.atm.overcast_interp());
     let k = blend.as_ref().map_or(F::ZERO, |(b, _, _)| vi::tod::overcast_weight(o, b));
     let (amb, mut sun, mut dir) = tod.lights(hour, k);
+    // where the sun is, whatever a lightning flash does to its light
+    let sun_at = -Vec3::from(dir.to_array());
     let outdoors = weather.as_deref().map_or(F::ONE, |w| w.outdoors.intensity);
     if let Some(flash) = weather.as_deref_mut().and_then(|w| w.lightning()) {
         (sun, dir) = tod.flash(&sun, flash, outdoors);
@@ -89,10 +94,11 @@ pub fn lit(
         clear: Vec3::new(0.18, 0.2, 0.24),
         sky_view_proj: None,
         sky_fog: 0.0,
-        storm_fog: false,
+        storm_fog: 0.0,
         lights: None,
     };
     let mut sky = None;
+    let mut look = None;
     let mut storm_far = None;
     if let Some((b, at, w)) = &blend {
         let at = vi::vect::Vect3::of(at.x, at.y, at.z);
@@ -116,14 +122,18 @@ pub fn lit(
         if let Some((f, roof)) = storm {
             let (near, far) = crate::weather_zones::roofed(f.near, f.far, roof);
             let wc = Vec3::from(f.color);
-            v.fog = Some(match v.fog {
-                Some((n, fa, c)) => (n.min(near), fa.min(far), c.lerp(wc, f.intensity)),
-                None => (near, far, wc),
-            });
+            // as much as the storm's look (`weather_zones::look`: none at its
+            // faintest, all of it from a light storm): from the fog it
+            // replaces (none, with the Extended page's Fog off: a fog as far
+            // as the sky's) to the storm's, never farther than that one
+            let (n0, f0, c0) = v.fog.unwrap_or((crate::fog::SKY_FAR, crate::fog::SKY_FAR, wc));
+            let (n1, f1) = (n0.min(near), f0.min(far));
+            v.fog = Some((n0 + (n1 - n0) * f.look, f0 + (f1 - f0) * f.look, c0.lerp(wc, f.intensity)));
             // the far plane in to the storm's fog (`fog::set_storm_far`)
             storm_far = v.fog.map(|(_, fa, _)| fa);
-            // and measured from the eye, per fragment (`View::storm_fog`)
-            v.storm_fog = true;
+            // and measured from the eye, per fragment, as much as its look
+            // (`View::storm_fog`)
+            v.storm_fog = f.look;
             v.sun *= 1.0 - 0.8 * f.intensity;
             // the sky into the storm too: its horizon is not the world's,
             // past the far plane, and the distance fog leaves it be
@@ -141,8 +151,8 @@ pub fn lit(
         // in a storm, past the far plane its fog pulled in (a wall left out)
         // is fog, not sky: the clear is the fog's colour (the dome, drawn over
         // it, is all fog low: `render::storm_sky_share`)
-        if let (Some(_), Some((_, _, fc))) = (storm, v.fog) {
-            v.clear = fc;
+        if let (Some((f, _)), Some((_, _, fc))) = (storm, v.fog) {
+            v.clear = v.clear.lerp(fc, f.look);
         }
         // the sky through a far plane of its own: the world's is the fog's
         v.sky_view_proj = Some(crate::fog::with_far(proj, crate::fog::SKY_FAR) * rot);
@@ -157,8 +167,20 @@ pub fn lit(
                 pals: (0..5).map(|k| a.pals.get(&k).cloned().unwrap_or_default()).collect(),
             });
         }
+        // Improved Sky (`render::skyglow`): the hour's sky colour shaded
+        // across the dome, under the plane of sky with a sun and moon; its
+        // halos and bands as clear as the overcast and a storm overhead leave
+        look = crate::sky::improved().filter(|_| sky.as_ref().is_some_and(|s| s.plane == 0)).map(|strength| render::skyglow::SkyLook {
+            sky: v.clear,
+            to_sun: sun_at.normalize_or(Vec3::NEG_Y),
+            sun: v.sun,
+            strength,
+            clear: (1.0 - k.0.clamp(0.0, 1.0)) * (1.0 - storm.map_or(0.0, |(f, _)| f.sky.clamp(0.0, 1.0))),
+            band: 1.0,
+        });
     }
     crate::fog::set_storm_far(storm_far);
+    render::skyglow::set_look(look);
     (v, sky)
 }
 
@@ -351,7 +373,7 @@ fn change_world(lib: &mut Library, file: &str, at: Spawn) -> Result<(Walker, Str
 
 /// The font name plates use (`VICSprite::FontResourceID`, "Arial"), if a
 /// loaded file has it.
-fn arial(lib: &Library) -> Option<esf::font::Font> {
+pub(crate) fn arial(lib: &Library) -> Option<esf::font::Font> {
     let id = vi::hsprite::hash_ref_id("Arial");
     if let Some(r) = lib.lookup(id)
         && lib.file(r.file).node(r.node).ty == 0x7000
@@ -413,19 +435,23 @@ pub fn shot_with(
     mut play: Option<crate::play::Play>,
 ) -> Result<(), Error> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) chooses, as in a game window
+    let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() }))?;
+    // a device that traces rays while Ray Tracing is on (`render::rt`)
+    render::rt::note_adapter(&adapter);
+    render::rt::set_wanted(crate::settings::client().ray_tracing);
+    // the look test (`EQOA_LOOK`), before the device: it asks for more
+    let look = look_from_env();
+    render::rt::set_look(look.map(|l| l.1));
+    // and Traced Light (`EQOA_GI`), before the device too, Torches Only as
+    // the spawn's place has it (`darkzones`)
+    let gi = gi_from_env(shot_place(lib, source));
+    render::rt::set_gi(gi.map(|g| g.1).or_else(traced_gi));
+    render::rt::set_reflect(traced_reflect());
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter)))?;
     let mut renderer = Renderer::new(&device, &queue, render::TARGET_FORMAT);
-    // Dynamic Lighting (kept only under `$EQOA_CONFIG` for a shot), before
-    // a zone is uploaded
-    renderer.set_dynamic_lighting(&device, crate::settings::client().dynamic_lighting);
-    renderer.set_sun_shadows(&device, crate::settings::client().sun_shadows);
-    renderer.set_light_shadows(&device, crate::settings::client().light_shadows);
-    renderer.set_shadow_distance(crate::settings::shadow_scale());
-    renderer.set_ps2_sums(render::fog16::supported(&adapter));
-    renderer.set_ps2_sequential(fog_sequential());
-    // the particles' blend (kept only under `$EQOA_CONFIG` for a shot)
-    renderer.set_ps2_particles(crate::settings::client().ps2_particles);
+    configure_world_renderer(&mut renderer, &device, &adapter);
     renderer.scroll_time = Some(script.as_ref().map_or(0, |s| s.ms) as f32 / 1000.0);
     // the options' Texture Packs and Dump Textures (kept only under
     // `$EQOA_CONFIG` for a shot), before a texture is made, every stand-in
@@ -557,13 +583,10 @@ pub fn shot_with(
             }
             touch.window = play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
             touch.opts = crate::settings::touch_options();
-            touch.edit = crate::touch::editing() && play.is_some() && !touch.window;
+            touch.set_edit(crate::touch::editing() && play.is_some() && !touch.window);
             for (_, id, phase, at) in touch_script.iter().filter(|e| e.0 == t) {
                 touch.touch(*id, *phase, *at, Instant::now(), (w, h));
-                if let Some(o) = touch.take_edited() {
-                    eprintln!("touch pad kept: {o:?}");
-                    crate::settings::keep_touch_options(&o);
-                }
+                touch.save_if_requested(crate::settings::keep_touch_options);
             }
             // `EQOA_TAP=<name>@<ms>`: a tap where that creature is drawn
             if let Ok(spec) = std::env::var("EQOA_TAP")
@@ -582,6 +605,9 @@ pub fn shot_with(
                 // the script stands for a controller: the player's own
                 // buttons (`binds`), and a capture's, as the window's
                 let capturing = play.as_ref().is_some_and(|p| p.capturing().is_some());
+                if let Some(p) = play.as_mut() {
+                    p.hud_pad(&mut report, (w, h), t, capturing);
+                }
                 let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, b));
                 report.buttons = f.fields;
                 if let (Some(i), Some(p)) = (f.took, play.as_mut()) {
@@ -593,7 +619,9 @@ pub fn shot_with(
                     eprintln!("pad: {}'s button {} (a window's key; not in a playshot)", crate::binds::ROWS[row].id, if down { "down" } else { "up" });
                 }
                 report.merge(&touch.report());
-                let keys = console.poll(report, true, false, dead);
+                // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)
+                let frozen = play.as_ref().is_some_and(|p| p.pad_frozen());
+                let keys = console.poll(report, true, false, frozen);
                 if let Some(p) = play.as_mut() {
                     p.pad_mode(console.mode());
                     p.fishing_pad(console.sticks());
@@ -636,7 +664,7 @@ pub fn shot_with(
                         eprintln!("touch tap: {c:?} on a window (mode {mode})");
                         continue;
                     }
-                    let id = p.creature_at(c.at(), (w, h), vp);
+                    let id = p.creature_at_for(c.at(), (w, h), vp, !matches!(c, crate::mouse::Click::Target(..)));
                     eprintln!("touch tap: {c:?} on {id:?}");
                     p.click(id, !matches!(c, crate::mouse::Click::Target(..)));
                 }
@@ -729,7 +757,7 @@ pub fn shot_with(
                         eprintln!("mouse {step}: {c:?} on a window (mode {mode})");
                         continue;
                     }
-                    let id = p.creature_at(c.at(), (w, h), vp);
+                    let id = p.creature_at_for(c.at(), (w, h), vp, !matches!(c, crate::mouse::Click::Target(..)));
                     eprintln!("mouse {step}: {:?} on {id:?}", c);
                     p.click(id, !matches!(c, crate::mouse::Click::Target(..)));
                 }
@@ -890,6 +918,18 @@ pub fn shot_with(
                     && let Ok(spec) = std::env::var("EQOA_BOX")
                 {
                     p.fake_dialog_box(&spec);
+                }
+                // `EQOA_ROLL=<id>@<ms>[;...]`: a loot roll offered then, as a
+                // server's 0x7E45 (`raidplay::fake_roll`)
+                if let Ok(spec) = std::env::var("EQOA_ROLL") {
+                    for part in spec.split(';') {
+                        if let Some((id, ms)) = part.split_once('@')
+                            && let (Ok(id), Ok(ms)) = (id.trim().parse::<u32>(), ms.trim().parse::<i64>())
+                            && t == ms / 16 * 16
+                        {
+                            p.fake_roll(id);
+                        }
+                    }
                 }
                 if t > at
                     && let Ok(keys) = std::env::var("EQOA_BOX_KEYS")
@@ -1139,7 +1179,7 @@ pub fn shot_with(
                     p.attack_press();
                 }
                 let gpu = crate::play::Gpu { renderer: &mut renderer, device: &device, queue: &queue };
-                if let Some(model) = p.frame(&mut walker, &*lib, gpu, t, game_frame, None)
+                if let Some(model) = p.frame(&mut walker, &*lib, gpu, t, game_frame, None).0
                     && let Some(r) = lib.lookup(model as i32)
                 {
                     eprintln!("the server names the player's model {model:#010x}");
@@ -1187,6 +1227,10 @@ pub fn shot_with(
                     let settled = p.loading_at().is_some_and(|a| streamer.settled(a, &walker.scene, lib));
                     p.loading_step(&mut walker, settled);
                 }
+                if p.cutscene.loading() && !p.loading() {
+                    let at = Vec3::from(walker.cam.walk.phys.position.to_array());
+                    p.cutscene_ready(streamer.settled(at,&walker.scene,lib), t, false);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(frame_ms as u64));
             }
             // UpdateSprite runs every frame in the game.
@@ -1215,7 +1259,7 @@ pub fn shot_with(
                     None => (None, actor),
                 };
                 let (attack, projectile) = ranged.map_or(([0, 0], [None; 2]), |(ty, id)| ([11, ty], [None, Some(crate::spells::second_model(ty, id))]));
-                let mut bodies = vec![Body { actor: SELF, sprite, transform: actor, centre, attack, projectile }, Body { actor: 1, sprite: None, transform: target, centre: target, attack: [0, 0], projectile: [None; 2] }];
+                let mut bodies = vec![Body { actor: SELF, sprite, transform: actor, centre, attack, projectile, wisp: None }, Body { actor: 1, sprite: None, transform: target, centre: target, attack: [0, 0], projectile: [None; 2], wisp: None }];
                 let mut casts = Vec::new();
                 if t == at && let Some(effect) = sp.nth(*n) {
                     eprintln!("spell effect {n} ({effect:#010x}) cast");
@@ -1230,31 +1274,39 @@ pub fn shot_with(
                 shot_bolts = std::mem::take(&mut sp.strips);
             }
             // the particles of the items in hands (an epic weapon's)
+            let mut bulbs_at = usize::MAX;
             if let Some(p) = play.as_ref() {
                 let held = held_fx.get_or_insert_with(|| crate::particles::Held::new(t));
                 batches.extend(held.frame(lib, &p.in_hand(lib, &walker, self_m), &walker.eye.position, t));
+                // the bulbs from here (`lights::from_bulbs`):
                 // a server's decorations' lights (`decorlights`)
+                bulbs_at = batches.len();
                 batches.extend(p.decor_batches(walker.eye_position().to_array(), t));
                 // the Strings of Lights worn (`toys`)
                 batches.extend(p.worn_light_batches(&walker, self_m, walker.eye_position().to_array(), t));
             }
+            let bulbs_at = bulbs_at.min(batches.len());
             // the weapon trails (VITrailFxRender) after them
             if let Some(p) = play.as_mut() {
                 shot_trails = std::mem::take(&mut p.trail_strips);
             }
             if renderer.dynamic_lighting() {
                 let mut raw = Vec::new();
-                crate::lights::from_batches(&batches[world_end.min(batches.len())..], &mut raw);
+                crate::lights::from_batches(&batches[world_end.min(bulbs_at)..bulbs_at], &mut raw);
                 crate::lights::from_strips(&shot_bolts, &mut raw);
                 moment_lights.clear();
                 parts.lighting.moment.frame(&raw, t, &mut moment_lights);
+                // the strings' as the window holds them (`lights::Lighting`)
+                let mut strung = Vec::new();
+                crate::lights::from_bulbs(&batches[bulbs_at..], render::hdr(), &mut strung);
+                parts.lighting.bulbs.frame_as(&strung, t, &mut moment_lights, true, crate::lights::BULB_KEY);
             }
             // the atmosphere every frame; the last frame's lights and render
             // are the shot's
             let e = walker.cam.walk.phys.position;
             weather.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), t);
             if let Some(p) = play.as_mut() {
-                p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far));
+                p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far, f.look));
             }
             weather.frame(&mut walker.scene, None, &walker.eye, &e, t, game_hour(play.as_ref(), Instant::now()));
             // the effect volumes, stepped as the scene rasters them
@@ -1278,6 +1330,7 @@ pub fn shot_with(
             weather.frame(&mut walker.scene, None, &walker.eye, &at, 0, game_hour(play.as_ref(), Instant::now()));
         }
         eprintln!("{}", parts.describe());
+        renderer.wetness = weather.wetness();
         eprintln!("{}", weather.describe());
         if let Some(fx) = &fx {
             eprintln!("{}", fx.describe());
@@ -1328,10 +1381,14 @@ pub fn shot_with(
             }
         }
         let at = Vec3::from(walker.cam.walk.phys.position.to_array());
-        streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, None);
+        // every zone World Distance draws, at once: the shot has no frames
+        // after this for the farther ones (`stream::upload_count`)
+        streamer.update(at, &mut walker.scene, lib, stream::Gpu { renderer: &mut renderer, device: &device, queue: &queue }, Some(usize::MAX));
         streamer.animate(&mut walker.scene, &renderer, &queue);
         eprintln!("{}", streamer.describe());
         let (mut proj, mut v) = walker.view(aspect);
+        // where the camera looks from, as the window's frame has it
+        renderer.set_camera_focus(Some(walker.head()));
         let mut shot_eye = walker.eye_position();
         let mut shot_dir = walker.eye.direction;
         // where the levels and the name plates go by (`lod::eye`): the
@@ -1379,9 +1436,11 @@ pub fn shot_with(
         // Dynamic Lighting's, as the window's frame has them
         if renderer.dynamic_lighting() {
             let mut found = Vec::new();
-            parts.fixed.lights(&walker.scene, lib, shot_eye, t, &mut found);
+            // the lamps as far as the frame draws them (Torches Only's reach)
+            let reach = crate::lights::lamp_reach(render::rt::gi());
+            parts.fixed.lights(&walker.scene, lib, shot_eye, t, reach, &mut found);
             found.extend(moment_lights.iter().map(|&(_, l)| l));
-            frame.0.lights = Some(crate::lights::choose(&found, shot_eye, frame.0.view_proj));
+            frame.0.lights = Some(crate::lights::choose(&found, shot_eye, frame.0.view_proj, reach));
             eprintln!("dynamic lighting: {} fixed lights made, {} found, {} drawn", parts.fixed.len(), found.len(), frame.0.lights.map_or(0, |l| l.len()));
             if std::env::var_os("EQOA_LIGHTS_TRACE").is_some() {
                 eprintln!("  eye {shot_eye:?}");
@@ -1413,14 +1472,18 @@ pub fn shot_with(
             cords.extend(p.decor_presents(walker.eye_position().to_array()));
             crate::decorlights::light_cords(&mut cords, &view);
             // the model bulbs, unlit: a bulb is its own light
-            cords.extend(p.decor_globes(walker.eye_position().to_array(), t));
-            // and the Strings of Lights' glass (`toys::glass`)
-            cords.extend(p.worn_light_glass(&walker, pose, t));
-            // with the world, before the name plates (`draw_decor`)
-            renderer.decor = cords;
+            renderer.set_decor(render::billboard::Decorations {
+                cords_and_presents: cords,
+                globes: p.decor_globes(eye, t),
+                worn_glass: p.worn_light_glass(&walker, pose, t),
+            });
         }
         renderer.strips = shot_bolts;
         renderer.strips.append(&mut shot_trails);
+        if let Some(p) = play.as_mut() {
+            crate::cinderpool::Pool::draw(&mut p.cinder_pool, &mut walker.scene, p.player.world, &mut renderer.strips);
+            p.rime.draw(&mut walker.scene, p.player.world, &mut renderer.strips);
+        }
         // the sandstorm's dust (`sanddust`), in the storm's colour
         if let Some(f) = crate::weather_zones::fog(&weather.regional, shot_hour) {
             renderer.strips.extend(weather.dust_strips(shot_eye, f.color));
@@ -1439,7 +1502,16 @@ pub fn shot_with(
         // whenever it is made, so the walk's frames need not have grown it
         if crate::settings::client().flora > 0 {
             let fl = flora.insert(crate::flora::Flora::new());
-            let drawn = fl.frame(&mut walker.scene, &vi::vect::Vect3::of(shot_eye.x, shot_eye.y, shot_eye.z), view.view_proj);
+            // Foliage Reacts' bodies, as a frame of the walk has them
+            let movers = match play.as_ref() {
+                _ if !crate::settings::client().foliage_reacts => Vec::new(),
+                Some(p) => p.flora_movers(&walker),
+                None => {
+                    let at = walker.cam.walk.phys.position;
+                    vec![crate::flora::Mover { at: [at.x.0, at.y.0, at.z.0], reach: 1.2 }]
+                }
+            };
+            let drawn = fl.frame(&mut walker.scene, &vi::vect::Vect3::of(shot_eye.x, shot_eye.y, shot_eye.z), view.view_proj, &movers);
             fl.upload(&mut renderer, &device, &queue, lib, &walker.scene, &drawn);
             eprintln!("{}", fl.describe());
         }
@@ -1466,6 +1538,7 @@ pub fn shot_with(
                     u.quads.clear();
                 }
                 p.draw_touch(u, &device, &queue, &mut touch, (w, h));
+                p.draw_dungeon_announcement(u, t);
             }
             let plates = p.plates();
             if let Some(t) = renderer.text.as_mut() {
@@ -1482,6 +1555,10 @@ pub fn shot_with(
                 if hide {
                     t.plates.clear();
                     t.labels.clear();
+                } else if let Some(u) = renderer.ui.as_mut() {
+                    // Debuff Icons under the plates kept (petition 2997)
+                    let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
+                    p.draw_debuffs(u, &marks, (w, h));
                 }
             }
         }
@@ -1516,17 +1593,20 @@ pub fn shot_with(
     let textures = render::library_textures(lib);
     let particles = billboard_view.filter(|_| loading.is_none()).map(|(v, p)| (v, p, batches.as_slice(), &textures as &render::Textures));
     let sky = sky_billboards.as_ref().filter(|_| loading.is_none()).map(|(v, p, b)| (*v, *p, b.as_slice(), &textures as &render::Textures));
-    // the options' Brightness, Render Scale, Text, HUD and Mipmaps (kept only
+    // the options' Brightness, Text, HUD and Mipmaps (kept only
     // under `$EQOA_CONFIG` for a shot)
-    renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
-    renderer.scale.set(crate::settings::client().render_scale as u32);
+    let picture = crate::settings::client();
+    renderer.curve.set(crate::settings::levels(picture.brightness, picture.max_brightness));
+    renderer.curve.set_saturation(picture.saturation);
     render::ui::set_text_filter(crate::settings::client().text);
     render::ui::set_hud_filter(crate::settings::client().hud);
     render::set_mipmaps(crate::settings::client().mipmaps);
+    // its Texture Filtering, HDR Lighting, Edge Smoothing and Glow
+    image_finish(&mut renderer, loading.is_none());
     // and its Ambient Occlusion, over the world (not the loading screen's gears)
     renderer.ao.set(if loading.is_none() { ambient_occlusion() } else { render::ao::Settings::OFF });
     // the minimap between the names and the HUD, as the window's frame has
-    // it: laid out on the window, drawn into the frame at its Render Scale
+    // it: laid out on the window, drawn into the frame
     let mini = play.as_ref();
     let mut rgba = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |enc, tv, depth, size| {
         if let Some(p) = mini {
@@ -1538,17 +1618,164 @@ pub fn shot_with(
         rgba = crate::map::tool::capture(&p.map, &device, &queue, (w, h))?;
         eprintln!("{}", p.map.describe());
     }
+    // Traced Light: the same frame drawn again, its light gathered over the
+    // frames as a still view in play gathers it, the last picture kept
+    if let Some((frames, g)) = gi {
+        let t = Instant::now();
+        for _ in 1..frames {
+            rgba = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+        }
+        let v = loading.as_ref().map_or(&view, |l| &l.0);
+        eprintln!(
+            "traced light: {frames} frames of {g:?} in {:.1} s; runs {}; traced {:?}; sun {} dir {} ambient {} clear {} fog {:?}",
+            t.elapsed().as_secs_f64(),
+            renderer.traced_light(),
+            renderer.ray_traced(),
+            v.sun,
+            v.sun_dir,
+            v.ambient,
+            v.clear,
+            v.fog
+        );
+    }
+    // the look test: the same frame traced again, each with a new seed, and
+    // the pictures averaged (`render::rt::Look`)
+    if let Some((frames, l)) = look {
+        let t = Instant::now();
+        let mut sum: Vec<f32> = rgba.iter().map(|&c| c as f32).collect();
+        for _ in 1..frames {
+            let more = render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+            for (s, c) in sum.iter_mut().zip(&more) {
+                *s += *c as f32;
+            }
+        }
+        rgba = sum.iter().map(|&s| (s / frames as f32).round().clamp(0.0, 255.0) as u8).collect();
+        let v = loading.as_ref().map_or(&view, |l| &l.0);
+        eprintln!("look: {frames} frames of {l:?} in {:.1} s; traced {:?}; sun {} dir {} ambient {} clear {} fog {:?} lights {}", t.elapsed().as_secs_f64(), renderer.ray_traced(), v.sun, v.sun_dir, v.ambient, v.clear, v.fog, v.lights.map_or(0, |l| l.len()));
+    }
     let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out)?), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(&rgba)?;
     eprintln!("{out}: {} ({cam:?})", s.summary);
+    // `EQOA_BENCH=<frames>`: the same frame drawn again that many times, each
+    // waited for (its picture read back, as above), and what each cost: the
+    // options' lighting compared on one view (Ray Tracing's, `render::rt`)
+    if let Some(n) = std::env::var("EQOA_BENCH").ok().and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0) {
+        let mut times = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let t = Instant::now();
+            render::capture_around(&device, &queue, &mut renderer, w, h, loading.as_ref().map_or(&view, |l| &l.0), &refs, particles, sky, |_, _, _, _| {});
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        let (models, draws) = renderer.drawn.get();
+        eprintln!(
+            "bench: {n} frames at {w}x{h}: mean {mean:.2} ms, median {:.2}, best {:.2}; world {models} models {draws} draws; sun map {:?} (bundles, draws); traced {:?} ({:?})",
+            times[times.len() / 2],
+            times[0],
+            renderer.sun_shadow_drawn(),
+            renderer.ray_traced(),
+            render::device_info(&device).name,
+        );
+    }
     report(&renderer);
     if std::env::var_os("EQOA_GPU_REPORT").is_some() {
         eprintln!("{}", gpu_report(&renderer, &device));
     }
     crate::texpack::flush();
     Ok(())
+}
+
+/// The look test of a shot (`render::rt::Look`): `EQOA_LOOK=<frames>`
+/// averaged, each `EQOA_LOOK_PATHS` paths (2) of `EQOA_LOOK_BOUNCES`
+/// bounces (3) a fragment, at `EQOA_LOOK_EXPOSURE` (1.4), with the sky's
+/// (`EQOA_LOOK_SKY`, 2.5 times the zone's ambient), the sun's, the point
+/// lights' and the glow's strengths (`_SUN`/`_POINTS`/`_GLOW`, 1.0 each),
+/// the point lights' reach (`_REACH`, 1.0 times theirs), the painted light
+/// kept as fill (`_FILL`, 0), the white balance (`_BALANCE`, 0.7) and a
+/// debug view (`EQOA_LOOK_DEBUG`, 0). Needs Dynamic Lighting, Sun Shadows and Ray
+/// Tracing on (the receivers it changes).
+fn look_from_env() -> Option<(u32, render::rt::Look)> {
+    let frames = std::env::var("EQOA_LOOK").ok()?.parse::<u32>().ok().filter(|&n| n > 0)?;
+    let f = |k: &str, d: f32| std::env::var(format!("EQOA_LOOK_{k}")).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+    Some((
+        frames,
+        render::rt::Look {
+            paths: f("PATHS", 2.0) as u32,
+            bounces: f("BOUNCES", 3.0) as u32,
+            exposure: f("EXPOSURE", 1.4),
+            sky: f("SKY", 2.5),
+            sun: f("SUN", 1.0),
+            points: f("POINTS", 1.0),
+            emissive: f("GLOW", 1.0),
+            reach: f("REACH", 1.0),
+            fill: f("FILL", 0.0),
+            balance: f("BALANCE", 0.7),
+            debug: f("DEBUG", 0.0) as u32,
+        },
+    ))
+}
+
+/// Traced Light for a shot (`render::rt::Gi`): `EQOA_GI=sky` or `bounce`
+/// (`off` none), drawn `EQOA_GI_FRAMES` times (24) and the last kept; Sky
+/// Light's `EQOA_GI_STRENGTH` (0.8) and `_RADIUS` (8), Bounce Light's
+/// `_EXPOSURE` (1.4), `_SKY` (2.5), `_SUN`, `_POINTS`, `_GLOW`, `_REACH`
+/// (1.0 each) and `_BALANCE` (0.7), and `EQOA_GI_DEBUG` (1: the traced term
+/// alone; 3 the dark places' shares; 4 the eye's values, near fragments its
+/// exposure over 10). Dark places as a player's Dark Places
+/// with `EQOA_GI_DARK=fill` or `torches` (else neither, as Bounce Light was
+/// first built), their knobs after: `_FILL`, `_INDOOR` (the exposure
+/// indoors), `_KEY`; Torches Only's as the place at `at` (world, x, z) has
+/// them (`darkzones`: Klick'Anon's, Guk's), before the knobs given. Needs
+/// Dynamic Lighting, Sun Shadows and Ray Tracing on, Light Shadows off (the
+/// receivers it changes).
+fn gi_from_env(at: Option<(i32, f32, f32)>) -> Option<(u32, render::rt::Gi)> {
+    let mode = match std::env::var("EQOA_GI").ok()?.as_str() {
+        "sky" | "1" => render::rt::GiMode::Sky,
+        "bounce" | "2" => render::rt::GiMode::Bounce,
+        _ => return None,
+    };
+    let f = |k: &str, d: f32| std::env::var(format!("EQOA_GI_{k}")).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+    let mut g = render::rt::Gi::with(mode);
+    match std::env::var("EQOA_GI_DARK").as_deref() {
+        Ok("fill") => g = g.dark(render::rt::Dark::Fill),
+        Ok("torches") => g = g.dark(render::rt::Dark::Torches),
+        _ => {}
+    }
+    if let Some((w, x, z)) = at {
+        g = crate::darkzones::at_place(g, w, x, z);
+    }
+    g.indoor = f("INDOOR", g.indoor);
+    g.key = f("KEY", g.key);
+    g.light.fill = f("FILL", g.light.fill);
+    g.strength = f("STRENGTH", g.strength);
+    g.radius = f("RADIUS", g.radius);
+    let l = &mut g.light;
+    l.exposure = f("EXPOSURE", l.exposure);
+    l.sky = f("SKY", l.sky);
+    l.sun = f("SUN", l.sun);
+    l.points = f("POINTS", l.points);
+    l.emissive = f("GLOW", l.emissive);
+    l.reach = f("REACH", l.reach);
+    l.balance = f("BALANCE", l.balance);
+    g.debug = f("DEBUG", 0.0) as u32;
+    Some((f("FRAMES", 24.0).max(1.0) as u32, g))
+}
+
+/// Where a shot's walk stands, for Dark Places' zones (`darkzones`): its
+/// world by its file's name, at `EQOA_SPAWN`'s x and z, else the server's
+/// place; `None` for a shot of no walk or of no world.
+fn shot_place(lib: &Library, source: &Source) -> Option<(i32, f32, f32)> {
+    let Source::Walk { file, spawn, .. } = source else { return None };
+    let world = crate::darkzones::world_of_file(lib.file_name(*file))?;
+    let given: Vec<f32> = std::env::var("EQOA_SPAWN").ok().map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect()).unwrap_or_default();
+    match (given.as_slice(), spawn) {
+        ([x, z, ..], _) => Some((world, *x, *z)),
+        (_, Some(s)) => Some((world, s.pos[0], s.pos[2])),
+        _ => None,
+    }
 }
 
 /// The texture an `EQOA_OFFSCREEN` run draws into (read back for
@@ -1609,12 +1836,24 @@ fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, t: &wgpu::Texture) -> V
     out
 }
 
-fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<(), Error> {
     let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(rgba)?;
     Ok(())
+}
+
+/// The bestiary's keys on the keyboard (`bestiaryplay`): the arrows left and
+/// right its pages, Escape or Backspace its close (triangle).
+pub(crate) fn bestiary_key_of(key: &Key) -> Option<i32> {
+    use crate::startmenu::keys as K;
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(K::LEFT),
+        Key::Named(NamedKey::ArrowRight) => Some(K::RIGHT),
+        Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
+        _ => None,
+    }
 }
 
 /// A mercenary's windows' keys on the keyboard (`mercplay`): its spell book
@@ -1762,8 +2001,8 @@ fn ranges_from_env(var: &str) -> Vec<(i64, i64)> {
 
 /// Whether the touch screen's pad shows from the start: in a page on a
 /// touch-first device (`window.eqoaTouchFirst`), on Android, or with
-/// `EQOA_TOUCH=1`.
-fn touch_first() -> bool {
+/// `EQOA_TOUCH=1` (and Settings Transfer's device, `acctsettings::Device`).
+pub(crate) fn touch_first() -> bool {
     #[cfg(target_arch = "wasm32")]
     if crate::web::touch_first() {
         return true;
@@ -1828,6 +2067,19 @@ pub fn shot_body() -> u32 {
     std::env::var("EQOA_BODY").ok().and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(HUMAN as u32)
 }
 
+/// The walker's controls from the keys `held` (by their default names, the
+/// Controls page's moves undone): W/S forward, A/D strafe, I/J/K/L a right
+/// stick. With `ad_turn` (A/D Keys at Turn, petition 2909, and the mouse not
+/// steering) A and D are J and L, the right stick's push to the side: first
+/// person and the Follow camera turn the body, the orbits swing round.
+pub(crate) fn key_controls(held: impl Fn(&str) -> bool, ad_turn: bool) -> Controls {
+    let k = |a: &str, b: &str| held(a) as i32 as f32 - held(b) as i32 as f32;
+    if ad_turn {
+        return Controls { fwd: k("w", "s"), strafe: 0.0, orbit: (k("l", "j") + k("d", "a")).clamp(-1.0, 1.0), pitch: k("k", "i") };
+    }
+    Controls { fwd: k("w", "s"), strafe: k("d", "a"), orbit: k("l", "j"), pitch: k("k", "i") }
+}
+
 /// `EQOA_WALK=fwd,strafe,orbit,ms[;...]`: each set of controls held for its
 /// ms, one after another, then none (`shot`'s script, in the window too).
 fn walk_script() -> Option<Vec<(Controls, i64)>> {
@@ -1855,6 +2107,19 @@ fn mark(perf: &mut Option<Perf>, phase: usize) {
 /// Frames drawn so far (the browser page's rate readout).
 pub static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Apply the world lighting options before an offscreen capture uploads its zones.
+fn configure_world_renderer(renderer: &mut Renderer, device: &wgpu::Device, adapter: &wgpu::Adapter) {
+    let c = crate::settings::client();
+    renderer.set_dynamic_lighting(device, c.dynamic_lighting);
+    renderer.set_sun_shadows(device, c.sun_shadows);
+    renderer.set_ray_tracing(device, c.ray_tracing);
+    renderer.set_light_shadows(device, c.light_shadows);
+    renderer.set_shadow_distance(crate::settings::shadow_scale());
+    renderer.set_ps2_sums(render::fog16::supported(adapter));
+    renderer.set_ps2_sequential(fog_sequential());
+    renderer.set_ps2_particles(c.ps2_particles);
+}
+
 /// `EQOA_FOG16=sequential` (natively): the ground fog a PS2 frame keeps drawn
 /// a fan at a time, the GS's arithmetic exactly (`render::fog16`'s reference,
 /// to measure its sums against: slow).
@@ -1863,6 +2128,21 @@ fn fog_sequential() -> bool {
     return std::env::var("EQOA_FOG16").is_ok_and(|v| v == "sequential");
     #[cfg(target_arch = "wasm32")]
     false
+}
+
+/// The options' Texture Filtering and HDR Lighting (`render::set_anisotropy`,
+/// `render::set_hdr`), the world's from this frame, and its Edge Smoothing
+/// and Glow (`render::finish`) over the world's scene (`world`: not the
+/// loading screen's gears).
+fn image_finish(r: &mut render::Renderer, world: bool) {
+    let c = crate::settings::client();
+    render::set_anisotropy(c.texture_filtering);
+    render::set_hdr(c.hdr_lighting);
+    r.material_detail = world && c.material_detail;
+    if !world || !c.wet_surfaces {
+        r.wetness = 0.0;
+    }
+    r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
 }
 
 /// The options' Ambient Occlusion, unless `EQOA_AO` (in a page, `?ao=`)
@@ -1935,6 +2215,8 @@ struct Gfx {
     /// When a surface that failed to be made again may be tried again
     /// (`surface::RETRY`).
     surface_retry: Option<Instant>,
+    /// The surface was just made again (`remake_surface`): its configuring says so in the log.
+    remade: bool,
     /// The instance the surface was made on, natively, to make it again from
     /// the window (`remake_surface`).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -2168,6 +2450,14 @@ impl Gfx {
     /// window's is left to be configured when it has a size. Whether it was.
     fn configure_surface(&mut self) -> bool {
         use crate::surface::State;
+        if self.surface.is_none() {
+            return false;
+        }
+        // a surface to be made again is, not configured as it is (`surface::configures`)
+        if !crate::surface::configures(self.surface_state) {
+            self.remake_surface();
+            return self.surface_state == State::Ready;
+        }
         let Some(surface) = &self.surface else { return false };
         let c = self.surface_config();
         let size = self.window_size();
@@ -2179,16 +2469,39 @@ impl Gfx {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // natively, wgpu-hal's panic for a swap chain still held by a frame
+        // (`surface::is_swapchain_held`) is caught: the surface is let go
+        // without its teardown (that would panic again), the device taken as
+        // lost, and its recovery makes the new device and surface
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = match crate::logfile::caught(|| surface.configure(&self.device, &c)) {
+            Ok(()) => false,
+            Err(m) if crate::surface::is_swapchain_held(&m) => true,
+            Err(m) => panic!("{m}"),
+        };
+        #[cfg(target_arch = "wasm32")]
         surface.configure(&self.device, &c);
+        #[cfg(not(target_arch = "wasm32"))]
+        if held {
+            let _ = pollster::block_on(scope.pop());
+            if let Some(s) = self.surface.take() {
+                std::mem::forget(s);
+            }
+            crate::gpulost::mark("the window's swap chain was still held by a frame as it was configured");
+            self.surface_state = State::Remake;
+            self.surface_retry = Some(Instant::now() + crate::surface::RETRY);
+            return false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let error = pollster::block_on(scope.pop());
         #[cfg(target_arch = "wasm32")]
         let error: Option<wgpu::Error> = None;
         if let Some(e) = &error {
             self.surface_refused(&format!("configure: {e}"));
-        } else if self.surface_state == State::Remake {
+        } else if self.remade {
             crate::say(&format!("graphics: the window's surface made again ({}x{})", c.width, c.height));
         }
+        self.remade = false;
         self.surface_state = crate::surface::after_configure(error.is_some());
         if error.is_some() {
             self.surface_retry = Some(Instant::now() + crate::surface::RETRY);
@@ -2215,9 +2528,20 @@ impl Gfx {
     fn remake_surface(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(instance) = &self.instance {
+            // Android's window takes one surface at a time (`App::remake`)
+            #[cfg(target_os = "android")]
+            if let Some(old) = self.surface.take()
+                && let_go_surface(old)
+            {
+                crate::gpulost::mark("the window's swap chain was still held by a frame as its surface was made again");
+            }
             match instance.create_surface(self.window.clone()) {
                 Ok(s) => {
-                    self.surface = None;
+                    if let Some(old) = self.surface.take()
+                        && let_go_surface(old)
+                    {
+                        crate::gpulost::mark("the window's swap chain was still held by a frame as its surface was made again");
+                    }
                     self.surface = Some(s);
                 }
                 Err(e) => {
@@ -2229,7 +2553,30 @@ impl Gfx {
                 }
             }
         }
+        // the new surface (a page's canvas: the same one) configured as it is
+        self.surface_state = crate::surface::State::Configure;
+        self.remade = true;
         self.configure_surface();
+    }
+}
+
+/// A configured surface let go: natively, wgpu-hal's panic as it tears down
+/// a swap chain a frame still holds (`surface::is_swapchain_held`, Heirloom
+/// 4150) is caught, the rest of that teardown left undone, and true is
+/// returned; any other panic goes on as it was.
+fn let_go_surface(old: wgpu::Surface<'static>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match crate::logfile::caught(move || drop(old)) {
+            Ok(()) => false,
+            Err(m) if crate::surface::is_swapchain_held(&m) => true,
+            Err(m) => panic!("{m}"),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        drop(old);
+        false
     }
 }
 
@@ -2269,9 +2616,11 @@ fn follow_catch_up(w: &mut Walker, p: &mut crate::play::Play, sticks: [f32; 4], 
 const CATCH_UP_FRAMES: usize = 60;
 
 /// When a window that gave nothing to draw on takes its next frame: at
-/// `HIDDEN_GAP` with this window's Slow When Not Focused on (a
-/// GM's petition 1634: a box in the back slowed so far its follow
-/// went wrong), else at its Frame Rate as in front (`settings::awake_gap`);
+/// `HIDDEN_GAP` with this window's Slow in Background on (the default, as a
+/// window merely not in front: `settings::frame_gap`; a GM's petition 1634
+/// had it off when a box in the back slowed so far its follow went wrong,
+/// before `follow_catch_up`), else at its Frame Rate as in front
+/// (`settings::awake_gap`);
 /// a hidden page's come from its ticker at `HIDDEN_GAP` (`web::hidden_tick`),
 /// none held back.
 fn hidden_gap() -> Option<Instant> {
@@ -2313,15 +2662,17 @@ struct Perf {
     frame: [f64; Perf::NAMES.len()],
     /// the last frame's models and draw calls
     drawn: (u32, u32),
+    /// Peak bytes and CPU time for replacement uploads in this interval.
+    upload_peak: (u64, f64),
     /// the last frame's start; none after a pause (the pregame, a hidden
     /// window), and the next frame then starts the five seconds again
     last_start: Option<Instant>,
 }
 
 impl Perf {
-    const NAMES: [&str; 18] = [
+    const NAMES: [&str; 21] = [
         "stream", "walk", "play", "pose", "zones", "sound", "weather", "particles", "lights", "acquire", "hud", "encode", "submit",
-        "gpu wait", "volumes", "flora", "shadows", "pads",
+        "gpu wait", "volumes", "flora", "shadows", "pads", "textures", "packets", "creatures",
     ];
 
     /// Always made; printed under `EQOA_PERF` (`?perf`).
@@ -2335,7 +2686,7 @@ impl Perf {
 
     fn new(print: bool) -> Perf {
         let now = Instant::now();
-        Perf { print, since: now, mark: now, frames: 0, worst: 0.0, slow: (0, 0), total: [0.0; Perf::NAMES.len()], frame: [0.0; Perf::NAMES.len()], drawn: (0, 0), last_start: None }
+        Perf { print, since: now, mark: now, frames: 0, worst: 0.0, slow: (0, 0), total: [0.0; Perf::NAMES.len()], frame: [0.0; Perf::NAMES.len()], drawn: (0, 0), upload_peak: (0, 0.0), last_start: None }
     }
 
     /// Five seconds begun again at `now`.
@@ -2365,6 +2716,15 @@ impl Perf {
         self.total[i] += t;
         self.frame[i] += t;
         self.mark = now;
+    }
+
+    fn split_play(&mut self, times: crate::play::FrameTimings) {
+        for (phase, took) in [(19, times.packets), (20, times.creatures)] {
+            self.total[2] -= took;
+            self.frame[2] -= took;
+            self.total[phase] += took;
+            self.frame[phase] += took;
+        }
     }
 
     /// This frame's phases so far, by name (`stall::Watch::end`).
@@ -2403,12 +2763,20 @@ impl Perf {
                 self.drawn.1,
                 phases.join(", ")
             ));
+            // and what Ray Tracing traced through (`render::rt`)
+            if let Some(t) = render::rt::last() {
+                crate::say(&format!(
+                    "perf: ray tracing {} instances ({} groups', {} models'), {} bottom levels built, {} posed, update {} us (builds {} us)",
+                    t.instances, t.group_instances, t.model_instances, t.built, t.posed, t.update_us, t.tlas_us
+                ));
+            }
             // a texture pack's memory with it (`texpack`)
             if let Some(p) = crate::texpack::pack() {
                 let (m, s) = (render::pack_memory(), p.stats());
                 crate::say(&format!(
-                    "perf: pack textures {} MB ({} of them, {} let go), memory {} MB ({} files, {} BCn, {} MB mapped), {} cached, {} decoded, {} queued",
-                    m.used >> 20, m.textures, m.evicted, s.ram_used >> 20, s.ram_files, s.compressed, s.ram_shared >> 20, s.cached, s.decoded, s.queued
+                    "perf: pack textures {} MB ({} of them, {} let go), memory {} MB ({} files, {} BCn, {} MB mapped), {} cached, {} decoded, {} queued, upload peaks {:.2} MiB and {:.2} ms/frame",
+                    m.used >> 20, m.textures, m.evicted, s.ram_used >> 20, s.ram_files, s.compressed, s.ram_shared >> 20, s.cached, s.decoded, s.queued,
+                    self.upload_peak.0 as f64 / (1 << 20) as f64, self.upload_peak.1 * 1000.0
                 ));
             }
         }
@@ -2435,6 +2803,9 @@ struct App {
     sound: Option<crate::sound::Sound>,
     /// The walking character's sounds, shared while it is the character.
     walker_sounds: Vec<u32>,
+    /// Dark Places' Torches Only as the named zone the player stands in has
+    /// it, eased from one place's to the next (`darkzones`: Klick'Anon's, Guk's).
+    dark_ease: crate::darkzones::Ease,
     /// The world's particles, and this frame's billboards.
     particles: Option<crate::particles::Particles>,
     /// The particles of the items in creatures' hands.
@@ -2458,6 +2829,11 @@ struct App {
     /// The instance the window's device was made on, for a new device in
     /// place of a lost one (`recover`); none in a page (`web::remake`).
     instance: Option<wgpu::Instance>,
+    /// Ray Tracing's try of Vulkan (`look_at_vulkan`): Vulkan's instance,
+    /// whose adapter traces, for the planned remake to make the device on
+    /// (`recover`), and the try's marker (`gpustart::Retry`).
+    #[cfg(not(target_arch = "wasm32"))]
+    vulkan_try: Option<(wgpu::Instance, crate::gpustart::Retry)>,
     /// Where the sky's models start in `Gfx::models`.
     sky_at: Option<usize>,
     /// A world change under way: the world's file, the arrival, and its
@@ -2507,6 +2883,11 @@ struct App {
     /// The player's own keys and buttons (`binds`) at the input's edge: what
     /// each key pressed was made, and the controllers' buttons a capture took.
     keys_edge: crate::binds::KeyEdge,
+    /// The mouse's inputs pressed as their rows' keys (`mouse_bind`), by
+    /// name: each let go as it was pressed, wherever the pointer went
+    mouse_keys: Vec<String>,
+    /// The wheel's motion toward whole notches for the bindings
+    wheel_notches: crate::binds::WheelNotches,
     pad_edge: crate::binds::PadEdge,
     /// the player's macros running (`macros`), and whether this frame drawn
     /// is one of the game's (they act at those, two fields each)
@@ -2534,9 +2915,8 @@ struct App {
     fingers: Vec<(u64, Finger)>,
     /// `EQOA_TOUCHES` in a window: finger events at ms on `clock`.
     touch_script: Vec<(i64, u64, crate::touch::Phase, [f32; 2])>,
-    /// An edit box of the game's had the keys at the last frame (told to a
-    /// page as it changes, `note_typing`).
-    typing: bool,
+    /// Whether an editor has the keys and whether browser controller chat is active.
+    typing: (bool, bool),
     /// The game's frames among those drawn (`frames.rs`): what the game
     /// counts in frames steps on these.
     frames: crate::frames::Frames,
@@ -2657,6 +3037,10 @@ pub fn run_with_gfx(lib: Library, source: Source, play: Option<crate::play::Play
 }
 
 fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pending: Option<PendingGfx>, host: Option<crate::pregame::host::Host>) -> Result<(), Error> {
+    // the pipelines compiled in an earlier run kept on the disk, before
+    // the first device (`render::pipecache`)
+    #[cfg(not(target_arch = "wasm32"))]
+    render::pipecache::set_folder(pipeline_cache_dir());
     // Android: the loop the activity's app runs (`android`), woken when the
     // activity hands something over
     #[cfg(target_os = "android")]
@@ -2688,6 +3072,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         streamer: None,
         sound: None,
         walker_sounds: Vec::new(),
+        dark_ease: crate::darkzones::Ease::default(),
         particles: None,
         held_fx: None,
         batches: Vec::new(),
@@ -2699,6 +3084,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         body_at: 0,
         body_model: None,
         instance: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        vulkan_try: None,
         sky_at: None,
         entering: None,
         swapping: None,
@@ -2724,6 +3111,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         alt_enter_down: false,
         pad_script: crate::input::Script::from_env(),
         keys_edge: Default::default(),
+        mouse_keys: Vec::new(),
+        wheel_notches: Default::default(),
         pad_edge: Default::default(),
         macro_run: Default::default(),
         macro_frame: false,
@@ -2741,7 +3130,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
             s.sort_by_key(|e| e.0);
             s
         },
-        typing: false,
+        typing: (false, false),
         frames: crate::frames::Frames::default(),
         drawn_at: None,
         frame_s: 1.0 / 60.0,
@@ -2812,11 +3201,26 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         event_loop.run_app(&mut app)?;
         // the dumps the writer still holds (`texpack`), written
         crate::texpack::flush();
+        // and the pipelines made since the cache was last written
+        render::pipecache::flush();
         if let Some(e) = app.failed.take() {
             return Err(e.into());
         }
     }
     Ok(())
+}
+
+/// The folder the game keeps its compiled pipelines in between runs
+/// (`render::pipecache`): `$EQOA_PIPECACHE` (`off`: none kept); else
+/// `pipelines` beside the texture packs' cache folder (`texcache::dir`:
+/// `eqoa-rs` in the platform's cache directory, or `$EQOA_CACHE`).
+#[cfg(not(target_arch = "wasm32"))]
+fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    match std::env::var_os("EQOA_PIPECACHE") {
+        Some(v) if v == "off" || v == "0" || v.is_empty() => None,
+        Some(v) => Some(std::path::PathBuf::from(v)),
+        None => crate::texcache::dir()?.parent().map(|p| p.join("pipelines")),
+    }
 }
 
 impl App {
@@ -3005,12 +3409,12 @@ impl App {
         // the stand-ins read since, written over their placeholders at this
         // frame's start (`render::standin`)
         if let Some(g) = self.gfx.as_mut() {
-            g.renderer.take_stand_ins(&g.queue);
+            g.renderer.take_stand_ins(&g.device, &g.queue);
         }
         let g = crate::texpack::generation();
         if g != self.textures_drawn {
             self.textures_drawn = g;
-            self.retexture();
+            self.retexture(false);
         }
     }
 
@@ -3018,10 +3422,10 @@ impl App {
     /// pack turned on or off, `texpack`), the art as it is: before the world
     /// the pregame's 2D layer and stages (`Host::retexture`); in it the HUD's
     /// layer, the creatures, the player's own body, the spell effects, the
-    /// rings and the gears (`Play::retexture`), the sky, the world's zones in
-    /// place (`Streamer::retexture`), the flora and the effect volumes; a
-    /// model viewer's scene at once.
-    fn retexture(&mut self) {
+    /// rings and the gears (`Play::retexture`), the sky, flora and the
+    /// effect volumes. The streamer rebinds zones as it draws them, or
+    /// immediately recreates their geometry on a replacement device.
+    fn retexture(&mut self, new_device: bool) {
         if let Some(h) = self.host.as_mut() {
             h.retexture();
             return;
@@ -3043,8 +3447,8 @@ impl App {
             self.load();
             return;
         }
-        if let (Some(s), Some(w), Some(g)) = (self.streamer.as_mut(), self.walker.as_mut(), self.gfx.as_mut()) {
-            s.retexture(&mut w.scene, &self.lib, stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue });
+        if new_device && let (Some(s), Some(w), Some(g)) = (self.streamer.as_mut(), self.walker.as_mut(), self.gfx.as_mut()) {
+            s.device_changed(&mut w.scene, &self.lib, stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue });
         }
         if self.flora.is_some() {
             self.flora = Some(crate::flora::Flora::new());
@@ -3162,7 +3566,9 @@ impl App {
     /// WASD walks and the arrows are the quick menus' d-pad (the user's
     /// choice, 2026-10-20; the game has W/S/A/D on the quick menus).
     fn game_keys(&self) -> [f32; 8] {
-        if self.play.as_ref().is_some_and(|p| p.is_dead()) {
+        // dead, or Freecam's (`freecam`: Page Up and Page Down fly
+        // its camera)
+        if self.play.as_ref().is_some_and(|p| p.is_dead()) || crate::freecam::on() {
             return [0.0; 8];
         }
         let h = |k: &str| self.held.contains(k) as i32 as f32;
@@ -3170,7 +3576,7 @@ impl App {
     }
 
     /// The walker's controls from the held keys (a pad's sticks): W/S
-    /// forward, A/D strafe, the client's own; I/J/K/L a right stick (orbit
+    /// forward, A/D strafe (or turn, A/D Keys), the client's own; I/J/K/L a right stick (orbit
     /// and zoom), which the game's keyboard leaves free (its own camera keys
     /// are Home, End, Page Up and Page Down, `game_keys`).
     fn controls(&self) -> Controls {
@@ -3182,8 +3588,8 @@ impl App {
             let t = self.clock.elapsed().as_millis() as i64;
             return segs.iter().find(|s| t <= s.1).map_or(Controls::default(), |s| s.0);
         }
-        let k = |a: &str, b: &str| self.held.contains(a) as i32 as f32 - self.held.contains(b) as i32 as f32;
-        Controls { fwd: k("w", "s"), strafe: k("d", "a"), orbit: k("l", "j"), pitch: k("k", "i") }
+        let steering = self.walker.as_ref().is_some_and(|w| self.mouse.steer(w.cam.camera_mode));
+        key_controls(|k| self.held.contains(k), crate::settings::ad_turn() && !steering)
     }
 
     /// The game's UI sounds asked for outside a window of its own (the
@@ -3197,34 +3603,8 @@ impl App {
         }
     }
 
-    /// The pad's keys pressed for the update's question while it is up
-    /// (its own: ✕, △, the d-pad) taken by it, and a stick's up and down
-    /// its list's; the rest, and every release, go on.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn offer_pad(&mut self, keys: Vec<(i32, bool)>) -> Vec<(i32, bool)> {
-        if !crate::update::offer_shown() {
-            return keys;
-        }
-        let now = self.clock.elapsed().as_millis() as i64;
-        let s = self.console.sticks();
-        crate::update::offer_stick(if s[3].abs() >= s[1].abs() { s[3] } else { s[1] }, self.frame_s, now);
-        let mut rest = Vec::new();
-        for (k, down) in keys {
-            // a stick leaving or coming back to rest (128-131) is the list's
-            // scrolling, not a key for what is behind
-            if (128..=131).contains(&k) {
-                continue;
-            }
-            match down.then(|| crate::update::offer_key(k, now)).flatten() {
-                Some(cues) => self.ui_cues(cues),
-                None => rest.push((k, down)),
-            }
-        }
-        rest
-    }
-
-    /// A press on the update's question (a choice, or its list to drag):
-    /// true when it took it.
+    /// A press on the update's notice (a choice, its list to drag, or the
+    /// rest of it): true when it was on it.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_click(&mut self) -> bool {
         let Some(g) = &self.gfx else { return false };
@@ -3234,7 +3614,16 @@ impl App {
         true
     }
 
-    /// The pointer moved: the update's question's list dragged, if a press
+    /// Whether the pointer is on the update's notice (`update::offer_part`,
+    /// none while it is down).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_offer(&self) -> bool {
+        let Some(g) = &self.gfx else { return false };
+        let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+        crate::update::offer_part(p).is_some()
+    }
+
+    /// The pointer moved: the update's notice's list dragged, if a press
     /// began a drag on it. True while it does.
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_drag(&mut self) -> bool {
@@ -3261,6 +3650,7 @@ impl App {
         self.let_go_pointer();
         // a finger down as the focus goes: its lift is no tap
         self.taps.forget();
+        self.touch.cancel_edit();
         if let Some(p) = self.play.as_mut() {
             p.map.let_go();
             // Ctrl's release may never come (Wayland's): no click travels
@@ -3281,6 +3671,7 @@ impl App {
     fn let_go_keys(&mut self, el: &ActiveEventLoop) {
         use crate::binds::Sent;
         let aspect = self.gfx.as_ref().map_or(4.0 / 3.0, |g| g.config.width as f32 / g.config.height as f32);
+        self.mouse_keys.clear();
         for sent in self.keys_edge.let_go() {
             match sent {
                 Sent::Key(to) => self.keyboard(el, KeyIn::named(&to, false)),
@@ -3344,6 +3735,9 @@ impl App {
     fn poll_pad(&mut self, el: &ActiveEventLoop) {
         let (mut report, mut connected, motors) = self.pads.poll();
         self.arrival_pad(report.buttons);
+        // Read the physical buttons before adding the touchscreen's pad.
+        #[cfg(target_arch = "wasm32")]
+        let may_open_controller_chat = report.buttons != 0 && self.play.as_ref().is_some_and(|p| p.mode != 2);
         // a controller in use: the touch screen's pad goes
         if report.buttons != 0 || report.sticks.iter().any(|v| v.abs() > 0.5) {
             self.touch.hide();
@@ -3359,6 +3753,9 @@ impl App {
         // pad draws the game's glyphs, and stays as it is.
         let capture = self.play.as_ref().and_then(|p| p.capturing());
         let capturing = capture.is_some();
+        if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) {
+            p.hud_pad(&mut report, (g.config.width, g.config.height), self.clock.elapsed().as_millis() as i64, capturing);
+        }
         let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, b));
         // the macros' triggers read the controllers as they hold them
         let held = crate::macros::Held { buttons: f.held, sticks: report.sticks, triggers: report.triggers };
@@ -3395,10 +3792,9 @@ impl App {
         }
         // a macro set up: the pad is there from then on, controller or none
         connected |= self.macro_run.connects();
-        let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
-        let keys = self.console.poll(report, connected, motors, dead);
-        #[cfg(not(target_arch = "wasm32"))]
-        let keys = self.offer_pad(keys);
+        // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)
+        let frozen = self.play.as_ref().is_some_and(|p| p.pad_frozen());
+        let keys = self.console.poll(report, connected, motors, frozen);
         // `EQOA_PAD_TRACE=1`: every pad key, as the game gets it
         if crate::input::trace() {
             for &(k, down) in &keys {
@@ -3415,6 +3811,10 @@ impl App {
             }
         }
         self.pad_rows(el, &f.rows);
+        #[cfg(target_arch = "wasm32")]
+        if may_open_controller_chat && self.play.as_mut().is_some_and(|p| p.note_controller_chat()) {
+            self.note_typing();
+        }
     }
 
     /// A controller's buttons on rows of the client's keys (`binds`, the map
@@ -3437,6 +3837,11 @@ impl App {
     /// pad's and the mouse's drag (`Mouse::look`, which moves an orbiting
     /// camera itself), axis by axis the one further from rest.
     fn sticks(&mut self) -> [f32; 4] {
+        if self.play.as_ref().is_some_and(|p| p.cutscene.active()) {
+            self.mouse.discard();
+            self.touch.take_look();
+            return [0.0; 4];
+        }
         // the map up (`map.rs`): a finger's drag and pinch are its, the walk
         // stands (the pad's sticks go to it in `Play::map_frame`)
         if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
@@ -3450,19 +3855,40 @@ impl App {
         // the camera free
         let (tx, ty, pinch) = self.touch.take_look();
         let dead = self.play.as_ref().is_some_and(|p| p.is_dead());
-        // the update's question up (`update`) is a window too: no look
-        let offer = crate::update::offer_shown();
-        let free = !dead && !offer && self.play.as_ref().is_none_or(|p| p.look_free());
-        let aim = !dead && !offer && self.play.as_ref().is_some_and(|p| p.aiming());
+        // (the update's notice, `update`, takes none of it: the look and the
+        // walk go on under it)
+        let free = !dead && self.play.as_ref().is_none_or(|p| p.look_free());
+        let aim = !dead && self.play.as_ref().is_some_and(|p| p.aiming());
         let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
-        // (and its list has the pad's sticks: the walk does not)
-        let pad = if offer { [0.0; 4] } else { self.console.sticks() };
+        let pad = self.console.sticks();
+        // Freecam (`freecam`): Page Up and Page Down straight up and
+        // down, Shift slower
+        let freecam = crate::freecam::on();
+        let held = |k: &str| self.held.contains(k) as i32 as f32;
+        let (rise, slow) = (held("pageup") - held("pagedown"), self.held.contains("shift"));
         // the left button steers while the player moves (`Mouse::moving`)
         self.mouse.moving = crate::mouse::moving(&a, &pad, self.play.as_ref().is_some_and(|p| p.autorun));
         // A and D (or a stick to the side) turn both buttons' run
         // (`Mouse::side`)
         self.mouse.side = if pad[2].abs() > a[2].abs() { pad[2] } else { a[2] };
         let ((look, zoom), feel) = match self.walker.as_mut() {
+            // Freecam: the keys', the sticks', the drags' and the
+            // wheel's moves and looks are its camera's (`Walker::freecam`),
+            // the walk's none
+            Some(w) if freecam && free => {
+                let ((dx, dy), wheel) = self.mouse.take_drag();
+                // the keys' and the pad's, axis by axis the one further from rest
+                let mut axes = a;
+                for (k, p) in axes.iter_mut().zip(pad) {
+                    if p * p > *k * *k {
+                        *k = p;
+                    }
+                }
+                if let Some(c) = w.freecam.as_mut() {
+                    c.input = crate::freecam::Input { fwd: -axes[3], side: axes[2], rise, look: [axes[0], axes[1]], drag: [dx as f32 + tx, dy as f32 + ty], nudge: wheel + pinch, slow, inverted };
+                }
+                (([0.0; 2], crate::mouse::Zoom::None), [0.0; 2])
+            }
             Some(w) if free => {
                 // the looks turn the walk as the last console frame left it
                 // (`Walker::rewind`), so the frame's walk steps on from them
@@ -3491,6 +3917,10 @@ impl App {
         // the wheel past the closest zoom: first person, and back
         if let (Some(p), Some(w)) = (self.play.as_mut(), self.walker.as_mut()) {
             p.wheel_style(w, zoom, &mut self.mouse.back);
+        }
+        // Freecam: the body stands, a window up or not
+        if freecam {
+            return [0.0; 4];
         }
         if dead {
             self.run_hold.apply(&mut a);
@@ -3524,7 +3954,7 @@ impl App {
         // natively, never taken by a window not in front (a press seen
         // while another window has the focus would hold the cursor there)
         let front = cfg!(target_arch = "wasm32") || self.pads.focused;
-        let free = front && self.walker.is_some() && !dead && self.play.as_ref().is_none_or(|p| p.look_free() || p.aiming()) && !crate::update::offer_shown();
+        let free = front && self.walker.is_some() && !dead && self.play.as_ref().is_none_or(|p| p.look_free() || p.aiming());
         let Some(g) = &self.gfx else { return };
         #[cfg(target_arch = "wasm32")]
         if frame && self.mouse.lock_seen(crate::web::pointer_locked(), Instant::now()) {
@@ -3565,20 +3995,28 @@ impl App {
     /// touchscreen, no mouse"), the keyboard and the controllers play. A
     /// button's press or release lets go of what the mouse held and gives
     /// the pointer back. A finger is `finger`'s (`touch_shut`). Before the
-    /// world (the login, character select), out of it, and on the update's
-    /// question, both work as ever.
+    /// world (the login, character select) and out of it both work as ever;
+    /// on the update's notice too, and only there: the pointer's place is
+    /// kept while it is up, and the left button and the wheel on it are its.
     fn pointer_shut(&mut self, event: &WindowEvent) -> bool {
         use crate::settings::qol;
         if self.play.is_none() {
             return false;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::update::offer_shown() {
-            return false;
-        }
         match event {
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } if qol::off(qol::NO_MOUSE) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if crate::update::offer_shown() {
+                    if let WindowEvent::CursorMoved { position, .. } = event {
+                        self.cursor = (position.x, position.y);
+                        self.offer_drag();
+                    } else if matches!(event, WindowEvent::MouseInput { button: MouseButton::Left, .. } | WindowEvent::MouseWheel { .. }) && self.on_offer() {
+                        return false;
+                    }
+                }
                 if matches!(event, WindowEvent::MouseInput { .. }) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::update::offer_release();
                     self.mouse.release_all();
                     self.mouse.discard();
                     self.grab_pointer(false);
@@ -3591,14 +4029,10 @@ impl App {
 
     /// Whether a finger does nothing (`settings::qol::NO_TOUCH`, an [OG]
     /// account's world; `pointer_shut`'s rule): the touch pad hidden and every
-    /// finger let go.
+    /// finger let go. (A finger on the update's notice is its, `finger`.)
     fn touch_shut(&mut self) -> bool {
         use crate::settings::qol;
         if self.play.is_none() || !qol::off(qol::NO_TOUCH) {
-            return false;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::update::offer_shown() {
             return false;
         }
         self.touch.hide();
@@ -3616,18 +4050,31 @@ impl App {
     /// there does.
     fn finger(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) {
         use crate::touch::Phase;
-        if self.touch_shut() {
-            return;
+        // The browser can show its keyboard during this gesture, before a
+        // queued touchpad click is handled in the next frame.
+        #[cfg(target_arch = "wasm32")]
+        if phase == Phase::Ended && !self.touch_edit() && self.play.as_ref().is_some_and(|p| p.controller_chat_text_at(render::ui::frame_from_window(size, at))) {
+            crate::web::focus_touch_text();
         }
         let p = render::ui::frame_from_window(size, at);
+        // the update's notice: a finger put down on it is its on any account
+        #[cfg(not(target_arch = "wasm32"))]
+        let offer = crate::update::offer_part(p).is_some() || self.fingers.iter().any(|f| f.0 == id && matches!(f.1, Finger::OfferList | Finger::Pointer));
+        #[cfg(target_arch = "wasm32")]
+        let offer = false;
+        if !offer && self.touch_shut() {
+            return;
+        }
+        let editing = self.touch_edit();
+        self.touch.set_edit(editing);
         let whose = match phase {
             Phase::Started => {
                 // a touch screen's: no keyboard at hand until a key is pressed
                 crate::editbox::screen_touched();
                 // Move HUD: a finger on a piece takes it (`hudlayout`)
-                let hud = self.play.as_mut().is_some_and(|pl| pl.hud_press(at, size));
+                let hud = !editing && self.play.as_mut().is_some_and(|pl| pl.hud_press(at, size));
                 // on the loot rolls' strips: theirs (a drag scrolls them)
-                let rolls = !hud && self.walker.is_some() && self.play.as_ref().is_some_and(|pl| pl.rolls_cover(at, size));
+                let rolls = !editing && !hud && self.walker.is_some() && self.play.as_ref().is_some_and(|pl| pl.rolls_cover(at, size));
                 let w = if hud {
                     Some(Finger::Hud)
                 } else if rolls {
@@ -3666,11 +4113,8 @@ impl App {
                 // as the options have it now (the Extended page's touch rows),
                 // edited by the fingers while Move Touch Pad is on in play
                 self.touch.opts = crate::settings::touch_options();
-                self.touch.edit = self.touch_edit();
                 self.touch.touch(id, phase, at, Instant::now(), size);
-                if let Some(o) = self.touch.take_edited() {
-                    crate::settings::keep_touch_options(&o);
-                }
+                self.touch.save_if_requested(crate::settings::keep_touch_options);
                 if let Some(p) = self.play.as_mut() {
                     p.keyboard = false;
                 }
@@ -3717,7 +4161,8 @@ impl App {
     /// Whether the touch pad is edited now (Move Touch Pad, `touch::editing`):
     /// on, in play with nothing over the world.
     fn touch_edit(&self) -> bool {
-        crate::touch::editing() && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
+        crate::touch::editing() && !crate::settings::qol::off(crate::settings::qol::NO_TOUCH)
+            && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
     }
 
     /// Whose a finger put down at frame point `p` is now (`Finger`): none's
@@ -3765,9 +4210,14 @@ impl App {
             Some(h) => h.pre.typing(),
             None => self.play.as_mut().is_some_and(|p| p.keyboard_typing()),
         };
-        if on != std::mem::replace(&mut self.typing, on) {
+        #[cfg(target_arch = "wasm32")]
+        let controller_chat = self.play.as_ref().is_some_and(|p| p.controller_chat());
+        #[cfg(not(target_arch = "wasm32"))]
+        let controller_chat = false;
+        let typing = (on, controller_chat);
+        if typing != std::mem::replace(&mut self.typing, typing) {
             #[cfg(target_arch = "wasm32")]
-            crate::web::want_text(on);
+            crate::web::want_text(on, controller_chat);
             #[cfg(target_os = "android")]
             crate::android::want_text(on);
         }
@@ -3796,7 +4246,14 @@ impl App {
         if p.point(c, size, finger) {
             return;
         }
-        p.click(p.creature_at(c.at(), size, vp), !matches!(c, crate::mouse::Click::Target(..)));
+        let interact = !matches!(c, crate::mouse::Click::Target(..));
+        let at = p.creature_at_for(c.at(), size, vp, interact);
+        // a right click on a monster, where the server offered its details:
+        // its details window (`mobwnd`, Heirloom petition 3163)
+        if !finger && matches!(c, crate::mouse::Click::Right(..)) && p.mob_details_click(at) {
+            return;
+        }
+        p.click(at, interact);
     }
 
     /// A mouse button on the chat box's lines (`Play::chat_press`), true when it
@@ -3817,11 +4274,104 @@ impl App {
         match p.chat_release() {
             crate::chat::Let::NotHeld => false,
             // a link's click was opened by the play (`itemlink`)
-            crate::chat::Let::Done | crate::chat::Let::Link(..) => true,
+            crate::chat::Let::Done | crate::chat::Let::Link(..) | crate::chat::Let::Name(..) => true,
             crate::chat::Let::Click(x, y) => {
                 self.click(crate::mouse::Click::Target(x, y), false);
                 true
             }
+        }
+    }
+
+    /// One of the mouse's bindable inputs (`binds::mouse_name`, a wheel's
+    /// notch as `binds::wheel_name`: petition 3359) pressed or let go: true
+    /// when the bindings took it (`binds::mouse_use`). A Controls or Macros
+    /// page waiting for a key takes it as a key (Escape still gives up); in
+    /// play, with the pointer on the world (`Play::mouse_binds_at`), one a
+    /// row or a macro is on goes through the keyboard's dispatch as a key of
+    /// that name (`key_input`), and is let go as it was pressed, wherever the
+    /// pointer went. Anything else is the mouse's, as before (false).
+    fn mouse_bind(&mut self, el: &ActiveEventLoop, name: &str, down: bool) -> bool {
+        use crate::binds::MouseUse;
+        if !down && let Some(i) = self.mouse_keys.iter().position(|k| k == name) {
+            self.mouse_keys.remove(i);
+            self.key_input(el, KeyIn::named(name, false), false);
+            return true;
+        }
+        // the title's Options' Controls page waiting: the page's
+        if let Some(h) = self.host.as_ref() {
+            let Some(c) = h.pre.setup.capturing() else { return false };
+            let Some(n) = self.key_name(&KeyIn::named(name, down), true, false) else { return false };
+            let setup = &mut self.host.as_mut().unwrap().pre.setup;
+            if down {
+                setup.capture_key(&n);
+            } else if c == crate::bindpage::Column::Trigger {
+                setup.capture_key_up(&n);
+            }
+            return true;
+        }
+        if !down {
+            return false;
+        }
+        match self.mouse_use(name) {
+            MouseUse::Mouse => false,
+            MouseUse::Capture | MouseUse::Key(_) => {
+                self.mouse_keys.push(name.to_string());
+                self.key_input(el, KeyIn::named(name, true), false);
+                true
+            }
+        }
+    }
+
+    /// What `name` (one of the mouse's) pressed now is (`binds::mouse_use`):
+    /// in play, a page's capture, a row's key on the world, or the mouse's.
+    fn mouse_use(&mut self, name: &str) -> crate::binds::MouseUse {
+        let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return crate::binds::MouseUse::Mouse };
+        let capturing = p.capturing().is_some();
+        let on_world = self.host.is_none() && self.walker.is_some() && p.mouse_binds_at(self.cursor, (g.config.width, g.config.height));
+        let mods = self.mods;
+        crate::settings::with_binds(|b| crate::binds::mouse_use(name, capturing, on_world, mods, b, crate::binds::pc_shortcuts()))
+    }
+
+    /// The wheel's `steps` (up positive) while a Controls or Macros page
+    /// waits for a key: each whole notch its way's key (`mouse_bind`); true
+    /// when one waits (the page's list does not scroll then).
+    fn wheel_capture(&mut self, el: &ActiveEventLoop, steps: f32) -> bool {
+        let waits = match self.host.as_ref() {
+            Some(h) => h.pre.setup.capturing().is_some(),
+            None => self.play.as_ref().is_some_and(|p| p.capturing().is_some()),
+        };
+        if !waits {
+            return false;
+        }
+        if let crate::binds::WheelUse::Capture(Some(name)) = crate::binds::wheel_use(steps, &mut self.wheel_notches, true, false, self.mods, &Default::default(), false) {
+            self.mouse_bind(el, name, true);
+            self.mouse_bind(el, name, false);
+        }
+        true
+    }
+
+    /// The wheel's `steps` (up positive) on the world in play, nothing over
+    /// it having taken them (`binds::wheel_use`): each whole notch its way's
+    /// key pressed and let go, a tap, when a row or a macro is on it; true
+    /// when one is (and the camera does not zoom).
+    fn wheel_bind(&mut self, el: &ActiveEventLoop, steps: f32) -> bool {
+        let name = crate::binds::wheel_name(steps > 0.0);
+        let on = matches!(self.mouse_use(name), crate::binds::MouseUse::Key(_));
+        let pc = crate::binds::pc_shortcuts();
+        let mods = self.mods;
+        let mut notches = self.wheel_notches;
+        let used = crate::settings::with_binds(|b| crate::binds::wheel_use(steps, &mut notches, false, on, mods, b, pc));
+        self.wheel_notches = notches;
+        match used {
+            crate::binds::WheelUse::Keys(_, n) => {
+                for _ in 0..n {
+                    if self.mouse_bind(el, name, true) {
+                        self.mouse_bind(el, name, false);
+                    }
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -3888,7 +4438,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, instance: self.instance.clone() });
+        self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
         // before the world there is nothing to load: the pregame draws
         if self.host.is_some() {
             if let Some(g) = &self.gfx {
@@ -3915,6 +4465,12 @@ impl App {
             return false;
         }
         if !crate::gpulost::lost() || self.gfx.is_none() {
+            return true;
+        }
+        // Android, in the back: no window to make a device's surface on until
+        // `resumed`, and nothing drawn until then
+        #[cfg(target_os = "android")]
+        if self.gfx.as_ref().is_some_and(|g| g.surface.is_none()) {
             return true;
         }
         if crate::gpulost::again_soon() {
@@ -3946,6 +4502,26 @@ impl App {
             Some(Err(e)) => {
                 self.give_up_gfx(el, &e);
                 false
+            }
+        }
+        // Ray Tracing's try of Vulkan (`look_at_vulkan`): the new device on
+        // Vulkan's instance, kept for the next starts once it is on the
+        // window; failing, on the old instance as before, and the failure
+        // kept (`gpustart::Retry::failed`)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((vulkan, retry)) = self.vulkan_try.take() {
+            let old = self.instance.replace(vulkan);
+            match self.remake() {
+                Ok((surface, config, device, queue, ps2_sums, modes)) => {
+                    self.reattach(None, surface, config, device, queue, ps2_sums, modes);
+                    retry.done();
+                    return true;
+                }
+                Err(e) => {
+                    crate::say(&format!("graphics: Vulkan's device for Ray Tracing could not be made ({e}): made again on the API before"));
+                    retry.failed();
+                    self.instance = old;
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3983,16 +4559,41 @@ impl App {
         let g = self.gfx.as_ref().ok_or("no window")?;
         let instance = self.instance.clone().ok_or("no instance")?;
         if g.surface.is_none() && g.offscreen.is_some() {
-            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).map_err(|e| format!("adapter: {e}"))?;
+            let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
+            render::rt::note_adapter(&adapter);
+            render::rt::set_wanted(crate::settings::client().ray_tracing);
+            render::rt::set_gi(traced_gi());
+            render::rt::set_reflect(traced_reflect());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
             let info = adapter.get_info();
             crate::say(&format!("graphics: a new device on {} ({:?}), offscreen", info.name, info.backend));
             return Ok((None, g.config.clone(), device, queue, render::fog16::supported(&adapter), Vec::new()));
         }
+        // Android: the window takes one surface at a time (another made while
+        // the old stands is refused, ERROR_NATIVE_WINDOW_IN_USE_KHR, which
+        // wgpu panics at: Heirloom 4385), so the old is let go first
+        #[cfg(target_os = "android")]
+        if let Some(old) = self.gfx.as_mut().and_then(|g| g.surface.take())
+            && let_go_surface(old)
+        {
+            return Err("the window's swap chain was still held by a frame".into());
+        }
+        let g = self.gfx.as_ref().ok_or("no window")?;
         let surface = instance.create_surface(g.window.clone()).map_err(|e| format!("surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
+        // the card the first was made on (`resumed`): the faster of two, or
+        // as `WGPU_POWER_PREF` says. Asked for neither, a laptop's new
+        // device went to its built-in graphics, which a planned remake
+        // (Traced Light turned on) then lost (2026-12-07, an RTX 5070
+        // Laptop's Radeon)
+        let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
         let info = adapter.get_info();
         crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+        render::rt::note_adapter(&adapter);
+        render::rt::set_wanted(crate::settings::client().ray_tracing);
+        render::rt::set_gi(traced_gi());
+        render::rt::set_reflect(traced_reflect());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
         let size = g.window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the surface cannot be configured")?;
@@ -4025,7 +4626,11 @@ impl App {
         // report of 2026-11-19, "Surface is not configured for
         // presentation"). The rest of the old goes at the end of this
         // function, as before.
-        old.surface = None;
+        if let Some(s) = old.surface.take()
+            && let_go_surface(s)
+        {
+            crate::say("graphics: the lost device's swap chain was still held by a frame; let go without its teardown");
+        }
         let Gfx { window, title, whole, config: old_config, .. } = old;
         let window = new_window.unwrap_or(window);
         crate::gpulost::watch(&device, true);
@@ -4048,7 +4653,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        let mut g = Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, instance: self.instance.clone() };
+        let mut g = Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
         // the character and the sky in their places (`load`'s order)
         if self.walker.is_some() {
             self.body_at = usize::MAX;
@@ -4071,7 +4676,7 @@ impl App {
         g.window.request_redraw();
         self.gfx = Some(g);
         self.textures_drawn = crate::texpack::generation();
-        self.retexture();
+        self.retexture(true);
         // said on the page with the loss's reason, before `recovered` lets it go
         #[cfg(target_arch = "wasm32")]
         crate::web::recovered();
@@ -4118,8 +4723,6 @@ impl App {
             connected = true;
         }
         let keys = self.console.poll(report, connected, motors, false);
-        #[cfg(not(target_arch = "wasm32"))]
-        let keys = self.offer_pad(keys);
         let Some(h) = self.host.as_mut() else { return };
         for (k, down) in keys {
             if crate::input::trace() {
@@ -4140,7 +4743,7 @@ impl App {
         // `Host::scroll`), in the frame's pixels
         self.touch.window = true;
         self.touch.opts = crate::settings::touch_options();
-        self.touch.edit = false;
+        self.touch.set_edit(false);
         let taps = self.touch.take_clicks();
         let (_, look_y, _) = self.touch.take_look();
         if let (Some(h), Some(g)) = (self.host.as_mut(), self.gfx.as_ref()) {
@@ -4178,6 +4781,8 @@ impl App {
             let quiet = host.pre.quiet();
             crate::update::offer_frame(crate::update::Moment { quiet, plain: quiet, world: false, now });
             crate::update::offer_draw(vui, &mut r, now);
+            // and Show FPS's count in the corner (`fpsmeter`)
+            crate::fpsmeter::draw(&mut r);
         }
         g.set_title(title(None));
         let covered = self.covered_script.iter().any(|&(a, b)| (a..b).contains(&now)) || page_hidden() || crate::gpulost::lost();
@@ -4196,11 +4801,13 @@ impl App {
         };
         let mut enc = g.device.create_command_encoder(&Default::default());
         // the options' Text and HUD, every texture of the 2D layer drawn this
-        // frame, and its Render Scale: the frame drawn that much larger
+        // frame
         render::ui::set_text_filter(crate::settings::client().text);
         render::ui::set_hud_filter(crate::settings::client().hud);
         render::set_mipmaps(crate::settings::client().mipmaps);
-        g.renderer.scale.set(crate::settings::client().render_scale as u32);
+        // Texture Filtering and HDR Lighting the world's (a window's 3D's
+        // here); Edge Smoothing and Glow only over a world's scene
+        image_finish(&mut g.renderer, false);
         let f = g.renderer.scale.targets(&g.device, &target, &g.depth, size);
         // the frame cleared black (`SetClearColor(0, 0, 0, 1)`), with CLIENT's
         // loading screen's gears in its corner while it is up
@@ -4235,7 +4842,7 @@ impl App {
         match frame {
             Some(f) => g.queue.present(f),
             None => {
-                let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+                crate::gpulost::poll(&g.device, wgpu::PollType::wait_indefinitely());
             }
         }
         match done {
@@ -4255,10 +4862,20 @@ impl App {
             None => "logged out: back to the server list".to_string(),
             Some(r) => format!("disconnected (reason {r}): back to the game's screens"),
         });
-        // the creatures' sounds go with them, their loops stopped
+        // the creatures' sounds go with them, their loops stopped, and the
+        // character's own body's
         if let (Some(p), Some(s)) = (self.play.as_mut(), self.sound.as_mut()) {
             p.let_go_sounds(s);
         }
+        if let (Some(cs), Some(s)) = (self.walker.as_mut().and_then(|w| w.sprite.as_mut()), self.sound.as_mut()) {
+            cs.stop_sounds(&mut s.sink());
+        }
+        // the weather's rain and wind (petition 4116: a storm's rain looped on
+        // at character select)
+        if let Some(wx) = self.weather.as_mut() {
+            wx.silence(self.sound.as_mut());
+        }
+        self.touch.cancel_edit();
         self.play = None;
         self.walker = None;
         self.streamer = None;
@@ -4285,7 +4902,7 @@ impl App {
                 t.plates.clear();
             }
             g.renderer.strips.clear();
-            g.renderer.decor.clear();
+            g.renderer.set_decor(Default::default());
             g.renderer.set_overlay(&g.device, &g.queue, glam::Mat4::IDENTITY, &[], &|_| None);
             g.window.request_redraw();
         }
@@ -4434,6 +5051,17 @@ impl App {
         {
             if event.state == ElementState::Pressed && !event.repeat {
                 p.open_bug_report();
+            }
+            return;
+        }
+        // F2: Freecam turned (the client's own, `freecam`; F2 makes
+        // no code in the game's keyboard table), whatever window is up, so
+        // the key its notice names always brings the camera back
+        if event.logical_key == Key::Named(NamedKey::F2)
+            && let Some(p) = self.play.as_mut()
+        {
+            if event.state == ElementState::Pressed && !event.repeat {
+                p.toggle_freecam();
             }
             return;
         }
@@ -4602,6 +5230,24 @@ impl App {
             }
             return;
         }
+        // The bestiary (`bestiaryplay`): the arrows left and right turn its
+        // pages, Escape or Backspace (triangle) closes it. Until 2026-12-10 it
+        // had no keyboard of its own: the arrows went to the walk, so a page
+        // turned only by the d-pad or a click on the page line's ends (Live
+        // petition 6008: "Bestiary doesn't seem to have a way to advance
+        // pages? ... it only has a Triangle exit").
+        if let Some(p) = self.play.as_mut()
+            && p.typing.is_none()
+            && p.bestiary_owns()
+        {
+            let down = event.state == ElementState::Pressed;
+            if let Some(k) = bestiary_key_of(&event.logical_key)
+                && !(down && event.repeat)
+            {
+                p.bestiary_key(k, down);
+            }
+            return;
+        }
         // The live client's group search (mode 42, `groupsearch`): the
         // arrows, Enter or E (X), Escape or Backspace (triangle), Q (square:
         // the help), Tab and ` (R1 and L1: the column sorted by); its edit
@@ -4651,7 +5297,8 @@ impl App {
             return;
         }
         // The bank (mode 11): the arrows, Enter or E (X), Escape
-        // (triangle); the auction form's editor takes the keyboard.
+        // (triangle), Page Up and Page Down (L1, R1: the bank's page,
+        // petition 3297); the auction form's editor takes the keyboard.
         if let Some(p) = self.play.as_mut()
             && p.typing.is_none()
             && p.bank_owns()
@@ -4684,6 +5331,8 @@ impl App {
                 Key::Named(NamedKey::Enter) => Some(K::CROSS),
                 Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(K::CROSS),
                 Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
+                Key::Named(NamedKey::PageUp) => Some(crate::pointer::key::L1),
+                Key::Named(NamedKey::PageDown) => Some(crate::pointer::key::R1),
                 _ => None,
             };
             if let Some(k) = k
@@ -4830,6 +5479,8 @@ impl App {
                 Key::Named(NamedKey::Enter) => Some(K::CROSS),
                 Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(K::CROSS),
                 Key::Character(c) if c.eq_ignore_ascii_case("q") => Some(133),
+                // the Board of Memories' sort (circle), as the who list's
+                Key::Character(c) if c.eq_ignore_ascii_case("c") && p.memory_list_up() => Some(135),
                 Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
                 _ => None,
             };
@@ -5023,6 +5674,27 @@ impl App {
             // E, Escape; C (the windows' ○) the roster's sort; Q (□),
             // ` (L1) and Tab (R1) the Macros page's (a trigger off, a
             // slider by ten)
+            // the options' Search edit box (`options::Search`) takes the
+            // keyboard as an edit box does: typed characters, Backspace,
+            // Enter, Escape and the arrows across its line
+            if p.options_typing() {
+                let named = match &event.logical_key {
+                    Key::Named(NamedKey::Backspace) => Some(8),
+                    Key::Named(NamedKey::Escape) => Some(27),
+                    Key::Named(NamedKey::Enter) => Some(13),
+                    Key::Named(NamedKey::ArrowLeft) => Some(17),
+                    Key::Named(NamedKey::ArrowRight) => Some(18),
+                    _ => None,
+                };
+                if let Some(k) = named {
+                    p.panel_key(k, down);
+                } else if down && let Some(t) = &event.text {
+                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
+                        p.panel_key(c as i32, true);
+                    }
+                }
+                return;
+            }
             if p.panel_up() {
                 let k = match &event.logical_key {
                     Key::Named(NamedKey::ArrowUp) => Some(K::UP),
@@ -5190,11 +5862,29 @@ impl App {
                     crate::settings::toggle_quest_helper();
                     return;
                 }
+                // F4: the Stat Window shown or hidden, kept (the client's
+                // own, `statwnd`, petition 2925; F4 makes no code in the
+                // game's keyboard table), in play and the manual camera
+                (None, Key::Named(NamedKey::F4)) if (p.mode == 0 || p.mode == 38) && !event.repeat => {
+                    p.toggle_stat_window();
+                    return;
+                }
                 // F: the game's Assist Target asked, whom the target targets
                 // (the client's key for it, `Play::assist_target`; free in
                 // the game's keyboard table)
                 (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.eq_ignore_ascii_case("f") && !event.repeat => {
                     p.assist_target();
+                    return;
+                }
+                // [ and ]: Set Focus and Target Focus (the client's own,
+                // `focus`, Heirloom petition 3038; free in the game's
+                // keyboard table), in play and the manual camera
+                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.as_str() == "[" && !event.repeat => {
+                    p.focus_key();
+                    return;
+                }
+                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.as_str() == "]" && !event.repeat => {
+                    p.target_focus();
                     return;
                 }
                 // X (88, 120): autorun (`ToggleP74`), as L3.
@@ -5510,10 +6200,19 @@ impl ApplicationHandler for App {
             Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
         }) {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+            // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) names one too
+            let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).expect("adapter");
             let info = adapter.get_info();
             eprintln!("offscreen {w}x{h} on {:?}", info.name);
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            // a test's Graphics Preset only (`EQOA_PRESET`: `settings::first_preset`)
+            crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: false, mobile: cfg!(target_os = "android"), gl: info.backend == wgpu::Backend::Gl });
+            // a device that traces rays while Ray Tracing is on (`render::rt`)
+            render::rt::note_adapter(&adapter);
+            render::rt::set_wanted(crate::settings::client().ray_tracing);
+            render::rt::set_gi(traced_gi());
+            render::rt::set_reflect(traced_reflect());
             let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
             let ps2_sums = render::fog16::supported(&adapter);
             self.instance = Some(instance);
@@ -5554,7 +6253,18 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::gpustart::step("asking for an adapter");
+        // with two cards (a laptop's built-in graphics and its gaming card)
+        // the faster one: asked for neither, wgpu took the built-in one on
+        // such a laptop, on Vulkan and on DirectX 12 alike. `WGPU_POWER_PREF`
+        // (`low`, `high` or `none`) chooses instead, as `WGPU_BACKEND` does the
+        // API. A page's card is the browser's to choose
+        let power_preference = if cfg!(target_arch = "wasm32") {
+            wgpu::PowerPreference::None
+        } else {
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance)
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
@@ -5563,11 +6273,20 @@ impl ApplicationHandler for App {
         {
             let info = adapter.get_info();
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            // the device's Graphics Preset: recommended, and a new install's
+            // kept (`settings::note_device`), before anything reads the rows
+            // it sets (Ray Tracing's below)
+            crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: false, mobile: cfg!(target_os = "android"), gl: info.backend == wgpu::Backend::Gl });
             crate::gpustart::step(&format!("{} ({:?}, driver {} {}): asking for its device", info.name, info.backend, info.driver, info.driver_info));
             if crate::gpustart::software(&info.name, info.device_type == wgpu::DeviceType::Cpu) {
                 crate::gpustart::step(&format!("{} draws without the graphics card (software): the game will be slow; the graphics card's driver may need installing or updating", info.name));
             }
         }
+        // a device that traces rays while Ray Tracing is on (`render::rt`)
+        render::rt::note_adapter(&adapter);
+        render::rt::set_wanted(crate::settings::client().ray_tracing);
+        render::rt::set_gi(traced_gi());
+        render::rt::set_reflect(traced_reflect());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
@@ -5618,6 +6337,7 @@ impl ApplicationHandler for App {
     /// `resumed` makes it again.
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.touch.cancel_edit();
         if let Some(g) = self.gfx.as_mut()
             && g.surface.take().is_some()
         {
@@ -5633,6 +6353,11 @@ impl ApplicationHandler for App {
     /// program stuck in that holds no other window's controller.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.winplace.flush(true);
+        // a try of Vulkan looked at but not made: no death to keep
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, retry)) = self.vulkan_try.take() {
+            retry.abandon();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::multibox::leave();
     }
@@ -5706,6 +6431,9 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 use winit::event_loop::ControlFlow;
+                // a window come to the front (or gone to the back) since its
+                // last frame takes its pace now (Slow in Background)
+                crate::settings::set_in_back(!self.pads.in_front());
                 if let Some(d) = crate::settings::frame_wait() {
                     _el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + d));
                     return;
@@ -5914,18 +6642,6 @@ impl App {
             }
             return;
         }
-        // The update's question (`update`): its own keys pressed while it is
-        // up; their releases and the rest go on to the game.
-        #[cfg(not(target_arch = "wasm32"))]
-        if pressed && crate::update::offer_shown() && pregame_key(&event.logical_key).is_some_and(crate::update::Offer::takes) {
-            if !event.repeat
-                && let Some(k) = pregame_key(&event.logical_key)
-            {
-                let cues = crate::update::offer_key(k, self.clock.elapsed().as_millis() as i64);
-                self.ui_cues(cues.unwrap_or_default());
-            }
-            return;
-        }
         // Before the world: the pregame's keys, the game's codes
         // (`VIKeyboard::Read`'s).
         if self.host.is_some() {
@@ -5958,13 +6674,17 @@ impl App {
                 }
             }
             if let Some(k) = pregame_key(&event.logical_key) {
+                // Shift+Up and Shift+Down: character select's moves (`charorder`)
+                let k = crate::pregame::client::select::shifted(k, self.shift_held);
                 let down = event.state == ElementState::Pressed;
                 // a held key repeats only where it types
                 let typing = matches!(k, 8 | 32..=126);
                 if !event.repeat || typing {
                     self.host.as_mut().unwrap().key(k, down);
                 }
-                self.host_keys.retain(|&h| h != k);
+                // (an arrow let go with Shift held or not is the one pressed)
+                let plain = crate::pregame::client::select::plain;
+                self.host_keys.retain(|&h| plain(h) != plain(k));
                 if down {
                     self.host_keys.push(k);
                 }
@@ -6202,20 +6922,22 @@ impl App {
                 let size = self.gfx.as_ref().map_or((1, 1), |g| (g.config.width, g.config.height));
                 self.finger(t.id, phase, [t.location.x as f32, t.location.y as f32], size);
             }
-            // The update's question (`update`): a click on its buttons (its
-            // keys are `key_input`'s); their releases and the rest go on to
-            // the game.
+            // The update's notice (`update`): a press on it (it takes no
+            // key), and the wheel over it; the rest, off it, go on to the
+            // game.
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if crate::update::offer_shown() && self.offer_click() => {}
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if crate::update::offer_release() => {}
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::MouseWheel { delta, .. } if crate::update::offer_shown() => {
+            WindowEvent::MouseWheel { delta, .. } if crate::update::offer_shown() && self.on_offer() => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                crate::update::offer_wheel(lines, self.clock.elapsed().as_millis() as i64);
+                let Some(g) = &self.gfx else { return };
+                let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+                crate::update::offer_wheel(p, lines, self.clock.elapsed().as_millis() as i64);
             }
             // Before the world: its clicks (its keys are `key_input`'s).
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.host.is_some() => {
@@ -6249,6 +6971,7 @@ impl App {
                     p.map.mini_hover(None);
                     p.spell_gem_leave();
                     p.spell_hover(None, (1, 1));
+                    p.pointer = None;
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if matches!(button, MouseButton::Left | MouseButton::Right) => {
@@ -6320,6 +7043,13 @@ impl App {
                     }
                 }
             }
+            // the middle and side buttons: the bindings' when a row is on
+            // one (`mouse_bind`), else nothing, as before
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(name) = crate::binds::mouse_name(button) {
+                    self.mouse_bind(el, &name, state == ElementState::Pressed);
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 // the update's question's list dragged (`update`)
@@ -6355,6 +7085,8 @@ impl App {
                 {
                     p.chat_moved(self.cursor, (g.config.width, g.config.height));
                     p.spell_hover(Some([position.x as f32, position.y as f32]), (g.config.width, g.config.height));
+                    // Mouseover Casting (petition 2960)
+                    p.pointer = Some(self.cursor);
                 }
                 // a drag begun: the pointer taken, within the press's
                 // gesture; a confined cursor put back to the middle
@@ -6384,6 +7116,12 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => (p.y as f32 / 40.0, p.y as f32 / 100.0),
                 };
                 let at = [self.cursor.0 as f32, self.cursor.1 as f32];
+                // a Controls or Macros page waiting for a key: a notch is
+                // Wheel Up or Wheel Down (the page's list does not scroll
+                // while it waits)
+                if self.wheel_capture(el, steps) {
+                    return;
+                }
                 if let Some(p) = self.play.as_mut().filter(|p| p.map.open) {
                     p.map.wheel(steps, Some(at));
                 } else if let Some(p) = self.play.as_mut().filter(|p| p.map.mini_contains(at)) {
@@ -6401,7 +7139,9 @@ impl App {
                         }
                         _ => false,
                     };
-                    if !took {
+                    // on the world: a notch is the row's on its way when one
+                    // is (petition 3359), and no zoom; else the camera's
+                    if !took && !self.wheel_bind(el, steps) {
                         self.mouse.wheel(d, steps);
                     }
                 } else if let Camera::Orbit { zoom, .. } = &mut self.camera {
@@ -6472,7 +7212,14 @@ impl App {
                 // is heard only while it is the one in front (has the focus:
                 // a minimised window has not; one merely covered by another
                 // while it has it is still the player's)
-                crate::audio::set_heard(crate::settings::background_sound() || self.pads.in_front());
+                let in_front = self.pads.in_front();
+                crate::audio::set_heard(crate::settings::background_sound() || in_front);
+                // Slow in Background: natively a window not in front draws at
+                // the game's 30 (`settings::frame_gap`, checked just below)
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::settings::set_in_back(!in_front);
+                // Master Volume (Extended > Other > Sound)
+                crate::audio::set_master(crate::settings::master_gain());
                 // macOS: Settings… (⌘,): the Options where the player is, in
                 // the world the Options window, at the title its Options
                 #[cfg(target_os = "macos")]
@@ -6530,8 +7277,11 @@ impl App {
                 }
                 // the 2002 disc's files, read since (`era`)
                 self.poll_era();
-                // the options' Texture Packs and Dump Textures (`texpack`)
+                // Include texture polling in the frame's timing. The game
+                // clock still samples the frame once preparations are done.
+                let redraw_start = Instant::now();
                 self.poll_textures();
+                let texture_time = redraw_start.elapsed().as_secs_f64();
                 // Display (the Extended page): what the row asked carried
                 // out, and the window as it is for the row to show
                 #[cfg(not(target_arch = "wasm32"))]
@@ -6543,6 +7293,9 @@ impl App {
                     crate::display::seen(g.window.fullscreen().is_some());
                 }
                 let frame_start = Instant::now();
+                // Show FPS's count, the game's screens' frames and the world's (`fpsmeter`)
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::fpsmeter::tick(frame_start);
                 if let Some(line) = self.arrival.frame(frame_start) {
                     crate::say(&line);
                 }
@@ -6570,9 +7323,11 @@ impl App {
                 }
                 if let Some(p) = &mut self.perf {
                     p.begin();
+                    p.total[18] += texture_time;
+                    p.frame[18] = texture_time;
                 }
                 // a stall: this frame a second or more after the last (`stall`)
-                self.stall.begin(frame_start, crate::audio::game_waits(), self.play.as_ref().map(|p| p.heard()));
+                self.stall.begin(redraw_start, crate::audio::game_waits(), self.play.as_ref().map(|p| p.heard()));
                 if self.quit_at.is_some_and(|q| self.clock.elapsed().as_secs_f64() >= q) {
                     el.exit();
                     return;
@@ -6679,7 +7434,7 @@ impl App {
                 self.touch.holds = self.play.as_ref().is_some_and(|p| p.map.open || p.wants_holds());
                 self.touch.window = self.play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
                 self.touch.opts = crate::settings::touch_options();
-                self.touch.edit = self.touch_edit();
+                self.touch.set_edit(self.touch_edit());
                 mark(&mut self.perf, 17);
                 self.grab_pointer(true);
                 let sticks = self.sticks();
@@ -6692,7 +7447,11 @@ impl App {
                 let lean = self.mouse.lean();
                 let game_keys = self.game_keys();
                 let now = self.clock.elapsed().as_millis() as i64;
+                // where the player stands, for Dark Places' zones
+                // (`darkzones`): the server's world, else the walk's file's
+                let dark_world = self.play.as_ref().map(|p| p.world_id()).or_else(|| self.lib.files.first().and_then(|f| crate::darkzones::world_of_file(&f.0)));
                 let Some(g) = &mut self.gfx else { return };
+                let dark_ease = &mut self.dark_ease;
                 let body_at = self.body_at;
                 let body_model = &mut self.body_model;
                 let clock = self.clock;
@@ -6739,6 +7498,7 @@ impl App {
                     client.walk_view = walk_view;
                     client.lean = lean;
                     // a frame come late while following (`follow_catch_up`)
+                    let mut play_times = None;
                     if let Some(p) = play.as_mut() {
                         client = follow_catch_up(w, p, sticks, now, client);
                     }
@@ -6764,11 +7524,25 @@ impl App {
                             crate::say(&format!("script: action {a:08X},{arg}"));
                             p.do_action(a, arg);
                         }
+                        // the models' places, poses and lights from here (the
+                        // creatures' and what they wear and hold, two or three
+                        // writes a creature; the zones' animated props) held,
+                        // and sent in one upload as the frame's first commands
+                        // (`Renderer::hold_writes`): until then nothing is
+                        // submitted that draws them
+                        g.renderer.hold_writes();
                         let gpu = crate::play::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
                         // The server named the player's model: dress the walker in it.
                         // Built in its model's art (`era`): the 2002 disc's
                         // whole while it is drawn and has that model.
-                        if let Some(model) = p.frame(w, lib, gpu, now, game_frame, sound.as_mut()) {
+                        let (model, times) = p.frame(w, lib, gpu, now, game_frame, sound.as_mut());
+                        play_times = Some(times);
+                        if let Some(model) = model {
+                            // the body before stops what it had playing (a
+                            // form's wing beat loops: `CSprite::stop_sounds`)
+                            if let (Some(s), Some(cs)) = (sound.as_mut(), w.sprite.as_mut()) {
+                                cs.stop_sounds(&mut s.sink());
+                            }
                             lib.with_view(lib.view_for(model as i32), || {
                                 if let Some(r) = lib.lookup(model as i32)
                                     && let Some(m) = lib.build_model(r)
@@ -6806,6 +7580,9 @@ impl App {
                         pads.rumble(act, ms);
                     }
                     mark(perf, 2);
+                    if let (Some(perf), Some(times)) = (perf.as_mut(), play_times) {
+                        perf.split_play(times);
+                    }
                     if let Some(s) = sound.as_mut() {
                         let ids = w.sprite.as_ref().map(|cs| cs.sounds()).unwrap_or_default();
                         if ids != *walker_sounds {
@@ -6845,18 +7622,101 @@ impl App {
                     }
                     mark(perf, 3);
                     let loading = play.as_ref().is_some_and(|p| p.loading());
+                    // During a tour the body stays at the entrance. Local visual effects follow the camera.
+                    let touring = play.as_ref().is_some_and(|p| p.cutscene.active());
+                    let world_at = if touring { w.eye.position } else { w.cam.walk.phys.position };
+                    let dark_at = dark_world.map(|world| {
+                        let p = if touring { w.eye.position } else { w.cam.walk.committed.position };
+                        (world, p.x.0, p.z.0)
+                    });
                     // Dynamic Lighting as the options have it: its pipelines,
                     // and the zones in recorded for it (`render::lit`)
                     let dynamic = crate::settings::client().dynamic_lighting;
                     // and Sun Shadows (`render::sunshadow`) and Light Shadows
                     // (`render::lightshadow`), with it
-                    let sun_shadows = crate::settings::client().sun_shadows;
-                    let light_shadows = crate::settings::client().light_shadows;
+                    // never on Apple's WebGPU (an iPhone's or iPad's page, every
+                    // browser there WebKit's): its first frame in the world
+                    // stopped there with "setPipeline: validation failed"
+                    // (Heirloom 3707-3711, Zann, Darkdracoo; 11-19 Dagnir)
+                    let apple = { let i = render::device_info(&g.device); shadows_refused(i.backend, &i.name) };
+                    let sun_shadows = crate::settings::client().sun_shadows && !apple;
+                    let light_shadows = crate::settings::client().light_shadows && !apple;
+                    if apple && (crate::settings::client().sun_shadows || crate::settings::client().light_shadows) && !APPLE_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        crate::say("lighting: Sun Shadows and Light Shadows left off on Apple's WebGPU (they stopped the page there)");
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::problem("lighting", "Sun Shadows and Light Shadows are left off on iPhones and iPads for now: they stopped the game there. The rest draws as before.");
+                    }
                     // and how far they reach (the options' Shadow Distance)
                     g.renderer.set_shadow_distance(crate::settings::shadow_scale());
-                    if g.renderer.dynamic_lighting() != dynamic || g.renderer.sun_shadows() != sun_shadows || g.renderer.light_shadows() != light_shadows {
+                    // and Ray Tracing (`render::rt`): on a device that traces;
+                    // turned on where the card can but this device was made
+                    // without it, a device that does made in its place, once
+                    // a run (`gpulost::planned`, the way after a loss)
+                    let ray_tracing = crate::settings::client().ray_tracing && !apple;
+                    // where this device's API cannot trace (a DirectX 12 kept
+                    // from a start that stopped, `gpustart`) but the start
+                    // chose it: Vulkan looked at, and the device made again
+                    // on it where its adapter traces (`recover`), once a run
+                    // or when the player turns Ray Tracing on again
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if ray_tracing && !g.renderer.ray_traceable() && !render::rt::adapter_has() && self.vulkan_try.is_none() && crate::gpustart::try_now(render::rt::adapter_api()) {
+                        if let Some(t) = look_at_vulkan(&self.display, render::device_info(&g.device).backend) {
+                            self.vulkan_try = Some(t);
+                            render::rt::set_wanted(true);
+                            crate::gpulost::planned("Ray Tracing turned on: this API's device cannot trace, Vulkan's can: the device is made again on Vulkan");
+                        }
+                    }
+                    if ray_tracing && !g.renderer.ray_traceable() && render::rt::adapter_has() && !RT_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        render::rt::set_wanted(true);
+                        crate::gpulost::planned("Ray Tracing turned on: a device that traces rays is made in this one's place");
+                    }
+                    // and Traced Light (`render::rtgi`), with it: turned on
+                    // where the card gives a hit's vertices back but this
+                    // device was made without, a device that does in its
+                    // place, once a run
+                    let traced = traced_gi().filter(|_| ray_tracing);
+                    // Torches Only as the named zone the player stands in
+                    // has it (`darkzones`: Klick'Anon's, Guk's), eased over
+                    // about a second as the player walks in or out
+                    let traced = traced.map(|t| dark_ease.apply(t, dark_at, now));
+                    // and Traced Reflections (Improved Water's ray through
+                    // the world), with it and the water: the same device
+                    let reflect = traced_reflect() && ray_tracing;
+                    if (traced.is_some() || reflect) && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        render::rt::set_wanted(true);
+                        render::rt::set_gi(traced);
+                        render::rt::set_reflect(reflect);
+                        crate::gpulost::planned(if traced.is_some() {
+                            "Traced Light turned on: a device that gives a ray's hit back is made in this one's place"
+                        } else {
+                            "Traced Reflections turned on: a device that gives a ray's hit back is made in this one's place"
+                        });
+                    }
+                    // Dark Places alone (Traced Light's knobs, its way the
+                    // same), a place's knobs easing too: from the next
+                    // frame, nothing made again (`Renderer::set_traced_light`);
+                    // said when the choice changes (the ease says its own)
+                    if let (Some(now), Some(was)) = (traced, g.renderer.traced_light_set()) {
+                        if now != was && now.same_but_knobs(&was) {
+                            g.renderer.set_traced_light(&g.device, traced);
+                            if now.dark != was.dark {
+                                crate::say(&format!("lighting: Traced Light's Dark Places {}", dark_name(now.dark)));
+                            }
+                        }
+                    }
+                    if g.renderer.dynamic_lighting() != dynamic
+                        || g.renderer.sun_shadows() != sun_shadows
+                        || g.renderer.light_shadows() != light_shadows
+                        || g.renderer.ray_tracing() != (ray_tracing && g.renderer.ray_traceable())
+                        || g.renderer.traced_light_set() != traced
+                        || g.renderer.traced_reflections_set() != reflect
+                    {
+                        let set_up = Instant::now();
+                        g.renderer.set_traced_light(&g.device, traced);
+                        g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
                         g.renderer.set_light_shadows(&g.device, light_shadows);
+                        g.renderer.set_ray_tracing(&g.device, ray_tracing);
                         g.renderer.set_dynamic_lighting(&g.device, dynamic);
                         if let Some(s) = streamer.as_mut() {
                             s.relight(&g.renderer, &g.device);
@@ -6888,29 +7748,78 @@ impl App {
                             (true, false, true) => "on, NOT made",
                         };
                         crate::say(&format!(
-                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {} ({:?}, {})",
+                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {}; {:.0?} to set up)",
                             if dynamic { "on" } else { "off" },
                             made(sun_shadows, g.renderer.sun_shadow_drawn().is_some()),
-                            made(light_shadows, g.renderer.light_shadow_drawn().is_some()),
-                            g.device.adapter_info().backend,
-                            g.device.adapter_info().name,
+                            // traced (Ray Tracing with Sun Shadows traced): no map
+                            if light_shadows && dynamic && g.renderer.lamps_traced() { "on, traced" } else { made(light_shadows, g.renderer.light_shadow_drawn().is_some()) },
+                            match (ray_tracing, g.renderer.ray_traceable(), g.renderer.ray_tracing()) {
+                                (false, _, _) => "off",
+                                (true, false, _) => "on, NOT traced: this device cannot",
+                                (true, true, true) => "on, traced",
+                                (true, true, false) => "on, not traced",
+                            },
+                            match (traced.map(|t| t.mode), g.renderer.traced_light()) {
+                                (None, _) => "off".to_string(),
+                                (Some(render::rt::GiMode::Sky), true) => "Sky, traced".to_string(),
+                                (Some(render::rt::GiMode::Bounce), true) => format!("Bounce, traced, Dark Places {}", dark_name(traced.and_then(|t| t.dark))),
+                                (Some(_), false) => "on, NOT traced: Ray Tracing off or this device cannot".to_string(),
+                            },
+                            // (Improved Water is set after this, below)
+                            match (crate::settings::client().traced_reflections, reflect, g.renderer.ray_tracing() && g.renderer.traced_light_capable()) {
+                                (false, _, _) => "off",
+                                (true, false, _) => "on, NOT traced: needs Ray Tracing and Improved Water",
+                                (true, true, true) => "on, traced",
+                                (true, true, false) => "on, NOT traced: Ray Tracing off or this device cannot",
+                            },
+                            render::device_info(&g.device).backend,
+                            render::device_info(&g.device).name,
+                            set_up.elapsed(),
                         ));
                     }
                     // the particles' blend as the options have it (Particles:
                     // PS2, the 16-bit frame's; Exact, eight bits a channel)
                     g.renderer.set_ps2_particles(crate::settings::client().ps2_particles);
+                    // Improved Water as the options have it (`render::water`):
+                    // its pipelines; the zones in built again with their
+                    // water as zones stream in (`stream`)
+                    let water = crate::settings::client().improved_water;
+                    if g.renderer.water() != water && !(water && g.renderer.water_refused()) {
+                        let made = Instant::now();
+                        g.renderer.set_water(&g.device, &g.queue, water);
+                        for r in g.renderer.refusals() {
+                            crate::say(&format!("water refused by the browser's WebGL2: {r}"));
+                            #[cfg(target_arch = "wasm32")]
+                            crate::web::problem("water", "Improved Water left off: this browser's graphics (WebGL2) would not take it. The rest of the game draws as before.");
+                        }
+                        crate::say(&format!("water: Improved Water {} ({:.0?} to set up)", if g.renderer.water() { "on" } else { "off" }, made.elapsed()));
+                    }
                     if let Some(s) = streamer.as_mut() {
                         // One zone a frame, as the game's loader takes them;
                         // under the loading screen all at once.
-                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        let at = Vec3::from(world_at.to_array());
                         let gpu = stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
                         s.update(at, &mut w.scene, lib, gpu, if loading { None } else { Some(1) });
                         s.animate(&mut w.scene, &g.renderer, &g.queue);
+                    }
+                    // Character Reflections as the options have it (with
+                    // Improved Water: its mirror target made at the next
+                    // `prepare_water`), and the plane of the water at the
+                    // player, which the characters near it are drawn
+                    // mirrored under
+                    g.renderer.set_character_reflections(crate::settings::client().character_reflections);
+                    if g.renderer.character_reflections() {
+                        let at = Vec3::from(world_at.to_array());
+                        g.renderer.set_mirror_plane(if loading { None } else { crate::water_surfaces::surface_near(&w.scene, at) });
                     }
                     // the loading screen down once the zones round the arrival are in and drawn
                     if loading && let Some(p) = play.as_mut() {
                         let settled = p.loading_at().is_some_and(|a| streamer.as_ref().is_none_or(|s| s.settled(a, &w.scene, lib)));
                         p.loading_step(w, settled);
+                    }
+                    if let Some(p) = play.as_mut().filter(|p| p.cutscene.loading() && !p.loading()) {
+                        let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                        p.cutscene_ready(streamer.as_ref().is_none_or(|s| s.settled(at,&w.scene,lib)), now, sound.is_some());
                     }
                     mark(perf, 4);
                     let cues: Vec<crate::sound::Cue> = play.as_mut().map(|p| std::mem::take(&mut p.cues)).unwrap_or_default();
@@ -6932,18 +7841,20 @@ impl App {
                     g.set_title(title(play.as_ref().map(|p| p.player.name.as_str())));
                     mark(perf, 5);
                     if let Some(wx) = weather.as_mut() {
-                        // the server's regional weather where the character stands
-                        // (`weather_zones`), as the server sends its byte: not at the
-                        // camera, which a turn swings across a square's edge
-                        let e = w.cam.walk.phys.position;
+                        // Sample the server's regional weather at the body during play and at the eye during a tour.
+                        let e = world_at;
                         wx.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), now);
                         if let Some(p) = play.as_mut() {
-                            p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far));
+                            p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
                         }
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }
+                    g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
                     mark(perf, 6);
                     let (proj, v) = w.view(g.config.width as f32 / g.config.height as f32);
+                    // where the camera looks from, for Traced Light's eye
+                    // (Freecam's camera is its own)
+                    g.renderer.set_camera_focus(if w.freecam_drawn() { None } else { Some(w.head()) });
                     if let Some(ps) = particles.as_mut() {
                         *batches = ps.frame(&w.scene, lib, w.eye_position(), proj * v, now);
                         bb_view = Some((v, proj));
@@ -6956,14 +7867,18 @@ impl App {
                         bolts = std::mem::take(&mut sp.strips);
                     }
                     // the particles of the items in hands (an epic weapon's)
+                    let mut bulbs_at = usize::MAX;
                     if let Some(p) = play.as_ref() {
                         let held = held_fx.get_or_insert_with(|| crate::particles::Held::new(now));
                         batches.extend(held.frame(lib, &p.in_hand(lib, w, m), &w.eye.position, now));
+                        // the bulbs from here (`lights::from_bulbs`):
                         // a server's decorations' lights (`decorlights`)
+                        bulbs_at = batches.len();
                         batches.extend(p.decor_batches(w.eye_position().to_array(), now));
                         // the Strings of Lights worn (`toys`)
                         batches.extend(p.worn_light_batches(w, m, w.eye_position().to_array(), now));
                     }
+                    let bulbs_at = bulbs_at.min(batches.len());
                     mark(perf, 7);
                     let hour_now = game_hour(play.as_ref(), clock);
                     let mut lights = lit(proj, v, hour_now, Some((w.eye_position(), &w.scene)), weather.as_mut());
@@ -6972,24 +7887,29 @@ impl App {
                     }
                     // Dynamic Lighting's (`lights`): the zones' fires and placed
                     // lights, and this frame's spells', held items' and
-                    // creatures' emitters (the batches after the world's) and
-                    // the spells' bolts, held from frame to frame
+                    // creatures' emitters (the batches after the world's), the
+                    // bulbs, and the spells' bolts, held from frame to frame
                     // (`lights::Lighting`): none comes, goes or changes in a frame
                     if dynamic && !loading && !unseen {
                         let eye = w.eye_position();
-                        let moment = &batches[world_end.min(batches.len())..];
+                        let moment = &batches[world_end.min(bulbs_at)..bulbs_at];
+                        let bulbs = &batches[bulbs_at..];
+                        // the lamps as far as the frame draws them (Traced
+                        // Light's Torches Only stretches their reach)
+                        let reach = crate::lights::lamp_reach(render::rt::gi());
                         lights.0.lights = Some(match particles.as_mut() {
                             Some(ps) => {
                                 let mut fixed = Vec::new();
-                                ps.fixed.keyed(&w.scene, lib, eye, now, &mut fixed);
-                                ps.lighting.frame(fixed, moment, &bolts, eye, proj * v, now)
+                                ps.fixed.keyed(&w.scene, lib, eye, now, reach, &mut fixed);
+                                ps.lighting.frame(fixed, moment, bulbs, &bolts, eye, proj * v, reach, now)
                             }
                             // (no world's particles: none walks there)
                             None => {
                                 let mut found = Vec::new();
                                 crate::lights::from_batches(moment, &mut found);
+                                crate::lights::from_bulbs(bulbs, render::hdr(), &mut found);
                                 crate::lights::from_strips(&bolts, &mut found);
-                                crate::lights::choose(&found, eye, proj * v)
+                                crate::lights::choose(&found, eye, proj * v, reach)
                             }
                         });
                     }
@@ -6999,6 +7919,13 @@ impl App {
                     g.renderer.strips = bolts;
                     if let Some(p) = play.as_mut() {
                         g.renderer.strips.append(&mut p.trail_strips);
+                        if !loading && p.rime.active() {
+                            p.rime.draw(&mut w.scene, p.player.world, &mut g.renderer.strips);
+                        }
+                        if !loading && p.cinder_pool.is_some() {
+                            crate::cinderpool::Pool::draw(&mut p.cinder_pool, &mut w.scene, p.player.world, &mut g.renderer.strips);
+                            bb_view = Some((v, proj));
+                        }
                     }
                     // the sandstorm's dust (`sanddust`), in the storm's colour
                     if let Some(wx) = weather.as_ref()
@@ -7013,11 +7940,11 @@ impl App {
                         cords.extend(p.decor_presents(w.eye_position().to_array()));
                         crate::decorlights::light_cords(&mut cords, &lights.0);
                         // the model bulbs, unlit: a bulb is its own light
-                        cords.extend(p.decor_globes(w.eye_position().to_array(), now));
-                        // and the Strings of Lights' glass (`toys::glass`)
-                        cords.extend(p.worn_light_glass(w, m, now));
-                        // with the world, before the name plates (`draw_decor`)
-                        g.renderer.decor = cords;
+                        g.renderer.set_decor(render::billboard::Decorations {
+                            cords_and_presents: cords,
+                            globes: p.decor_globes(w.eye_position().to_array(), now),
+                            worn_glass: p.worn_light_glass(w, m, now),
+                        });
                     }
                     // the characters' blob shadows (`VIScene::RenderShadows`,
                     // `shadows`): drawn after the particle system's batches,
@@ -7056,9 +7983,9 @@ impl App {
                     // none with the options' Environment off
                     if let Some(fx) = fx.as_mut().filter(|_| !unseen) {
                         if crate::settings::client().environment > 0 {
-                            fx.stream(Vec3::from(w.cam.walk.phys.position.to_array()), &w.scene, lib);
+                            fx.stream(Vec3::from(world_at.to_array()), &w.scene, lib);
                             let cam = crate::fx::camera(w.eye.position, w.eye.direction);
-                            fx.lod_eye = Some(crate::lod::eye(&w.cam, &w.eye.position));
+                            fx.lod_eye = Some(if touring { w.eye.position } else { crate::lod::eye(&w.cam, &w.eye.position) });
                             fx.frame(&w.scene, lib, &cam, proj * v, lights.0.eye, now, hour_now);
                             fx.upload(&mut g.renderer, &g.device, &g.queue, lib);
                         } else {
@@ -7071,7 +7998,19 @@ impl App {
                     // with the options' Flora off
                     if let Some(fl) = flora.as_mut().filter(|_| !unseen) {
                         if crate::settings::client().flora > 0 {
-                            let drawn = fl.frame(&mut w.scene, &w.eye.position, proj * v);
+                            // Foliage Reacts' bodies: the player and what is drawn
+                            let movers = if crate::settings::client().foliage_reacts {
+                                match play.as_ref() {
+                                    Some(p) => p.flora_movers(w),
+                                    None => {
+                                        let at = w.cam.walk.phys.position;
+                                        vec![crate::flora::Mover { at: [at.x.0, at.y.0, at.z.0], reach: 1.2 }]
+                                    }
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let drawn = fl.frame(&mut w.scene, &w.eye.position, proj * v, &movers);
                             fl.upload(&mut g.renderer, &g.device, &g.queue, lib, &w.scene, &drawn);
                         } else {
                             fl.clear();
@@ -7090,6 +8029,8 @@ impl App {
                 let frame = match g.acquire(covered) {
                     Ok(f) => f,
                     Err(covered) => {
+                        // the writes held, sent on their own: no frame is drawn
+                        g.renderer.send_writes(&g.device, &g.queue);
                         self.hidden_until = hidden_gap();
                         // covered: nothing to draw on, no stall; the surface
                         // failing (timed out after wgpu's second, outdated,
@@ -7098,7 +8039,7 @@ impl App {
                         if covered {
                             self.stall.away();
                         } else if let Some(p) = &self.perf {
-                            self.stall.end(frame_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()));
+                            self.stall.end(redraw_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()), g.renderer.stand_in_uploads());
                         }
                         if let Some(p) = &mut self.perf {
                             p.away();
@@ -7119,16 +8060,19 @@ impl App {
                     None => self.camera.view(self.bounds, g.config.width as f32 / g.config.height as f32),
                 };
                 self.last_view = Some(view.view_proj);
+                if let Some(p) = self.play.as_mut() {
+                    p.pointer_view = Some((view.view_proj, (g.config.width, g.config.height)));
+                }
                 // the minimap inside (`map::indoor`): the ceiling over the
                 // player, in the collision world
                 if let (Some(p), Some(w)) = (self.play.as_mut(), self.walker.as_mut()) {
                     p.indoor_probe(w, self.frame_s);
                 }
                 if let (Some(p), Some(w)) = (&mut self.play, &self.walker) {
-                    // Hide UI (`hideui`): a window up or the update's question
-                    // shows it all again; the loading screen is never hidden
-                    let boxed = crate::update::offer_shown();
-                    let hide = crate::hideui::frame(p.wants_ui() || boxed) && !p.loading_up();
+                    // Hide UI (`hideui`): a window up shows it all again (the
+                    // update's notice is drawn over it hidden or not); the
+                    // loading screen is never hidden
+                    let hide = crate::hideui::frame(p.wants_ui()) && !p.loading_up();
                     if let Some(u) = g.renderer.ui.as_mut() {
                         p.hud(u, w, self.clock.elapsed().as_millis() as i64, view.view_proj, (g.config.width, g.config.height), game_frame);
                         // the HUD's quads (the damage numbers under them) made,
@@ -7137,8 +8081,9 @@ impl App {
                             u.quads.clear();
                         }
                         p.draw_touch(u, &g.device, &g.queue, &mut self.touch, (g.config.width, g.config.height));
-                        // the update's question (its Yes logs out: the window
-                        // closes) over the HUD and the touch pad (`update`)
+                        p.draw_dungeon_announcement(u, self.clock.elapsed().as_millis() as i64);
+                        // the update's notice (its Restart now logs out: the
+                        // window closes) over the HUD and the touch pad (`update`)
                         #[cfg(not(target_arch = "wasm32"))]
                         {
                             let now = self.clock.elapsed().as_millis() as i64;
@@ -7157,6 +8102,9 @@ impl App {
                             let mut r = assets.raster(u);
                             r.ui.anchor = render::ui::Anchor::Middle;
                             crate::update::offer_draw(vui, &mut r, self.clock.elapsed().as_millis() as i64);
+                            // and Show FPS's count in the corner, Hide UI or
+                            // not (`fpsmeter`)
+                            crate::fpsmeter::draw(&mut r);
                         }
                     }
                     p.draw_rings(&mut g.renderer, &g.device, &g.queue, w, view.view_proj, &self.lib, game_frame);
@@ -7179,6 +8127,10 @@ impl App {
                         if hide {
                             t.plates.clear();
                             t.labels.clear();
+                        } else if let Some(u) = g.renderer.ui.as_mut() {
+                            // Debuff Icons under the plates kept (petition 2997)
+                            let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
+                            p.draw_debuffs(u, &marks, (g.config.width, g.config.height));
                         }
                     }
                     // the frame's sends leave at its end (`Play::flush`)
@@ -7188,11 +8140,63 @@ impl App {
                 let target = match (&frame, &g.offscreen) {
                     (Some(f), _) => f.texture.create_view(&Default::default()),
                     (None, Some(t)) => t.create_view(&Default::default()),
-                    (None, None) => return,
+                    (None, None) => {
+                        g.renderer.send_writes(&g.device, &g.queue);
+                        return;
+                    }
                 };
                 let mut enc = g.device.create_command_encoder(&Default::default());
+                // the models' writes held since the play frame, the frame's
+                // first commands (`Renderer::send_writes_in`)
+                g.renderer.send_writes_in(&g.device, &mut enc);
                 // the loading screen in place of the scene: its gears through its own view
                 let loading = self.play.as_ref().and_then(|p| p.loading_scene((g.config.width, g.config.height)));
+                // the options' Brightness: the scene through its curve (none
+                // at the default), the labels and the HUD after it as drawn;
+                // its Text and HUD, every texture of the 2D layer drawn this
+                // frame; and its Mipmaps, the world's
+                // Brightness, Max Brightness and Saturation (`settings::levels`)
+                let picture = crate::settings::client();
+                g.renderer.curve.set(crate::settings::levels(picture.brightness, picture.max_brightness));
+                g.renderer.curve.set_saturation(picture.saturation);
+                render::ui::set_text_filter(crate::settings::client().text);
+                render::ui::set_hud_filter(crate::settings::client().hud);
+                render::set_mipmaps(crate::settings::client().mipmaps);
+                // its Texture Filtering and HDR Lighting, the world's
+                image_finish(&mut g.renderer, loading.is_none());
+                // its Texture Pack Memory: a pack's budget from the next
+                // texture made (`render::packmem`)
+                render::set_pack_memory(u64::from(crate::settings::client().pack_memory));
+                let f = g.renderer.scale.targets(&g.device, &target, &g.depth, (g.config.width, g.config.height));
+                // the ground fog a PS2 frame keeps reads the frame: a target
+                // that cannot be copied (a page's canvas) draws the scene in
+                // the curve's texture (`render::fog16`)
+                if loading.is_none() {
+                    g.renderer.read_frame_through(&f.color);
+                } else {
+                    g.renderer.curve.set_through(false);
+                }
+                let scene = g.renderer.curve.scene_target(&g.device, f.size);
+                let st = scene.as_ref().unwrap_or(&f.color);
+                // the pipelines made of late written to the disk once they
+                // stop being made (`render::pipecache`)
+                render::pipecache::settle();
+                // the options' Ambient Occlusion: its passes over the world's
+                // opaque half (`render::ao`), not the loading screen's gears
+                g.renderer.ao.set(ambient_occlusion());
+                if loading.is_none() {
+                    g.renderer.ao.prepare(&g.device, &f);
+                    g.renderer.note_frame(&f);
+                }
+                // Improved Water's opaque copy readied for this frame's scene
+                // (`render::water`), and the zones' runs with water in them
+                // recorded again where that, or the option, changed them
+                if loading.is_none() {
+                    g.renderer.prepare_water(&g.device, st, &f.depth);
+                }
+                if let Some(s) = self.streamer.as_mut() {
+                    s.rewater(&g.renderer, &g.device);
+                }
                 let refs: Vec<render::Draw> = match &loading {
                     Some((_, gears)) => gears.iter().map(|&m| render::Draw::Model(m)).collect(),
                     None => g
@@ -7205,37 +8209,6 @@ impl App {
                         .chain(self.fx.iter().filter(|_| crate::settings::client().environment > 0).flat_map(|f| f.models()).map(render::Draw::Model))
                         .collect(),
                 };
-                // the options' Brightness: the scene through its curve (none
-                // at the default), the labels and the HUD after it as drawn;
-                // its Text and HUD, every texture of the 2D layer drawn this
-                // frame; its Mipmaps, the world's; and its Render Scale: the
-                // whole frame drawn that much larger, and averaged into the
-                // window's at the end
-                g.renderer.curve.set(crate::settings::curve(crate::settings::client().brightness));
-                render::ui::set_text_filter(crate::settings::client().text);
-                render::ui::set_hud_filter(crate::settings::client().hud);
-                render::set_mipmaps(crate::settings::client().mipmaps);
-                // its Texture Pack Memory: a pack's budget from the next
-                // texture made (`render::packmem`)
-                render::set_pack_memory(u64::from(crate::settings::client().pack_memory));
-                g.renderer.scale.set(crate::settings::client().render_scale as u32);
-                let f = g.renderer.scale.targets(&g.device, &target, &g.depth, (g.config.width, g.config.height));
-                // the ground fog a PS2 frame keeps reads the frame: a target
-                // that cannot be copied (a page's canvas) draws the scene in
-                // the curve's texture (`render::fog16`)
-                if loading.is_none() {
-                    g.renderer.read_frame_through(&f.color);
-                } else {
-                    g.renderer.curve.set_through(false);
-                }
-                let scene = g.renderer.curve.scene_target(&g.device, f.size);
-                let st = scene.as_ref().unwrap_or(&f.color);
-                // the options' Ambient Occlusion: its passes over the world's
-                // opaque half (`render::ao`), not the loading screen's gears
-                g.renderer.ao.set(ambient_occlusion());
-                if loading.is_none() {
-                    g.renderer.ao.prepare(&g.device, &f);
-                }
                 g.renderer.draw(&g.queue, &mut enc, st, &f.depth, loading.as_ref().map_or(&view, |l| &l.0), &refs);
                 let textures = render::library_textures(&self.lib);
                 // under the loading screen no sky, volumes or particles
@@ -7250,23 +8223,32 @@ impl App {
                 // they painted over when drawn after them
                 match bb_view {
                     Some((v, p)) => g.renderer.draw_decor(&g.device, &g.queue, &mut enc, st, &f.depth, v, p, &textures),
-                    None => g.renderer.decor.clear(),
+                    None => g.renderer.set_decor(Default::default()),
                 }
                 // the effect volumes' fans, then the particles over them,
                 // all in the scene (the Brightness curve takes them too)
+                let finishing = g.renderer.curve.finishing();
                 if loading.is_none() {
                     g.renderer.draw_fans(&g.device, &g.queue, &mut enc, st, &f.depth, &view);
                     // the name plates where VIScene::Render draws them: the
-                    // particles and the rest after, over them
-                    g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                    // particles and the rest after, over them; with Edge
+                    // Smoothing or Glow after their passes, over the
+                    // particles, so a name is neither blurred nor glows
+                    if !finishing {
+                        g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                    }
                 }
                 if let Some((v, p)) = bb_view {
                     g.renderer.draw_billboards_and_shadows(&g.device, &g.queue, &mut enc, st, &f.depth, v, p, &self.batches, &textures, &view);
                 }
+                if finishing {
+                    g.renderer.curve.finish_scene(&g.queue, &mut enc);
+                    g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                }
                 g.renderer.curve.apply(&g.queue, &mut enc, &f.color);
                 // the names, then the minimap (`map::mini`: over the names,
                 // under the HUD and its windows; laid out on the window, drawn
-                // into the frame at its Render Scale), then the HUD
+                // into the frame), then the HUD
                 let window = (g.config.width, g.config.height);
                 let play = self.play.as_ref();
                 g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {
@@ -7274,6 +8256,13 @@ impl App {
                         p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
                     }
                 });
+                if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {
+                    // The preview writes the renderer's camera uniform. Submit
+                    // the world first so that write cannot change its camera.
+                    g.queue.submit([enc.finish()]);
+                    enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mercenary preview") });
+                    p.draw_mercenary_portrait(&g.renderer, &g.device, &g.queue, &mut enc, &f.color, &f.depth, f.size);
+                }
                 // the map up, over the whole frame (laid out on the window
                 // as the minimap is)
                 if let Some(p) = &self.play {
@@ -7291,16 +8280,19 @@ impl App {
                     Some(f) => g.queue.present(f),
                     None => {
                         if let Some(prev) = g.in_flight.replace(sent) {
-                            let _ = g.device.poll(wgpu::PollType::Wait { submission_index: Some(prev), timeout: None });
+                            crate::gpulost::poll(&g.device, wgpu::PollType::Wait { submission_index: Some(prev), timeout: None });
                         }
                     }
                 }
                 mark(&mut self.perf, 13);
                 if let Some(p) = &mut self.perf {
                     p.drawn = g.renderer.drawn.get();
+                    let (bytes, elapsed) = g.renderer.stand_in_uploads();
+                    p.upload_peak.0 = p.upload_peak.0.max(bytes);
+                    p.upload_peak.1 = p.upload_peak.1.max(elapsed.as_secs_f64());
                     let phases = p.frame_phases();
-                    p.end(frame_start);
-                    self.stall.end(frame_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()));
+                    p.end(redraw_start);
+                    self.stall.end(redraw_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()), (bytes, elapsed));
                 }
             }
             _ => {}
@@ -7311,6 +8303,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A/D Keys (petition 2909): Strafe, A and D are the left stick's
+    /// sideways push; Turn, they are J and L's right stick (the turn in first
+    /// person and the Follow camera, the swing round in the orbits), W and S
+    /// left as they are; A with L held cancels as J with L does. The control:
+    /// nothing held is still at rest either way.
+    #[test]
+    fn a_and_d_turn_when_chosen() {
+        let held = |keys: &'static [&'static str]| move |k: &str| keys.contains(&k);
+        let strafe = key_controls(held(&["w", "d"]), false);
+        assert_eq!(strafe.axes(), [0.0, 0.0, 1.0, -1.0], "D strafes right, W forward");
+        let turn = key_controls(held(&["w", "d"]), true);
+        assert_eq!(turn.axes(), [1.0, 0.0, 0.0, -1.0], "D is L: the right stick right");
+        assert_eq!(turn.axes(), key_controls(held(&["w", "l"]), false).axes());
+        assert_eq!(key_controls(held(&["a"]), true).axes(), key_controls(held(&["j"]), true).axes(), "A is J");
+        assert_eq!(key_controls(held(&["a", "l"]), true).axes(), [0.0; 4], "A against L");
+        assert_eq!(key_controls(held(&["d", "l"]), true).axes()[0], 1.0, "both right: full, not past it");
+        assert_eq!(key_controls(held(&[]), true).axes(), key_controls(held(&[]), false).axes());
+    }
 
     /// Enter in an edit box is 13 (a new line in a box of lines), with Shift
     /// 4, done (petition 1626).
@@ -7350,6 +8361,32 @@ mod tests {
     /// the d-pad's codes in both (the spell book scrolled with the pad
     /// alone before), Enter and E ✕, Escape and Backspace △; Page Up and
     /// Down the spell book's description lines, nothing in the inventory.
+    /// The bestiary's pages turn on the keyboard's arrows (Live petition 6008: they
+    /// went to the walk, so only the d-pad or a click turned one), and Escape closes it:
+    /// each key the window turns or closes by, and nothing else.
+    #[test]
+    fn the_bestiary_turns_its_pages_on_the_keyboard() {
+        use crate::bestiary::{BestiaryUp, BestiaryWnd, read};
+        let page = read(&{
+            let mut b = vec![1u8];
+            for v in [0u16, 3, 1] {
+                b.extend(v.to_le_bytes());
+            }
+            b.push(0);
+            b
+        })
+        .unwrap();
+        let mut w = BestiaryWnd::default();
+        let mut cues = Vec::new();
+        let mut press = |key: Key| bestiary_key_of(&key).and_then(|k| w.key(k, true, Some(&page), &mut cues));
+        assert!(matches!(press(Key::Named(NamedKey::ArrowRight)), Some(BestiaryUp::Page(1))), "the right arrow turns on");
+        assert!(press(Key::Named(NamedKey::ArrowLeft)).is_none(), "the left arrow on page 1: none back");
+        assert!(matches!(press(Key::Named(NamedKey::Escape)), Some(BestiaryUp::Close)), "Escape closes it");
+        assert!(matches!(press(Key::Named(NamedKey::Backspace)), Some(BestiaryUp::Close)), "Backspace closes it");
+        assert_eq!(bestiary_key_of(&Key::Character("w".into())), None, "no other key");
+        assert_eq!(bestiary_key_of(&Key::Named(NamedKey::ArrowUp)), None, "nor up");
+    }
+
     #[test]
     fn a_mercs_windows_take_the_arrows() {
         for mode in [61, 62] {
@@ -7463,5 +8500,99 @@ mod tests {
         assert_eq!(verts(&lib), 3644, "Frontiers' human");
         lib.set_view(esf::Era::Y2002);
         assert_eq!(verts(&lib), 2882, "the 2002 disc's human");
+    }
+}
+
+/// Whether Sun Shadows and Light Shadows are left off on this device: Apple's
+/// WebGPU (a page on an iPhone or iPad, whose browsers are all WebKit's, its
+/// adapter named "apple"), where the first frame in the world stopped with
+/// "setPipeline: validation failed" (Heirloom 3707-3711) until the pipeline
+/// WebKit refuses is found. Anything else: as the options say.
+pub(crate) fn shadows_refused(backend: render::wgpu::Backend, name: &str) -> bool {
+    backend == render::wgpu::Backend::BrowserWebGpu && name.trim().to_ascii_lowercase() == "apple"
+}
+
+/// Whether the player was told `shadows_refused` (once a run).
+static APPLE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether this run has made a device that traces rays in place of one
+/// made without (Ray Tracing turned on, `gpulost::planned`): once a run.
+static RT_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same for Traced Light (a device that gives a ray's hit's vertices
+/// back, `render::rt::gi_supported`): once a run.
+static GI_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Traced Reflections as the options have it, for a device made now: on
+/// with Ray Tracing and Improved Water, which it needs.
+fn traced_reflect() -> bool {
+    let c = crate::settings::client();
+    c.traced_reflections && c.ray_tracing && c.improved_water
+}
+
+/// Ray Tracing's look at this machine's Vulkan, the game's device on `api`
+/// (`gpustart::try_now`): the window's marker names the try before Vulkan's
+/// instance is made (`gpustart::Retry`), so a driver that dies here is the
+/// next start's fallback; the faster of Vulkan's adapters (as the window's
+/// first device asks) found tracing or not (`gpustart::found`). Vulkan's
+/// instance and the try where it traces, for the device to be made on
+/// (`recover`); else nothing, the marker taken away.
+#[cfg(not(target_arch = "wasm32"))]
+fn look_at_vulkan(display: &winit::event_loop::OwnedDisplayHandle, api: wgpu::Backend) -> Option<(wgpu::Instance, crate::gpustart::Retry)> {
+    let looked = Instant::now();
+    crate::say(&format!("graphics: Ray Tracing on, this device ({api:?}) cannot trace: looking at Vulkan"));
+    let retry = crate::gpustart::Retry::begin();
+    let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone()));
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).ok();
+    let traces = adapter.as_ref().is_some_and(render::rt::supported);
+    crate::gpustart::found(traces, adapter.as_ref().is_some_and(render::rt::gi_adapter));
+    let name = adapter.as_ref().map(|a| a.get_info().name).unwrap_or_else(|| "no adapter".to_string());
+    if traces {
+        crate::say(&format!("graphics: Vulkan's {name} traces rays: the device is made again on Vulkan ({:.0?} to look)", looked.elapsed()));
+        Some((instance, retry))
+    } else {
+        crate::say(&format!("graphics: Vulkan here ({name}) cannot trace rays: Ray Tracing stays off ({:.0?} to look)", looked.elapsed()));
+        retry.abandon();
+        None
+    }
+}
+
+/// Traced Light as the options have it (`settings::ClientOptions::
+/// traced_light`, its Bounce Light's dark places `dark_places`), for a
+/// device made now; `None` off (or without Ray Tracing, which it needs).
+fn traced_gi() -> Option<render::rt::Gi> {
+    let c = crate::settings::client();
+    let mode = match c.traced_light {
+        1 => render::rt::GiMode::Sky,
+        2 => render::rt::GiMode::Bounce,
+        _ => return None,
+    };
+    let dark = if c.dark_places == 1 { render::rt::Dark::Torches } else { render::rt::Dark::Fill };
+    c.ray_tracing.then(|| render::rt::Gi::with(mode).dark(dark))
+}
+
+/// Dark Places' name in the log (`render::rt::Dark`).
+fn dark_name(d: Option<render::rt::Dark>) -> &'static str {
+    match d {
+        Some(render::rt::Dark::Fill) => "Painted Fill",
+        Some(render::rt::Dark::Torches) => "Torches Only",
+        None => "neither",
+    }
+}
+
+#[cfg(test)]
+mod apple_shadow_tests {
+    use super::shadows_refused;
+
+    /// Heirloom 3707-3711: a page on Apple's WebGPU draws no Sun or Light
+    /// Shadows; the controls: Apple's GPU natively (Metal) and another page's
+    /// WebGPU (Windows, Android) keep them as the options say.
+    #[test]
+    fn shadows_are_left_off_on_apples_webgpu_alone() {
+        assert!(shadows_refused(render::wgpu::Backend::BrowserWebGpu, "apple"));
+        assert!(!shadows_refused(render::wgpu::Backend::Metal, "Apple M2"), "a Mac's native client");
+        assert!(!shadows_refused(render::wgpu::Backend::BrowserWebGpu, "nvidia"), "Chrome on Windows");
+        assert!(!shadows_refused(render::wgpu::Backend::Gl, "apple"), "a page's WebGL2");
     }
 }

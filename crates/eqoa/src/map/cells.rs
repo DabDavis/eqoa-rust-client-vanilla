@@ -11,6 +11,20 @@
 pub const CELL: f32 = 2000.0;
 /// A tile's texels across.
 pub const TILE: u32 = 512;
+/// A tile's texels across with HD Map on (`settings::map_hd`; Heirloom 4576:
+/// on a 3440x1440 screen a 512 texel covered 2.25 pixels): 2.0 world units a
+/// texel, kept in a cache of their own (`hd_key`).
+pub const TILE_HD: u32 = 1024;
+
+/// The tile size the map draws and keeps now (`TILE_HD` with HD Map on).
+pub fn tile_px() -> u32 {
+    if crate::settings::map_hd() { TILE_HD } else { TILE }
+}
+
+/// The cache an HD Map's pictures are kept in: their world's own beside it.
+pub fn hd_key(key: &str) -> String {
+    format!("{key}-hd")
+}
 /// A cell's texels across in the overview.
 pub const OVERVIEW: u32 = 128;
 /// The overview's mip levels: down to a texel a cell, so a cell's region is

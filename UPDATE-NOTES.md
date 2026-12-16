@@ -5,6 +5,1426 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Graphics driver resets on Windows
+
+- When Windows resets the graphics driver while the game is loading something
+  with DirectX 12, the game now starts its graphics again and goes on. It used
+  to close.
+
+## 2026-12-16 · Web page in older browsers
+
+- The web page starts again in older versions of Chrome and Edge (before 121),
+  where it stopped with an error right after reading the disc. It draws with
+  WebGL2 there; updating the browser makes it faster.
+
+## 2026-12-16 · Weapons at character select
+
+- Weapons that come with the server, such as the Rimetalons, now show at
+  character select. They used to show as a question mark.
+
+## 2026-12-16 · Jal'Raeth robes and dyes
+
+- The Jal'Raeth knight's own metal shoulders no longer poke out through a robe
+  or over chest armor.
+- The cloth hanging below a Jal'Raeth now takes the color of its robe, or of its
+  leggings when it wears no robe, so a dye colors it too. Undyed white pieces
+  leave the cloth as it was.
+
+## 2026-12-15 · Skeletons in robes
+
+- A skeleton's robe now keeps swinging with its steps when the camera is
+  farther away. It used to freeze, and the legs walked through it.
+
+## 2026-12-15 · Blood count for vampires
+
+- If you have Feed, a blood icon now sits first in your buffs with the number
+  of Units of Blood you are carrying. It goes up as you feed, down as you spend
+  it, and shows 0 when you run out.
+- It is on by default. To hide it, turn off Options > Extended > HUD >
+  Status Windows > Blood Count. It needs the Buff Window on.
+
+## 2026-12-15 · Pet window and the group
+
+- With Controller settings, a pet window you've moved stays where you put it
+  when you join or leave a group. It no longer gets pushed down by the group
+  window. If you placed it while in a group, it may sit a little higher now:
+  move it once more and it stays. A pet window you haven't moved still goes
+  under the group, unless you've moved the group window away from it.
+
+## 2026-12-15 · Item comparison in your inventory
+
+- In the inventory's Bags view, comparing a piece of gear with many stats no
+  longer covers the item's name. As at the bank, the item keeps its top lines
+  and the stats that change come first.
+- When a comparison is too long to show in full, in your inventory or at the
+  bank, its last line says how many stats were left out.
+
+## 2026-12-15 · Focus mana, point popups and mercenary stats
+
+- The Focus Target bar shows its mana under its health when your focus is in
+  your group or raid, so you can keep an eye on one caster. It follows the
+  Power Bars setting.
+- New: Options > Extended > HUD > Status Windows > Point Popups. Turn it off
+  and a new training point or class mastery point is a line in your chat
+  instead of a window to close. It's on by default.
+- The mercenary menu has a Stats page: health, power, armor, stats and resists
+  of a mercenary that is out, on servers that send them.
+
+## 2026-12-15 · Mail: attaching from a full pack
+
+- The Attach list in Compose Mail no longer runs off the screen when you carry
+  a lot. It shows ten items at a time and scrolls: use the mouse wheel or up
+  and down, or left and right to jump a page. A count such as 25/93 shows where
+  you are in the list.
+
+## 2026-12-15 · Minimap in town
+
+- The minimap stays zoomed in the whole time you're in a town, indoors and out.
+  It no longer jumps out to the wide view as you walk between buildings or
+  close a window. It goes back to the wide view once you leave town.
+
+## 2026-12-15 · Windows graphics crash: DirectX 12 after it
+
+- On Windows with Vulkan, the crash "Trying to destroy a
+  SwapchainAcquireSemaphore that is still in use by a SurfaceTexture" could
+  still happen, for some players again and again. If it happens once, the game
+  now starts on DirectX 12 from then on, where it does not occur. Ray Tracing
+  needs Vulkan: turning it on again in Options tries Vulkan once more.
+
+## 2026-12-15 · Item comparison at the bank
+
+- At the bank's Bags page, comparing a piece of gear with many stats no longer
+  covers the item's name and stats. The item keeps its top lines, and the
+  comparison shows the stats that change first, as many as fit.
+
+## 2026-12-15 · Browser play on iPhone and iPad
+
+- In the browser, the game no longer stops on an iPhone or iPad when the camera
+  tries to take the mouse. Those browsers can't lock the pointer, so the camera
+  turns by dragging instead.
+
+## 2026-12-14 · Mythic Lord Nagafen's Cinder Brand
+
+- On Heirloom, a flame now points to the player carrying Cinder Brand.
+  If you see the countdown, move away from the raid before it ends.
+  Step out of the fire pool when it lands.
+
+## 2026-12-14 · Rime Mark in Icetomb
+
+- On Heirloom, a snowflake points to each player marked by the Named King.
+  If you're marked, move away from the raid before the countdown ends.
+  When the ice pool lands, step out of it.
+
+## 2026-12-14 · Buff tooltips
+
+- Hovering over a buff now shows its full name, time and controls even when
+  you move the bar to the bottom of the screen. This also fixes clipped
+  effect tooltips on group members and your target.
+
+## 2026-12-14 · Independent map tooltip
+
+- In both PC and Controller mode, use `/hud` to move, resize or pin **Map Tooltip**
+  separately from **Quick Bars**. Moving the bars leaves the tooltip in place.
+  Until you place the tooltip, it appears beside the minimap.
+
+## 2026-12-14 · Graphics presets, terrain, rain and material detail
+
+- In Extended > Graphics, Low leaves all four new effects off. Medium adds
+  Terrain Blending and Wet Surfaces. High also enables Material Detail.
+  Ultra adds Procedural Grass.
+- Your saved settings stay in place. Reapply a preset for its new values or
+  adjust individual options. Changing a preset option shows Custom.
+- In World, Terrain Blending softens transitions between ground textures.
+  Wet Surfaces darkens the ground in rain and adds a sheen that fades as it dries.
+- In Lighting & Shadows, Material Detail uses Dynamic Lighting and your
+  local textures to bring out surface detail and highlights.
+- In Foliage, Procedural Grass adds swaying blades on grassy ground.
+  Keep Foliage Shown above zero to see them.
+
+
+
+
+
+
+## 2026-12-14 · Walk Through Players
+
+- You can walk through players on your Ignore List even if you typed their names with different capitalization.
+- To walk through everyone, turn on **Walk Through Players** under Extended > Gameplay > Movement & Travel. It starts off.
+- In Heroic Raids you can always walk through other players. Your usual setting applies again when you leave.
+
+## 2026-12-14 · Auto-Cast for Alchemist potions
+
+- Turn on **Auto-Cast** for a potion recipe by right-clicking its quick-bar slot, long-pressing on touch, holding **○** or **E** for a second, or typing **/autocast** followed by the slot number.
+- You'll make another batch when the spell is ready and you have enough power and room. Brewing pauses when the stack fills and resumes when there's space. It leaves your target selected and never drinks or throws the potions.
+- If **/autocast** lists an old recipe as a buff, toggle that slot off and on once to switch it to potion making.
+
+## 2026-12-14 · Move and resize the Controller interface
+
+- Type **/hud** or turn on **Move HUD**. Press **L3** to toggle the cursor, move it with the left stick and hold **X** to drag a panel or its corner. Mouse and touch work too. Choose **Lock** when done.
+- Resize visible HUD pieces from 50% to 200%, including the quick bars, chat, target details and raid prompts. Use **Pin** to keep a piece in place. The map tooltip stays beside the minimap.
+- Open Inventory, the Spell Book or an item comparison while editing to move and resize it. Controller windows fit their contents so you can still see your selection. PC and Controller keep separate layouts.
+
+## 2026-12-14 · Search the Extended options
+
+- **New: Extended > Search...** (the last row of Extended's first menu). Type a few words, like "shadows" or "map", and you get every setting whose name, page or folder has them. Pick one and its page opens with that setting selected. Works with a keyboard, a controller's on-screen keyboard, or touch.
+
+## 2026-12-14 · HD Map
+
+- **New option: Extended > Map & Quests > Map > HD Map** (off by default). It draws the map's zone pictures at twice the detail, so the map stays sharp on large and tall screens and when zoomed in. The first time you open the map with it on, the zones are drawn again in HD and kept for next time. It uses more graphics memory, so leave it off on phones and older computers.
+
+## 2026-12-14 · Clicks land on the creature you click
+
+- **Clicking right on a creature's body now targets it**: its head, torso, arms and legs as they are drawn and animated. Before, a click on an arm or the edge of a body could miss, or pick a bigger creature standing beside it.
+
+## 2026-12-13 · The whole map sharp on big screens
+
+- On a large or wide screen, the edges of the map stayed grainy when zoomed in. It now keeps a sharp picture for every part on screen.
+
+## 2026-12-13 · The Named King's sacrifices
+
+- Target the King in Icetomb to see how many sacrifices he has absorbed. The gold number on the Sacrifice icon stays visible even with Debuff Icons and Buff Timers off.
+
+## 2026-12-13 · The map stays sharp on wide screens
+
+- **The map no longer flickers between sharp and grainy on wide screens**, and no longer causes pauses of about a second while it's open. On a wide window it kept throwing away detailed pieces still on screen and redrawing them; it now keeps every piece you can see.
+
+## 2026-12-13 · No more clicks on creatures right under the camera
+
+- **A creature right below or beside the camera, out of view, no longer catches your clicks.** Its clickable reach could stretch across the whole screen; it's now limited to a sensible size around creatures you can actually see.
+
+## 2026-12-13 · The quest tracker always shows your quest
+
+- **The quest tracker no longer shows only "+1 more"** when your quest has more lines than fit. It now shows as much of the quest as fits.
+
+## 2026-12-13 · Repair All shows its button
+
+- **The blacksmith's Repair All bar now shows the square button to press** instead of the letters "|s" in front of it.
+
+## 2026-12-13 · Clicks no longer pick players off screen
+
+- **Clicking a creature no longer sometimes picks a player who isn't on your screen.** A creature's clickable area now only counts where the creature actually stands and at its own size, so a click on Bruce Buffer gets Bruce Buffer. Bug reports also now always name the creature a click picked, wherever it was. A creature that has just left no longer leaves a clickable spot behind where it stood.
+
+## 2026-12-13 · Clicks no longer pick creatures far away
+
+- **Clicking a creature no longer sometimes targets a different creature far away** (a click on a treant picking a shriek in the distance, or a right click showing another creature's loot). A distant creature the game hadn't fully animated yet could catch clicks from almost anywhere on screen; it no longer does, so the creature under your pointer gets the click.
+
+## 2026-12-13 · Bug reports say what your last click hit
+
+- **A bug report now includes what your last click on a creature picked, and why the creatures near the pointer were or weren't picked.** If clicking a creature doesn't work, click it once, then file a bug report straight away: it helps track down the cause. Nothing else changes.
+
+## 2026-12-13 · Big creatures clickable all over, close up too
+
+- **A big creature (a treant, say) can now be clicked anywhere on its body, even close up, and a dead one anywhere on its corpse.** The last two updates still failed when the camera was near a large body, or over a large corpse lying lengthways: then only its head took the click. Clicks now meet the body itself in the world, however close the camera is.
+
+## 2026-12-13 · Clicking a big creature works with others around it
+
+- **Clicking a big creature's body now picks it even when other creatures, mercs or pets stand behind it.** With the last update, anyone standing behind a big creature could still take a click aimed at its body. Now the creature nearest to you under the pointer is the one picked. The clickable area also reaches a little further out on big bodies, to cover leaves, horns and limbs beyond the skeleton (a treant's crown, for one).
+
+## 2026-12-13 · Big creatures can be clicked anywhere on their body
+
+- **A left or right click now hits anywhere on a creature's body**, not only a narrow upright strip from its feet to its name. Large and long creatures (drakes, giants, horses and the like) had only a small clickable part, often around the ring at their feet, and it could take several clicks to find it. When a small creature stands in front of a big one, clicking on the small one still picks it.
+
+## 2026-12-13 · Enduring Energize can be an auto buff
+
+- **The Enduring Energize combat art can now be set to Auto-Cast**, kept up on your pet like the necromancers' pet buffs. Its description says it "heals" the pet over time, and the game read that as a pet heal (which it doesn't auto-cast) rather than as part of a buff. No other spell's auto-cast kind changed.
+
+## 2026-12-13 · No more freezes when a crowd comes into view with a texture pack
+
+- **With a texture pack on, a crowd coming into view no longer freezes the game for a second or more.** Dyed, tinted and trimmed armour is made from the pack's textures by recolouring them, and the game made every such piece in sight in the same frame, at the pack's full size: in a busy camp that could be 20 to 40 large textures at once, over 200 MB in one frame, and with several windows open the frame rate fell to single figures. Now each piece shows the game's own texture first and turns into the pack's a moment later, a few a frame, within the same allowance the pack's other textures already keep to. The glow of an aura on armour trim waits the same way.
+- Without a texture pack nothing changes.
+
+## 2026-12-13 · The page keeps going when a tablet's graphics reset
+
+- **The web page no longer stops with "wgpu error: Validation failure."** When a browser's graphics reset under the game (seen on an iPad), the browser could refuse a call just as it happened, and the page stopped with a crash report. Now that is handled like any other graphics reset: the graphics are made again and the game goes on.
+
+## 2026-12-12 · Damage shields cast on a target can be auto buffs
+
+- **Bladecoat + can now be set to Auto-Cast as a buff.** A damage shield cast on someone ("damages those who strike you") was read as an attack because of its damage, so it couldn't be made an auto buff. Now it is kept up like your other buffs. The level 60 epic's Shield of 1000 Needles is read the same way. No other spell's auto-cast kind changed.
+
+## 2026-12-12 · No crash report on closing the game (Windows)
+
+- **Closing the game on Windows no longer reports a crash.** Since the last build, quitting could leave a "threads should not terminate unexpectedly" crash report behind, offered again at the next start. Nothing was lost in play: it happened only as the game was already closing. It came from the new helper cores that pose characters in crowds, which Windows stops before the game has finished closing; the game no longer waits for them then.
+
+## 2026-12-12 · More of your processor at work in crowds
+
+- **Crowded places draw more frames a second on Windows, Mac and Linux.** Each frame, every character and creature near you is posed: its skeleton set to where its animation is at that moment. The game did that on one core of your processor. Now up to four cores share that work. On a test laptop at Freeport's docks it took about 40% off that part of the frame and about a tenth off the whole frame.
+- Nothing looks or moves differently: each pose is worked out exactly as before, just on another core, and everything around it still happens in the same order.
+- In a browser and on Android the game keeps to one core, as before.
+
+## 2026-12-12 · Faster in crowded towns
+
+- **Busy places like Freeport's docks draw more frames a second.** Every creature near you is set on the ground each frame. That check had been testing each one against every other character and every piece of ground in the area. Now it first skips the ones that are clearly too far away to touch. On a test laptop this took about a third off that work and roughly a tenth off each frame in a crowd.
+- Nothing looks or moves differently: everything the check skips is something it would have passed over anyway.
+- The game also stopped looking for a 2002 disc file on every frame when you play with Frontiers art.
+
+## 2026-12-12 · Combat Text: Split Rows
+
+- **New option: Extended > Combat > Damage Numbers > Combat Text.** Classic is the game's numbers, floating over whoever was hit. **Split Rows** puts them in two rows beside your character instead: on the left, the damage and heals you do to others; on the right, the damage and heals that land on you, your own heals on yourself included.
+- In Split Rows each new number starts at the bottom of its row and pushes the older ones up, so none cover each other, and up to 40 can show at once (Classic shows 32). The rows stay put when you turn the camera, in first person too, and keep your Number Colors and Number Sizes.
+- **Move the rows with Move HUD** (`/hud`): they show up as "Your Hits" and "Hits on You", and can be dragged and resized like any other piece.
+
+## 2026-12-12 · Icetomb: the Frost Breath is outlined in red
+
+- **In the Icetomb raid, the Named King's Frost Breath now has a red outline on the ground,** like Cinder Brand's, so the area it will hit is easy to see.
+
+## 2026-12-11 · Downloads for Windows, Linux and Android are back
+
+- **The Windows, Linux and Android downloads went missing this afternoon.** They are back, and a game that could not update will now.
+
+## 2026-12-11 · Repair All at the blacksmith
+
+- The blacksmith's **Repair All** button shows the total in tunar and repairs every repairable item you wear or carry. Click or tap it, or press Square.
+
+## 2026-12-11 · Auto-cast takes Boot and other attacks
+
+- **The warrior's Boot can be set to auto-cast.** So can Punt and the Flurries (Flowing, Pulsing and Staccato) and Pandemonium, which auto-cast couldn't tell were attacks.
+- **Rend, Slash and the Glorious taunts (Taunt, Provoke, Bait, Goad, Incite) are now used as attacks.** Auto-cast took them for buffs or heals. If one of yours was already on auto-cast, turn it off and on again.
+
+## 2026-12-11 · DPS Meter Lines works with quests tracked
+
+- **The DPS meter shows the number of rows you pick in DPS Meter Lines.** With quests on your screen it was held to about three rows, whatever the option said. Now a number you pick comes first, and the quest tracker uses the space above it. The meter's usual place holds 9 to 11 rows; for 15 or more, drag the meter somewhere with more room with Move HUD.
+- Left at All, the meter now takes whatever space your tracked quests aren't using.
+
+## 2026-12-11 · Improved Water at Spider Mine
+
+- Improved Water now covers the gently sloped part of the Spider Mine river, closing the sharp seam in its reflections.
+
+## 2026-12-11 · Android: a crash when the graphics restart
+
+- **Android: the game no longer closes when the phone resets its graphics.** It tried to draw on the screen a second time before letting go of the first, which Android refuses, and the game stopped. This was the crash report ending in NATIVE_WINDOW_IN_USE.
+
+## 2026-12-10 · Icetomb raid warnings
+
+- The Red Queen's calls appear above the action, including when chat is hidden. Rime pools and the Named King's final Frost Breath show their outlines on the floor.
+- The full encounter is offered through Test Heroic Raids on Heirloom after the matching server update.
+
+## 2026-12-10 · The macro (quick chat) editor opens in the PC interface
+
+- **Holding a direction on the quick-chat menu (Z) opens its editor again in the PC interface**, where you rename a choice, change its line or put it on a spell bar. If you had resized or pinned the Quick Chat window, the editor opened outside the window, so all you saw was a scroll bar. The Quick Chat window now always grows to show its branch menus and the editor, and keeps where you put it, its zoom and its pin; it no longer has a resize grip, as it sizes itself.
+
+## 2026-12-10 · Max Brightness and Saturation
+
+- **Two new picture settings under Options > Extended > Graphics > Display, below Brightness.**
+  - **Max Brightness** (50 to 100%, a point at a time) sets how bright the world's white gets, as a share of your display's own white. Turn it down if bright skies, snow or sand are too glaring, on an HDR monitor especially. The game draws a standard (non-HDR) picture, so it can't name a brightness in nits: on an HDR display, Windows' "SDR content brightness" is the 100%, and this dims from there.
+  - **Saturation** (0 to 200%, a point at a time) makes the world's colours stronger or softer: 100% is the game's colours, 0% is black and white, 200% twice as vivid.
+- Both work with Brightness, Edge Smoothing and Glow, and change only the world: the HUD, windows and names keep their colours. At 100% each changes nothing, and costs nothing.
+
+## 2026-12-10 · Were forms are drawn without armour, as on live
+
+- **A player in a were form no longer has their armour stretched over the animal's body.** On live, were forms showed no armour; here pieces of chest, legs, robes and helms were pulled over the werewolf, the lion, the bear and the others, and looked awkward. Every were form (Werewolf Form and Wolfwere, Ratwere, Lionwere and Lionesswere, Bearwere, Gatorwere, and the feral, dire, sabretooth and primordial forms) is now drawn in its own hide: no armour, robe, helm, cape or armour glow. What you hold is unchanged, and your armour comes back the moment the form ends.
+- A lizardman in their own body still wears their armour, even though the primordial gator form uses the same body.
+
+## 2026-12-10 · Helms fit a gnoll's neck
+
+- **A helm on a gnoll now sits over its neck instead of sinking into it.** The gnoll's thick neck and mane came out through the back and sides of every helm, and a chain helm's mail hung inside the neck. Helms on gnolls are now a little wider and deeper and sit slightly higher and further back, so the neck is inside each helm and the chain helm's mail lies on it. Other races' helms are unchanged.
+
+## 2026-12-10 · Move the Target Details card in the Controller interface
+
+- **Move HUD now moves the Target Details card in the Controller interface too** (the card that opens when you target yourself or a player and press Square). Turn on Move HUD (Extended > HUD Layout), target someone, and drag the card where you want it; it stays there. The card shows while Move HUD is on, so you don't have to hold Square while you drag it. It keeps its size, as before. The PC interface already worked this way.
+
+## 2026-12-10 · The inventory's resist preview matches your character sheet
+
+- **An item's resists now preview the figure your character sheet will show once you wear it.** Since the server began sending resists the way the sheet adds them up, the inventory's "now -> worn" line added the item to a raw base and showed nonsense such as a +10 fire resist helm reading -30. It now starts from the sheet's own figure and adds what the item changes, including the share of resist an item's Wisdom gives (a seventh of it), so the same helm reads 7 -> 17. Merchants' and the blacksmith's previews say the same. Other stats are unchanged.
+
+## 2026-12-10 · Weres & Vampires quest filter
+
+- **The map's Quests list has a new filter, Weres & Vampires**: the quests of the wolf, bear, rat, lion and gator were lines, the werehunters' and the vampires', and the quests that lead to them.
+- On a quest's card, a quest of one of those lines now says so, for example *Starts the ratwere line* on its first quest and *Part of the ratwere line* on the rest, whichever filter is on. (This needs the server's update too; until then the filter shows every quest.)
+## 2026-12-10 · No more yellow lines along edges under the torches
+
+- **Fixed: since today's soft lamp shadows, thin yellow or orange lines could show along the edges of steps, ledges, slabs and pillars,** often as a dashed line across a dark floor (Icetomb's raid arena, with its fires below the floor, showed them everywhere). This only happened with Traced Light on and Light Shadows traced. Where a surface no torch could reach met a surface facing a torch, the pixels along the edge took the torch's full light, straight through the rock.
+- Those edges now trace their own shadow, as they did before the soft shadows came in, so the lines are gone. Everything else looks the same: the soft lamp shadows are unchanged in Guk and Freeport.
+
+## 2026-12-10 · The Icetomb arena has its own music
+
+- **The Icetomb raid arena plays its own song: "Carol of the Bells (The Black Crown)".** It starts when your arena introduction ends (at once if you have already seen it) and plays while you are in the arena, in a fight and out of one, in place of the battle music. It stops when the Named King falls or when you leave.
+- It follows your **Music Volume** (and Master Volume), as the battle music does, so it is as loud or as quiet as you have the music, and silent with the music off. With **Battle Music** set to None it does not play either.
+- The song is downloaded the first time you enter the arena (about 5 MB) and kept for next time. Until it is in, the battle music plays as before.
+- It needs the server's new update. A PlayStation 2 keeps its usual music.
+
+## 2026-12-10 · Auto Target Swap leaves you targeting yourself
+
+- **Fixed: with Auto Target Swap on, targeting yourself to heal or buff yourself in a fight was swapped straight back to the creature or duel opponent hitting you,** so a heal meant for you went to them instead (a cleric's heal landed on her duel opponent). Auto Target Swap now never takes your target off yourself; a friend you target (a merc, a group member) is still swapped for your attacker as before.
+
+## 2026-12-10 · Create User Name asks only a user name, a password and an e-mail
+
+- **Create User Name no longer asks for your name, address, birthday or gender.** When the game could not get the server's own account pages (a phone or a browser whose update did not come through, for example with the server set to an address instead of eqoaclassic.com), it showed the disc's old form, with first and last name, country, postal code, birth date and gender, and wouldn't go on until they were filled in. Those fields are now greyed out: the cursor and taps skip them, nothing is checked or sent from them, and the help beside the form says they are not needed.
+- **The e-mail address is needed to make the account.** It becomes your account's address, and the server sends a link to it to verify your account. Create Account with the e-mail left empty now says so instead of making an account without one.
+- With the server's own account pages (the usual case), the form is as before; only an empty e-mail is now caught. Accounts that already exist are not asked anything.
+
+## 2026-12-10 · Your spells, abilities and quick chat are back
+
+- **Fixed: after today's earlier update, a login came in with an empty spell book and ability bars, and the L2 quick-chat menu showed four "?" instead of your lines.** Nothing was lost: your spells, abilities, quest list and quick-chat lines were all still on the server, but the game stopped reading them when you entered the world. Update (or reload the page) and log in again, and they are all there as before.
+
+## 2026-12-10 · Santa's sleigh stays on the sand
+
+- **Fixed: Santa's sleigh sometimes floated over Santa's head** by Freeport's Christmas tree, with Santa standing on the sand under it instead of at the reins. It could happen when you logged in, or came back from character select, near the tree: if the sleigh reached you a moment before the list of decorations did, the game treated it as a creature for that moment and stood it on top of itself, a step higher each frame. It then stayed up there until you walked away from it or closed the game.
+- The sleigh now stays where the server puts it, and Santa stays at the reins.
+
+## 2026-12-10 · No flash of light when the camera comes back through a ceiling
+
+- **With Dark Places on Torches Only (Traced Light on Bounce), a room no longer flashes too bright when your camera comes back through its ceiling.** A far camera can pass through a few ceilings it doesn't bump into, such as the icy ceiling over Icetomb's altar room. While the camera was on the other side, the lighting adjusted itself to the dark cave or the sky it saw there, so when it came back the room was lit for that other place and took most of a second to settle: 85% too bright in Icetomb's altar room, and a flash every time the camera bobbed through.
+- The game now checks each frame whether something solid stands between your character and the camera. While it does, the lighting keeps the room's own brightness, so the room comes back exactly as it was.
+- While the camera is in the same place as your character, nothing changes, to the pixel. Freecam is left as it was, and what the camera shows while it is outside the room is unchanged.
+
+## 2026-12-10 · Hold R2 and press Square to change chat tabs
+
+- **With a controller, hold R2 and press Square to go to the next chat tab.** Each press moves on to the next tab you have set up (Extended > UI > Chat Tabs), or the next chat window you have pulled out on its own, and after the last it goes back round to Main. It is the same as holding C and pressing Tab on a keyboard. Let go of R2 and the chat closes as before.
+- If an item link's window is open, Square while holding R2 still turns its description's page, as before.
+- Without chat tabs nothing changes.
+
+## 2026-12-10 · Soft lamp shadows: no more hard squares of light in Guk
+
+- **Torches and lanterns cast soft-edged shadows** with Ray Tracing, Light Shadows and Traced Light on. Each lamp's shadow used to be cut by a single ray to one exact point, so its edges were as sharp as a knife. A lantern hung beside an opening or a wall's corner painted straight-edged rectangles and wedges of light across the room, and where many lanterns overlap (Guk's blue lanterns) the walls were cut into flat steps of blue with straight edges. A lamp's flame is now a small glowing ball: a shadow's edge fades out over a width that grows the farther it falls from what casts it, the way a real flame's does. Every shadow is still there, a lantern's own frame and bracket included; the hard lines are gone.
+- **Faster too.** Torches and lanterns no longer send a ray from every pixel on screen: Traced Light traces their shadows at its own half size, gathers them over a few frames and smooths them without crossing an edge. In Guk with every lighting option on, a frame went from about 17 ms to 14.5 ms in the lantern room and from 22 ms to 16.5 ms in the next (an RTX 5070 laptop); outdoors, with fewer lamps, about the same.
+- Your own light, spell lights and glowing weapons keep their sharp shadows (they move, so they keep a ray of their own at every pixel), and characters' bodies take every lamp's shadow as before. A wall or floor just turned into view takes a moment to soften.
+- Without Traced Light, or with Light Shadows off, nothing changes.
+
+## 2026-12-10 · Bestiary pages turn with the arrow keys
+
+- **The bestiary's pages now turn with the keyboard's left and right arrows**, and Escape or Backspace closes it. Before, the arrows went to walking, so only a controller's d-pad or a click on the "<" and ">" of the page line could turn a page.
+
+## 2026-12-10 · Dungeon introductions
+
+- A configured instance can show a camera tour and fight title on your first entry. Your tour starts when your arena is loaded. Use Escape, Start, Triangle or the on-screen Skip control to return to your character. The party can pull once everyone has finished or skipped.
+- For cutscene authors, /scenemark captures the camera position and look point. Cutscene Studio can render the tour with the native client’s Ultra lighting, effects and game font. During a tour, local lighting and weather follow the camera. Icetomb’s tour reveals Tunare in the lower chamber, then The Named King and his glowing ice axe on the upper dais. Ice fog stays visible as the camera moves.
+
+## 2026-12-10 · Auto-cast: Corrupt is a buff
+
+- **Auto-cast no longer fires the necromancer's Corrupt at your enemy.** Its description ("your strikes drain the enemy's health and power to you") read as an attack's, so an auto Corrupt was cast at the foe. A proc that works through your own hits is now kept up on you as a buff, as the server treats it.
+
+## 2026-12-09 · Light Shadows, Sun Shadows and Round Shadows cost less, same picture
+
+- **Light Shadows cost about a third of what they did where characters are around, and the picture is exactly the same, to the pixel.** Each light's shadow is drawn as six views around it, and every character near a light was drawn into nearly all six, because the game only knew a rough box round each character, padded on every side so it would cover any pose. The game now works out where each character's body can actually be in its current pose, and draws it only into the views it can really appear in. On Freeport's docks with every lighting option on, the lights' shadow drawing went from about 2,300 drawing commands a frame to about 750.
+- **Sun Shadows and the main picture use the same tighter boxes**, so a character just off the edge of the screen, or of a sun-shadow layer, is no longer drawn there.
+- **Round Shadows** (the soft round shadows under characters) do less arithmetic for each character: the game now works out only the few body points the round shadow actually reads, and only for characters close enough to get one.
+- Together, on Freeport's docks with every lighting option on, the processor's work per frame fell by about 15% (14.3 ms to 12.2 ms on an RTX 5070 laptop, the same on a laptop's built-in graphics, by day and walking at night), about 69 to 82 frames a second where the processor is the limit. With an upscaled texture pack the gain is the same and the pack's memory and uploads don't change.
+- Nothing else changes. Every shadow, character and light looks exactly as before.
+
+## 2026-12-09 · Lighting holds still: fewer speckles, flicker and dancing shadows
+
+- **Traced Light on Bounce no longer speckles or shimmers.** Walls, floors and dim rooms lit by bounced light used to boil with small blinking specks, worst where light comes in through a gap or off a bright patch. Each spot's light is now smoothed against how noisy it really is, so the specks are gone while the dark edges where a wall meets the floor stay as they were. A still view settles to the same brightness as before; it just stops twinkling (5 to 7 times less frame-to-frame flicker in our test spots).
+- **Holiday light strings no longer make shadows dance.** As a string's bulbs twinkled, the light it casts slid back and forth along the string, so every shadow near it swung while nothing moved. The light now stays where the string is, even when all of one colour's bulbs go dark at once (Freeport's gate by night), and holds at about the bulbs' average brightness while they twinkle.
+- **With Ray Tracing, glowing weapons and spell lights no longer make shadows crawl.** A glow swaying in an idle stance moved its light a little every frame, and every shadow it cast crept back and forth. Its light now holds its place until it really moves, as Light Shadows' maps already did.
+- **Your own lantern's shadows no longer crawl as night falls, indoors or in the rain** (Light Shadows without Ray Tracing). Its shadows were redrawn every frame while its light grew.
+- **No more hard line across the ground in sun shadows** where they switch to a coarser level of detail (Sun Shadows without Ray Tracing). The two levels now blend over a short band.
+- **Torches Only's eye adjusts at the same speed at any frame rate.** It adjusted four times slower at 30 frames a second than at 120.
+- Painted Fill and Sky Light keep their look. With these options off, nothing changes.
+
+## 2026-12-09 · Quest filters on the map
+
+- **New: the map's Quests button opens a list of quest filters**: All Quests, **Spells**, **Armor**, **New Places**, **Epic & Path**, **Hunt & Gather**, and Hide Quests. J on a keyboard and R3 on a pad open it too; up and down move through it, Enter (✕) or a click picks a row, Escape (△) or J closes it. A line under the map's title then names the filter, for example *Quests: Spells*, and the filter is kept for next time.
+- With a filter on, the map and the minimap mark only that kind of quest: Spells, quests that give your class a spell or ability; Armor, quests that give you armor or a shield; New Places, quests that open travel to a new place (the Plane of Disease, the Plane of Sky, Zaoran Plateau and the rest); Epic & Path, the 30, 40 and 49 path quests, the tank exemplars and the level 60 epics; Hunt & Gather, the hunt and gather quests.
+- **Each filter also marks the quests that lead to those**, the earlier quests of the same chain, and their card says where they lead, such as *Leads to Further Training (level 3)* or *Leads to travel to the Plane of Sky*. A quest that opens a place says *Opens travel to ...*.
+- **The next quest of each chain shows before you can take it**: if you have finished the level 30 path quest and are not level 40 yet, the level 40 path quest is marked, faded, and its card says *For level 40: not yet*. A quest that needs no earlier quest shows this way when it is within ten levels of yours. A filter also shows quests below your level that you haven't done, not only those near it.
+- On a server without filters the Quests button shows or hides the quest marks as before. All Quests is exactly the map you had.
+
+## 2026-12-09 · Higher frame rates where many characters are around, same picture
+
+- **More frames a second in busy places, and the picture is exactly the same, to the pixel.** On a gaming graphics card the game is usually held back by the computer's processor rather than the card, and this cuts the processor's work for each frame.
+- **Characters, NPCs and pets behind you or off the side of the screen are no longer drawn into the picture.** Before, every character within view distance was drawn every frame, even the ones the camera could not see. They still cast their shadows and show in the water as before. On Freeport's docks with every lighting option on, each frame now sends about a third as many drawing commands, and the frame rate went from about 57 to about 75 on an RTX 5070 laptop.
+- **Sun Shadows draw only what can cast a shadow into your view**, and only the part of each shadow layer your view can use. On a laptop's built-in graphics the sun's shadows cost 20 to 40% less: in Neriak, from about 3.8 ms of each frame to about 2.3 ms.
+- Nothing else changes. Characters you can see are drawn exactly as before.
+
+## 2026-12-09 · A Mercenaries menu, and hiding other people's mercs
+
+- **Every mercenary option is now in one place: Options → Extended → Mercenaries.** It has two pages:
+  - **Visibility**: Others' Mercs, Group Mercs, Raid Mercs (see below), then **Merc Names** (was under HUD → Name Plates) and **Mercs in Raid List** (was under HUD → Group & Raid).
+  - **Numbers & DPS Meter**: **Mercenary Numbers** (was on the Game page of Options), the **Merc Damage** and **Merc Heals** number colours (were under Combat → Damage Numbers → Number Colors), and the DPS meter's merc options, renamed for their new page: **Hide in DPS Meter** (was "Hide Mercs") and **Own DPS Meter Rows** (was "Mercs as Own Rows").
+- Your settings carry over: nothing you had set changes, only where you find it.
+- **Others' Mercs, Group Mercs and Raid Mercs**, each Shown or Hidden:
+  - **Others' Mercs** (Hidden to start, as the server already had them): mercenaries hired by players who are not in your group or raid. This is the `/hide mercs` and `/show mercs` commands as an option: changing it sends the command for you when you close Options, and typing either command changes the option to match. **If you had typed `/show mercs`, set Others' Mercs to Shown once.**
+  - **Group Mercs** (new, Shown to start): your group members' mercenaries.
+  - **Raid Mercs** (new, Shown to start): mercenaries in your raid's other groups.
+  - **Your own mercenary is always shown.**
+- A hidden mercenary isn't drawn at all: no body, gear, shadow or name, and its spells, swings and sounds don't play. Your clicks go through it to whatever is behind, and you walk through it. You can still target a hidden group or raid mercenary from the group window or the raid list, to heal or buff it.
+- The Mercenaries menu only appears on servers that have mercenaries.
+
+## 2026-12-09 · Texture packs: sharper compressed textures, and an 8 GB memory choice
+
+- **Compressed texture packs look much closer to the pack itself.** With Pack Compression on (or on Auto with a pack too large for your graphics card's memory), a pack's textures are now kept as BC7 instead of BC3. They take the same memory, a quarter of the uncompressed size, with far less of BC3's blocky colour and banding: on a 4x test pack, about 7 to 8 dB closer to the original.
+- **See-through edges stay exactly as the pack made them.** Leaves, fences and other cut-out textures keep their solid and clear parts exactly, so no holes or new speckles appear where the old compression kept them too.
+- The first time each texture is compressed it takes longer than before (it is then kept in the game's cache folder, so it is quick every time after). Textures you already had cached as BC3 are compressed again once, as you come across them.
+- **Pack Memory has an 8 GB choice** (Extended > Graphics > Texture Packs), shown as **8 GB (Heavy)**: it lets a large upscaled pack keep far more of its textures in your graphics card's memory, so fewer are let go or drawn smaller. It is heavy on graphics memory and meant for cards with 12 GB or more; the page says so beside it. Auto stays the default, and is unchanged.
+- On a graphics card with less room, a size you pick is held to what the card can spare (its memory less a quarter, at least 2 GB, for the game's own drawing, but never less than Auto would give), and shared between game windows open together; the page then says how much, such as "Heavy: 6144 MB on this card" on an 8 GB card.
+- Choosing 8 GB does not turn Pack Compression's Auto off for a large pack: a pack over 4 GB is still compressed, so the extra memory holds more of it.
+
+## 2026-12-09 · Less processor work each frame in busy places, same picture
+
+- **The game asks a little less of your computer's processor each frame where characters are around, and the picture is exactly the same, to the pixel.** Every frame, each character's position and pose, and those of what it wears and holds, go to the graphics card, along with the moving parts of the scenery (flags, boats and the like). Before, each went on its own, through a small buffer made and thrown away every time: on Freeport's docks, about 120 a frame. Now a frame's all go together, in one.
+- On Freeport's docks with every option on, each frame takes 2 to 4% less of the processor's time: about 0.4 ms less on an RTX 5070 laptop and 0.2 to 0.3 ms less on a laptop's built-in Radeon graphics. On a gaming graphics card the processor is usually what holds the frame rate back, so that time goes to more frames a second.
+- **Upscaled texture packs are unaffected**: their textures load as before, and the pack keeps everything it kept. With a 4x pack on, the frame time falls by the same 2 to 4%.
+- The downloaded game only (PC, Mac, Linux and Android): the browser page already sends these its own way and is unchanged. Nothing else changes.
+
+## 2026-12-09 · Character Reflections: characters reflect in the water
+
+- **New option: Character Reflections** (Extended → Graphics → World, under Improved Water; Off by default, on in the **Ultra** graphics preset, and it needs **Improved Water** on). Characters near the water, you, other players, NPCs and pets, are reflected in it, upside down under the waterline, swaying with the ripples: a foot at the waterline holds still while a head sways.
+- With it on, the water reflects the way real water does, and the way most games draw it: how much it reflects depends only on the angle you look at it. Looking down into it you mostly see into the water (your legs, the sand); looking across it, it turns into a mirror. So someone wading farther out shows a clear reflection, while your own, seen from the camera above and behind you, stays faint, as it would in real life. The open water far out also mirrors the sky and the shore more strongly than before.
+- Everything shows in the one reflection, nearest first, so the shore, a pier and the characters line up as they should. A reflected character is lit as the character is, by the sun, and at night by the lamps around it.
+- It works with or without Ray Tracing. Characters swimming are under the water, so they have no reflection. The desktop game only for now; the browser page draws Improved Water as before. Off, the water is exactly as it was.
+
+## 2026-12-09 · Ray Tracing on AMD Radeon cards: no more black screen
+
+- **Fixed: on AMD Radeon graphics, Traced Light on Bounce turned the picture black** within a second or two (the Ultra preset turns it on). A rare ray hitting a sliver of a triangle came back with no usable direction on Radeon cards, and that one bad spot spread across the whole screen. Such rays are now skipped, and Bounce on a Radeon looks the same as on other cards. Nothing changes on other cards.
+- **Fixed: a crash entering the world with Ray Tracing on** when the graphics driver had just reset. The game now recovers and carries on, as it already did elsewhere.
+- **Fixed: on a card that can ray trace but doesn't support Traced Light, having Traced Light or Traced Reflections saved in your options** (from the Ultra preset, say) **stopped the game as you entered the world.** Ray Tracing now runs on its own there.
+
+## 2026-12-09 · Wisps cast as wisps
+
+- **Wisps now cast with the will o' wisp's own animations**, the ones the world's wisps use, instead of a human's. Before, the spell's glow gathered where a hidden human's hands would be, below the wisp, and the wisp just bobbed along with the human's head. Now the glow gathers on the wisp itself, and the wisp draws back and darts forward as wild wisps do when they cast, then settles back in place. A Wisp that is hit flinches as a wisp too.
+- The wisp also floats gently as wild wisps do while you stand or walk, where before it was still.
+- **Weapon swings are unchanged**: a Wisp's weapons still swing as a human's, and a combat art's glow stays on the blade.
+- You see this on your own Wisp and on other players' Wisps. A Wisp in another form (an illusion) casts as that form, as before.
+
+## 2026-12-09 · Auto Weapon Swap works with Auto-Cast
+
+- **Auto Weapon Swap now works for abilities that Auto-Cast uses**, not only ones you press yourself. With both on, an auto-cast bow ability takes up your first weapon set with a bow, and an auto-cast blade ability takes your blade set back up, just as pressing them does.
+
+## 2026-12-09 · Group targeting in a raid skips other groups' mercs
+
+- **In a raid, the group target key (`~` on keyboard, L1 on a controller) no longer steps through every other group's mercenary.** It cycles you, your group (your own merc included), the raid's other players in sight and your pet, so you get back to your own group quickly.
+- This follows **Mercs in Raid List** (Options > Extended > UI > Group & Raid). Off, the default, hides the other groups' mercs from the raid list and from this key. On shows them in both again.
+- You can still target any merc by clicking it, or its row in the raid list when shown. Tab and R1 work as before.
+
+## 2026-12-09 · Show FPS in every client, under System
+
+- **New on PC, Mac, Linux and Android: Show FPS.** Turn it on in **Options → Extended → System → Performance** and your frames a second show in the top right corner of the screen, on the game's menus and in the world. It's off until you turn it on.
+- In the browser, **Show FPS** has moved to the same place (it was on Graphics → Display) and still shows on the status line under the game.
+
+## 2026-12-09 · Torches Only: torch light no longer cuts out or pops in
+
+- **Fixed: with Traced Light's Dark Places on Torches Only, a room could go black the moment you turned away from its torch.** Torches Only makes torches reach two and a half times as far, but a torch behind you or just off the edge of the screen was still being dropped by its old, shorter reach, even while it lit the wall in front of you. Turning in place in a cave or dungeon now keeps the room lit.
+- **Fixed: a torch-lit archway at the end of a long dark hall stayed black until you got close, then switched on.** Torches stopped giving light once you were 100 units away, where the game stops drawing their flames. With Torches Only that left far halls pitch black, so torches now keep lighting their surroundings from much further off, the way they already did with Painted Fill.
+- Painted Fill and every other lighting choice are unchanged, and outdoors at night looks the same.
+
+## 2026-12-09 · No more speckles on characters as they move under Bounce
+
+- **Fixed: with Traced Light on Bounce, characters' faces and hands were covered in moving dots and blotches** while they walked, ran or fought. Bounce builds its light up over many frames, which a moving body never gave it time to do. Characters now take their bounced light from the light all round them, the way they face, so they stay smooth as they move. The sun, torches and their shadows on a character are as before, and the rest of the world is unchanged.
+
+## 2026-12-08 · Three settings codes: options, UI and keybinds
+
+- **Copy Settings Code now copies your options only**: the Options window and the Extended settings. It no longer carries your HUD layout, window positions or keybinds, so pasting it never moves your screen around or changes your keys.
+- **New: Copy UI Code** copies your UI alone: HUD layouts, window positions and sizes, HUD and nameplate size, chat box layout, action bars and whether you play the PC or controller interface.
+- **New: Copy Keybinds Code** copies your keys, controller buttons and macros alone.
+- **Paste Settings Code** loads any of the three codes and changes only what that code holds. Find them all in Extended → System → Saving & Sharing.
+- Save to Account still saves all of it (options, UI and keybinds) together.
+
+## 2026-12-08 · Your own light no longer floods dark places at night
+
+- **Fixed: at night indoors, your own light lit up the whole room** and washed out everything around you (Guk, Klick'Anon, Blackburrow and other dark places). With Traced Light's Dark Places set to **Torches Only**, the torches indoors are made stronger, reach further and the view is brightened, and the light that follows your character at night was getting all of that too. It now shines just as it does outdoors at night. The torches and the daytime look are unchanged.
+
+## 2026-12-08 · Painted Fill without the blue sparkles
+
+- **Fixed: with Traced Light on Bounce and Dark Places on Painted Fill, the wall under an awning or canopy sparkled** (Freeport's gate by its violet braziers: blue specks that came and went, plain from across the square). Painted Fill adds the game's own painted light where a spot can't see the sky overhead, and how much of the sky a spot sees is now gathered over more frames, so the fill there is even and holds still. Under an awning that still lets some sky in, the fill is a little softer than before; caves and rooms are as they were.
+
+## 2026-12-08 · R2 Changes Channel shows the new channel right away
+
+- **Fixed: with R2 Changes Channel on, changing the channel looked like it did nothing**, most of all with chat tabs. Hold **R2** and press **right** or **left** on the D-pad to step through Say, Group, Shout and Guild. The "Chat Mode" line now shows at once in the chat box you're looking at, even while R2 is still held. Before, it stayed hidden until you let go of R2, and with chat tabs it went to the tab that gets Say lines. Turn the option on in Options > Extended > UI > Chat > **R2 Changes Channel**.
+
+## 2026-12-08 · Multiboxing is much lighter: windows in the back draw at 30
+
+- On PC, a game window that isn't the one you're playing in now draws **30 frames a second**, the game's own pace, instead of your screen's full refresh (144 or more on many laptops and handhelds). Three boxes on a handheld's built-in graphics went from pegging the graphics chip to using a small part of it each, so the machine stays cool and quiet. The window you're playing in is unchanged.
+- Autofollow and everything else in the back boxes work as before: 30 a second is the speed the game itself runs at.
+- This is **Slow in Background** (Extended → System → Multi-boxing), now **On by default**, and it now covers a window that's merely behind the one you're using, not just a minimised or covered one. Turn it Off in a window to keep that window at its full frame rate in the back.
+
+## 2026-12-08 · Chaotic Flux no longer starts a fight
+
+- **Casting Chaotic Flux on a friend no longer turns on your auto-attack.** The game had read its "chance to deal additional damage" as an attack spell; it is a buff now, for auto-cast and Mouseover Casting too.
+
+## 2026-12-08 · Glowing black marble sorts as a gem
+
+- **Glowing black marble now counts as a gem** in the bank's and bags' Gems and Crafting filters and their sort, like the Zaoran Plateau's other glowing gems.
+
+## 2026-12-08 · A red dot on the chat tab with a tell waiting
+
+- **A chat tab with an unread tell now shows a small red dot** in its top right corner, so a tell is easy to spot while another tab is open. Click the tab (or open it with **/tab**) and the dot goes away. Only tells and whispers to you light it; your own tells and the automatic AFK reply don't. Tabs with other unread lines still turn green as before.
+
+## 2026-12-08 · Form of the Mauler can be auto-cast
+
+- The shaman's **Form of the Mauler** can now be set to auto-cast like the other forms. Its description ("Changes your appearance, raising your STR...") had it taken for an illusion, which auto-cast leaves alone.
+
+## 2026-12-08 · First Person Body: see your own body in first person
+
+- **New option: First Person Body** (Extended → Gameplay → Camera, under Screen Shake; Off by default). In first person (**P**, or the wheel past the closest zoom) your own character is drawn round the camera, with what it holds: **look down** and you see your hands with your weapon and shield, your arms, your legs and your feet, and your legs stride under you as you walk; in a fight your arm and weapon swing up into the bottom of the view. Your head, hair and helm are left out, so nothing gets in the way, and your cape and your own name are hidden while you look out of your eyes.
+- With it on, the camera looks from your character's own face: a gnome or a dwarf sees from lower down and a troll from higher up than the game's first person, and the view leans a little forward as you look down, the way a head bows over the chest. Third person is just as it was.
+- In a form with no hands (a wolf, a mouse), first person stays as it always was. An illusion is seen from its own body's face, unless that body is much bigger or smaller than yours, when first person stays as it always was too. Off, first person is exactly the game's.
+
+## 2026-12-08 · Put your characters in your own order
+
+- **Move your characters up and down the character select list**, so the ones you play most can sit at the top. Highlight a character, then press **Shift+Up** or **Shift+Down** on the keyboard, **L1** or **R1** on a controller, or click (or tap) the **small up and down arrows** at the right end of its bar. The legend at the bottom shows the keys for your interface (L1 R1 Move, or Shift and the arrows on the PC interface), and you can click those too.
+- **The order stays**: it is kept for your account on each server, so it is the same the next time you start the game. New characters go at the bottom until you move them, and a deleted character simply leaves the list.
+- Moving a character never changes which one you play or delete: the game still picks the character you highlighted. Nothing changes until you move one, and the server sees nothing new.
+
+## 2026-12-08 · Compare Gear when you inspect a link, a merchant's or an auction's gear
+
+- With **Compare Gear** at **Always** (**Options → Extended → Gameplay → Loot & Inventory**), a piece of armour or a weapon you inspect outside your bags now shows the same comparison box beside it: its stats against what you are wearing in that slot, gains in **green** and losses in **red**. It works for an item **linked in chat**, a **merchant's** wares (and your own items when selling), and the **auction**: search results, your lots and your bids, and an item you are putting up from the bank.
+- It compares with exactly what wearing it would take off, as in your bags: a two-handed weapon against your weapon and off-hand together, a ring or an earring against a free slot or the one it would replace. Gear your class cannot wear says so at the top of the box.
+- At a merchant, **□** (Square, **Q** on the keyboard, or a click on the description) opens a piece of gear in the inspect window with its comparison, even when its text fits. With two links open on a 4:3 screen, the box shows beside the newer one; a wide screen shows both.
+- **Bags Only** (the default) and **Off** are unchanged: no box outside the bags.
+
+## 2026-12-08 · Phones whose graphics chip has small textures start again
+
+- Some phones' graphics chips (a PowerVR GE8320, for one) refused to start the game: it asked them for textures larger than they can make. It now asks each chip for what it has, and everything it draws already fits. Nothing changes on any device that started before.
+
+## 2026-12-08 · Personal Light: turn off the light round your own character
+
+- **New option: Personal Light** (Extended → Graphics → Lighting & Shadows, under Dynamic Lighting). The game hangs a warm light over your character at night and in storms, like a lantern. **On** (the default) keeps it as it has always been; **Off** turns it off, so the night, a dungeon or a snowstorm is lit only by the world's own light: the moon, torches, lamps and spells.
+- It works with every lighting: the game's own, Dynamic Lighting, and Traced Light (Sky and Bounce). It changes at once, and turned back on the light is there at once.
+- Only your own light goes. Torches, lamps, spells, glowing weapons and what other players wear still light as before.
+
+## 2026-12-08 · Traced Light: no dark half of the screen when you turn
+
+- **Fixed: with Traced Light on Bounce, turning the camera quickly darkened the side you turned toward**, often half the screen, with a hard slanted edge, on every frame of the turn. It showed most by night outdoors. In a dark room the same side went bright instead. The game traces its light just after drawing each frame, so anything a turn brings into view has no light traced for it yet, and it got a rough guess. The lower your frame rate and the faster you turn, the more of the screen that was. Now it gets the light the rest of the screen has for surfaces facing the same way, blended smoothly from the edge of what was already traced, and it settles into its own traced light a frame later. Sky Light gets the same fix.
+- Nothing changes with Traced Light off, and the extra work is small.
+
+## 2026-12-08 · Faster Light Shadows and Sun Shadows, same picture
+
+- **Light Shadows and Sun Shadows now cost less to draw, and look exactly the same, to the pixel.** The gain is largest on laptops with built-in graphics.
+- **Walking with your lantern, or near moving spell lights**, each moving light's shadows were redrawing the whole zone's ground six times every frame. They now draw only the ground near the light: about five times less work. On a laptop's built-in graphics in Freeport at night, the lights' shadows went from about 6 ms of each frame to about 1 ms.
+- **Towns with swinging lanterns, flags and other moving props** (Neriak above all): every light redrew every such prop in the zone, every frame. Each light now draws only the props near it. In Neriak the lights' shadows went from over 1 ms of each frame to almost nothing.
+- **Sun Shadows** draw only the ground each shadow layer covers: 10 to 25% less sun-shadow work.
+- Nothing changes with these options off.
+
+## 2026-12-08 · Graphics presets: Low, Medium, High, Ultra
+
+A new entry at the top of Options > Extended > Graphics sets every graphics option at once. It reads **Graphics: Medium** (or Low, High, Ultra), or **Graphics: Custom** once you change an option yourself. Open it, pick **Low**, **Medium**, **High** or **Ultra** and press again to apply. Your screen settings (Display Mode, Frame Rate Limit, VSync, Brightness, Field of View), Fog, the particle and ground fog styles, Dark Places, World Art and texture packs are never changed.
+
+- **Low:** everything off, for phones and built-in graphics: no plants, ambient effects or rain drops, the PS2's 24 characters and 24 spell effects.
+- **Medium:** Dynamic Lighting with sun and light shadows, Improved Sky, plants drawn twice as far that lean away as you pass, Texture Filtering 4x, 48 characters.
+- **High:** adds HDR Lighting, Glow (Halo), Ambient Occlusion, Edge Smoothing, Improved Water, twice the plants out to three times as far, 96 characters, and World Distance 1.5x.
+- **Ultra:** everything at its most: ray tracing with Bounce light and traced reflections (on a card that can trace rays), Texture Filtering 16x, shadows out to 1000, 204 characters out to 1000, every character at full detail, World Distance 3x (2x in a browser or on a phone).
+- **New installs start on a preset that suits the device:** Low on phones, built-in graphics and older browsers, Medium on other computers and browsers, High on strong graphics cards. Ultra is never picked for you. If you already play, nothing changes until you pick a preset.
+
+## 2026-12-08 · Dark Places: choose how caves and rooms look under Traced Light
+
+- **New option: Dark Places** (Extended → Graphics → Ray Tracing, under Traced Light; for its **Bounce** way). The game lit its caves, dungeons, Neriak and its rooms by painting light into their walls, which Bounce replaces with traced light. Choose how those places look: **Painted Fill** (the default) keeps the game's painted light there as a soft fill, dimmer in tight corners, with torches, braziers and your lantern traced over it, close to the colours you know; **Torches Only** lights them by their torches, braziers and your lantern alone, brighter and reaching farther, and your eyes adjust indoors: warm pools of light and real darkness between them. Under the open sky both look the same.
+- **Klick'Anon and Guk are a little softer under Torches Only**: Klick'Anon's pale stone glared yellow, and Guk's blue lanterns (which now light blue) flooded its halls, so in those two the lamps are a little weaker and reach a little less far, and your eyes open up a little less in the dark. Everywhere else Torches Only is unchanged. Walking in or out, the light changes over about a second.
+- Switching it takes effect at once, with no pause. It costs well under a millisecond a frame on an RTX 5070 laptop. Nothing changes unless Traced Light is on.
+
+## 2026-12-08 · World Distance
+
+A new option, **World Distance**, in Options > Extended > Graphics > World, under Fog. Retail by default.
+
+- The game loads the world round you in pieces, and each piece's ground and everything on it (trees, rocks, buildings) appears once you come within a set distance of it. **Retail** keeps the game's distance. **1.5x, 2x and 3x** load the land that many times as far out, so far hills, trees and buildings are already there instead of popping in as you walk toward them.
+- It shows most with **Fog** turned down. At the game's fog, the fog hides most of the extra land.
+- Farther costs more: 2x loads about four times as much land as Retail and 3x about nine times, which takes more graphics memory and can lower the frame rate. In the browser and on phones it goes up to 2x.
+- Loading screens take no longer: the farther land comes in round you just after.
+
+## 2026-12-08 · Freecam: fly the camera free for videos and screenshots
+
+- **Freecam**: press **F2** (or type **/freecam**) and the camera leaves your character to fly on its own, for videos and screenshots. **W/S** fly along where you look, **A/D** to the side, **the mouse** (hold a button and drag), **I/J/K/L** or **the right stick** look round, **Page Up/Page Down** go straight up and down, **Shift** goes slower, and the **wheel** gives a nudge forward or back. A controller's left stick flies it too.
+- It goes **28 away from your character in every direction**, enough to rise 4 to 5 bodies over Freeport's walls, and **never through a wall, a floor or a roof**.
+- **Your character is not protected**: it stands where you left it and anything that attacks it hits it as always. Keep an eye on it.
+- A notice at the top of the screen says how to leave: **F2 again or /freecam**. **H** (Hide UI) hides the notice with the rest of the screen for a clean picture. Dying, zoning or being moved away ends Freecam and brings the camera back. F2 can be moved, or put on a controller button, on the Controls page (F1).
+
+## 2026-12-08 · Blue lanterns light the stone round them
+
+- **The blue lanterns now cast blue light** (Guk's, the jungle camp's in Tunaria, the Archons' in the Rathe). With Dynamic Lighting on, each one lights the walls and floor round it in a deep blue. Before, their light was faint and hardly showed on the stone. With Traced Light on Bounce, Guk was black round its lanterns, with only the glass glowing. Nothing changes with Dynamic Lighting off, and torches, braziers and the bluish lamps of the north light as before.
+
+## 2026-12-08 · Improved Sky
+
+A new option, **Improved Sky**, in Options > Extended > Graphics > World, off by default. It keeps the game's sky (its pictures, its colour for each hour and place, the sun, the moon and the stars) and shades it, so the sky no longer looks like a single flat colour:
+
+- **A gradient:** the sky is deeper overhead and paler toward the horizon. At sunrise and sunset it turns warmer low on the sun's side and a little darker on the far side. The sun and its glow look just as they always have.
+- **Distant land and sea fade into the sky's own colour** at the horizon, so there is no line where they meet. Improved Water's reflections show the same sky.
+- **A layer of clouds:** the game's own clouds again, nearer and drifting more slowly, which gives the sky depth, in storms too. There are fewer at night.
+- **At night:** fainter stars that twinkle and thin out toward the horizon, a soft halo round the moon and a faint band of far stars.
+
+## 2026-12-08 · Traced Light: no more line across the shrubs
+
+- **Fixed: with Traced Light on Bounce, a line across the screen cut every shrub, grass tuft and mushroom in two**: white below it, dark blue-grey above it. It followed the camera, and showed most on hillsides that rise above the camera. Small plants were lit as if their sunny side faced away whenever they stood higher than the camera, so above the camera's height they got no sun. Plants are now lit from above wherever the camera is, as the game always lit them.
+
+## 2026-12-08 · Glow: Halo or Full, and holiday lights that don't wash out
+
+- **Glow now has two looks** (Graphics > Lighting & Shadows > Glow: Off, Halo, Full). **Halo** puts the glow round bright things and not on top of them: the moon keeps its craters, and bulbs, fires and spells keep their colour with a soft light round them. **Full** is Glow as it was: the glow over bright things too, so the moon's lit side and anything near white goes solid white. If you had Glow on, you now have Halo; pick Full to get the old look back.
+- **Holiday lights with HDR Lighting on**: each string of lights now lights what's round it as one light, a little past full at most. Before, each of a string's six colours lit it separately, all on the same spot, and HDR Lighting turned the cloth, counters and people under the lights white (the bank booth in Freeport, anyone wearing a String of Lights). Without HDR Lighting nothing changes.
+
+## 2026-12-08 · No more flickering sky at a storm's edge
+
+- **Fixed: the sky, the low sun and the far hills flickering between two looks** where a storm's area ends, for example on the shore north of Freeport at dusk while a sandstorm blew in the desert next door. Even a storm's faintest edge switched on its whole look (fog close in, the low sky all fog colour, the sun dulled), so a few steps back and forth flipped it on and off, and the water's reflections with it. It happened with every graphics setting, ray tracing on or off.
+- **A storm now comes in as it grows:** its fog, its low sky and its fading of name plates build up with its strength, the whole of it from a light storm. Light, moderate and heavy storms look as before; their edges and the first seconds of their fade-in are gentle now, and the Weather slider below 100% thins a light storm's look too.
+
+## 2026-12-08 · No more stripes on the swarm and other faint effects
+
+- **Fixed: fine vertical stripes over the Red Swarming Death, weapon glows, dust, smoke and ground fog.** With Particle Style or Ground Fog Style at PS2 (the default), the game blends these faint effects the way the PlayStation 2 did, including its dither: a fixed grid that makes some pixels a shade brighter than the ones beside them. On a TV the picture's blur hid that grid. On a computer screen it showed as stripes, more so since Render Scale was taken out (its x2 smoothed them away). The grid is now smoothed the way a TV did: the effects keep the same dim PS2 look, without the stripes.
+
+## 2026-12-08 · Traced Light without the sparkles
+
+- **Fixed: with Traced Light on Bounce, the ground, walls and trees sparkled at night** wherever many lights were about (Freeport's holiday lights round the well, a crowd's glowing weapons, auras and strings of lights, a town's torches): small bright specks that came and went over every lit surface. The light the lamps bounce off the world is now gathered steadily: the same light, without the specks.
+
+## 2026-12-08 · Render Scale taken out
+
+The Render Scale option (x2 and x4) is gone from Graphics > Image Quality: it was too heavy for most machines. If you had it on, the game now draws at its normal size, which is much faster. For smoother edges, use Edge Smoothing and Texture Filtering on the same page.
+
+## 2026-12-08 · Ray Tracing works after the game fell back to DirectX 12
+
+- **Fixed: Ray Tracing, Traced Light and Traced Reflections did nothing on some cards that can trace.** If the game had ever stopped while starting on Vulkan (closed during start-up, a driver update, a crash), it switched to DirectX 12 for good to be safe. The game's DirectX 12 can't trace rays, so every ray tracing option stayed off, and the menu wrongly said "This card cannot trace".
+- **Now, when Ray Tracing is on and the game is on DirectX 12, it checks whether your card can trace with Vulkan.** If it can, the game remakes its graphics on Vulkan once, like after a driver reset, and keeps Vulkan for the next starts. If Vulkan fails again, the game goes back to DirectX 12 as before and doesn't try by itself again; turning Ray Tracing off and on tries once more.
+- **The menu says why ray tracing isn't running:** "Needs Vulkan; tries it" on DirectX 12, "Needs Sun Shadows on" or "Needs Dynamic Lighting" when those are off, and "Vulkan failed; Off, On retries" after a failed try. Traced Light and Traced Reflections say "Needs Ray Tracing on" only when Ray Tracing is off.
+
+## 2026-12-08 · The Extended menu, reorganised
+
+Every option is still there and keeps what you set; many are in a new place, sorted by what they change, and some have clearer names.
+
+- **Eight folders** in place of Graphics, UI, Other, Touch Controls and Multi-boxing settings: **Graphics**, **HUD**, **Chat**, **Map & Quests**, **Combat**, **Gameplay**, **Touch Screen** and **System**. No folder lists more than nine pages, and every window's title says where you are, for example "HUD > Action Bars" or "Combat > Damage Numbers".
+- **Graphics**: Display, Image Quality (Render Scale, Texture Filtering, Edge Smoothing, Mipmaps), Lighting & Shadows (every row that needs Dynamic Lighting is now on its page, under it, and Glow is next to HDR Lighting), Ray Tracing (its own page, right after Lighting & Shadows), Effects (Spell Effect Limit, Particle Style, Ambient Effects, Ground Fog Style and Weather), World (Fog, Improved Water, World Art), Foliage, Characters, and Texture Packs (Textures and Texture Cache together).
+- **HUD**: HUD Layout, Size & Sharpness, Action Bars (every spell, utility and item bar row, Hotkey Label Size and Spell Cooldowns), Status Windows (Buff Window, Buff Timers, Stat Window, Faction Tracker), Group & Raid (Pet Buffs is next to Group Buffs), Target (Target of Target, Target Level, Debuff Icons) and Name Plates.
+- **Chat**: Chat Window (every chat box row, its sizes included) and Chat Tabs. **Map & Quests**: Map (Minimap Scroll Frame is here now), Quests (Quest Helper, Quest Tracker and the overhead quest marks) and Minimap Colors.
+- **Combat**: Casting & Targeting, Attacks & Weapons, **Damage Numbers** (a folder: Number Sizes and Number Colors, the merc colours with the rest) and DPS Meter. **Gameplay**: Camera, Movement & Travel (A/D Keys is here now) and Loot & Inventory (Auto-Loot is here now).
+- **System**: Updates & Loading, Saving & Sharing (Auto-Save Settings, Shared Shortcuts and the four Settings Transfer rows, which were under Other) and Multi-boxing.
+- **Master Volume, Playback Device and Sound in Background are on the game's own Sound page** (Options → Sound), under its four rows: all the sound in one place.
+- **Touch Screen** is listed on phones and once you've touched the screen; a computer that has never been touched doesn't list it.
+- **Reset HUD Layout, Reset Touch Layout, Reset DPS Meter and Rebuild Pack Cache ask twice**: the first press says "Press again", the second does it. Moving off the row cancels.
+- **Sizes show their unit in the value** ("HUD Size 120%") instead of in the name, where it fits beside the name.
+- **Renamed** (the old name in brackets): Display Mode (Display), Frame Rate Limit (Frame Rate), Characters Shown (NPC/PC Display), Draw Distance (NPC/PC Distance), Round Shadows (Shadows), World Art (Art), Foliage Shown (Flora), Ambient Effects (Environment), Ground Fog Style (Ground Fog), Particle Style (Particles), Spell Effect Limit (Spell Effects), HUD Art Filter (HUD), Text Filter (Text), HUD Size (HUD Scale %), Name Plate Size (Nameplate Size %), Overhead Quest Marks (Quest Markers: it was always the ! and ? over heads), Camp & Coach Markers (Map Markers), Mercs in Raid List (Raid Mercenaries), Pet Buffs (Pet Effects), Group Buffs (Group Effects), Merc Names (Mercenary Names), Show on New Message (Wake on New Chat), Type in Chat Box (Inline Keyboard Chat), R2 Changes Channel (R2 Channel Switch), Walk Through Pets (Pets Pass Through), Shared Shortcuts (Same Shortcuts), Auto-Save Settings (Auto Save Options), Slow in Background (Slow When Not Focused), Playback Device (Output Device), Reset HUD Layout (Reset HUD), and on Touch Screen Stick Size, Button Size, Opacity, Edge Margin, Move Controls and Reset Touch Layout. Overlapping Names and Mercs in Raid List now say On and Off.
+
+## 2026-12-08 · The browser page enters the world again
+
+- The browser page stopped as you entered the world after tonight's update ("time not implemented on this platform"). It enters as before now.
+
+## 2026-12-08 · Ray tracing: sun and lamp shadows, Traced Light, Traced Reflections
+
+- **New option: Ray Tracing** (Extended → Graphics → Ray Tracing, its first row). With Dynamic Lighting and Sun Shadows on, the sun's shadows are traced by your graphics card's ray tracing hardware instead of drawn into shadow maps: crisp at every distance out to the fog, no blocky or shimmering edges, and trees' leaves cast their shapes. With **Light Shadows** on too, fires, braziers, lanterns and your own light cast traced shadows as well: every light in reach (not only the nearest eight), and none of the six shadow maps a light used to draw.
+- **New option: Traced Light** (under Ray Tracing; needs it on). **Sky** keeps the game's own picture and darkens its painted light where the sky is hidden: under eaves and trees, in alleys and doorways, at the foot of walls. **Bounce** lights the world as light really travels: the sun, the sky and the lamps, and one bounce of each off whatever they hit, in place of the light painted into the zones. It works with Light Shadows on.
+- **New option: Traced Reflections** (under Traced Light; needs Ray Tracing and Improved Water on). The water's reflections become real rays through the world: palms, posts, walls and people standing beside the water show in it even when they are off the screen or hidden behind something, and far shores reflect too, not only what stands within a few steps. Where what it mirrors is on the screen, the reflection is the game's own picture of it.
+- **Speed** (an RTX 5070 laptop on Freeport's docks, while playing): traced shadows run as fast as the shadow map (about 140 frames a second each), drawing nothing extra where the shadow map draws the scene four more times every frame; Traced Light runs about 120. On a slower card or a busier scene the difference may be larger: if frames matter most, keep it off.
+- Needs the desktop game on a card that traces rays (NVIDIA RTX, AMD RX 6000 or newer, Intel Arc); the browser can't. Turning Ray Tracing, Traced Light or Traced Reflections on remakes the game's graphics once a run, like after a driver reset. The very first time, your card also prepares their shaders, which can take 20 seconds or more; the game keeps them, so later runs and updates take a fraction of a second. Each is off by default: nothing changes unless you turn it on.
+- **Fixed: on a laptop with two graphics chips**, after the game remade its graphics (a driver reset, or the options above), it now stays on the fast chip instead of moving to the built-in one.
+
+## 2026-12-08 · No freeze entering the world after an update
+
+- **Fixed: the first time you entered the world after each update, the game froze for a few seconds** while your graphics driver prepared the game's shaders all over again (with Dynamic Lighting, the shadows and Improved Water on, about 5 seconds on an RTX laptop). The game now keeps its prepared shaders itself, so after an update only the ones that changed are prepared again. Turning one of those options on for the first time still takes a moment, once.
+- This works where the game draws with Vulkan (most NVIDIA and AMD cards). The game's cache folder holds a few megabytes for it (`eqoa-rs/pipelines`, beside the texture packs' cache); deleting it is safe.
+
+## 2026-12-08 · The browser page's heading
+
+- On eqoaclassic.com the browser page is now headed **EQOA Classic: play in your browser**, and its first line says it is a fan-made client for *EverQuest Online Adventures: Frontiers*. Nothing else changes.
+
+## 2026-12-07 · Loot rolls stay up when you die
+
+- **Fixed: dying took your Need Before Greed rolls away.** The black death screen covered the roll windows, and your controller did nothing until you came back to life, so a roll could run out while you lay dead.
+- **Now the roll windows stay on top of the death screen**, and you can answer them while dead: click Need, Greed or Pass, or hold R2 and press right on the controller (C and the right arrow on the keyboard), as when alive.
+- The windows stay up through your respawn and any zone change, until you choose or the roll's time runs out.
+- With a server update, logging back in (or reconnecting) also brings back any roll you have not answered yet.
+
+## 2026-12-07 · Auto-cast keeps your first ability first
+
+- **Fixed: auto-cast sometimes skipped your first auto ability at the start of a fight** (for example True Shot or Manticore Tail) and used the next one first. As a creature came into range, auto-cast fired a step before the server counted it in range. The server refused it, auto-cast waited 3 seconds to try that ability again, and the next one went first.
+- Auto-cast now measures range the way the server does, so the first ability on your bar fires as soon as the server will take it. It also reaches large creatures from as far as the server lets you, so melee abilities fire on them from where you stand.
+- Auto heals on group members use the server's measure too.
+
+## 2026-12-07 · Click Target of Target to target it
+
+- **Click the Target of Target bar to target what it shows.** A left click or a tap on the bar (Extended → HUD → Target → Target of Target) targets your target's target: the player a monster is hitting, or the monster a friend is fighting. Where you moved or resized the bar, the click works there.
+- A click anywhere else works as before.
+
+## 2026-12-07 · The new-version notice no longer stops you
+
+- **"A new version is ready" is now a small notice at the top of the screen**, as on the browser page, instead of a big window in the middle. It no longer takes your keys, your controller or the camera: you keep moving, fighting and casting while it is up.
+- **Click or tap Restart now** to play the new version (you sign in again), or **Later** to put it away for half an hour. Scroll its list of what is new with the mouse wheel over it, or drag it.
+- **Or ignore it**: it goes away by itself after a minute, and the new version starts the next time you start the game anyway.
+- Extended → System → Updates & Loading → Update Notices still turns it off.
+
+## 2026-12-07 · Take your settings to another device
+
+- **New: Settings Transfer** (Extended → Other → Settings Transfer). Move your options, HUD layouts, keys and macros between the computer, the browser and your phone, or to another account.
+- **Save to Account** keeps this device's settings on the server, under PC, Controller or Touch. **Load from Account** picks one of the saved ones ("PC - Dec 7"): press ✕ once, then ✕ again to replace your settings with it. Each kind of device keeps one save, and saving again replaces it.
+- **Copy Settings Code** puts the same settings on the clipboard as a code. **Paste Settings Code** opens a box: paste a code and press Enter to load it. Codes work on any server. Android can paste a code but not copy one: use Save to Account there.
+- **Your graphics stay as they are.** Loading never changes this device's Graphics settings (shadows, lighting, frame rate, fog and the rest), so a phone never gets a gaming PC's shadows. Your sound output device stays too. Your login, server, character quick bars and map waypoints never move either.
+- Save to Account and Load from Account need a server update; until the server has it, they say "Not on this server".
+
+## 2026-12-07 · Auto-cast keeps long buffs for their whole length
+
+- **Fixed: auto-cast recast a long buff every minute** (for example Panther's Alacrity, 30 minutes). If the buff had once dropped early, for example at a zone change, auto-cast took that short time as the buff's length. Every early recast then stopped it from ever seeing the full length, so it kept recasting every minute.
+- With the Buff Window on, auto-cast now goes by the time left that the server reports, and recasts a buff only in its last 6 seconds. With it off, auto-cast works as before.
+
+## 2026-12-07 · Auto Weapon Swap
+
+- **New option: Auto Weapon Swap** (Extended → Other → Combat, under Weapon Swap Back). Off by default.
+- **On, an ability picks up its own weapon from your weapon sets.** Use a bow ability while holding your blades and the first weapon set with a bow is taken up, then the ability goes off; use a blade ability next and the first set holding that kind of blade comes back. The earliest set on the bar wins (set 1 before set 2, and so on). An ability that needs empty hands uses Bare Hands.
+- Only your weapon sets are used, never other weapons in your bags. If no set holds the right weapon, the ability is refused as before.
+- With Weapon Swap Back on too, pressing the set the ability took up puts back what you were holding.
+- Weapon sets can change at most once every quarter second, by a press or an ability.
+- Needs a server update; until the server has it, the option does nothing.
+
+## 2026-12-07 · Four new picture options
+
+All four are off unless you turn them on, and with them off the game looks exactly as before.
+
+- **Texture Filtering** (Extended → Graphics → Video, after Render Scale): Off, 2x, 4x, 8x or 16x. Ground, roads and floors seen at a slant stop shimmering and crawling as you move. Surfaces you face straight on look as they always have. Higher numbers smooth steeper slants and cost a little more.
+- **Edge Smoothing** (Video, after Texture Filtering): softens the jagged stair-step edges on walls, trees, fences and characters, for much less than Render Scale costs. Names over heads stay sharp.
+- **HDR Lighting** (Extended → Graphics → Lighting, after Shadow Distance): needs Dynamic Lighting on. Spells, glowing weapons and fires can now light characters and things brighter than their own colour, fading softly toward white instead of stopping flat. Sunlight and your own light stay as they were, and anywhere no light is that strong looks the same as before.
+- **Glow** (Lighting, the last row): the brightest things on screen (fires, spells, the sun, brightly lit spots) give off a soft glow. Names over heads don't glow. With Edge Smoothing or Glow on, names are drawn over spell effects instead of under them.
+
+## 2026-12-07 · Capes on hunched races
+
+- **Capes now lie down a hunched back.** On a race whose back leans forward to its shoulders (most of all the ratman), a cape used to stand up behind it like a board, its collar well off the shoulders. It now comes down the back as it does on a human.
+- **Capes no longer sink into the ground** on races with low hips (the ratman, the kobold, the aviaks): the bottom of the cape now ends at the feet.
+
+## 2026-12-07 · Buy all available ranks of a mastery
+
+- **New choice when you buy a mastery rank: Buy all available ranks.** In Class Mastery, open a rank you can buy and press Buy: when the mastery has more ranks after it and your points pay for at least two, you get three choices, **Yes**, **Buy all available ranks** and **No**. Buy all buys that rank and then the ranks after it, one at a time, while the window shows "Buying mastery...".
+- It buys only the ranks whose requirements you met when you made the choice. If the ranks it buys raise a stat (or your points spent) enough to open a further rank, that rank is left for you to buy yourself. Example: 100 base CHA meets Beauty 1 and 2, so it buys those two, even if they raise your CHA to what Beauty 3 needs.
+- It stops at the first rank you can't buy or can't pay for. Master Classes and removing a mastery keep the usual Yes/No question.
+
+## 2026-12-07 · Improved Water
+
+- **New option: Improved Water** (Extended → Graphics → World, last row). Off by default, the game's water as it always was.
+- **On, lakes, rivers and the sea come alive**: small ripples move across the water, the sun glints on them, the water reflects the sky and the walls, docks and hills beside it (most when you look along it), and it fades into the sand where it is shallow, with a little foam at the shore.
+- Only flat water surfaces change; waterfalls, lava, slime and swamps look as before. Swimming and everything else play the same.
+- It is built to cost little: the rest of the world draws exactly as before, and the extra work happens only while water is on screen. Turning it on, the zones around you pick up the new water one at a time over a second or two.
+
+## 2026-12-07 · Hide mercenary names
+
+- **New option: Mercenary Names** (Extended → UI → Name Plates, the last row). **Show** draws every mercenary's name as before. **Hide Others** hides other players' mercenaries' names and keeps your own's. **Hide All** hides every mercenary's name, yours too. The "<Name's Mercenary>" tag under the name goes with it.
+- Pets, players and creatures keep their names whatever you pick. You can still target a mercenary, and the target window still shows its name.
+
+## 2026-12-07 · No crash when the graphics card refuses a piece of the world
+
+- **The game no longer stops with "Buffer with 'group vertices' label is invalid" (or 'group indices').** When the graphics card turns down a piece of the world (most often short of memory, around a texture pack or just after the game got its graphics back), the game now makes its graphics again in place, as it does after a driver reset, and goes on. If it happens again within a minute, the game handles it as it already handles a driver that keeps resetting.
+
+## 2026-12-06 · Two dyes for the Swarming Death
+
+- **The Red Swarming Death takes two colours: one for its cloud, one for the little face and hands inside it.** The Pet Groomer asks which to dye (the cloud, the face and hands, or both), and each keeps its own colour: dye only the face and the cloud stays as it was.
+- **A dyed face and hands now show their colour.** Before, a dye on them only darkened them, and a blue or green one made them all but vanish; now they glow in the dye's colour, as faint as they always are.
+
+## 2026-12-06 · Spell Effects: more spell visuals at once
+
+- **New option: Spell Effects** (Extended → Graphics → Lighting, after Particles). A slider from 24 to 96 sets how many spell visuals can play at once. The default is 64.
+- **24 is the PS2's own numbers**: spells look exactly as they do on a PS2, which shows 24 at a time, so in a busy fight some spells show no visual.
+- **Above 24** more spells show at once, with more particles, and your own spells come first: when every place is taken, your spell replaces the oldest of someone else's, and in a crowded fight other players' effects thin out before yours do. 96 shows the most and costs a little more of your computer's time.
+- On a server that supports it, setting it above 24 also lets the server send a few extra PC-only spell visuals.
+
+## 2026-12-06 · The Windows graphics crash, round two
+
+- **The graphics crash on Windows with Vulkan** ("SwapchainAcquireSemaphore ... still in use by a SurfaceTexture") could still happen in rarer cases after the earlier fix today. Where it would have crashed, the game now sets up its graphics again and keeps going.
+
+## 2026-12-06 · Another graphics crash fixed
+
+- **Fixed a crash when the graphics driver resets** ("RenderBundleEncoder::finish ... Parent device is lost"), seen on AMD cards. The game now recovers its graphics and keeps going, as it already did when it noticed the reset first.
+
+## 2026-12-06 · A graphics crash on Windows fixed
+
+- **Fixed a crash on Windows with Vulkan** ("Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture"). After the graphics driver hiccupped, resizing the window, alt-tabbing or the game recovering its graphics could crash the game. It now rebuilds the window's drawing surface instead.
+
+## 2026-12-06 · Mercenaries below Inventory
+
+- **Mercenaries** now appears directly below **Inventory** in the main menu on servers that offer it.
+
+## 2026-12-06 · No rain at character select
+
+- **Logging out in a storm no longer leaves the rain and wind playing** at the character select screen and the server list.
+
+## 2026-12-06 · Stack counts on buff icons
+
+- **A buff or debuff that stacks now shows its count on its icon**, at the top right in gold, in the Buff Window (Extended → UI → HUD → Buff Window). The Mythic Sky Twins' hardening is the first to use it: each raider's effects show each twin's colour and stacks.
+
+## 2026-12-05 · Auto-cast knows more attacks and heals
+
+- **Auto-cast now treats these as attacks:** Melodic Blades, Suffocating Sphere, Caltrops, and the rogue's Rush, Assault, Mug and Ambush.
+- **Auto-cast now treats Bind Wounds and Wild Growth as heals.**
+- A slot already set to auto keeps its old setting: right-click it twice (off, then on), or type `/autocast <spell> attack`.
+
+## 2026-12-05 · Auto-cast knows the bard's armor debuffs
+
+- **Clashing Verses, Crashing Verses and Jarring Verses are attacks to auto-cast**: they go at your foe in a fight, not at you or a friend as a buff. The same goes for Heavy Arms and Lumbering Arms. A slot already set to auto keeps the old setting: right-click it twice (off, then on), or type `/autocast Clashing Verses attack`.
+
+## 2026-12-05 · No crash from a stylus or mouse on Android in the browser
+
+- **The browser game no longer stops on some Android phones and tablets** when a stylus, or a mouse connected to the phone, lifts without a button change.
+
+## 2026-12-05 · No crash after the graphics card resets
+
+- **The game no longer crashes right after recovering from a graphics reset** (a driver reset, a sleep and wake, a browser's graphics restart). Every creature is rebuilt on the new device at once.
+
+## 2026-12-04 · Optional second item quickbar
+
+- Set **Extended → UI → HUD → Item Quickbars** to **2** for four extra slots. Open an item's **Prepare** menu to choose a slot in **Bar 2**. Your second bar's assignments are saved per character on the device. In `/hud`, drag **Utility Bars** to move both bars together.
+
+## 2026-12-04 · A separate filter for raid chat
+
+- **Raid** has its own filter under **Extended > UI > Chat Tabs**. Raid chat goes to Main until you assign it to a tab.
+
+## 2026-12-04 · Mercenary roster menu
+
+- On mercenary-enabled servers, open **Mercenaries** between Character and Inventory. Browse your three mercenaries with the arrows or L1/R1. Stance, Movement and class-specific Mode are on the overview; Build contains tags, path information, pets, earned were forms, names and armor visibility. Spellbar and Gear open the existing mercenary windows. Mouse, touch and controller use the same choices.
+
+## 2026-12-04 · Texture packs load gradually on creatures
+
+- Texture pack files and cache entries load in the background. Creatures can appear with the game's own textures while their replacements upload over several frames. When a pack changes, nearby zones update one at a time using their existing geometry. Bug reports include texture pack settings and can show whether a freeze happened while updating creatures or textures.
+
+## 2026-12-04 · Auto-cast knows debuffs
+
+- **Debuffs such as the shadow knight's Malice now count as attacks for auto-cast**, not buffs.
+
+## 2026-12-04 · Crash reports keep the first error
+
+- When the game hits two errors at once, the crash report now keeps both instead of only the second, so we can see what actually went wrong.
+
+## 2026-12-04 · Auto-cast knows curses and taps
+
+- **Shadow knight curses and taps now count as attacks for auto-cast**: Pain Touch, Deadly Grasp, Death's Embrace, Harm Touch, Tap Strength and the Blood- taps. Before, only their Combat Mastery versions (such as Pain Touch +) did.
+
+## 2026-12-04 · Place your touch controls
+
+- On Android or a mobile browser, turn on **Options > Extended > Touch Controls > Layout > Move Touch Pad**, then return to the game.
+- Drag either joystick or any individual button to where your thumb rests. Pinch with two fingers to resize the controls.
+- Tap **Save** to keep the layout and lock it for play. **Cancel** restores your last layout. **Reset** previews the default positions and sizes.
+
+## 2026-12-04 · Long item text is in pages
+
+- **An item window with more text than fits now says "Page 1/2" at the bottom**, with an arrow on each side. Before, it said "Wheel for more 11/14", which was easy to miss.
+- **Click or tap the right arrow for the next page, the left arrow to go back.** Clicking the words "Page 1/2" also goes to the next page, and back to the first after the last.
+- The mouse wheel turns a page a notch. On a phone or tablet, drag up or down over the text. On a controller, **□** still turns the page, and its button shows beside "Page".
+- A creature's details window (right-click a creature) uses the same pages.
+
+## 2026-12-04 · The map names Tunaria's dark corner
+
+- **The dark block in the bottom left of Tunaria's full map is now labelled "Frontiers".** That corner is where the Dead Hills lie. They have a map of their own (press **Places** on the full map to see it), so Tunaria's map leaves the corner dark. The other dark edges are open sea and stay unlabelled.
+
+## 2026-12-03 · Find camps for your level on the map
+
+- **The full map has a new Level button** (or press **L** with the map open). Type a creature level, such as 44, and press Enter. Every XP camp with creatures of that level lights up in gold with its name, even zoomed out, and the other camps fade. A line under the map's title says how many camps are lit.
+- Press Level again to change the level. Clear the box and press Enter to turn the filter off.
+- On a controller, type **/camplevel 44** in chat to set it, or **/camplevel** on its own to clear it.
+
+## 2026-12-03 · The bank compares gear on hover
+
+- **The bank's Bags view now compares gear when you point at it.** Point the mouse at an item on either side and its description shows, with the comparison against what you're wearing under it, the same as in your inventory's Bags. Before, the bank only described the item you had clicked, and never compared it.
+- **Gear you can't wear is now darkened and framed in red**, in the bank's Bags view and in your inventory's Bags view, so the items that matter to you stand out. The red tint it was meant to have never showed.
+
+## 2026-12-03 · Auto target can leave a friendly target
+
+- **New: Options → Extended → Combat → Auto Target Swap** (off unless you turn it on). With Auto Target on, it moves your target off a friendly one, such as your mercenary, a group member or a merchant, when a creature attacks you. It targets the nearest creature that is hitting you.
+- A creature that is hitting only your group or your pet doesn't pull your target away, so a healer stays on the friend they are healing. A creature you have targeted is never swapped.
+
+## 2026-12-03 · Auto-cast heals your group
+
+- **Clerics, druids and shamans: a heal set to auto-cast now heals your group too.** It goes to whoever is lowest below half health: you, a group member, or your mercenary. It skips anyone out of the heal's range, and anyone who already has that heal over time on them.
+- A group heal set to auto-cast fires when anyone in your group drops below half health, not only you.
+- Don't want this? Turn off **Options → Extended → Combat → Auto-Cast Group Heals**, and your auto heals go back to healing only you. Other classes' auto heals still heal only themselves.
+
+## 2026-12-03 · The minimap keeps the dungeon view
+
+- **The minimap no longer flips to the surface map in dungeons open to the sky in places**, such as the ruins just inside Guk. Once it shows the dungeon's floors, it keeps them until you have been out under open sky for about 5 seconds (it was 2).
+
+## 2026-12-03 · Undead nukes count as attacks
+
+- **The cleric's and necromancer's undead nukes now count as attacks** (Disrupt Death, Torment Death and the others whose text reads "Magical energy assaults undead creatures"). Auto-cast and Attack With Abilities now start your auto-attack with them, just as with any other nuke.
+- **An ability you set to auto-cast as an attack** (**/autocast <name> attack**) now always starts your auto-attack when it fires, whatever its text says.
+
+## 2026-12-03 · Auto-cast starts your auto-attack
+
+- **An attack ability set to auto-cast now starts your auto-attack**, the same as pressing it yourself, when Attack With Abilities is on (Extended > Other > Combat). Before, an auto-cast Disrupt Death, nuke or strike left your auto-attack off.
+
+## 2026-12-03 · Size the minimap's tooltip
+
+- **The minimap's tooltip shows the full card again**: a quest giver's quests, what they say and their rewards, a camp's levels and drops, a coach's routes. Today's one-line tooltip is gone.
+- **Make the tooltip bigger or smaller.** Turn on Move HUD (**/hud**, or **Options → Extended → HUD Layout**). A sample **Map Tooltip** card shows beside the minimap. Drag one of its corners to resize it, from 50% to 200%. The whole box scales, text included.
+- The tooltip still opens beside the minimap, level with the mark under your pointer, so it can't be moved. Its size is saved with your HUD layout, and **Reset** puts it back to 100%.
+
+## 2026-12-02 · Chat text size
+
+- **Make the chat text bigger or smaller.** **Options → Extended → UI → Chat** has a new **Chat Text Size** row. Each press of left or right changes it by one, from 14 to 32. The game's size is 21.
+- It changes every chat window at once: the main chat box and any tabs you have pulled out into their own windows, and the line you type in. The rows grow or shrink with the text, so long lines wrap to fit, and Chat Rows still decides how many lines show.
+- It works with a controller and on a computer, and it is saved with your other options.
+
+## 2026-12-02 · Quick chat on your spell bars
+
+- **Put any quick chat line on a spell bar** and use it like a spell: with its key, a click, or ○ on a controller. Good for emotes, /follow and the things you say often.
+- To add one, open the quick chat (**Z**, or **L2** on a controller) and hold the line's direction to edit it. Choose **Put on Spell Bar** (under **Done**). Then click an empty slot on your spell bars or press that slot's key. On a controller, select the slot with the d-pad and press **○**. **Escape** or **△** cancels.
+- A macro gem shows as a blue gem with the line's name on it. On a computer, hold it down for two seconds to pick it up, like a spell gem. Then click another slot to move it, or right-click away from the bars to take it off. Putting the same line on its slot again also takes it off.
+- Macro gems only go on empty slots. If you memorize a spell onto a macro gem's slot, the spell takes it.
+- Type **/macrogem** to list your macro gems, or **/macrogem clear 3** to take gem 3 off. Macro gems are saved for each character on this computer. The server doesn't keep them, so another computer won't show them.
+
+## 2026-12-02 · Sort your bank
+
+- With **Inventory Style** set to **Bags** (**Options → Extended → UI → Inventory**), the bank's **Items** page has a new **Sort** button under **Filter**. Click it, or press **○** on a controller, to go through **Bank Order**, **A-Z**, **Z-A** and **Type**. The bank remembers your choice.
+- **Type** puts gear first, grouped by where it is worn from head to feet (helms together, chest pieces together, legs together, boots together and so on, then weapons, shields and held items), A-Z within each group. Then come quest items, then gems, then everything else.
+- Quest items are the game's best guess: items a quest asks for, and NO TRADE items that are not food, drink, potions, scrolls or crafting parts.
+- Sorting only changes how the bank is shown to you. Nothing moves on the server, and taking an item out works as before. The inventory's side of the bank page keeps your **Bag Sort**.
+
+## 2026-12-02 · Dyes show on the swarm pets
+
+- **A dyed Red Swarming Death now shows its dye.** It is drawn as a cloud of particles, so the Pet Groomer's dye had almost nothing to colour; now its swarm takes the dye's colour. The same goes for the other swarm-bodied pets. A very dark dye gives a dim, dark swarm rather than an invisible one. Other pets look as before.
+
+## 2026-12-02 · Spell buttons that stayed dark
+
+- **A spell button no longer stays dark after its recast.** Sometimes, after a lag spike or a moment with the game in the background, a button kept its dark lock after the spell was ready again (it still cast). Now the lock clears on its own about a second after the recast ends.
+
+## 2026-12-02 · Freezes named in bug reports
+
+- **A bug report (F3 or /bug) now tells the GMs about your recent freezes**: if the game stood still for a second or more in the last half hour, the report says when, for how long and what the game was busy with. That helps track down freezes like Freeport's while the Turkey King is up. Send a report right after one. Nothing is sent unless you send a report.
+
+## 2026-12-02 · Auto-cast for the monk's Form of the Master
+
+- **Form of the Master can be set to auto-cast** like any other buff: right-click its row on a quick bar (long press on a touch screen). The client read "Form of" in its name as an illusion, and those can't be made auto. A form that changes how you look still can't.
+
+## 2026-12-02 · Hide mercenary numbers
+
+- **Mercenary Numbers**: a new switch in Options > Game, under Damage Numbers. Turn it Off to stop seeing your mercenaries' damage and healing numbers, damage from pets your mercenaries summon, and the heals other players' mercenaries land on you. Your own numbers, your pet's, and the hits you take stay, and the DPS meter still counts your mercenaries. It is On until you turn it off; pick Save Changes to keep it. Heals from pets your mercenaries summon, and other players' mercenaries' heals over time, still show. The switch is there only on servers with mercenaries. Hiding damage from your mercenaries' pets needs the server update that goes with this.
+
+## 2026-12-02 · No wait for the Christmas decorations' art (PC)
+
+- **The PC client now reads the Christmas decorations' art in the background**: the globes on Freeport's tree, the presents' wrapping paper and the tinsel. Before, the game stopped and waited while it read them from your disc on your first moment in the world, which could hold the picture still for a moment, longest on a hard drive. They look the same as before. The web page already read them in the background.
+
+## 2026-12-02 · Auto-cast for the kerran's Claw
+
+- **The kerran's Claw can be set to auto-cast** again like any other attack: right-click its row on a quick bar (long press on a touch screen). Its description says it hits harder "as it grows", and the client read that as a size spell, which can't be made auto.
+
+## 2026-12-01 · Resize damage and healing numbers
+
+- **You can now make the floating damage and healing numbers bigger or smaller**: go to **Extended > UI > Interface Size**. There are four sliders: **Damage Dealt %**, **Damage Taken %**, **Healing Done %** and **Healing Taken %**. Each goes from **50% to 200%**, starts at **100%** (the size they are now), and changes the next number you see.
+- Numbers from your pet and your mercenaries count as **Damage Dealt** and **Healing Done**. So does healing yourself.
+
+## 2026-12-01 · Laptops with two graphics chips
+
+- **The PC client now asks for the faster graphics card** when a computer has two, such as a gaming laptop. Before, it could use the slower built-in graphics instead, which can mean fewer frames a second in crowded places like Freeport. The web page hasn't changed.
+- Support reports show which card the game is using. Want the built-in graphics instead, to save battery? Set the environment variable `WGPU_POWER_PREF` to `low` before starting the game.
+
+## 2026-12-01 · Mail between Vanilla and Sandbox
+
+- **Mail works between the two servers**: write to **v.Name** for someone on Vanilla or **s.Name** for someone on Sandbox, the same names you use in tells. A name on its own still means someone on your server. **Reply** and **Reply All** go back to the right server, and one letter can go to people on both.
+- **Mail to the other server is text only**: items and tunar can't be sent there.
+- **The Board of Memories is one board on both servers**: you can see and write to everyone on it, and manage your own characters, from either server. Letters go to all of their characters that can get mail, on both. If someone shows a character from the other server, you'll see it as v.Name or s.Name.
+- **The board's window works after server updates again**: you no longer get the plain menus if you were online when the server was updated.
+- This needs the server update that comes with it.
+
+## 2026-12-01 · Christmas decorations: steady while you zoom
+
+- **The Christmas tree's lights and ornaments no longer flicker as you zoom**: the fir's needles used to cut each light's glow and bite into the glass ornaments, a different cut at every step of the zoom. The glows and ornaments now sit just in front of the boughs, the same size on screen. The same goes for the lights on Freeport's walls, the well and the stalls.
+
+## 2026-12-01 · String of Lights: steady while you zoom
+
+- **The String of Lights cape no longer flickers as you zoom the camera in and out**: the cape used to cut each bulb's glow with a hard edge wherever you looked along it (over the shoulders, round its sides, down its back from close above), a different cut at every step of the zoom. The glows now sit in front of the cape, the same size on screen.
+- **Its cord and bulbs hold still while the camera moves**: they were drawn a few millimetres off, a different way each time the camera moved, which made the thin cord and the small bulbs shimmer. Far out in the world (Freeport, for one) this showed most. The same steadiness reaches every other particle, spell bolt, weapon trail and holiday decoration.
+
+## 2026-11-30 · Quest marks over crowded givers
+
+- **A quest giver's "!" or "?" is no longer hidden by a creature standing in front of him**: with Overlapping Names at Hide (the default), a nearer name that overlapped the giver's used to win, and the giver's name went with his mark (Grand Defiler J`Narus behind his Spectral Servant, for one). Now the marked name is kept and the nearer one is hidden instead. Overlapping Names at Show draws both, as before.
+
+## 2026-11-30 · Board of Memories: a form to register
+
+- **Registering has a form**: choose **Register a character** at the Board of Memories and pick your old **server**, then type your **character name** and, if you like, your **guild**. Before, the board only asked for your name in chat, which was easy to miss, so it looked as if nothing happened. Pick **Another server** if yours isn't listed. If something can't be accepted, the form says why and keeps what you typed.
+- **Add an alt** uses the same form, with your main's server and guild filled in. Change them if your alt's were different.
+- This needs the server update that comes with it.
+
+## 2026-11-30 · iPhone and iPad: no crash entering the world
+
+- **The page no longer stops on iPhones and iPads as you enter the world** with Sun Shadows or Light Shadows on ("setPipeline: validation failed"): on those devices both shadows are left off for now, whatever the options say, while we find which part Apple's browser refuses. Everything else draws as before.
+
+## 2026-11-30 · Auto-cast: taunting shouts
+
+- **Auto-cast fires the warrior's shouts again** (Taunting, Provoking, Baiting, Inciting and Goading Shout): their "Increase Hate" read as a buff, so auto-cast cast them at you and switched them off. They are now attacks, fired at your target in a fight like the other taunts. If you had turned one off, mark it auto again.
+
+## 2026-11-30 · Map: Quintashi's camps
+
+- **The World map no longer says Quintashi is a rare** at the Kerran Priests, the Hama Dryads of the Abyssmal Sea and the southern Kerrans: he never spawned there. His lair still shows him.
+
+## 2026-11-30 · Lighter PS2 particles
+
+- **Faint particles cost less to draw** (Extended > Particles at PS2, the default): the Red Swarming Death's swarm, flies, smoke and the like no longer make the PS2 blending work over the whole screen when one of them is behind the camera. The picture is exactly the same. If the swarm still slows your game a lot, Particles at Exact is lighter still.
+
+## 2026-11-29 · Board of Memories: find old friends
+
+- **Find the people you used to play with**: a new board by Freeport's well, the **Board of Memories**, lists who players were on older servers. Choose **Find old friends** to read it: filter by any mix of name, guild and server with **□** (Q), and sort with **○** (C) or by clicking a heading. Sorting keeps the earlier order for ties, so sort by guild and then by server to group each server's guilds.
+- **Write without knowing who they are now**: choose a name and then **Mail them**. Your letter goes once to every character on their account that can get mail. You won't see who they are here unless they reply or choose to show it.
+- **Add yourself**: choose **Register a character** at the board and enter your old name, server and, if you like, guild. **My characters** is where you add alts and show or hide your character here. It is hidden until you show it.
+- **Watch for names in red**: the number beside a red name is how many accounts say they were that character. Check who you are talking to before you trust them.
+- This needs the server update that comes with it.
+
+## 2026-11-29 · Auto-cast: Provoke, stances, resist buffs
+
+- **More abilities can be set to auto-cast**: Provoke is taken for an attack (it is used on your target in a fight), and stances such as the warrior's Fortitude and self buffs with "resistance" in their name (Elemental Resistance) are taken for buffs kept up. Before, auto-cast could not tell when to use them.
+
+## 2026-11-29 · Missing worlds are rebuilt as you enter
+
+- **A missing world no longer has to log you out** (browser page): if your browser loses its saved copy of a world, such as the Neriak Duel Arena, the game now tries to build it again from your disc and finish taking you there. The loading screen can stay up longer while it does. If it can't be rebuilt, you're still logged out, and the message says why.
+
+## 2026-11-29 · Play right after the page opens
+
+- **Pressing Play before the game has finished downloading works** (browser page): the page now waits for the game to finish loading and then starts it, instead of stopping with "Cannot read properties of undefined (reading 'boot')". The same goes for the model viewer's button.
+
+## 2026-11-28 · Key names on your spell bars
+
+- **The whole key shows on each slot** (PC interface): key names on the spell bars are now smaller and stay in the top half of the slot, so a slot on **Shift+1** says **Shift+1** instead of a big **S..** that hid the number. Longer combinations use one letter for each held key, so **Ctrl+Shift+1** shows as **C+S+1**, and long key names are shortened (**PgDn**, or **M4** for Mouse 4). You can still make them smaller with **Hotkey Label Size %** under **Options → Extended → UI → Interface Size**. It now sets the largest size, so near 100% you may not see a change.
+
+## 2026-11-28 · Wisp mercenaries
+
+- **A Wisp mercenary looks like a Wisp**: a mercenary of the Wisp race now shows its wisp glowing in its helm's place with its armour around it, as a Wisp player in its Raiment does, instead of a plain human body. This needs the server update that came with it.
+
+## 2026-11-28 · Controllers on Android's browser
+
+- **Pads on the web page on Android read right**: in Chrome (and other Chromium browsers) on Android, a controller the browser does not know by name (many 8BitDo pads in D-input mode, DualShock 4 copies, generic pads) now has its right stick, its d-pad and its buttons where they belong. Before, the right stick's up and down could come from the wrong axis, the d-pad could do nothing, and the face buttons could be swapped.
+
+## 2026-11-28 · Auto-cast sees every buff
+
+- **Auto-cast buffs stop recasting when you carry many buffs**: a buff set to auto-cast (buff) is now seen as up even when it is your ninth buff or later (the game's own strip shows eight), so it is no longer cast again and again while it is on you. This needs the Buff Window (Extended > UI > HUD), on by default.
+
+## 2026-11-28 · Dyed shields
+
+- **Shield dyes show**: a shield dyed at the dyer now takes the dye's colour the way armour does. Before, a dye only tinted a shield's grey metal a quarter of the way, so a dark or deep colour left it looking undyed. Weapons are tinted as before.
+
+## 2026-11-28 · No speed-up jumping into walls
+
+- **Jumps keep your run speed**: jumping into a wall, a rock or up a slope no longer makes you slide along it faster and faster while you are in the air. In the air you now carry the speed you jumped with, as you do in the open.
+
+## 2026-11-28 · Quiet bank pages
+
+- **No din when turning a bank page**: turning the bank to its next or previous page plays its one click again, not a sound for every item leaving and arriving.
+
+## 2026-11-28 · Target rings on signs
+
+- **Rings at the sign, not in the dirt**: targeting a sign or a statue that the server stands an invisible body in (Isle of Dread's Graumord signpost), the target and con rings now sit up at its face instead of lying on the ground at its foot.
+
+## 2026-11-28 · Heroic Nagafen’s cinder pools
+
+- The damage circle around each cinder pool now has a bright red rim.
+
+## 2026-11-28 · Mercenary surnames
+
+- **Surnames for mercenaries**: on a server that has them, `/merc [name or 1-3] surname <surname>` gives your mercenary a surname, shown after its name on its name plate and in its details box, as a player's surname is; `/merc [name or 1-3] surname clear` takes it off.
+
+## 2026-11-27 · A merc's Master Class on its target window
+
+- **Master Class shown**: considering a mercenary that has a Master Class (Sorcerer, Templar and the like) now shows it where its class was, as a player's does; a healer's Defensive or Offensive stays beside it.
+
+## 2026-11-27 · Mobile defaults to 30 FPS
+
+- The Android app and mobile browsers now start at 30 FPS to reduce power use during play. You can choose 60 or Display under **Options > Extended > Graphics > Video > Frame Rate**. The game honors your saved choice.
+
+## 2026-11-27 · DPS meter: damage taken, every merc, how many lines
+
+- **Damage taken**: on a server that counts it, **DPS Meter Columns** has a new choice, **DPS + Taken**, showing the damage each player took a second (**DTPS**) beside their DPS, so a tank can see whether a change cuts what they take; **DPS Meter Sort** (or `/dps taken`) ranks the meter by it. A merc's damage taken is part of its owner's line, or its own row with **Mercs as Own Rows**.
+- **Every merc has a row**: with **Mercs as Own Rows** on, each merc out in your group shows on the meter from the start of the fight, even before it has done anything, so a healer merc no longer goes missing from the damage view.
+- **DPS Meter Lines** (Extended → UI → DPS Meter): how many rows the meter shows, **All** (as many as fit, the default) or **5** to **25**. The wheel and a click still page through the rest.
+
+## 2026-11-27 · Mouse buttons and the wheel in Key Bindings
+
+- In **Options → Controls** a row's key can now be a mouse input: the middle button (**Middle Mouse**), the side buttons (**Mouse 4**, **Mouse 5** and more) or the wheel (**Wheel Up**, **Wheel Down**): pick the row's key, then click or scroll. A wheel notch is one tap of the row (on Autorun it turns autorun on and off) and no longer zooms; an unbound wheel still zooms as before. Mouse binds work in the world only, not over the chat box, the minimap or an open window, and the left and right buttons stay as they are.
+
+## 2026-11-27 · Foliage Distance
+
+- A new **Foliage Distance** row in **Options → Extended → Graphics → Foliage** draws the grass and plants farther out: **Retail** (the game's, exactly as before, the default), **1.5x**, **2x** or **3x** (2x the most in the browser and on phones). Farther out the plants grow in gradually toward the edge as you run, instead of ending at a ring; 3x with 3x Foliage Density costs the most.
+
+## 2026-11-27 · Map camps show their creatures' levels
+
+- **The map's camps** show the levels of the creatures there now, not the guide's: the Salt Mine's siloths said 45-50 while they were 39-41.
+
+## 2026-11-27 · Cures are no longer auto-cast attacks
+
+- **Auto-cast** no longer turns a cure into an attack: right-clicking an Antidote, Curative, Purity or other spell that removes poison, disease or harmful effects used to make it an Attack (or a Buff) slot fired at your foe or at yourself for nothing; now it says it can't tell when to use it, and casting one at a friend no longer starts your auto-attack. Poison and disease attacks are auto-cast as before.
+
+## 2026-11-27 · Mouseover Casting for utility spells
+
+- **Mouseover Casting** (PC interface) now also sends your targeted **utility spells** to the pet or groupmate under the mouse: invisibility, illusions and glamours, cures (Antidote, Curative, Purity) and a few heals and buffs it missed before (Bind Wounds, Wild Growth, Forest's Succor, Tracker's Wisdom). Charms, lulls, calms, roots, pickpockets, gates and resurrections still go at your target, and auto-cast still never casts utility spells on its own.
+
+## 2026-11-27 · Mail an item with no message
+
+- A tell-gram that carries an item or tunar now sends with just a recipient and a subject: the message box can be left empty. Before, Send refused it (the only sign a red line in the chat behind the window), so the attachment seemed not to take. A gram with nothing attached still needs a message, as before.
+
+## 2026-11-27 · Field of View
+
+- A new **Field of View** slider in **Options > Extended > Graphics > Video** lets you see more of the world around you: from 45 up to 95 degrees in steps of 5. The original game's view, 55, is the default, so nothing changes until you move it.
+- It works in first and third person and as you move it. A wide window still shows more at the sides as before, and everything at the edges of the wider view is drawn: creatures, plants, name plates, shadows and effects. Targeting picks the same creature it always did.
+
+## 2026-11-27 · Feet on Slopes on stairs and steep ground
+
+- **Feet on Slopes** no longer flips your knees backwards or twitches your legs on stairs and steep ground: the knees stay bent forward, each foot follows a step up or down smoothly, and the fit no longer switches off and on between steps.
+
+## 2026-11-27 · Trade items to your mercenary
+
+- You can now hand items to **your own mercenary** with the ordinary trade: target it and press **Trade**, as you would with another player. The trade window opens at once with your merc already accepting; put in what you want it to have and accept. The items go into its inventory, the same as giving them through its own window (what its window would not take, it will not take here either, and it takes no tunar).
+- Another player's mercenary, a pet or an NPC still cannot be traded with. It needs the server's update (live).
+
+## 2026-11-27 · A custom race's looks at Customize Character
+
+- **Customize Character** (at character select) now shows a custom race's own appearance options, as at creation: its body variants, colours and textures. Pick and accept them there; colours you saved before come back when the body you pick has those parts. It needs the server's update (live).
+
+## 2026-11-27 · Crash reports say when the page ran out of memory
+
+- When the browser page stops with **"RuntimeError: unreachable"** because it was refused memory, its crash report now says how big the game's memory was and how much it had asked for, so the GMs can tell a game that grew out of control from a computer with no memory left to give (several windows multiboxing on one machine).
+- The page's memory line in the log now comes at once when the game's memory has grown a lot, not only every ten minutes, and on WebGL2 it no longer shows a falling, negative count of graphics buffers.
+
+## 2026-11-26 · Feet on the ground on hills
+
+- Characters no longer sink their feet into hills. Going up or down a slope (or standing across one), a troll's, an ogre's or anyone's uphill foot used to go into the ground, knee deep on a steep hill. Now each foot stands on the ground under it: the body is lowered to the downhill foot and the uphill knee bends. This is for you, other players and the NPCs that walk on two legs.
+- It is on by default. If you prefer the original game's look, turn off **Extended > Graphics > Characters > Feet on Slopes**.
+
+## 2026-11-26 · Windows: no crash at start in the OpenGL setup
+
+- On Windows the client no longer asks for OpenGL when it starts: it uses Vulkan or DirectX 12, as it already drew with. On some machines (an AMD Radeon Vega 8 among them) Windows' OpenGL setup could close the game while it was starting, even though the game draws with Vulkan.
+
+## 2026-11-26 · Bank pages from the bank window
+
+- At the banker, on the **Items** page, you can now turn your bank's page without typing **/bank next**: press **R1** for the next page and **L1** for the one before (**Page Down** and **Page Up** on the keyboard). With **Inventory Style** set to **Bags** there are **Page** buttons under the bank's grid too, to click or tap. The chat says which page you are on, and the bank's side starts again from its top.
+- On a server whose bank has no pages, the server just tells you so.
+
+## 2026-11-26 · A creature's details and loot chart
+
+- **Right-click a creature** to see its details in a window at the top of the screen: its level, class, how it cons to you and its hit points, then what it can drop, grouped as what it carries, its loot tables, its region's drops and quest items, each with its chance a kill (**every kill**, **common**, **uncommon** or **rare**, and the percent). The chances are read from the same tables its corpse rolls with, so the chart shows what *can* drop, not what will. Your own quest's items say so.
+- The mouse wheel scrolls a long chart; click its **x**, or press **Escape** or **△**, to close it. Townspeople, players, pets and corpses are right-clicked as before.
+- Only on servers that offer it (eqoaclassic's Heirloom); elsewhere a right-click is as it was.
+
+## 2026-11-26 · A kappa's shell over its robe
+
+- A **Kappa**'s shell stays its own: a robe, a tunic or a breastplate goes on its front, sides and arms, under the shell, instead of being stretched across the shell's back.
+
+## 2026-11-26 · A Wisp in its raiment shows no skin
+
+- A **Wisp** wearing its gear (Wisp's Raiment) no longer shows a human's skin through its armour or robe: where a robe or a tunic is cut open (a female Wisp's robe at the chest, a tunic's bare arms) there is nothing, as everywhere else on a Wisp.
+
+## 2026-11-26 · Surnames on name plates
+
+- On a server that has them, players can take a **surname** with `/surname <name>` from level 20. The client now shows it after the player's first name **over their head** and in the **details box** (□ on a player), for example *Cora Stoneheart*. Pets and mercenaries are unchanged. On a server without surnames nothing changes.
+
+## 2026-11-26 · See each merc on the DPS meter
+
+- New option **Mercs as Own Rows** under **Options → Extended → UI → DPS Meter** (off unless you turn it on). On, each mercenary gets its **own row** on the DPS meter again, for example *Kel (Dab's merc)*, in the mercs' purple, ranked with the players by damage, healing or power, and its figures are no longer counted in its owner's row. Off, mercs stay part of their owner's row as now. **Hide mercs** still hides them all.
+- It works in **Fight** and **Overall**. It needs the server's new update; on a server without it the row says so and the meter is as before.
+
+## 2026-11-26 · Feed your merc from its inventory
+
+- Food and drink you have given your **mercenary** now have a **Use** option in its inventory window (the **Carried** tab): the merc eats or drinks it right away, and gets the same health or power over time it would get eating or drinking on its own. A new meal replaces the one it is eating; a drink replaces the one it is drinking. Mercs with no power will not take a drink.
+- Typing works too: `/merc use <item>` (for example `/merc use elven wine`, or `/merc Kel use jerky` with several mercs). It needs the server's new update.
+
+## 2026-11-26 · M in a town opens the town's map
+
+- Pressing **M** while you are in a town or city (Freeport, Qeynos, Neriak, Halas, Oggok and the others the map knows) now opens the map zoomed in on that town, like picking it from **Places**. Press **M** again (✕ on a controller) for the world map as you left it, and **M** once more to close. Outside towns, M opens the world map as before.
+- Turn it off under **Options → Extended → UI → Map → Town Map First** if you would rather M always opened the world map.
+
+## 2026-11-26 · The compare box no longer covers your bags
+
+- With **Inventory Style** at **Bags**, the **Compare Gear** box now sits in the column to the right of the grid, at the bottom, instead of under the item you are on: it never covers the bag slots, so you can always see where you are in the row. In the Retail List it stays beside the list as before.
+
+## 2026-11-26 · Save and load the HUD layout from Options
+
+- **Options → Extended → UI → HUD Layout** now has **Save HUD Layout** and **Load HUD Layout**, beside **Move HUD** and **Reset HUD**, so you no longer need to type `/hud save` or `/hud load`.
+- **Save HUD Layout**: shows **New Layout** (saved as *Layout 1*, *Layout 2* and so on) or, with left and right, one of your saved layouts to save over. Press ✕ (or click) to keep the HUD as it is now; the page says what it was saved as.
+- **Load HUD Layout**: left and right pick a saved layout, ✕ puts it on the HUD. (It was called *HUD Layouts* under HUD Extras.) `/hud save`, `/hud load`, `/hud delete` and `/hud list` still work.
+
+## 2026-11-26 · Bank as bags, with a filter
+
+- With **Inventory Style** set to **Bags** (**Options → Extended → UI → Inventory**), the bank's **Items** page now shows your pack and your bank the same way: as grids of the items' icons, with stack counts, worn items framed in gold and what you cannot wear washed red, in your **Bag Sort** order. The selected item's description stays in the middle.
+- New **Filter** under the description: **All**, **Equipment**, **Gems**, **Crafting** or **Consumables**, on both sides at once. Press □ (or click the button) to change it.
+- Move around with the d-pad or arrows (right from your pack's last column goes to the bank, left from the bank's first column back), and ✕ or a click on the selected item moves it, the same as before. With **Retail List** the bank is unchanged.
+
+## 2026-11-26 · Quieter sound
+
+- The **Fx Volume** and **Music Volume** sliders under **Options → Sound** now go lower than before: below the old lowest step they go down in finer steps (half, a fifth, a tenth of it) before silence, so the game can be very quiet without being muted. Your saved volumes are kept as they were.
+- New **Master Volume** under **Options → Extended → Other → Sound**: turns the whole game's sound down (music, effects, ambience and the menus' sounds together), from 100% (as before) down to 1% and off, with finer steps near the bottom.
+
+## 2026-11-26 · Bestiary
+
+- New **Character → Bestiary** (on servers that keep one): every kind of creature you have fought, listed by the zone it comes from, with how many you have killed and the day you first met it. Creatures in a heroic dungeon are listed under that dungeon. Turn the pages with **←** and **→** (or click the ends of the page line), and leave with **△** (Escape). It starts counting from the server's update, so creatures you fought before are not in it yet.
+
+## 2026-11-26 · Drag the scroll bar's blue knob
+
+- In the **chat box**, with its history up (scrolled back), **press the blue knob on the scroll bar and drag it**: the history goes with the mouse (or your finger), from the oldest lines at the top of the bar to the newest at its foot, so a long history is a quick drag away. Let go at the foot and the chat is live again. A click on the bar **above or below the knob** pages the history older or newer.
+- In the game's **windows with a scroll bar** (the PS2-style windows, with the PC interface off), the same drag: hold the knob and move, and the list follows the pointer a row at a time.
+- The bars look as ever.
+
+## 2026-11-26 · No map on Night 4
+
+- On the Plane of Sky's **Night Chain 4**, the isle whose floor has squares that are not really there, the **minimap** no longer shows the floor: standing on the isle it is blank and says *The sky hides the way*. The **map** (M) shows the isle as a plain square, so neither gives away which squares are false. Everywhere else both are as before.
+
+## 2026-11-26 · Lore items at the auction house
+
+- **Lore** items can now be put up for auction at a banker, like any other item: they are no longer greyed out in the sell list. **No Trade** and **No Rent** items still cannot be sold there.
+- You still can only hold one of a Lore item: the auction house will not let you bid on or buy one while you already have one (in your pack, worn or in your bank), and tells you so.
+
+## 2026-11-26 · Track a faction on screen
+
+- New **Faction Tracker**: keep one faction's standing on screen while you play, without opening the faction window. It shows the faction's name and its standing as a **number** (red when negative, blue when positive), a **bar** (the faction window's own bar: red to the left, blue to the right), or **both**.
+- To pick a faction, open **Factions**, press **✕** on a faction to see its standing, then **✕ Track** (or click it). Press **✕** on the tracked faction again to stop. You can also type `/track faction <name>` (part of the name works, for example `/track faction militia`) and `/track off`.
+- The standing updates as it changes: kills, quests, everything that moves it. Your choice is kept for each character and is still there the next time you log in.
+- Settings are under **Options → Extended → UI → Faction Tracker**: **Faction Tracker** (off until you pick a faction) and **Faction Tracker Shows** (**Number**, **Bar** or **Both**). The tracker sits above the DPS meter on the right, and you can move it with **Move HUD**. It needs the server's new update; on a server without it nothing is shown.
+
+## 2026-11-26 · Click the Focus Target window to target it
+
+- A **left click** (or a tap) on the **Focus Target** window now makes your focus your current target, the same as the Target Focus key. A focus that has left your view or died is let go of already, so its window is not there to click. There is no new controller button: bind **Target Focus** to one under Controls if you want it on a pad.
+
+## 2026-11-26 · More foliage, and foliage that moves
+
+- New **Foliage** page under **Options → Extended → Graphics**, both off unless you choose them:
+- **Foliage Density**: **Retail** (the game's grass and plants, exactly as before), **2x** or **3x**. More plants grow on the same ground the game plants on, in the same mix, and the same ones every time you come back. The game's own plants are all still there; the extra ones are added among them. 3x costs the most on slower computers and phones.
+- **Foliage Reacts**: **On** makes the grass and plants lean away from you and from the players and creatures walking through them, and spring back slowly once they have passed.
+
+## 2026-11-26 · Yellow quest marks in the coach list
+
+- In a coachman's list of stops, the **?** that marks a stop on a quest you are doing is now drawn **yellow**, like the quest marks over NPCs' heads, and sits at the end of the line after the period (for example *Get me a horse to Aviak Village.* **?**). It follows **Quest Markers** under **Options → Extended → UI → Name Plates**: turned off, it stays white.
+
+## 2026-11-26 · Click a name in chat to send them a tell
+
+- On the **PC interface**, the name at the start of someone's chat line (a say, shout, tell, whisper, group, raid or guild line) lights up under the mouse: **click it** and the chat line opens with `/tell <Name> ` already typed, ready for your message. Tags such as **[GM]**, **[OG]**, **[HC]** or **[AFK]** and a raid's **[L]**/**[H]** are left out, so the tell reaches them. NPCs' lines and the server's notices are not clickable.
+
+## 2026-11-26 · Auto-cast takes the vampires' Feed
+
+- A vampire's **Feed** can now be marked for **auto-cast** with a right click, a long press or ○/E held on its quick slot, like any attack: it fires off its timer in a fight, at your target. Before, auto-cast said it could not tell when to use Feed.
+
+## 2026-11-26 · Guild roster rows and the minimap's name box
+
+- The **guild roster** no longer draws one member's name on top of the next: a member of a race the game has no short name for (a froglok) used to leave the rest of the list one line short. Each member now has a row of their own.
+- The box that names what is under the mouse on the **minimap** (an NPC's name, a camp, a coach) now always sits beside the minimap, never over it: to its left as before, or to its right when the minimap has been moved to the left of the screen.
+
+## 2026-11-25 · Hide mercs on the DPS meter
+
+- The **DPS meter** combines mercenary contributions with their owner's totals. The purple part of each bar shows the mercenary share. Turn on **Hide mercs** on the meter or under **Options → Extended → UI → DPS Meter** to exclude those contributions from Fight and Overall. The updated server sends the full breakdown for raids.
+
+## 2026-11-25 · Self-only spell targeting
+
+- Spells marked **Self** cast on you even when you have someone else selected. Casting keeps your current target selected.
+
+## 2026-11-25 · Target of Target health bar
+
+- Enable **Target of Target** under **Options → Extended → UI → HUD Extras**
+  to see the name and health of your current target's target in a smaller
+  version of the target bar. It starts off.
+  Use **Move HUD** to drag it into place or resize it from a corner in either
+  interface.
+
+## 2026-11-25 · Mercs on their own DPS meter lines
+
+- The **DPS meter** now gives each mercenary its own line, by its name and its owner's (for example *Kellasis (Cucumber's merc)*), with its own damage, healing and power given, ranked with the players by whatever the meter is sorted by. Merc lines are drawn a shade dimmer, with a fainter bar. Your own merc's line is tinted like your own. The pet row under your line now shows only your summoned or charmed pet. Overall keeps each merc apart, even if a player or another player's merc has the same name. This needs the server's new meter; on an older server the meter works as before.
+
+## 2026-11-25 · Bags inventory and Compare Gear
+
+- New **Inventory Style** under **Options → Extended → UI → Inventory**: **Retail List** (the game's tabbed list, as before) or **Bags**, which shows your whole pack as a grid of item icons, like the bags in EQ and most MMOs. Stacks show their count on the icon, worn items have a gold frame and a **W**, and gear your class cannot wear is tinted red. The grid shows how full your pack is (for example **16/40**).
+- In the bags, move with the d-pad or click an item, then press **X** (or click it again) for the same choices the list gives: equip or use, inspect, quick slot, move, destroy (and Link Item, Give to Merc and Hide Look where they apply). **Move** picks the item up: put it down on another slot with **X**. The mouse wheel scrolls a pack bigger than the grid.
+- **Bag Sort** lays the bags out by **Pack Order**, **Slot**, **Type** or **Name**: press **□** (Square) or click the Sort button over the grid to change it.
+- New **Compare Gear**: select or hover over a piece of gear you are not wearing and a box shows its stats next to what you are wearing in that slot, with the difference in **green** (better) or **red** (worse). It compares with exactly what wearing it would take off: a two-handed weapon against your weapon and shield, a ring against a free finger (nothing) or the ring it would replace. **Bags Only** (the default) shows it in the bags; **Always** in the Retail List too; or **Off**.
+
+## 2026-11-25 · Resize the minimap on the Controller interface
+
+- The **Controller interface's minimap** can now be made bigger or smaller, the way the PC interface's HUD pieces are: turn on **Move HUD** (**Options → Extended → UI → HUD Layout**, or type `/hud`), then drag the small grip at a corner of the minimap. Its size is kept for the Controller interface (the PC interface keeps its own), and **Reset HUD** puts it back.
+
+## 2026-11-25 · The web page starts again on older Edge and Chrome
+
+- On Edge or Chrome version 131 (and other browsers whose WebGPU is that age), the page stopped with "Cannot read properties of undefined (reading 'description')" as the game loaded. It now starts and plays; updating the browser is no longer needed for it.
+
+## 2026-11-25 · Wing beats stop with their creature
+
+- A flying creature's wing beat (bats, the winged fiends, the forest qex and others) no longer keeps flapping in your ears after the creature is gone: it stops when the creature leaves, when you port, coach or zone away, and when it flies out of earshot.
+
+## 2026-11-25 · Damage Taken colour, your own name plate, coach talk, minimap colours, faster sidestep
+
+- **Options → Extended → UI → Number Colors** has a new row, **Damage Taken**: the colour of the numbers when a creature (or anyone else) hits you. Default keeps the game's yellow.
+- **Options → Extended → UI → Name Plates → Own Name Plate**: turn it on to see your own name over your character, drawn like everyone else's. Off by default.
+- **Options → Extended → Other → Movement → Coach Talk on Arrival** (off by default): when a coach sets you down, you talk to the coachman there at once, his travel list open.
+- **Options → Extended → UI → Minimap Colors**: friendly NPCs' squares on the minimap are coloured by what they do: spell merchants, smiths, merchants, bankers, trainers, coachmen and quest givers, each with its own colour you can change (Default keeps the old colour). **Spell Merchants Shown → My Class** colours only the spell merchants who sell your class's spells. With a mouse, point at a square to see the NPC's name and what they do.
+- **Options → Extended → Other → Movement → Strafe Speed**: **Match Forward** makes sidestepping as fast as running forward. **Retail** (the default) keeps the game's slow sidestep.
+
+## 2026-11-25 · Untracked quests stay readable, flight sticks no longer turn you
+
+- A quest you take off the quest tracker now stays plainly listed in the **Quest Journal**, in dark grey: the light grey it was drawn in before matched the journal's background, so the quest looked gone.
+- A controller axis that sits off its middle from the moment it connects (a flight stick's throttle or slider, a wheel's pedal) no longer turns or moves your character on its own: it is ignored until you bring it back to its middle once. Ordinary gamepads work as before.
+
+## 2026-11-25 · Optional FPS display
+
+- The browser client hides its FPS counter by default. Toggle **Show FPS** under **Options → Extended → Graphics → Video** and choose **Save Changes** to keep your choice.
+
+## 2026-11-25 · Controller chat on touch browsers
+
+- Opening chat with a physical controller on a touch browser shows EQOA’s letter grid. Use the D-pad to move, ✕ to pick a letter, and R2 to send. Tap the chat box to use your device’s keyboard.
+
+## 2026-11-25 · Healing and power on the DPS meter
+
+- The **DPS meter** can now show **healing per second (HPS)** and **power given per second** beside the DPS, on a server that counts them. Pick **DPS Meter Columns** under **Options → Extended → UI → DPS Meter** (**DPS**, as before; **DPS + HPS**; or **DPS + HPS + Power**), and **DPS Meter Sort** to rank the list and draw its bars by damage, healing or power. Healing counts what your heals actually restored (no overhealing), your pet's and mercenary's heals included; power counts the power you gave others (Clarity, power songs and spells, a shared power tap), not your own.
+- Or type `/dps hps`, `/dps power` or `/dps damage` to rank by one (its column shown), and `/dps columns` to step through the columns.
+
+## 2026-11-25 · Character names up to 15 letters
+
+- A new character's **name can now be up to 15 letters** (it was 12), on a server that takes them. Names still need at least three letters, letters only.
+
+## 2026-11-25 · Focus Target
+
+- New **Focus Target**: target a creature and press **[** (or type **/focus**) to make it your focus. A small window above your target box then shows it all the time: its name in its con colour, its health and how far away it is, while you target other things. Press **]** (or type **/focus target**) to target your focus again in one press. Handy for healers watching the tank, tanks watching a loose add, or anyone keeping an eye on a named monster.
+- Press **[** again on the same target, or with nothing targeted, to let the focus go (or type **/focus clear**). The focus also goes by itself when the creature dies or leaves your view.
+- Both keys can be changed on the **Controls** page (**Set Focus** and **Target Focus**), and a controller button can be given to either; none is set by default. You can move the focus window like the rest of your HUD.
+- Fixed a crash when the graphics driver resets (Windows sometimes resets it, and a reset under several game windows could stop them all): the game now waits a moment for the graphics to come back and carries on where you were, as it already did after a sleep and wake.
+
+## 2026-11-25 · Auto Loot, Attack With Abilities, choose your tracked quests, debuffs in the target window, spell cooldowns after a fast click
+
+- New **Auto Loot** option under **Options → Extended → Other → General** (Off by default): with it on, opening a corpse takes every item on it for you, one after another, as if you had picked each one. **NO TRADE** items are left on the corpse so you never pick one up by accident, and so are Lore items you already carry and anything your pack has no room for: the loot window stays open showing what is left, for you to take or leave. A corpse it empties closes by itself. Coins come as they always do. It never takes from a raid corpse you are the master looter of. Servers that keep the game's own interface turn it off.
+- New **Attack With Abilities** option under **Options → Extended → Other → Combat** (Off by default): with it on, using an attack ability on a monster (a kick, a bash, a taunt, a strike or an attack spell) also starts your auto attack, just as pressing the attack button does, once the server has taken the ability. It never does for heals, buffs or spells on yourself or your group, nor on a friendly target, and does nothing if you are already attacking. With the attack button held to fight (the game's way), it stops when the monster dies, when you change target, or when you press attack and let go. Servers that keep the game's own interface turn it off.
+- **Choose which quests the quest tracker shows**: in the **Quest Journal**, pick a quest and press **□** (Square, or click the □ Untrack button at the bottom) to take it off the tracker under the minimap; press it again to put it back. Quests you untrack show grey in the journal. Every quest is tracked until you untrack it, each character keeps its own choice, and a quest you finish or drop is tracked again if you take it later.
+- Your **debuff icons** on a monster now show in your **target window**, beside its con and health, laid out like the tiny buff icons on your group members' bars: the same size, with the time left on each while **Buff Timers** is on, and its name and time when you hover the mouse over one. Prefer them under the monster's name as before? **Options → Extended → UI → Name Plates → Debuff Icons** now picks **Target Window** (the default), **Name Plate** or **Off**. If you had Debuff Icons on, they are now in the target window; if you had them off, they stay off.
+- Fixed the **Spell Cooldowns** sweep sometimes vanishing when you pressed a spell again right as it came ready: the spell had been cast and was really on its recast, but its icon showed it ready and pressing it did nothing. The icon now keeps the sweep and the lock until the recast is truly over.
+
+## 2026-11-25 · Smoother near the Freeport coach and its Christmas tree
+
+- The frame rate no longer drops near the **Freeport plaza's Christmas decorations** (the coach and the tree): their bulbs are now prepared once instead of every frame. They look the same as before.
+
+## 2026-11-25 · Item icons whole on the quick slots
+
+- The **item icons** on your quick slots now show the whole potion, gem or stone (they were cut off on the sides) and are drawn taller, filling more of the slot.
+
+## 2026-11-25 · Group members' buff names and timers
+
+- The tiny buff icons beside your **group members' bars** now work like your own Buff Window's: hover the mouse over one to see the buff's **name** and how long it has left, and each icon shows its **time left** ("45s", "12m", "2h"), in yellow in its last minute, counting down as you play. The numbers follow **Buff Timers** under **Options → Extended → UI → HUD Extras**, as your own buffs' do. Needs a server that sends them; on one that does not, the icons show as before.
+
+## 2026-11-25 · Your debuffs under the monsters' names
+
+- On a server that sends them, the debuffs, damage over time, roots and snares you (or your pet or mercenary) have on a monster now show as small icons under its name, with the time left on each while **Buff Timers** is on, so you can see when to cast them again. Only your own show, not other players'. **Options → Extended → UI → Name Plates → Debuff Icons** turns them off.
+
+## 2026-11-25 · Typing keeps the HUD, cooldowns on spell icons, HUD layouts, mouseover casting, melee in the Stat Window
+
+- In the **PC** interface, pressing **Enter** to chat no longer hides your HUD: you now type straight into the chat box, with everything else still on screen. To go back to the old full-screen typing window, turn **Inline Keyboard Chat** off under **Options → Extended → UI → Chat**. The Controller interface is unchanged.
+- **Wake on New Chat** (**Options → Extended → UI → Chat**) now wakes a faded chat box only for a line in the **tab you are looking at**: looting, experience and faction lines going to another tab just mark that tab as unread. Pick **Any Tab** on the same row to have every new line wake it, as before.
+- Hovering or clicking a buff in the **Buff Window** now shows its name box **right at the icon** (under it, or over it near the bottom of the screen), drawn on top of your ability bars and kept on screen, instead of under the buff bar where a moved bar could hide it.
+- Fixed a crash in the browser (seen in Firefox after hours with the tab in the background): when the browser takes the game's picture away mid-frame, that frame is now skipped instead of the game stopping.
+- The **item icons** on your quick slots (potions, gems and stones) are now drawn the shape of a spell icon, instead of a wide, short strip that did not fit the ability bar.
+- You can now type the **#** sign in chat and every other text box (it was ignored before). Pasting text with a # in it keeps it too.
+- An **item link's window** that is too short for the item's whole description now says **More** at its foot: press **□** (Square) with the chat history held to page through the rest (it starts over at the top after the end), or scroll the **mouse wheel** over the window.
+- The **minimap** no longer keeps switching between its inside view and the outside map in big halls and caves (seen in the raid dungeon): once it shows the inside view it stays there until you are really out under the sky.
+- **Spell cooldowns on your bars**: after you cast, the spell's icon on your ability bars darkens and clears like a clock hand sweeping round as it gets ready again, with the **seconds left** in its middle. Turn it off with **Spell Cooldowns** under **Options → Extended → UI → HUD Extras**.
+- **Hotkey Label Size %** under **Options → Extended → UI → Interface Size** (PC interface): make the key names on your spell bars smaller, down to 40%. It starts at 100%, as before.
+- **Save your HUD layouts**: type `/hud save fullscreen` (any name) to keep your HUD as it is now, every piece where you put it and its size, and the HUD Scale, then `/hud load fullscreen` to put it back, `/hud list` to see them and `/hud delete <name>` to remove one. Handy for one layout full screen and another for a half-screen window when multiboxing. You can also pick and load a saved layout with **HUD Layouts** under **Options → Extended → UI → HUD Extras**.
+- **Mouseover Casting** (PC interface) under **Options → Extended → Other → Combat**: with it on, a heal or buff cast from your bars goes to your **pet or groupmate (or their merc) under the mouse**, without changing your target. **Mouseover First** always takes the one under the mouse; **Target First** casts at your target when it is friendly and at the one under the mouse otherwise. Off by default.
+- **Capes** now rest on the shoulders of humans (and other races whose capes stood up above them) instead of floating a little above.
+- The **Stat Window** (F4 or `/stats`) now shows your real **offence and defence** on a server that sends them: **Melee**, how much one hit of your main hand does to a creature of your own level (or **Ranged**, one arrow, while a ranged weapon is equipped), and **Taken**, how much a creature of your own level hits you for after your AC and agility. They are the numbers the server's combat rolls use, and they update as your gear, buffs, stats and level change. They appear under your resists once the server has sent them; a server that does not send them shows the window as before.
+
+## 2026-11-24 · Buff names and timers, a Stat Window, item icons on the quick slots
+
+- Hover the mouse over a buff or debuff in the **Buff Window** to see its name and how long it has left, without clicking. Each of your buffs now also shows its **time left** on its icon ("45s", "12m", "2h"), in yellow in its last minute. Turn the numbers off with **Buff Timers** under **Options → Extended → UI → HUD Extras**.
+- New **Stat Window**: press **F4** (or type `/stats`) to show a small panel with your health and power, **HoT** and **PoT**, **AC**, your seven stats (with what your gear and buffs add, in green) and your six resists. It stays up as you play and updates as they change. Press F4 again or click its **X** to close it; type `/hud` to move or resize it. It is also under **Options → Extended → UI → HUD Extras**, and F4 can be changed on the Controls page.
+- Your **item quick slots** (potions and gems) now show the **item you prepared** on them instead of the plain gem or potion picture, on the Utility Bars and on the controller's quick menu, so a Spirit of the Wolf stone and a travel stone no longer look alike. Hover the mouse over a slot on the Utility Bars to see the item's name. To go back to the plain pictures, set **Item Slot Icons** to **Slot** under **Options → Extended → UI → HUD Extras**.
+
+## 2026-11-24 · Smaller HUD and name plates, Follow camera zoom, A/D turning
+
+- **HUD Scale %** under **Options → Extended → UI → Interface Size** now works in the Controller interface too: shrink the whole HUD down to 50% (or grow it to 150%) for more of the world on screen, without hiding it. Each piece shrinks toward its own corner of the screen, and clicking it still works. It starts at 100%, so nothing changes until you move it, and the Controller and PC interfaces each keep their own size.
+- **Nameplate Size %** in the same place now goes down to **30%**, where it stopped at 50%, and now works in the Controller interface too. It starts at 100%, and each interface keeps its own size.
+- The **Follow** camera (Options → Interface → 3rd Person Camera: Follow) now zooms with the **mouse wheel** (or a pinch), out as far as **Camera Distance** under **Extended → Other → Camera** allows. Zoom in past its closest to go into first person. It starts at the same distance as before.
+- New **A/D Keys** row under **Extended → Other → Camera**: **Strafe** (the default, as before) or **Turn**. On Turn, A and D turn your character left and right in first person and the Follow camera, and swing the camera round in the other cameras. While you steer with the mouse they still sidestep. A controller is unchanged.
+
+## 2026-11-24 · Zoom out again after a hill pulls the camera in
+
+- When a hill or wall behind you pulls the third-person camera in close to your character, scrolling the **mouse wheel** out now moves it back out right away, as far as there is room, even when your zoom was already at its widest. Before, the wheel did nothing until you stepped away or went into first person and back.
+
+## 2026-11-24 · Right click loots past your merc and pet
+
+- A **right click** (or a double click) on a corpse opens it even when your pet, your merc, a groupmate or a groupmate's merc stands in front of it: your own side no longer gets in the way. Anything else (a creature, a merchant, another player) still takes the click when it is nearer, as before. Small creatures such as goblins and their corpses are easier to click. A left click still targets whatever is nearest, and the controller's targeting is unchanged.
+
+## 2026-11-24 · Busy chat panes scroll back down
+
+- The mouse wheel reaches the newest line again in a busy chat pane, such as a detached **Combat** pane in a fight: each notch down now passes the lines that came in since the last one, and at the bottom the pane follows live chat again.
+
+## 2026-11-24 · Tab and R1 targeting in the PC interface
+
+- In the PC interface, **Tab** and **R1** pick the next target ahead of your character in the direction the camera looks, so zooming the camera in or out no longer changes which creature comes first. The Controller interface targets from the camera, as the PS2 did.
+
+## 2026-11-24 · Instanced duels in Neriak
+
+- **Community → Duel → Instanced duel** challenges the player you have selected to a private match in a sealed Neriak arena (Heirloom). Both fighters lose their buffs on arrival, a 60-second countdown runs once both have loaded, and everyone is restored to full health and mana at 1. Mind the four lava pockets. When the fight ends, each fighter goes back to where they started. Mr. Moogie's **Recent duels** lists the last ten results.
+
+## 2026-11-24 · Keyboard chat starts on Main
+
+- Press **Chat Expand** (**C** by default) on the keyboard to select **Main** immediately in either interface. While holding it, the first **Tab** moves to the next chat view.
+
+## 2026-11-24 · Chat Tabs settings
+
+- Choose where each kind of chat goes under **Options → Extended → UI → Chat Tabs**. All ten settings are on one page.
+
 ## 2026-11-24 · Independent pet panel on PC
 
 - The pet's health and mana panel stays where you put it when a group member or mercenary joins or leaves. Type `/hud` to move the pet and group panels independently.
@@ -276,6 +1696,7 @@ is put on the page by `.github/workflows/notes.yml`.
   you can turn them on in Extended. What you choose there is kept for that server and does not change your
   choice anywhere else.
 - **Your own choices are kept**: on any other server everything is back exactly as you set it.
+
 ## 2026-11-18 · Texture packs: precache, compression, a cache that makes later starts fast
 - **Texture packs load ahead of you**: when a zone comes into range its pack textures are loaded before you
   reach it, so walking into a town shows the pack's textures at once far more often instead of the game's
@@ -332,6 +1753,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **R2 Channel Switch** (Extended > UI > Chat, off unless you turn it on): hold R2 and press left or right on
   the d-pad to switch the chat channel (Say, Group, Shout, Guild); the new channel is shown in the chat box.
   On a keyboard, hold C and press the arrows.
+
 ## 2026-11-18 · Christmas lights on the cape, a tidier Gingerbread Man, golems emote
 - **The String of Lights looks like a string of lights**: the bulbs now run all the way round the cape's edge
   (both sides, across the shoulders and along the hem), straight down its middle and in a zigzag across it, and
@@ -361,15 +1783,18 @@ is put on the page by `.github/workflows/notes.yml`.
   keyboard), or click or tap the item's text, to see everything about the selected item, its stat bonuses and
   its description too; it works from the sell form as well (click its Item row). △ closes it, and your prices
   stay as you typed them.
+
 ## 2026-11-17 · Ability quests in green
 - **Ability quests stand out on the map**: a quest that teaches your class a new ability now has a **green** "!"
   or "?" on the map and the minimap, its name green with "- Ability" after it on the mark's card, and green in the
   quest tracker, so you can tell it from the other quests at a glance (thanks to a player). Needs the Heirloom Test
   Server's update; elsewhere the client's own quest guide marks its class quests the same way.
+
 ## 2026-11-17 · A pet in a siege catapult
 - **Pets in a prop's body**: a server can dress a pet as a piece of scenery, such as Tunaria's siege catapult. It
   rams forward at each of its swings and, at its strikes, hurls a boulder from its arm in an arc onto its target.
   It keeps its name, can be targeted, and never blocks your way.
+
 ## 2026-11-17 · Rudolph's nose, moved
 - **Rudolph's nose glows where the GMs put it**: moving the glow now shows at once, without restarting the game.
 
@@ -385,6 +1810,7 @@ is put on the page by `.github/workflows/notes.yml`.
   his nose would be standing still.
 - **A steadier sleigh ride**: each correction from the server now eases in over a third of a second, so the
   sleigh, its team and its riders no longer shake, and the view from the deck is smooth.
+
 ## 2026-11-17 · Robes on treants
 - **A robe fits a treant**: in a treant's form (the druid's Spirit Form), a robe is now worn as a long gown: the
   robe's chest and sash over the upper trunk and its skirt down to the roots, which keep their bark. Before, the
@@ -405,6 +1831,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **No more sky where the walls should be**: in a storm, distant walls and cliffs fade into the storm itself, not
   into a starry sky. Low down, the sky is always the storm's colour.
 - **Heavy snow fills the sky too**: a heavy snowstorm's sky now turns the colour of the storm, as a sandstorm's does.
+
 ## 2026-11-17 · Weapon Swap Back
 - **Press a weapon set again to swap back**: with Extended > Other > Combat > Weapon Swap Back on, using a weapon set
   from the HUD switches to it as before, and using the same set again puts back exactly what you had in your hands.
@@ -447,6 +1874,7 @@ is put on the page by `.github/workflows/notes.yml`.
   or a slider), a controller (up and down a row, left and right its value, L1 and R1 by ten, Start or OK to dye,
   Triangle to cancel), the keyboard (arrows, Tab, Enter, Escape, and typing a hex colour such as 3FA7D6) and a
   touch screen.
+
 ## 2026-11-17 · Toymaker Tinsel's new toys
 - **The String of Lights**: a cape with a string of tiny twinkling lights in many colours along its edges, over your
   shoulders and down its sides, on a thin green cord. The lights move with you, and glow at night.
@@ -454,6 +1882,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **The Gingerbread Man**: become a gingerbread man with white icing eyes, a smile, three buttons and wavy icing at the
   wrists and ankles.
 - **The Santa Hat's white ball no longer glows at night**: it is lit like the rest of the hat.
+
 ## 2026-11-17 · Bushy tinsel
 - **The Christmas tree's gold tinsel is real tinsel now**: short twisted pieces along the garland, bushy from every side,
   where it was a flat strip.
@@ -464,11 +1893,13 @@ is put on the page by `.github/workflows/notes.yml`.
   harbor, gates and quarters, with Santa saying a word at each. You ride on the sleigh's deck the whole way and are
   set down beside the tree at the end.
 - **You can run onto the sleigh** without jumping, and walk through Santa's team.
+
 ## 2026-11-17 · Volumes stay where you set them
 - **Fx Volume and Music Volume are kept the moment you change them**: before, a volume turned down or off was only
   kept with Save Changes, so backing out of Options with Triangle put the old volume back, and a window closed any
   other way lost it at the next zone into a new world, login or start. The volumes are now kept as you move the
   slider, at 0 silent.
+
 ## 2026-11-17 · No more "Out of Memory" crashes with texture packs
 - **The game no longer crashes with "wgpu error: Out of Memory"** on graphics chips with little memory of their own
   (laptops' Intel Iris Xe and other integrated graphics), most of all with a texture pack on in a busy place like
@@ -484,11 +1915,13 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-11-17 · Hats have an inside
 - **Looking up under a hat** (the Santa Hat, the kappa's straw hat, the turban) now shows its inside, a shade darker,
   instead of seeing straight through it. The Santa Hat's white bobble is now round from every side.
+
 ## 2026-11-17 · The froglok's jump
 - **Frogloks jump like frogs**: a froglok player now springs off with its legs thrown out straight below it, reaches
   down with them coming back, and lands in a deep crouch, from the froglok's own leap. Before, it borrowed the
   human's knee bend, which stood it stiff through the jump and stretched it tall as it landed. Every froglok body
   (the robed and spiked ones too), as its own player sees it and as other players on this client see it.
+
 ## 2026-11-17 · A robe's hem takes its trim
 - **The dark robe's skirt now has a trimmed hem**: a trim dye on the legs colours the robe's lower band too, so Santa's
   robe has a white hem like a Santa suit.
@@ -496,6 +1929,7 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-11-17 · Santa wears his hat
 - **Santa Claus now wears his Santa Hat** by the tree: the hat a creature is given by its name was dropped because
   it changes none of its colours, so he showed his own red cloth cap.
+
 ## 2026-11-17 · Brighter Christmas globes, a steady ribbon
 - **The Christmas tree's glass globes are brighter**: each shows its colour clearly by day and glows at night.
 - **The tree's red ribbon no longer flickers** against the boughs, near or far.
@@ -522,6 +1956,7 @@ is put on the page by `.github/workflows/notes.yml`.
   when the illusion starts and ends; before, the turban could float over a troll's or a gnome's head or sit forward
   on an ogre's.
 - A were's beast form, which wears no helm, now shows the hat too.
+
 ## 2026-11-17 · Globe bulbs, tinsel and wrapped presents
 - **New Christmas decorations**: strings of glass globes in many colours, garlands of gold and silver tinsel and of red
   rope, and presents wrapped in patterned cloth, where a server puts them (Freeport's tree and its square). Their art
@@ -540,6 +1975,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Presents under Freeport's Christmas tree**: wrapped boxes in red, green, blue, gold, silver and purple, some
   stacked, with ribbons and bows, round the foot of the tree.
 - The tree's lights now follow its boughs.
+
 ## 2026-11-16 · Sandstorms blow fine dust, not discs
 - **A sandstorm now looks like blowing sand**: thousands of fine, faint grains streaking past on the wind, sand
   skimming low over the ground, and soft sheets of dust drifting across, all in the storm's colour. The round flakes
@@ -557,6 +1993,7 @@ is put on the page by `.github/workflows/notes.yml`.
   back into a cloth cap: the glow, sparkles or trim wrap the hat.
 - **Hats can be dyed**: the Equipment Dyer's helm colour (or a GM's dye) colours the hat; undyed, it keeps its own
   colours.
+
 ## 2026-11-16 · Helms on goblins, brownies, kerrans and orcs
 - **Hair, caps and manes now go under a helm** on the new races' bodies, as a Dryad's do: the goblins' topknots,
   tufts, the ice goblin chieftain's mohawk and braid, the brownie's spikes and the brownie elder's red cap, the
@@ -564,12 +2001,14 @@ is put on the page by `.github/workflows/notes.yml`.
   hair no longer stick out through the top or back of the helm.
 - **Helms sit a little higher on goblins, brownies, the white tiger, the maned lion and the Deathfist slayer**, so
   the top of the head no longer shows through. Ears and horns still come out, as a gnoll's ears do.
+
 ## 2026-11-16 · Sandstorms in third person, and no hills through the storm
 - **A sandstorm's blowing sand now shows in third person too**, not only in first person, filling the air round you
   and your character whichever camera you use, and it reads better against the dunes.
 - **In a sandstorm or a whiteout the distant hills now disappear into the storm** (Freeport's mountains stood dark
   against a sand-coloured sky). The far horizon is the storm's colour, as everything nearer already was.
 - **/weatherpreview whiteout** now brings the heavy snow with it, as a real whiteout does.
+
 ## 2026-11-16 · Pet dyes: clothing and body
 - **The Pet Groomer now dyes a pet's clothing one colour and its body another**, as the Equipment Dyer two-tones
   armour: a djinn's vest and trousers, an efreet's kilt and bracers, a construct's plating, a zombie's rags, the
@@ -582,6 +2021,7 @@ is put on the page by `.github/workflows/notes.yml`.
   instead of pulling it back into the game.
 - Buttons and keys you were holding are let go as the window loses the focus. Coming back, the mouse look starts
   again only when you press and drag.
+
 ## 2026-11-16 · Sandstorms, whiteouts and fog in storms
 - **Weather: the server's sandstorms and whiteouts, and fog in storms (Options -> Weather turns it down or off).**
   On eqoaclassic.com the weather now follows the ground: sandstorms blow over the deserts, snow and whiteouts on the
@@ -594,10 +2034,12 @@ is put on the page by `.github/workflows/notes.yml`.
 - **With Light Shadows on, a hill giant's lantern now throws his own shape on the ground round his feet**, as
   everyone else's does. His lantern rides inside him (he is taller than it), and his shadow was a dark square at his
   feet instead. A troll's or an ogre's head is no longer missing from its shadow either.
+
 ## 2026-11-16 · Hats worn from other bodies
 - **A character can now wear a hat another body has built in**, given by a GM on eqoaclassic.com: the first is the
   kappa's wide-brimmed straw hat with its steel spike, sized to your head and worn in place of your helm (the hair
   is dressed as under a helm). Others see it on you; a PS2 shows your helm as before.
+
 ## 2026-11-16 · Dyed pets
 - **Pets can be dyed** on eqoaclassic.com: a **Pet Groomer** now stands beside every Equipment Dyer. With your pet out,
   talk to the groomer and pick a colour, free, from the dyers' palette. A pet body can have **two colour areas** (the
@@ -605,6 +2047,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - Each form of a pet keeps its own colours. Everyone playing this client sees your pet's dyes; a PS2 sees its own colours.
 - **An item can be such a hat too**: the first is the **Turban of Twisted Virtue**, the efreeti lord's turban, drawn
   on your head while you wear it in your helm's place.
+
 ## 2026-11-16 · Dryad helms
 - **A Dryad's helm now sits right**: her locks, and the long tail down her back, no longer stick out of the top, the
   sides and the back of every helm. Under a helm her hair is tucked away, as a human's is, and the helm sits on her head
@@ -731,6 +2174,7 @@ is put on the page by `.github/workflows/notes.yml`.
   it always did.
 - **The same at a merchant**: when an item's text or description is cut off (a spell scroll's, say), □ or a click on
   the description shows all of it, its stats and description together.
+
 ## 2026-11-15 · Six choices to a page
 - **A box of choices (a coachman's destinations, a waysender's, a merchant-like list, a quest's answers) now shows
   up to six at once**, one under another, instead of three and "More…": a coach's five stops are all on one page.
@@ -945,6 +2389,7 @@ is put on the page by `.github/workflows/notes.yml`.
   it. Each side of the mane now carries its own layer of the aura, so the glow wraps the mane as evenly as the rest
   of him.
 - Creatures without an aura look exactly as before.
+
 ## 2026-11-13 · The minimap on a scroll
 - **The minimap now hangs on a scroll, like the spell bar's**: the same parchment round the map, with a wooden roller
   and its brass knobs across the top and another across the bottom. The map inside is the same size and nothing of
@@ -972,6 +2417,7 @@ is put on the page by `.github/workflows/notes.yml`.
 - **A Froglok's helm sits closer to its head again**, as it did on the PS2 with our old patch: lower and snugger
   over the crown, following the head as it moves, instead of riding high and loose. The sides of the head and the
   snout may show past the helm's edges, as they did there. Every helm, on frogloks robed and spiked, and on ghouls.
+
 ## 2026-11-13 · Stacked spell bars, a chat box that stays open, glowing NPCs, group loot rules and instances
 - **Stacked Spell Bars** (Options > Extended > UI > HUD, off by default): on a computer your first two ability bars
   are drawn as two rows of five, one above the other, just above the chat box, a little smaller (95%) and with no
@@ -989,6 +2435,7 @@ is put on the page by `.github/workflows/notes.yml`.
   **Free for All** or **Need Before Greed** (the rule in use is marked with *). The same as typing /grouploot.
 - **Add to Instance** and **Remove from Instance** under Community > Group > Raid (in a group or a raid): they act
   on your target, as /addinstance and /removeinstance do. The server says who may.
+
 ## 2026-11-13 · Froglok helms, Mermaid robes and armour
 - **A Froglok's helm now fits its head**: wider and deeper, it sits down over the whole head above the mouth,
   instead of perching on top with the sides and back of the head poking out through it. Every helm, on frogloks
@@ -1025,6 +2472,7 @@ is put on the page by `.github/workflows/notes.yml`.
   its own dye. The plain plate (set 4) and the ornate plate (set 9) have trim; other armor has none to dye.
 - Armor with no trim dye looks exactly as before. Needs the Heirloom Test Server's update; on any other server
   armor is drawn as before.
+
 ## 2026-11-13 · The browser page survives a graphics driver reset
 - In the browser, when the graphics card's driver resets (on Windows: the screen flickers black, and the game
   stopped with "the browser gave no new graphics device"), the game now **waits for the graphics card for about
@@ -2202,6 +3650,7 @@ Every loading tip is now a plain sentence ("You can type /stuck to return to you
   has to be held down to keep fighting: a tap swings once and stops, which made a first fight
   look like a laggy server. If you already saved your options, your own choice stays; you
   can turn it either way there as before.
+
 ## 2026-11-07 · The licence
 - The client's source goes under the GNU Affero General Public License (version 3 or later) in place of
   MIT, from the next build on. Nothing changes in playing it. If you hand out a changed copy or host a

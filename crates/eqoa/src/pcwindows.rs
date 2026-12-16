@@ -1,4 +1,4 @@
-//! PC modal window frames. The disc's controls, text and hit targets share a
+//! Movable window frames for both interfaces. The disc's controls, text and hit targets share a
 //! uniformly zoomed coordinate system inside a separately resizable viewport.
 use crate::ui::UiRaster;
 use render::ui::{Quad, Ui};
@@ -95,6 +95,37 @@ fn layouts(text: &str) -> BTreeMap<i32, Layout> {
     }).collect()
 }
 
+/// The frames' file as `layouts` reads it back (`Windows::save`).
+fn layouts_text(saved: &BTreeMap<i32, Layout>) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for (key, layout) in saved {
+        let [x, y] = layout.position.unwrap_or([-1.0; 2]);
+        let [w, h] = layout.size.unwrap_or([-1.0; 2]);
+        write!(text, "{key} {x} {y} {w} {h} {} {}", layout.zoom, u8::from(layout.pinned)).unwrap();
+        if let Some([width, height]) = layout.resized {
+            write!(text, " {}", u8::from(width) + 2 * u8::from(height)).unwrap();
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// A window layout file as it is kept again: only its lines
+/// that read (Settings Transfer's, `settings::transfer::load`).
+pub(crate) fn kept_text(text: &str) -> String {
+    layouts_text(&layouts(text))
+}
+
+/// A frame that always fits what it holds: the quick-chat menus' (`Play::pc_window`'s
+/// mode 30), whose branch menus and editor open beside and under the menu (Heirloom
+/// ticket 3887: a direction held opened the editor outside a frame sized by hand or
+/// pinned, so only its scrollbar showed). Its place, zoom and pin are kept; it has no
+/// size of its own and no grip.
+fn fits_content(key: i32) -> bool {
+    key == 30
+}
+
 #[derive(Clone, Copy, Debug)]
 struct View {
     key: i32,
@@ -110,21 +141,31 @@ struct View {
 }
 
 impl View {
+    #[cfg(test)]
     fn new(key: i32, screen: Rect, source: Rect, layout: Layout, pan: [f32; 2], editing: bool) -> Self {
-        let manual = layout.resized_axes(source, screen);
+        Self::for_interface(key, screen, source, layout, pan, editing, true)
+    }
+
+    fn for_interface(key: i32, screen: Rect, source: Rect, layout: Layout, pan: [f32; 2], editing: bool, pc: bool) -> Self {
+        // a frame that fits its content has no size of its own, pinned or not
+        let fits = fits_content(key);
+        let manual = if fits { [false; 2] } else { layout.resized_axes(source, screen) };
+        let sized = layout.pinned && !fits;
         // Saved positions and sizes include the title bar. Keep the body in
         // place when hiding it, and give untouched windows the full screen.
         let title = if editing || layout.position.is_some() || layout.size.is_some() { TITLE } else { 0.0 };
         let header = [0.0, title];
         let limits: [f32; 2] = std::array::from_fn(|i| {
-            let size = if manual[i] || layout.pinned { layout.size.map(|s| s[i]) } else { None };
+            let size = if manual[i] || sized { layout.size.map(|s| s[i]) } else { None };
             size.unwrap_or(screen.size(i)).clamp(MIN_SIZE[i], screen.size(i))
         });
         let requested = f32::from(layout.zoom) / 100.0;
         let room = |i: usize, bars: [bool; 2]| limits[i] - header[i] - if bars[1-i] { GUTTER } else { 0.0 };
         // Free axes grow with the contents, up to the display edge. At that
         // edge a new window fits uniformly instead of opening already clipped.
-        let fit = |bars: [bool; 2]| (0..2).filter(|&i| !manual[i])
+        // A Controller user must see the selected row and button prompts
+        // without panning a viewport. Fit both axes even after a manual resize.
+        let fit = |bars: [bool; 2]| (0..2).filter(|&i| !pc || !manual[i])
             .fold(2.0_f32, |scale, i| scale.min(room(i, bars) / source.size(i)));
         let needed = |scale: f32, bars| std::array::from_fn(|i| {
             manual[i] && source.size(i) * scale > room(i, bars) + OVERFLOW_EPSILON
@@ -136,7 +177,7 @@ impl View {
         let mut frame = screen;
         for i in 0..2 {
             let natural = source.size(i) * zoom + header[i] + if scroll[1-i] { GUTTER } else { 0.0 };
-            let span = if manual[i] || layout.pinned { limits[i] } else { natural.clamp(MIN_SIZE[i], limits[i]) };
+            let span = if manual[i] || sized { limits[i] } else { natural.clamp(MIN_SIZE[i], limits[i]) };
             let travel = screen.size(i) - span;
             let origin = layout.position.map_or_else(
                 || (source.0[i] - header[i]).clamp(screen.0[i], screen.0[i] + travel),
@@ -226,25 +267,37 @@ pub(crate) fn begin(r: &mut UiRaster) -> Layer {
 }
 
 impl Windows {
+    fn sync_layouts(&mut self) {
+        let cache = crate::settings::hud_cache_key();
+        if self.cache != Some(cache) {
+            self.saved = layouts(&crate::settings::window_layout(cache.1));
+            self.view = None;
+            self.drag = None;
+            self.cache = Some(cache);
+        }
+    }
+
+    /// Untouched Controller windows use the game's original drawing and
+    /// pointer paths, including its list scrollbars. Only frame them while
+    /// editing or when the player has actually saved a change.
+    pub fn enabled(&mut self, key: i32) -> bool {
+        self.sync_layouts();
+        if crate::settings::pc_mode() || crate::hudlayout::unlocked() || self.saved.contains_key(&key) {
+            return true;
+        }
+        self.clear();
+        false
+    }
+
     fn save(&self, key: i32) {
-        use std::fmt::Write;
         // Inventory and two simultaneous item comparisons can each hold a
         // frame. Keep the most recent choices made by the other open frames.
-        let mut saved = layouts(&crate::settings::pc_window_layout());
+        let pc = crate::settings::pc_mode();
+        let mut saved = layouts(&crate::settings::window_layout(pc));
         if saved.get(&key) == self.saved.get(&key) { return; }
         if let Some(&layout) = self.saved.get(&key) { saved.insert(key, layout); }
         else { saved.remove(&key); }
-        let mut text = String::new();
-        for (key, layout) in saved {
-            let [x, y] = layout.position.unwrap_or([-1.0; 2]);
-            let [w, h] = layout.size.unwrap_or([-1.0; 2]);
-            write!(text, "{key} {x} {y} {w} {h} {} {}", layout.zoom, u8::from(layout.pinned)).unwrap();
-            if let Some([width, height]) = layout.resized {
-                write!(text, " {}", u8::from(width) + 2 * u8::from(height)).unwrap();
-            }
-            text.push('\n');
-        }
-        crate::settings::save_pc_window_layout(&text);
+        crate::settings::save_window_layout(pc, &layouts_text(&saved));
     }
     pub fn clear(&mut self) {
         self.release();
@@ -258,13 +311,7 @@ impl Windows {
             self.clear();
             return;
         }
-        let cache = crate::settings::hud_cache_key();
-        if self.cache != Some(cache) {
-            self.saved = layouts(&crate::settings::pc_window_layout());
-            self.view = None;
-            self.drag = None;
-            self.cache = Some(cache);
-        }
+        self.sync_layouts();
         let Some(mut source) = r.ui.quads[start..].iter().filter_map(quad_bounds).reduce(Rect::union) else {
             self.clear();
             return;
@@ -281,7 +328,8 @@ impl Windows {
         if !layout.resized_axes(source, screen).contains(&true) && let Some(v) = previous {
             source = source.union(v.source);
         }
-        let view = View::new(key, screen, source, layout, previous.map_or([0.0; 2], |v| v.pan), editing);
+        let view = View::for_interface(key, screen, source, layout, previous.map_or([0.0; 2], |v| v.pan),
+            editing, crate::settings::pc_mode());
         if editing && let Some(index) = layer.backdrop {
             let [l, t, right, b] = view.body.0;
             r.ui.quads[index].pos = [[l,t], [right,t], [right,b], [l,b]];
@@ -306,7 +354,7 @@ impl Windows {
         let layout = self.saved.get(&v.key).copied().unwrap_or_default();
         let action = if editing && at[1] < v.body.0[1] {
             v.buttons().into_iter().find(|(b, _)| b.has(at)).map_or(Action::Move, |(_, k)| k)
-        } else if editing && !layout.pinned && v.grip().has(at) { Action::Resize }
+        } else if editing && !layout.pinned && !fits_content(v.key) && v.grip().has(at) { Action::Resize }
         else if let Some(axis) = (0..2).find(|&i| v.scroll[i] && v.track(i).has(at)) { Action::Scroll(axis) }
         else { return false };
         let mut drag_view = v;
@@ -447,7 +495,7 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
         fill(ui, view.track(i), BODY);
         fill(ui, view.thumb(i), METAL);
     }
-    if view.editing && !layout.pinned {
+    if view.editing && !layout.pinned && !fits_content(view.key) {
         let [_, _, right, b] = view.frame.0;
         fill(ui, view.grip(), BODY);
         for inset in [5., 9.] {
@@ -530,6 +578,34 @@ mod tests {
     }
 
     #[test]
+    fn controller_uses_frames_only_when_editing_or_previously_changed() {
+        use crate::{hudlayout, settings};
+        settings::testing::reset(false);
+        hudlayout::testing_reset();
+        let mut windows = Windows::default();
+        assert!(!windows.enabled(5));
+        hudlayout::set_unlocked(true);
+        assert!(windows.enabled(5));
+        let view = View::new(5, Rect([0., 0., 640., 448.]), Rect([20., 80., 320., 300.]),
+            Layout::default(), [0.; 2], true);
+        windows.view = Some(view);
+        let press = [view.frame.0[0] + 8., view.frame.0[1] + 8.];
+        assert!(windows.press(Some(5), press));
+        assert!(windows.drag(Some(5), [press[0] + 40., press[1] + 20.]));
+        assert!(windows.release());
+        hudlayout::set_unlocked(false);
+        assert!(windows.enabled(5));
+        assert!(!windows.enabled(1013));
+        assert!(windows.view.is_none());
+        settings::set_ui_mode(true).unwrap();
+        assert!(windows.enabled(5));
+        assert!(windows.saved.is_empty());
+        settings::set_ui_mode(false).unwrap();
+        assert!(windows.enabled(5));
+        assert!(windows.saved[&5].position.is_some());
+    }
+
+    #[test]
     fn locking_hud_ends_window_edits_before_the_next_frame() {
         crate::settings::testing::reset(false);
         crate::settings::set_ui_mode(true).unwrap();
@@ -550,7 +626,7 @@ mod tests {
         for (button, _) in view.buttons() {
             assert!(!windows.press(Some(5), [button.0[0] + 1., button.0[1] + 1.]));
         }
-        let saved = layouts(&crate::settings::pc_window_layout());
+        let saved = layouts(&crate::settings::window_layout(true));
         let editing = View::new(5, screen, source, saved[&5], [0.; 2], true);
         let locked = View::new(5, screen, source, saved[&5], [0.; 2], false);
         assert_eq!(locked.body, editing.body);
@@ -558,6 +634,41 @@ mod tests {
         assert!((left - (source.0[0] + 24.)).abs() < 0.001);
         assert!((top - (source.0[1] + 12.)).abs() < 0.001);
         assert_eq!(locked.frame.0[1], locked.body.0[1]);
+    }
+
+    /// Heirloom ticket 3887: the quick-chat frame (30) sized by hand or pinned
+    /// still grows to hold its editor, opened under the menu: no scrollbar, the
+    /// editor inside the body, the frame where it was put; and it has no grip.
+    /// The control: another window (5) sized the same keeps its size (and
+    /// scrolls, or shrinks what it holds when pinned).
+    #[test]
+    fn the_quick_chat_frame_grows_to_hold_its_editor() {
+        let screen = Rect([-100., 0., 740., 448.]);
+        let menu = Rect([150., 20., 490., 110.]);
+        let with_editor = Rect([150., 20., 490., 230.]);
+        for layout in [
+            Layout { position: Some([0.5, 0.05]), size: Some([340., 110.]), resized: Some([true; 2]), zoom: 100, pinned: false },
+            Layout { position: Some([0.5, 0.05]), size: Some([340., 110.]), resized: Some([false; 2]), zoom: 100, pinned: true },
+        ] {
+            let before = View::new(30, screen, menu, layout, [0.; 2], true);
+            let after = View::new(30, screen, with_editor, layout, [0.; 2], true);
+            assert_eq!(after.scroll, [false; 2], "{layout:?}: no scrollbar");
+            let [l, t] = after.place([with_editor.0[0], with_editor.0[1]]);
+            let [r, b] = after.place([with_editor.0[2], with_editor.0[3]]);
+            assert!(after.body.has([l + 0.5, t + 0.5]) && after.body.has([r - 0.5, b - 0.5]), "{layout:?}: the editor inside the body");
+            assert!((before.frame.0[0] - after.frame.0[0]).abs() < 0.001, "{layout:?}: its left edge kept");
+            assert!(after.frame.size(1) > 110. + 50., "{layout:?}: grown to hold it");
+            let other = View::new(5, screen, with_editor, layout, [0.; 2], true);
+            assert!((other.frame.size(1) - 110.).abs() < 0.001, "{layout:?}, the control: another window keeps its size");
+        }
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(true).unwrap();
+        crate::hudlayout::set_unlocked(true);
+        let view = View::new(30, screen, menu, Layout::default(), [0.; 2], true);
+        let mut frame = Windows { cache: Some(crate::settings::hud_cache_key()), view: Some(view), ..Default::default() };
+        let grip = view.grip();
+        assert!(!frame.press(Some(30), [grip.0[0] + 2., grip.0[1] + 2.]), "no grip");
+        crate::hudlayout::set_unlocked(false);
     }
 
     #[test]
@@ -583,7 +694,7 @@ mod tests {
                 assert!((before - after).abs() < 0.001, "pin held the frame edge at {before}, got {after}");
             }
         }
-        let saved = layouts(&crate::settings::pc_window_layout());
+        let saved = layouts(&crate::settings::window_layout(true));
         assert!(saved[&5].pinned && saved[&1013].pinned);
     }
 }

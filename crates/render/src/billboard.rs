@@ -12,11 +12,14 @@
 //! pixel's DIMX entry (0 to 3) and cuts the low three bits, and many faint
 //! particles stop short of their colour, each its own, where eight bits a
 //! channel pile them up into a darker mass (the Red Swarming Death's swarm:
-//! some fifty puffs of a tenth to a quarter on a pixel).
+//! some fifty puffs of a tenth to a quarter on a pixel). The four entries'
+//! frames are averaged, as a television showed them, so the matrix leaves no
+//! pattern of columns on the screen (`fog16`).
 
 use crate::{DEPTH_FORMAT, Renderer, Textures};
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
 /// The 28 corner UVs of the seven layouts (`BeginBillboards`' constant
 /// block), four a layout: (left, bottom), (left, top), (right, bottom),
@@ -86,6 +89,27 @@ pub struct Strips {
     pub colors: Vec<Vec<[f32; 4]>>,
 }
 
+/// One copy of an opaque decoration model's material. Its triangle list
+/// (UV and offset from the model's centre) is shared by all its bulbs.
+pub struct DecorInstance {
+    pub triangles: Arc<[([f32; 2], Vec3)]>,
+    pub center: Vec3,
+    pub scale: f32,
+    pub color: [f32; 4],
+}
+
+pub struct DecorBatch {
+    pub texture: i32,
+    pub instances: Vec<DecorInstance>,
+}
+
+#[derive(Default)]
+pub struct Decorations {
+    pub cords_and_presents: Vec<Strips>,
+    pub globes: Vec<DecorBatch>,
+    pub worn_glass: Vec<Strips>,
+}
+
 /// A run of vertices to draw: the pipeline (blend, Z test, Z write), the
 /// texture, the first vertex and the end, and whether it is blended as the
 /// PS2's 16-bit frame keeps a blend (`fog16`).
@@ -102,6 +126,128 @@ struct Vert {
     corner: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+}
+
+impl Decorations {
+    fn vertices(&self, verts: &mut Vec<Vert>, draws: &mut Vec<Run>) {
+        append_strips(&self.cords_and_presents, verts, draws);
+        for batch in &self.globes {
+            let start = verts.len() as u32;
+            verts.reserve(batch.instances.iter().map(|i| i.triangles.len()).sum());
+            for bulb in &batch.instances {
+                verts.extend(bulb.triangles.iter().map(|&(uv, offset)| Vert {
+                    center: (bulb.center + offset * bulb.scale).to_array(),
+                    corner: [0.0; 2],
+                    uv,
+                    color: bulb.color,
+                }));
+            }
+            if verts.len() as u32 > start {
+                draws.push(((0, true, true), batch.texture, start, verts.len() as u32, false));
+            }
+        }
+        append_strips(&self.worn_glass, verts, draws);
+    }
+}
+
+/// `view` taken to its own eye, and `verts` moved there with it: what the
+/// billboard program draws, from the eye, as `shader.wgsl` draws the models.
+/// A world position is tens of thousands (Freeport is at x 25,300, where a
+/// float steps 2 mm), and `view * center` on the GPU cancelled nearly all of
+/// it, a few millimetres wrong and differently wrong for every place of the
+/// eye: a String of Lights' cord (14 mm across) and glass beads shimmered
+/// as the camera zoomed (the owner, 2026-12-01: "the christmas lights on
+/// the christmas light cape glitch visually when zooming in and out"). The
+/// eye (`o`, a float) taken off each centre is exact (two floats within a
+/// factor of two of each other), and the view's translation back to it is
+/// worked in doubles, so the GPU's sums are of small numbers. A view with no
+/// translation (the sky's) has its eye at 0: nothing moves.
+fn eye_relative(view: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
+    let d = view.as_dmat4();
+    let o = d.inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
+    if !o.is_finite() || o == Vec3::ZERO {
+        return (view, verts.to_vec());
+    }
+    let rel = (d * glam::DMat4::from_translation(o.as_dvec3())).as_mat4();
+    (rel, verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect())
+}
+
+fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>) {
+    for s in strips {
+        let start = verts.len() as u32;
+        for (k, strip) in s.strips.iter().enumerate() {
+            let v = |i: usize| Vert { center: strip[i].1, corner: [0.0, 0.0], uv: strip[i].0, color: s.colors.get(k).and_then(|c| c.get(i)).copied().unwrap_or(s.color) };
+            for i in 2..strip.len() {
+                verts.extend([v(i - 2), v(i - 1), v(i)]);
+            }
+        }
+        if verts.len() as u32 > start {
+            draws.push(((s.blend.min(4), s.ztest, s.zwrite), s.texture, start, verts.len() as u32, false));
+        }
+    }
+}
+
+#[cfg(test)]
+mod decor_tests {
+    use super::*;
+
+    /// A point at Freeport's x (25,300) seen from a camera zooming in toward
+    /// it: the billboard program's `view * center` in floats, against the
+    /// same matrix applied in doubles. From the eye (`eye_relative`) it is
+    /// within a hundredth of a millimetre at every step; the control, the
+    /// world position as it was drawn, is out by a millimetre or more, a
+    /// different way at each step (a String of Lights' cord, 14 mm across,
+    /// shimmered as the camera zoomed).
+    #[test]
+    fn billboards_are_drawn_from_the_eye() {
+        let pivot = glam::DVec3::new(25300.37, 52.1, 1312.6);
+        let p = (pivot + glam::DVec3::new(0.1, -0.3, -0.25)).as_vec3();
+        let dir = glam::DVec3::new(0.2, 0.35, -1.0).normalize();
+        let vert = Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
+        let (mut worst, mut worst_world) = (0.0f64, 0.0f64);
+        for k in 0..=40 {
+            let eye = pivot + dir * (3.0 + 0.2 * k as f64);
+            let view = glam::camera::rh::view::look_at_mat4(eye.as_vec3(), pivot.as_vec3(), Vec3::Y);
+            let truth = view.as_dmat4().transform_point3(p.as_dvec3());
+            let (rel, verts) = eye_relative(view, &[vert]);
+            let drawn = rel * Vec3::from(verts[0].center).extend(1.0);
+            worst = worst.max((drawn.truncate().as_dvec3() - truth).length());
+            let world = view * p.extend(1.0);
+            worst_world = worst_world.max((world.truncate().as_dvec3() - truth).length());
+        }
+        assert!(worst < 1e-5, "from the eye: {worst} off");
+        assert!(worst_world > 1e-3, "the control, from the world's origin: {worst_world} off");
+        // the sky's view (no translation): nothing moves
+        let sky = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let (rel, verts) = eye_relative(sky, &[vert]);
+        assert_eq!((rel, verts[0].center), (sky, vert.center));
+    }
+
+    #[test]
+    fn shared_bulbs_keep_the_vertex_bytes_and_draw_order() {
+        let uv = [[0.0, 1.0], [0.5, 0.0], [1.0, 1.0]];
+        let mesh: Arc<[_]> = Arc::from([(uv[0], Vec3::X), (uv[1], Vec3::Y), (uv[2], Vec3::Z)]);
+        let mut legacy = Strips { texture: 7, blend: 0, ztest: true, zwrite: true, color: [1.0; 4], strips: vec![], colors: vec![] };
+        let mut instances = Vec::new();
+        for (center, scale, color) in [(Vec3::splat(25319.16), 0.17, [1.5, 0.1, 0.2, 1.0]), (Vec3::ZERO, 4.0, [0.1, 1.1, 0.3, 1.0])] {
+            legacy.strips.push(mesh.iter().map(|&(uv, p)| (uv, (center + p * scale).to_array())).collect());
+            legacy.colors.push(vec![color; 3]);
+            instances.push(DecorInstance { triangles: Arc::clone(&mesh), center, scale, color });
+        }
+        let cord = Strips { texture: 9, ..legacy.clone() };
+        let glass = Strips { texture: 0, ..legacy.clone() };
+        let mut expected = Vec::new();
+        let mut expected_runs = Vec::new();
+        append_strips(&[cord.clone(), legacy, glass.clone()], &mut expected, &mut expected_runs);
+        let decor = Decorations {
+            cords_and_presents: vec![cord], globes: vec![DecorBatch { texture: 7, instances }], worn_glass: vec![glass],
+        };
+        let mut actual = Vec::new();
+        let mut actual_runs = Vec::new();
+        decor.vertices(&mut actual, &mut actual_runs);
+        assert_eq!(bytemuck::cast_slice::<Vert, u8>(&actual), bytemuck::cast_slice::<Vert, u8>(&expected));
+        assert_eq!(actual_runs, expected_runs);
+    }
 }
 
 #[repr(C)]
@@ -280,7 +426,7 @@ impl Billboards {
                     targets: if second { &spread_targets } else { &sums_targets },
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         });
     }
@@ -316,7 +462,7 @@ impl Billboards {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: state, write_mask: wgpu::ColorWrites::COLOR })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipecache::of(device).as_ref(),
             })
         })
     }
@@ -484,6 +630,13 @@ impl Renderer {
         }
     }
 
+    /// Queue the world's solid decorations in their original depth-write order.
+    pub fn set_decor(&mut self, decor: Decorations) {
+        self.decor = decor.cords_and_presents;
+        self.decor_globes = decor.globes;
+        self.decor_worn_glass = decor.worn_glass;
+    }
+
     /// The decorations' strips queued for this frame (`decor`: a server's
     /// lights' cords and presents), drawn and let go. They are solid things
     /// standing in the world, Z tested and written, so they go with the
@@ -503,10 +656,15 @@ impl Renderer {
         proj: Mat4,
         textures: &Textures,
     ) {
-        let strips = std::mem::take(&mut self.decor);
-        if !strips.is_empty() {
-            self.strips_in(device, queue, encoder, target, depth, view, proj, &strips, textures, Slot::Decor);
-        }
+        let decor = Decorations {
+            cords_and_presents: std::mem::take(&mut self.decor),
+            globes: std::mem::take(&mut self.decor_globes),
+            worn_glass: std::mem::take(&mut self.decor_worn_glass),
+        };
+        let mut verts = Vec::new();
+        let mut draws = Vec::new();
+        decor.vertices(&mut verts, &mut draws);
+        self.draw_verts(device, queue, encoder, target, depth, view, proj, &verts, &draws, &[], textures, Slot::Decor, None);
     }
 
     /// Triangle strips (lightning), over what `draw` drew, in the order given.
@@ -523,39 +681,10 @@ impl Renderer {
         strips: &[Strips],
         textures: &Textures,
     ) {
-        self.strips_in(device, queue, encoder, target, depth, view, proj, strips, textures, Slot::Strips);
-    }
-
-    /// `draw_strips` through `slot`'s buffers.
-    #[allow(clippy::too_many_arguments)]
-    fn strips_in(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        depth: &wgpu::TextureView,
-        view: Mat4,
-        proj: Mat4,
-        strips: &[Strips],
-        textures: &Textures,
-        slot: Slot,
-    ) {
-        let mut verts: Vec<Vert> = Vec::new();
+        let mut verts = Vec::new();
         let mut draws = Vec::new();
-        for s in strips {
-            let start = verts.len() as u32;
-            for (k, strip) in s.strips.iter().enumerate() {
-                let v = |i: usize| Vert { center: strip[i].1, corner: [0.0, 0.0], uv: strip[i].0, color: s.colors.get(k).and_then(|c| c.get(i)).copied().unwrap_or(s.color) };
-                for i in 2..strip.len() {
-                    verts.extend([v(i - 2), v(i - 1), v(i)]);
-                }
-            }
-            if verts.len() as u32 > start {
-                draws.push(((s.blend.min(4), s.ztest, s.zwrite), s.texture, start, verts.len() as u32, false));
-            }
-        }
-        self.draw_verts(device, queue, encoder, target, depth, view, proj, &verts, &draws, &[], textures, slot, None);
+        append_strips(strips, &mut verts, &mut draws);
+        self.draw_verts(device, queue, encoder, target, depth, view, proj, &verts, &draws, &[], textures, Slot::Strips, None);
     }
 
     /// The billboard program over `verts`, a run of them per (pipeline key,
@@ -598,7 +727,9 @@ impl Renderer {
         // the renderer's one copy and sums (the fans' too, `draw_fans`)
         let fog16 = &mut self.fog16;
         let bb = self.billboards.get_or_insert_with(|| Billboards::new(device));
-        let bytes: &[u8] = bytemuck::cast_slice(verts);
+        // the vertices from the eye, as the models' (`eye_relative`)
+        let (view, verts) = eye_relative(view, verts);
+        let bytes: &[u8] = bytemuck::cast_slice(&verts);
         let size = bytes.len() as u64;
         let kept = &mut bb.slots[slot as usize];
         if kept.as_ref().is_none_or(|k| k.capacity < size) {
@@ -645,7 +776,7 @@ impl Renderer {
         let copyable = t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
         let first = if copyable { draws.iter().position(|d| d.5) } else { None };
         let frame_size = (t.width(), t.height());
-        let ps2_rect = first.and_then(|_| crate::fog16::rect(ps2_corners, proj, frame_size));
+        let ps2_rect = first.and_then(|_| crate::fog16::rect_quads(ps2_corners, proj, frame_size));
         if ps2_rect.is_some() {
             let layout = fog16.get_or_insert_with(|| crate::fog16::Fog16::new(device, format)).sums_layout().clone();
             for d in draws.iter().filter(|d| d.5) {
@@ -710,7 +841,7 @@ impl Renderer {
                 let mut j = 0;
                 for d in &runs {
                     for start in (d.1..d.2).step_by(6) {
-                        if let Some(r) = ps2_corners.get(4 * j..4 * j + 4).and_then(|c| crate::fog16::rect(c, proj, frame_size)) {
+                        if let Some(r) = ps2_corners.get(4 * j..4 * j + 4).and_then(|c| crate::fog16::rect_quads(c, proj, frame_size)) {
                             fog.draw(device, encoder, target, depth, r, true, |pass, second| draw(pass, second, d, start..start + 6));
                         }
                         j += 1;

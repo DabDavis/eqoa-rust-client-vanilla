@@ -180,7 +180,7 @@ impl Shadows {
                 targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(3), write_mask: wgpu::ColorWrites::COLOR })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipecache::of(device).as_ref(),
         });
         Shadows { pipeline, tex_layout, sampler, frame_buf, frame_bg, verts: None, group: None, stale: false, count: 0, eye: glam::Vec3::ZERO, bias: Bias::default() }
     }
@@ -293,7 +293,7 @@ impl Renderer {
             fog_color: view.fog.map_or([0.0; 4], |(_, _, c)| c.extend(1.0).to_array()),
             fog: {
                 let [n, fa] = view.fog.map_or([0.0, 1.0], |(n, fa, _)| [n, fa.max(n + 1e-3)]);
-                [n, fa, k, view.storm_fog as i32 as f32]
+                [n, fa, k, view.storm_fog.clamp(0.0, 1.0)]
             },
             bias: [s.bias.clip_z, s.bias.k, s.bias.behind, 0.0],
         };
