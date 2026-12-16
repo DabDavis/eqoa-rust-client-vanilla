@@ -113,9 +113,14 @@ pub fn finish_bundle(device: &wgpu::Device, e: wgpu::RenderBundleEncoder<'_>, la
     Some(e.finish(&desc))
 }
 
-/// Whether a panic's message is wgpu's for a call on a lost device.
+/// Whether a panic's message is wgpu's for a call on a lost device: its own
+/// words, or DirectX 12's when the loss shows first inside a call that wgpu
+/// takes for a shader's fault (Heirloom crash report 4750, "Internal error in
+/// ShaderStages(VERTEX | FRAGMENT) shader: The GPU device instance has been
+/// suspended"). Those by DXGI's codes, the words being in Windows' language:
+/// DEVICE_REMOVED, DEVICE_HUNG, DEVICE_RESET, DRIVER_INTERNAL_ERROR.
 pub fn is_lost_panic(message: &str) -> bool {
-    message.contains("Parent device is lost")
+    ["Parent device is lost", "0x887A0005", "0x887A0006", "0x887A0007", "0x887A0020"].iter().any(|w| message.contains(w))
 }
 
 /// Whether a panic's message is wgpu's for a bundle that used an object the

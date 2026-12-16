@@ -573,6 +573,8 @@ mod tests {
         let crash = "Error in RenderBundleEncoder::finish: Validation Error\n\nCaused by:\n  In a bundle parameter\n    Parent device is lost\n";
         assert!(is_device_lost_error(crash));
         assert!(is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_bind_group, label = 'layer'\n    Parent device is lost\n"));
+        assert!(is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_render_pipeline, label = 'layer'\n    Internal error in ShaderStages(VERTEX | FRAGMENT) shader: The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005)\n"));
+        assert!(!is_device_lost_error("Internal error in ShaderStages(VERTEX) shader: The parameter is incorrect. (0x80070057)"));
         assert!(!is_device_lost_error("Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"));
         assert!(!is_device_lost_error("In Queue::submit In a pass parameter Texture with '' label has been destroyed"));
         assert!(!is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_texture\n    Dimension X is zero\n"));
