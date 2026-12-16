@@ -310,7 +310,10 @@ pub const HEAD_SEATS: &[HeadSeat] = &[
     HeadSeat { bodies: &[0x3151_DF13, 0x262C_572A, 0xDC64_1055, 0x41EF_F500, 0x3C3D_E6CA, 0xC04C_EC07, 0xB1EE_B204, 0x8B33_2785, 0x246B_5FED, 0x5585_143C], anchor: Anchor::Head, scale: [1.6; 3], offset: [0.0, 0.24, 0.08] },
     HeadSeat { bodies: &[0x8EFD_12EA, 0xF83B_D167], anchor: Anchor::Head, scale: [1.4; 3], offset: [0.0, 0.20, 0.04] },
     HeadSeat { bodies: &[0x31A1_5F17, 0xC3EC_4F58, 0xF674_7024, 0xF0FA_B933], anchor: Anchor::Head, scale: [1.0; 3], offset: [0.0, 0.19, 0.04] },
-    HeadSeat { bodies: &[0x94BA_77CD, 0x7A85_646C], anchor: Anchor::Head, scale: [0.3; 3], offset: [0.0, 0.10, 0.007] },
+    // the pixie's and the fairy's: the brim at the brow and the crown inside (Heirloom ticket 4784: at
+    // x0.3 and 10 cm up every helm and hat sat on top of the hair)
+    HeadSeat { bodies: &[0x94BA_77CD], anchor: Anchor::Head, scale: [0.32, 0.345, 0.32], offset: [0.0, 0.080, 0.005] },
+    HeadSeat { bodies: &[0x7A85_646C], anchor: Anchor::Head, scale: [0.32, 0.345, 0.32], offset: [0.0, 0.087, 0.005] },
     HeadSeat { bodies: &[0xBE10_226F, 0x097A_DB18], anchor: Anchor::Head, scale: [1.1; 3], offset: [0.0, 0.28, 0.03] },
     // the Jal'Raeth (race 30; `HEAD_HELMS`: on their node of the human's helm
     // node's name), whose heads rise higher above it than a human's (the owner,
@@ -4518,6 +4521,32 @@ mod tests {
             let (then, now) = (head_inside(&lib, id, Some((node, Some(before)))).unwrap(), head_inside(&lib, id, Some((node, Some(now)))).unwrap());
             eprintln!("{id:08X}: {:.0}% of its head inside its helm, {:.0}% before", now * 100.0, then * 100.0);
             assert!(now > then, "{id:08X}: {now} inside, {then} before");
+        }
+    }
+
+    /// Heirloom ticket 4784: a pixie's and a fairy's helm is on the head, not on top of
+    /// the hair: the lowest quarter of the head (the jaw: no antennae or crown in it) is
+    /// well up inside the helm, where the seat before left it near the helm's lower edge.
+    #[test]
+    fn a_pixies_helm_is_on_its_head() {
+        let Some(lib) = disc() else { return };
+        let before = HelmFit { scale: Vec3::splat(0.3), offset: Vec3::new(0.0, 0.10, 0.007) };
+        for id in [0x94BA_77CDu32, 0x7A85_646C] {
+            let model = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            let cs = sprite_of(&lib, id);
+            let now = head_fit(id, &cs, true).expect("a seat");
+            let w = glam::Mat4::from_cols_array_2d(&cs.h.nodes[cs.node_ids[7] as usize].inv_bind_world.to_cols()).inverse();
+            let mut ys: Vec<f32> = near_triangles(&model).flat_map(|(_, t)| t).filter(|&v| bone_of(&model, v) == Some(cs.node_ids[7] as usize)).map(|v| pos(&model, v).y).collect();
+            ys.sort_by(f32::total_cmp);
+            let jaw = ys[ys.len() / 4];
+            let at = |fit: &HelmFit| {
+                let m = vi::cust::helm_with(4, &Tables::retail()).and_then(|h| lib.lookup(h as i32)).and_then(|r| lib.build_model(r)).unwrap();
+                let (lo, hi) = m.pos.iter().map(|p| w.transform_point3(fit.point(Vec3::from(*p))).y).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                (jaw - lo) / (hi - lo)
+            };
+            let (then, now) = (at(&before), at(&now));
+            eprintln!("{id:08X}: the jaw {:.0}% of the way up its helm, {:.0}% before", now * 100.0, then * 100.0);
+            assert!(now > then + 0.1, "{id:08X}: {now} up, {then} before");
         }
     }
 

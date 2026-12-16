@@ -5,6 +5,27 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Port spots on the map
+
+- The map and the minimap now mark where **wizard and druid ports** land: a blue
+  **W** for wizards, a green **D** for druids, and **WD** where both can port.
+  Point at one (or tap it) to see the spells that go there and their levels.
+- Freeport and Highpass Hold, where the port lands beside the coach, say it on
+  the coach's own card.
+- **Map Markers** hides them along with the camps and coaches.
+
+## 2026-12-16 · Hats and helms on pixies and fairies
+
+- In pixie and fairy forms, hats and helms now sit down on your head, not on top
+  of your hair.
+
+## 2026-12-16 · Power drains are not attacks
+
+- With **Attack With Abilities** on, the necromancer's power path (Power Gale,
+  Power Squall and the rest) and Soul Tap no longer start your auto-attack.
+  Spells that also take health, such as Siphon Life, still do. An ability you
+  set to auto-cast as an attack still starts it, as before.
+
 ## 2026-12-16 · Damage shields are not attacks
 
 - With **Attack With Abilities** on, casting a damage shield on a friend or a

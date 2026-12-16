@@ -26,6 +26,7 @@
 //! the map names itself is left to it); the map's T or Select hides them.
 
 use super::markers_data::{CAMPS, COACHES, ROUTES, TOWNS};
+use super::ports::{self, PORTS};
 use super::view::{self, View};
 
 /// An XP camp, as `markers_data` lists it: one of EQOA-Data's XP-camp guide
@@ -122,6 +123,8 @@ impl Route {
 pub enum Marker {
     Camp(usize),
     Coach(usize),
+    /// where wizards' and druids' ports land (`ports`)
+    Port(usize),
 }
 
 /// The stable sign's texture (record 0x1000's DictID): the horseshoe on the
@@ -151,6 +154,7 @@ impl Marker {
         match self {
             Marker::Camp(i) => CAMPS[i].at,
             Marker::Coach(i) => COACHES[i].at,
+            Marker::Port(i) => PORTS[i].at,
         }
     }
 
@@ -158,6 +162,7 @@ impl Marker {
         match self {
             Marker::Camp(i) => CAMPS[i].world,
             Marker::Coach(i) => COACHES[i].world,
+            Marker::Port(i) => PORTS[i].world,
         }
     }
 
@@ -168,7 +173,7 @@ impl Marker {
     pub fn shown_at(self, scale: f32) -> bool {
         match self {
             Marker::Camp(i) => CAMPS[i].guide || scale <= OTHERS_FROM,
-            Marker::Coach(_) => true,
+            Marker::Coach(_) | Marker::Port(_) => true,
         }
     }
 
@@ -223,6 +228,13 @@ impl Marker {
                     out.push((c.coachman.to_string(), TEXT));
                     out.push((format!("To {}", list(c.to)), DROPS));
                 }
+                for p in ports::beside(i) {
+                    out.extend(p.lines().into_iter().map(|l| (format!("Port here, {l}"), TEXT)));
+                }
+            }
+            Marker::Port(i) => {
+                out.push((format!("Port: {}", PORTS[i].place), TITLE));
+                out.extend(PORTS[i].lines().into_iter().map(|l| (l, TEXT)));
             }
         }
         out
@@ -240,12 +252,14 @@ pub fn fits(m: Marker, level: u8) -> bool {
 pub const LIT: [f32; 4] = [1.0, 0.9, 0.2, 1.0];
 pub const FADED: f32 = 0.3;
 
-/// Every marker of world `world`: the coaches, then the camps (drawn in that
-/// order, so a camp's badge is over a coach's horseshoe).
+/// Every marker of world `world`: the coaches, the ports (but one beside a
+/// coach, on its card: `ports`), then the camps (drawn in that order, so a
+/// camp's badge is over a coach's horseshoe).
 pub fn of_world(world: i32) -> impl Iterator<Item = Marker> {
     let coaches = (0..COACHES.len()).filter(move |&i| COACHES[i].world == world).map(Marker::Coach);
     let camps = (0..CAMPS.len()).filter(move |&i| CAMPS[i].world == world).map(Marker::Camp);
-    coaches.chain(camps)
+    let ports = (0..PORTS.len()).filter(move |&i| PORTS[i].world == world && PORTS[i].coach().is_none()).map(Marker::Port);
+    coaches.chain(ports).chain(camps)
 }
 
 /// The coach routes of world `world`.
@@ -581,6 +595,30 @@ pub fn draw_badges(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui,
     }
 }
 
+/// The ports' badges at their frame points (`ports`): "W", "D" or "WD" on
+/// their class's colour, the camps' badges' height; far out a small mark of
+/// the colour, as a camp's.
+pub fn draw_ports(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, font: Option<(f32, usize)>, marks: &[(Marker, [f32; 2])], scale: f32) {
+    let ports: Vec<(&ports::Port, [f32; 2])> = marks.iter().filter_map(|&(m, p)| if let Marker::Port(i) = m { Some((&PORTS[i], p)) } else { None }).collect();
+    let far = scale > COMPACT_FROM;
+    for (port, p) in &ports {
+        let (hw, hh, o) = match font {
+            _ if far => (3.5, 3.5, 1.0),
+            Some((h, fo)) => (ui.fonts[fo].string_width(&vi::ui::wide(port.letters())) as f32 / 2.0 + 4.0, h / 2.0, 1.5),
+            None => (12.0, 7.0, 1.5),
+        };
+        rect(ui, white, [p[0] - hw - o, p[1] - hh - o, p[0] + hw + o, p[1] + hh + o], OUTLINE);
+        rect(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], port.fill());
+    }
+    if far {
+        return;
+    }
+    let mut r = assets.raster(ui);
+    for (port, p) in &ports {
+        vui.draw_centered_string_ex(&mut r, &vi::ui::wide(port.letters()), p[0].round() as i32, p[1].round() as i32, ports::LETTERS, 0, false);
+    }
+}
+
 /// A colour faded for a camp the level filter leaves out.
 fn fade(c: [f32; 4]) -> [f32; 4] {
     [c[0], c[1], c[2], c[3] * FADED]
@@ -811,7 +849,7 @@ mod tests {
         {
             assert!(CAMPS.iter().any(|c| c.name == name && c.levels == levels), "{name} {levels:?}");
         }
-        assert!(of_world(2).all(|m| matches!(m, Marker::Camp(_))), "Odus has camps, no coach here");
+        assert!(!of_world(2).any(|m| matches!(m, Marker::Coach(_))), "Odus has camps and ports, no coach here");
     }
 
     /// A camp's levels are its creatures' on the server (tools/gen_map_markers.py reads them out of npcs), not the

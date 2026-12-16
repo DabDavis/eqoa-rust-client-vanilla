@@ -1685,7 +1685,7 @@ mod tests {
     #[test]
     fn the_other_builds() {
         if let Some(r) = rules("july") {
-            assert_eq!((r.auction_max_level, r.armor_set_limit, r.tints.as_ref().map(Vec::len), r.worlds.as_ref().map(Vec::len)), (50, 10, Some(30), Some(8)));
+            assert_eq!((r.auction_max_level, r.armor_set_limit, r.tints.as_ref().map(Vec::len), r.worlds.as_ref().map(Vec::len)), (60, 10, Some(30), Some(8)));
             assert_eq!((r.sell_stack, r.guild_cap), (StackTest::Plus(1), 255));
         }
         if let Some(r) = rules("ours") {

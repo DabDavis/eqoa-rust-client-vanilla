@@ -103,6 +103,7 @@ mod markers_data;
 // the minimap, in play under the quick menus (`mini`)
 pub mod mini;
 pub mod picture;
+mod ports;
 // the list of places another world or a town is shown from (`places`)
 pub mod places;
 pub mod quests;
@@ -2157,6 +2158,7 @@ impl Map {
                     markers::draw_horseshoe(ui, white, icon, p, r * k, o * k);
                 }
             }
+            markers::draw_ports(ui, &l.assets, vui, white, font, &shown, v.scale);
             let camps: Vec<(markers::Marker, [f32; 2])> = shown.iter().copied().filter(|(m, _)| matches!(m, markers::Marker::Camp(_))).collect();
             markers::draw_badges(ui, &l.assets, vui, white, font, &camps, v.scale, level);
             // the community's pins (`community`) over the camps

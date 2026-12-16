@@ -1351,9 +1351,10 @@ const AUTO_WEAPON_SWAP: u8 = 1;
 /// Attack: a nuke, a strike, a taunt), or a melee art named so (a kick, a
 /// bash, a taunt; a strike the guess could not place), never one it took
 /// for a heal or a pet. Never a
-/// heal, a buff, the pet's, the group's or the player's own.
+/// heal, a buff, the pet's, the group's or the player's own, nor a drain of
+/// power alone (`drains_power_only`).
 pub fn starts_attack(a: &net::dump::Ability) -> bool {
-    if a.scope != 1 {
+    if a.scope != 1 || drains_power_only(a) {
         return false;
     }
     // a melee art's name ("Shield Bash" reads as a buff by its words)
@@ -1364,6 +1365,16 @@ pub fn starts_attack(a: &net::dump::Ability) -> bool {
         Some(crate::autocast::Kind::Heal | crate::autocast::Kind::Pet) => false,
         _ => art || (n.contains("strike") && crate::autocast::guess(a).is_none()),
     }
+}
+
+/// Whether ability `a` only takes its target's power (the necromancer's power
+/// path, "Target, Drain Group Power by 450"; Soul Tap): cast from afar to fill
+/// the group up, no blow, so it starts no auto-attack (Live petition 6145). One
+/// that takes hit points too (Righteous Fury, Spite) is a blow.
+fn drains_power_only(a: &net::dump::Ability) -> bool {
+    let d = a.desc.to_lowercase();
+    let power = ["drain group power", "drains the target's power", "drains power from target", "power is drained from the target", "epic power path"].iter().any(|w| d.contains(w));
+    power && !["hitpoints", "hit points", "hp ", "life force", "health"].iter().any(|w| d.contains(w))
 }
 
 impl Play {
@@ -16177,6 +16188,13 @@ mod commands {
         assert!(!starts_attack(&ab(1, "Minor Healing", "Heals the target for 50 hit points")), "a heal");
         assert!(!starts_attack(&ab(1, "Strength", "Increases the target's strength for 30 min")), "a buff");
         assert!(!starts_attack(&ab(0, "Kick", "")), "the player's own");
+        // the necromancer's power path takes power alone, no blow (Live petition 6145)
+        assert!(!starts_attack(&ab(1, "Power Squall", "Target, Drain Group Power by 450")));
+        assert!(!starts_attack(&ab(1, "Soul Tap", "CM: Drains the target's Power and gives it to the caster. Resisted by AR.")));
+        assert!(!starts_attack(&ab(1, "Calidux's Insatiable Appetite", "Level 60 Epic Power path. Power cost: 0, Cast: 0, Recast: 0. 60 epic: drains power from target and gives it to the Necromancer ")));
+        assert!(starts_attack(&ab(1, "Righteous Fury", "Target, Decrease HP by 434 ; Increase 20% based on STR, Drain Power by 73")), "the control: hit points too");
+        assert!(starts_attack(&ab(1, "Spite", "CM: Drains the target's life force, dealing damage and restoring health to the caster. Drains the target's Power and gives it to the caster.")), "the control: hit points too");
+        assert!(starts_attack(&ab(1, "Siphon Life", "Drains the target's life force, dealing damage and restoring health to the caster.")), "the control: a life drain");
         assert!(!starts_attack(&ab(2, "Fire Storm", "decrease hitpoints by 40 (fire damage)")), "the group's");
     }
 

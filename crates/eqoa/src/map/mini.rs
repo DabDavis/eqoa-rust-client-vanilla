@@ -200,6 +200,7 @@ pub fn map_marks(world: i32) -> Vec<Mark> {
             let kind = match m {
                 super::markers::Marker::Camp(_) => MarkKind::Camp,
                 super::markers::Marker::Coach(_) => MarkKind::Coach,
+                super::markers::Marker::Port(i) => MarkKind::Port(i),
             };
             Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false, later: false }
         })
@@ -214,6 +215,9 @@ pub enum MarkKind {
     Camp,
     /// a coach: the stable's horseshoe, as the map marks it
     Coach,
+    /// where wizards' and druids' ports land (`ports`, its index): the
+    /// map's badge
+    Port(usize),
     /// a quest to take there: "!" in gold, over the other marks, where it
     /// lies on the pictures alone (a level 60 may take dozens of quests
     /// across the world: on the rim they would ring it)
@@ -413,17 +417,18 @@ fn square_dot(ui: &mut Ui, white: usize, cut: Option<[i32; 4]>, p: [f32; 2], r: 
     plain(ui, white, square(p, r), color, cut);
 }
 
-/// A camp's badge at frame point `p`: "XP" in gold on red, outlined, as the
-/// map's (`markers::draw_badges`), its letters `BADGE_TEXT` of the font's.
-fn badge(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32; 2]) {
-    let label = vi::ui::wide("XP");
+/// A badge at frame point `p`, a camp's ("XP" in gold on red) or a port's:
+/// `label` in `text` on `fill`, outlined, as the map's (`markers::draw_badges`,
+/// `draw_ports`), its letters `BADGE_TEXT` of the font's.
+fn badge(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32; 2], label: &str, fill: [f32; 4], text: [f32; 4]) {
+    let label = vi::ui::wide(label);
     let (h, tw) = font.map_or((14.0, 20.0), |fo| (ui.fonts[fo].height as f32, ui.fonts[fo].string_width(&label) as f32));
     let (h, tw) = (h * BADGE_TEXT, tw * BADGE_TEXT);
     let (hw, hh) = (tw / 2.0 + 2.0, h / 2.0);
     plain(ui, white, corners([p[0] - hw - 1.0, p[1] - hh - 1.0, p[0] + hw + 1.0, p[1] + hh + 1.0]), OUTLINE, None);
-    plain(ui, white, corners([p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh]), super::markers::BADGE, None);
+    plain(ui, white, corners([p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh]), fill, None);
     if let Some(fo) = font {
-        ui.text_scaled(fo, p[0] - tw / 2.0, p[1] - h / 2.0, BADGE_TEXT, super::markers::BADGE_TEXT, &label);
+        ui.text_scaled(fo, p[0] - tw / 2.0, p[1] - h / 2.0, BADGE_TEXT, text, &label);
     }
 }
 
@@ -675,7 +680,11 @@ impl Map {
         }
         for &(q, m) in &placed {
             if m.kind == MarkKind::Camp {
-                badge(ui, white, font, f(q));
+                badge(ui, white, font, f(q), "XP", super::markers::BADGE, super::markers::BADGE_TEXT);
+            }
+            if let MarkKind::Port(i) = m.kind {
+                let port = &super::ports::PORTS[i];
+                badge(ui, white, font, f(q), port.letters(), port.fill(), super::ports::LETTERS);
             }
         }
         for q in &mut ui.quads[from..] {
