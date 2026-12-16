@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Web page in older browsers
+
+- The web page starts again in older versions of Chrome and Edge (before 121),
+  where it stopped with an error right after reading the disc. It draws with
+  WebGL2 there; updating the browser makes it faster.
+
 ## 2026-12-16 · Weapons at character select
 
 - Weapons that come with the server, such as the Rimetalons, now show at

@@ -285,6 +285,26 @@ class Page:
         return (r or {}).get("result", {}).get("value")
 
 
+async def oldgpu(a, page, check, base):
+    """A WebGPU with no GPUAdapter.info (before Chrome 121): the client died on
+    it as the disc was read (reports 2026-11-25 on); it draws on WebGL2."""
+    hook = await page.call("Page.addScriptToEvaluateOnNewDocument", source="if (self.GPUAdapter) delete GPUAdapter.prototype.info;")
+    await page.open(base)
+    has = await page.js("!!navigator.gpu && !('info' in GPUAdapter.prototype)")
+    check("the stand-in browser has WebGPU and no adapter info", has is True, str(has))
+    said = await page.until("document.getElementById('gfx-state').textContent")
+    check("the card says WebGL2 and why", "too old" in (said or ""), str(said))
+    if Path(a.iso).exists():
+        await page.pick(a.iso)
+        await page.until("!document.getElementById('go').disabled")
+        await page.gesture("document.getElementById('go').click()")
+        on = await page.until("window.eqoaClientGraphics", 60)
+        check("the client starts, on WebGL2", "WebGL" in (on or "") or "Gl" in (on or ""), str(on))
+        bad = [l for l in page.lines if "reading 'description'" in l]
+        check("nothing read the missing info", not bad, "; ".join(bad[:2]))
+    await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
+
+
 async def gpuguard(page, check, url):
     """gpuguard.js on a real device: Safari's InvalidStateError from a lost
     device's calls (petitions 5074, 5076, 5105, 5106) made by its simulate."""
@@ -403,6 +423,9 @@ async def tests(a, site, base, page):
 
     if a.only == "gpuguard":
         await gpuguard(page, check, base + "?later=3000")
+        return failed
+    if a.only == "oldgpu":
+        await oldgpu(a, page, check, base)
         return failed
 
     notices = "JSON.stringify([...document.querySelectorAll('#notices .notice')].map(n => n.dataset.key))"
@@ -1219,7 +1242,7 @@ if __name__ == "__main__":
     ap.add_argument("--other-iso", help="a disc image other than Frontiers, for the disc check's other half")
     ap.add_argument("--iso-2002", help="the EverQuest Online Adventures (USA) disc image, for the 2002 checks")
     ap.add_argument("--serve", action="store_true", help="only serve the site")
-    ap.add_argument("--only", choices=["gpuguard"], help="run one scenario alone")
+    ap.add_argument("--only", choices=["gpuguard", "oldgpu"], help="run one scenario alone")
     ap.add_argument("--http-port", type=int, default=0)
     ap.add_argument("--port", type=int, default=9335)
     ap.add_argument("--profile", default="~/.cache/eqoa-rs-web/pagetest/profile")

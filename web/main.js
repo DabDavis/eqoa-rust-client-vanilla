@@ -196,7 +196,12 @@ const session = {
 // new one could be had (the client's web::give_up): the next loads draw on
 // WebGL2 (web::webgl_chosen) until the start card's "Try WebGPU again", or
 // ?webgpu in the address for one load. Kept as "<when>: <why>".
-window.eqoaWebglKept = () => !params.has('webgpu') && !!store.get('webglKept');
+// A browser from before WebGPU told a page what its adapter is (GPUAdapter.info:
+// Chrome 121) is the same: the client reads it at the start and died on "Cannot
+// read properties of undefined (reading 'description')" (Chrome 116, reports
+// 2026-11-25 on), so there it draws on WebGL2.
+const OLD_WEBGPU = !!navigator.gpu && typeof GPUAdapter === 'function' && !('info' in GPUAdapter.prototype);
+window.eqoaWebglKept = () => OLD_WEBGPU || !params.has('webgpu') && !!store.get('webglKept');
 window.eqoaWebglKeep = (why) => store.set('webglKept', `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC: ${String(why).slice(0, 300)}`);
 // a test's: the graphics device lost at the next frame (gpulost::test), the
 // page recovering from it as from a real loss
@@ -812,6 +817,10 @@ async function checkGraphics() {
   const say = (cls, text) => { state.className = 'state ' + cls; state.textContent = text; };
   if (params.has('webgl')) {
     say('meh', 'Graphics: WebGL2, chosen by ?webgl in the address.');
+    return;
+  }
+  if (OLD_WEBGPU) {
+    say('meh', 'Graphics: WebGL2. This browser is too old for the faster WebGPU: updating it turns that on.');
     return;
   }
   if (window.eqoaWebglKept()) {
