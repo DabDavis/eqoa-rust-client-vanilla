@@ -395,10 +395,13 @@ impl Pregame {
             match s {
                 Stage::Setup => self.setup.start(&mut self.res, &mut self.shared),
                 Stage::Station => self.station.start(&mut self.res, &mut self.shared),
-                Stage::Client => match self.back.take() {
-                    Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
-                    None => self.client.start(&mut self.res, &mut self.shared),
-                },
+                Stage::Client => {
+                    self.res.server_art();
+                    match self.back.take() {
+                        Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
+                        None => self.client.start(&mut self.res, &mut self.shared),
+                    }
+                }
                 Stage::Boot => {}
             }
         }

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Weapons at character select
+
+- Weapons that come with the server, such as the Rimetalons, now show at
+  character select. They used to show as a question mark.
+
 ## 2026-12-16 · Jal'Raeth robes and dyes
 
 - The Jal'Raeth knight's own metal shoulders no longer poke out through a robe
