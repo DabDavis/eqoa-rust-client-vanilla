@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Jal'Raeth robes and dyes
+
+- The Jal'Raeth knight's own metal shoulders no longer poke out through a robe
+  or over chest armor.
+- The cloth hanging below a Jal'Raeth now takes the color of its robe, or of its
+  leggings when it wears no robe, so a dye colors it too. Undyed white pieces
+  leave the cloth as it was.
+
 ## 2026-12-15 · Skeletons in robes
 
 - A skeleton's robe now keeps swinging with its steps when the camera is
