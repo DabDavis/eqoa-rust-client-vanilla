@@ -17,6 +17,7 @@ is put on the page by `.github/workflows/notes.yml`.
   walls from about 20 bodies over them. It still never goes through a wall, a
   floor or a roof, your character can still be attacked while the camera is
   away, and dying, zoning or being moved away still ends it.
+- The camera now stops dead when you let go. It used to creep on as if on ice.
 
 ## 2026-12-16 · Hats on animal forms
 
