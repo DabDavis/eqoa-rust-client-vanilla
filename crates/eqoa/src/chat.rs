@@ -1515,23 +1515,30 @@ impl WndChat {
         self.cues.push(if self.bottom == before { 9 } else { 11 });
     }
 
+    /// A held key repeats while it moves the view. Its first blocked step
+    /// rings the boundary bell and ends the repeat until the next press.
+    fn scroll_key_step(&mut self, key: i32) {
+        let before = self.bottom;
+        if matches!(key, 19 | 138) {
+            self.scroll_up();
+        } else {
+            self.scroll_down();
+        }
+        if self.bottom == before {
+            self.held = 0;
+        }
+    }
+
     /// `OnKeyDown`: up and down scroll, and repeat while held. False for a
     /// key it passes up to the game window (only L3, 146).
     pub fn key_down(&mut self, key: i32) -> bool {
         self.held = 0;
         match key {
-            19 | 138 => {
-                if self.scroll != 1 { self.set_scroll(1); }
+            19 | 138 | 20 | 139 => {
+                if matches!(key, 19 | 138) && self.scroll != 1 { self.set_scroll(1); }
                 self.held = key;
                 self.repeat = 0.45;
-                self.scroll_up();
-            }
-            20 | 139 => {
-                if self.scroll == 1 {
-                    self.held = key;
-                    self.repeat = 0.45;
-                }
-                self.scroll_down();
+                self.scroll_key_step(key);
             }
             146 => return false,
             _ => {}
@@ -1562,11 +1569,7 @@ impl WndChat {
             self.repeat -= dt;
             if self.repeat <= 0.0 {
                 self.repeat = 0.05;
-                if matches!(self.held, 138 | 19) {
-                    self.scroll_up();
-                } else {
-                    self.scroll_down();
-                }
+                self.scroll_key_step(self.held);
             }
         }
         if self.mode != 0 {
@@ -2521,6 +2524,35 @@ mod tests {
         assert!(!is_shout("Powerbrick says: yrs?", green, "Gnolie"), "no shout in it");
         assert!(!is_shout(" shouts: nameless", green, "Gnolie"), "no name");
         assert!(!is_shout("Powerbrick shouts: yrs?", [64.0 / 255.0, 1.0, 63.0 / 255.0, 1.0], "Gnolie"), "a colour a step off");
+    }
+
+    #[test]
+    fn holding_a_scroll_key_rings_once_at_each_end_of_history() {
+        let mut c = WndChat::new();
+        for i in 0..8 {
+            c.text.add_text(&crate::ui::wide(&format!("line {i}")), [1.0; 4], 0, width);
+        }
+        c.hold_history();
+        let v = vui();
+        let hold = |c: &mut WndChat| {
+            for frame in 1..=40 {
+                c.draw(&v, &mut Rows, frame * 50, 0.05);
+            }
+        };
+        hold(&mut c);
+        assert!(c.cues.is_empty(), "opening history alone is quiet");
+        for key in [138, 139] {
+            c.key_down(key);
+            hold(&mut c);
+            assert_eq!(c.cues, [11, 11, 11, 9], "one tick per line and one bell at the boundary, key {key}");
+            c.key_up(key);
+            c.cues.clear();
+            c.key_down(key);
+            hold(&mut c);
+            assert_eq!(c.cues, [9], "a fresh press at the boundary gives feedback once");
+            c.key_up(key);
+            c.cues.clear();
+        }
     }
 
     /// The history holds the last 1,000 lines, and R2's scroll goes back
