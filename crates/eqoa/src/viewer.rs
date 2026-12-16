@@ -8074,7 +8074,9 @@ impl App {
                     // loading screen is never hidden
                     let hide = crate::hideui::frame(p.wants_ui()) && !p.loading_up();
                     if let Some(u) = g.renderer.ui.as_mut() {
-                        p.hud(u, w, self.clock.elapsed().as_millis() as i64, view.view_proj, (g.config.width, g.config.height), game_frame);
+                        let now = self.clock.elapsed().as_millis() as i64;
+                        p.cutscene.finale.upload(u, &g.device, &g.queue, now);
+                        p.hud(u, w, now, view.view_proj, (g.config.width, g.config.height), game_frame);
                         // the HUD's quads (the damage numbers under them) made,
                         // and dropped; the touch pad and the boxes below stay
                         if hide {

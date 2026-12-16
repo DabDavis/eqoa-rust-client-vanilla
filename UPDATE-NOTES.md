@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Heirloom Christmas event
+
+- The named king has a new surprise
+
 ## 2026-12-16 · Graphics driver resets on Windows
 
 - When Windows resets the graphics driver while the game is loading something

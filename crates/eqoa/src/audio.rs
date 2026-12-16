@@ -238,6 +238,7 @@ impl Shared {
             self.take_answer();
         }
         self.wind.mix(&mut self.pcm[from..]);
+        crate::finale::soundtrack(&mut self.pcm[from..]);
     }
 }
 
