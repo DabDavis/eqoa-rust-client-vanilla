@@ -289,9 +289,14 @@ impl Cam {
         self.vel += fwd * (i.nudge * NUDGE);
         let to = within(head, self.at + self.vel * dt);
         let at = slide(scene, self.at, to, actor);
-        // what stopped it takes its speed
+        // what stopped it takes its speed, and only that: the move made is
+        // never taken for more speed than there was. Far out in the world
+        // an f32 steps 0.002 (Freeport, 25344 out), so a slow move rounds
+        // to a whole step, which over a short frame reads as a faster one;
+        // taken as the speed, it kept the camera creeping on after it was
+        // let go, as if on ice.
         if dt > 0.0 {
-            self.vel = (at - self.at) / dt;
+            self.vel = ((at - self.at) / dt).clamp_length_max(self.vel.length());
         }
         self.at = at;
         self.at.distance(head) <= REACH + HELD
@@ -436,6 +441,30 @@ mod tests {
         assert!(run(&mut fast, &mut room, head, Input { fwd: 1.0, ..Default::default() }, 60));
         let (s, f) = (slow.at.z + 8.0, fast.at.z + 8.0);
         assert!((s / f - SLOW).abs() < 0.01, "{s} of {f}");
+    }
+
+    /// Let go far out in the world (Freeport's street, 25344 out, where an
+    /// f32 steps 0.002) at a fast frame rate, the camera comes to a full
+    /// stop and stays: it does not creep on as if on ice. The control: the
+    /// same at the world's middle.
+    #[test]
+    fn let_go_far_out_it_stops_dead() {
+        for (head, fps) in [(Vec3::new(25344.5, 55.8, 15473.9), 144.0), (Vec3::new(25344.5, 55.8, 15473.9), 60.0), (Vec3::new(25344.5, 55.8, 15473.9), 240.0), (Vec3::new(0.0, 1.68, 0.0), 144.0)] {
+            let mut room = Room { wall: 1.0e6, walls: false };
+            let mut c = Cam::start(&eye(head + Vec3::new(0.0, 2.0, -8.0), Vec3::new(0.6, 0.0, 1.0)), head, &mut room, -1);
+            let frames = |s: f32| (s * fps) as usize;
+            let mut go = |c: &mut Cam, input: Input, s: f32| {
+                for _ in 0..frames(s) {
+                    c.input = input;
+                    assert!(c.step(&mut room, head, -1, 1.0 / fps));
+                }
+            };
+            go(&mut c, Input { fwd: 1.0, side: 0.4, ..Default::default() }, 1.0);
+            go(&mut c, Input::default(), 3.0);
+            let rest = c.at;
+            go(&mut c, Input::default(), 5.0);
+            assert_eq!(c.at, rest, "still at {fps} fps by {head}: crept {:?}", c.at - rest);
+        }
     }
 
     /// The look: a drag right turns the view right (the heading down), a
