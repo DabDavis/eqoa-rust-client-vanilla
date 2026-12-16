@@ -34,6 +34,9 @@ pub struct Group {
     pub leader: bool,
     /// `m_group[0 .. m_p2BE4C]`
     pub members: Vec<Member>,
+    /// Latest decoded channel 0x40 frame. On rejoin it can arrive before the
+    /// roster, while the server is still waiting for the invitation reply.
+    last_state: Vec<u8>,
     /// `m_p2BD58`
     pub invites: Vec<Invite>,
     /// The whole of a raid group, where `members` holds four (`raidlist`, the
@@ -54,6 +57,7 @@ impl Group {
         self.in_group = false;
         self.leader = false;
         self.members.clear();
+        self.last_state.clear();
         self.raid.clear();
         self.raid_next.clear();
     }
@@ -79,30 +83,16 @@ impl Group {
         }
     }
 
-    /// `Msg0772`: the roster, each old member's last state replayed onto it;
+    /// `Msg0772`: the roster with the latest state applied by member ID;
     /// the player leads when member 0. Ignored out of a group.
     pub fn roster(&mut self, ids: &[u32], names: &[String], self_id: Option<u32>) {
         if !self.in_group {
             return;
         }
-        let old = std::mem::take(&mut self.members);
         self.members = ids.iter().zip(names).map(|(&id, n)| Member { id, name: n.clone(), ..Default::default() }).collect();
-        for m in old.iter().filter(|m| m.active) {
-            self.update(m.id, m.hp_known, m.hp, m.x, m.pos);
-        }
+        self.apply_channel40();
         if self.members.first().is_some_and(|m| Some(m.id) == self_id) {
             self.leader = true;
-        }
-    }
-
-    /// `UpdateGroupMember`.
-    fn update(&mut self, id: u32, known: u8, hp: u8, x: i32, pos: [f32; 3]) {
-        if let Some(m) = self.members.iter_mut().find(|m| m.id == id) {
-            m.active = true;
-            m.hp_known = known;
-            m.hp = hp;
-            m.x = x;
-            m.pos = pos;
         }
     }
 
@@ -111,16 +101,25 @@ impl Group {
     /// cut short updates nothing (the game's would update with its stale
     /// locals).
     pub fn channel40(&mut self, data: &[u8]) {
+        data.clone_into(&mut self.last_state);
+        self.apply_channel40();
+    }
+
+    fn apply_channel40(&mut self) {
         for m in &mut self.members {
             m.active = false;
         }
-        let mut r = Reader::new(data);
-        while !r.error && r.pos != data.len() {
+        let mut r = Reader::new(&self.last_state);
+        while !r.error && r.pos != self.last_state.len() {
             let id = r.u32();
             let (known, hp, x) = (r.u8(), r.u8(), r.u8() as i8 as i32);
             let pos = [r.u16() as i16 as f32, r.u16() as i16 as f32, r.u16() as i16 as f32];
-            if !r.error {
-                self.update(id, known, hp, x, pos);
+            if !r.error && let Some(m) = self.members.iter_mut().find(|m| m.id == id) {
+                m.active = true;
+                m.hp_known = known;
+                m.hp = hp;
+                m.x = x;
+                m.pos = pos;
             }
         }
     }
@@ -204,6 +203,25 @@ mod tests {
         cut.truncate(8);
         g.channel40(&cut);
         assert!(!g.members[1].active);
+    }
+
+    #[test]
+    fn group_health_received_before_rejoining_is_shown_with_the_roster() {
+        let mut g = Group::default();
+        let names = ["Leader".into(), "Healer".into()];
+        g.channel40(&record(2, 1, 150, 7, [10, -3, 22]));
+        g.roster(&[1, 2], &names, Some(1));
+        assert_eq!(g.count(), 0, "still waiting for the rejoin prompt");
+        g.in_group = true;
+        g.roster(&[1, 2], &names, Some(1));
+        let other = &g.members[1];
+        assert!(other.active && other.hp_known == 1 && other.hp == 150);
+        assert_eq!((other.x, other.pos), (7, [10.0, -3.0, 22.0]));
+
+        g.clear();
+        g.in_group = true;
+        g.roster(&[1, 2], &names, Some(1));
+        assert!(!g.members[1].active, "leaving clears the previous group's health");
     }
 
     #[test]
