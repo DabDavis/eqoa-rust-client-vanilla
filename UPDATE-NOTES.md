@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Damage shields are not attacks
+
+- With **Attack With Abilities** on, casting a damage shield on a friend or a
+  friend's pet (the magician's Chilly, Icy, Freezing, Frigid and Glacial Aura,
+  and the Thistlecoat + line) no longer starts your auto-attack on them. A right
+  click on one of these in the spell bar now makes it an auto buff.
+
 ## 2026-12-16 · Sun Shadows on Radeon
 
 - Fixed a crash on some AMD Radeon graphics cards when turning on Sun Shadows
