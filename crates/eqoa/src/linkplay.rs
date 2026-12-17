@@ -364,6 +364,33 @@ mod tests {
     }
 
     #[test]
+    fn chat_punctuation_reaches_the_outgoing_line() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        for inline in [false, true] {
+            let mut p = play(false);
+            p.wnd_chat = Some(crate::chat::WndChat::new());
+            p.keyboard = true;
+            crate::settings::set_client(crate::settings::ClientOptions { pc_mode: true, inline_chat: inline, ..crate::settings::client() });
+            p.keyboard_chat_key("");
+            assert_eq!(p.inline_editing(), inline);
+            taken(&mut p);
+            for c in "WTB [shield] <$25> |".chars() {
+                p.edit_key(c as i32, true);
+            }
+            let vui = vui();
+            p.run_edit(&vui, &NullRaster);
+            p.edit.paste(r"& * {a\b} ^`|", 0);
+            p.edit_key(13, true);
+            p.run_edit(&vui, &NullRaster);
+            let sent = taken(&mut p);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(&sent[0][..2], &[0x0B, 0]);
+            assert_eq!(net::stream::Reader::new(&sent[0][2..]).wide(128), r"WTB [shield] <$25> & * {a\b} ^`");
+        }
+    }
+
+    #[test]
     fn inline_keyboard_channel_switch_send_reply_and_cancel() {
         use crate::pointer::testing::{NullRaster, vui};
         crate::settings::testing::reset(false);

@@ -394,7 +394,7 @@ pub fn field_cut() {
 }
 
 /// Paste: the browser's `paste` event's text into the edit box on the screen, as
-/// `editbox::paste_chars` lets it.
+/// `EditBox::paste` lets it.
 #[wasm_bindgen]
 pub fn field_paste(text: String) {
     if crate::editbox::field_up() {

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Chat punctuation
+
+- You can now type and paste symbols like `$`, `<`, `>`, `[`, `]` and `&` in chat.
+  The chat font stays the same. The vertical bar (`|`) is reserved for formatting.
+
 ## 2026-12-17 · No more freeze when entering the world
 
 - With a texture pack on, the game could freeze for two to five seconds just as

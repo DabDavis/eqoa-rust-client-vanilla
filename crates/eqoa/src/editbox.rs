@@ -72,10 +72,9 @@ pub fn pad_only() -> bool {
     PAD_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether a console's own keyboard can put this character in an edit box:
+/// The default character set for paste and item names:
 /// what `OnKeyDown` types and what `sKeys` holds (`*` is the soft keyboard's
-/// alone). Nothing else reaches a console from one of its own players, and a
-/// paste may send it nothing else either: of the rest, `|` is what can bring a
+/// alone). Chat allows more punctuation, but never `|`, which can bring a
 /// console down. Its text box draws `|x` as a button's glyph, so a run of them
 /// has no width, the line never wraps, and `VIUIWindow::TextBox` writes its
 /// terminator past its 256 characters and over its own stack: a gram of 360
@@ -91,6 +90,11 @@ pub fn typable(c: char) -> bool {
     c.is_ascii_alphanumeric() || " !\"#%'()*+,-./:;=?@_~".contains(c)
 }
 
+/// Chat takes printable ASCII except the start of a formatting code.
+pub fn chat_typable(c: char) -> bool {
+    (' '..='~').contains(&c) && c != '|'
+}
+
 /// The most of a clipboard read: past any editor's length (512), and a
 /// settings code's longest (`acctsettings::CODE_MOST`, Settings Transfer's
 /// paste box).
@@ -100,8 +104,12 @@ pub const PASTE_MOST: usize = 16_384;
 /// `\r\n` one), or itself where the box has lines (`lines`: a mail's body and a
 /// petition's, where a console's Enter types one too); a tab a space; a
 /// typographer's quote, dash, ellipsis or space as the keyboard's own; and whatever
-/// else a console's keyboard cannot type left out ([`typable`]).
+/// else outside the default character set left out ([`typable`]).
 pub fn paste_chars(text: &str, lines: bool) -> String {
+    paste_filtered(text, lines, typable)
+}
+
+fn paste_filtered(text: &str, lines: bool, allowed: fn(char) -> bool) -> String {
     let mut out = String::new();
     let mut last_cr = false;
     for c in text.chars().take(PASTE_MOST) {
@@ -114,7 +122,7 @@ pub fn paste_chars(text: &str, lines: bool) -> String {
             '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2033}' => out.push('"'),
             '\u{2010}'..='\u{2015}' | '\u{2212}' => out.push('-'),
             '\u{2026}' => out.push_str("..."),
-            c if typable(c) => out.push(c),
+            c if allowed(c) => out.push(c),
             _ => {}
         }
         last_cr = cr;
@@ -453,11 +461,20 @@ impl EditBox {
         false
     }
 
-    /// Paste: the clipboard's text in at the caret ([`paste_chars`]), each
+    fn chat_input(&self) -> bool {
+        matches!(self.purpose, 0x0B0F_0000 | 0x0B05_1006) // ChatLine or Guild Say
+    }
+
+    /// Paste: the clipboard's text in at the caret, each
     /// character taken as `InsertChar` takes a typed one, so the box's length and
     /// its no-spaces hold. Reports how many went in.
     pub fn paste(&mut self, text: &str, now: i64) -> usize {
-        paste_chars(text, self.multi_line).chars().filter(|&c| self.insert(c as u16, now)).count()
+        let text = if self.chat_input() {
+            paste_filtered(text, self.multi_line, chat_typable)
+        } else {
+            paste_chars(text, self.multi_line)
+        };
+        text.chars().filter(|&c| self.insert(c as u16, now)).count()
     }
 
     /// What was asked of this box on the screen (`Field`): one cue for it all,
@@ -526,20 +543,20 @@ impl EditBox {
     /// keyboard's cursor, 134 its key, 135 a space, 133 back, 142 shift.
     pub fn key(&mut self, vui: &Vui, r: &dyn Raster, key: i32, now: i64, cues: &mut Vec<i32>) -> EditUp {
         self.repeat_key = 0;
-        let c = key as u16;
-        if (b'A' as i32..=b'Z' as i32).contains(&key) || (b'a' as i32..=b'z' as i32).contains(&key) || (b'0' as i32..=b'9' as i32).contains(&key) {
-            let ok = self.insert(c, now);
-            Self::sound(ok, cues);
-        }
         match key {
             143 => {
                 cues.push(11);
                 return EditUp::Done(self.purpose);
             }
             4 => return EditUp::Done(self.purpose),
-            32 | 33 | 34 | 35 | 37 | 39 | 40 | 41 | 43 | 44 | 45 | 46 | 47 | 58 | 59 | 61 | 63 | 64 | 95 | 126 => {
-                let ok = self.insert(c, now);
-                Self::sound(ok, cues);
+            32..=126 => {
+                let c = key as u8 as char;
+                // Outside chat, * stays on the soft keyboard and clipboard only.
+                let allowed = if self.chat_input() { chat_typable(c) } else { c != '*' && typable(c) };
+                if allowed {
+                    let ok = self.insert(c as u16, now);
+                    Self::sound(ok, cues);
+                }
             }
             8 => {
                 let ok = self.backspace(now);
@@ -1319,6 +1336,43 @@ mod tests {
         }
         for c in "|$&<>[]\\^`{}\n\r\t\u{0}\u{7f}\u{e9}\u{4e2d}\u{1f600}".chars() {
             assert!(!typable(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn chat_takes_printable_ascii_except_the_formatting_bar() {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let input: String = (' '..='~').collect();
+        let expected = wide(&input.replace('|', ""));
+        for purpose in [0x0B0F_0000, 0x0B05_1006] { // ChatLine and Guild Say
+            let mut e = EditBox { purpose, ..Default::default() };
+            e.set_max_length(128);
+            for c in input.chars() {
+                e.key(&vui, &r, c as i32, 0, &mut Vec::new());
+            }
+            assert_eq!(e.text, expected, "typed {purpose:x}");
+            e.clear();
+            assert_eq!(e.paste(&input, 0), expected.len());
+            assert_eq!(e.text, expected, "pasted {purpose:x}");
+            e.clear();
+            e.paste("WTB [shield] <$25> |\r\n\u{1f600}", 0);
+            assert_eq!(e.text, wide("WTB [shield] <$25>  "));
+        }
+    }
+
+    #[test]
+    fn chat_symbols_stay_out_of_other_editors() {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let symbols = r"$&*<>[\]^`{|}";
+        for purpose in [0, 0x0B04_0000, 0x0B05_100B] { // default, buddy name, guild MOTD
+            let mut e = EditBox { purpose, ..Default::default() };
+            e.set_max_length(128);
+            for c in symbols.chars() {
+                e.key(&vui, &r, c as i32, 0, &mut Vec::new());
+            }
+            assert!(e.text.is_empty());
+            e.paste(symbols, 0);
+            assert_eq!(e.text, wide("*")); // the soft keyboard already allows it
         }
     }
 
