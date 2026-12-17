@@ -1779,7 +1779,10 @@ impl Map {
 
     /// The layers, made with the first frame.
     fn layers(&mut self, cx: &Context) {
-        if self.layers.is_some() {
+        if let Some(l) = self.layers.as_mut() {
+            // a texture pack's stand-ins read since, as the HUD's layer
+            // takes them (the same pictures: `texpack::picture`)
+            l.assets.poll(&mut l.ui, cx.device, cx.queue);
             return;
         }
         let mut map = MapLayer::new(cx.device, cx.format);

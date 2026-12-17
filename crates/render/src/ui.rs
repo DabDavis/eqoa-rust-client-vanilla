@@ -23,6 +23,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use crate::BufferInit;
 
@@ -602,7 +603,47 @@ pub struct Quad {
     pub clip: Option<[i32; 4]>,
 }
 
+/// A picture on the graphics card, which several layers may draw (the HUD's
+/// and the map's: `Ui::add_picture`).
+pub struct Picture {
+    view: wgpu::TextureView,
+    device: wgpu::Device,
+}
+
+impl Picture {
+    /// `width` x `height` RGBA8.
+    pub fn rgba(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Arc<Picture> {
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(tex.as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
+        Arc::new(Picture { view: tex.create_view(&Default::default()), device: device.clone() })
+    }
+
+    /// A texture pack's in the form it is kept in: its blocks as they are,
+    /// nothing decoded.
+    pub fn packed(device: &wgpu::Device, queue: &wgpu::Queue, p: &crate::packed::Packed) -> Arc<Picture> {
+        Arc::new(Picture { view: crate::packed::upload(device, queue, p), device: device.clone() })
+    }
+
+    /// Whether `device` made it (one replaced after the card was lost cannot
+    /// draw the last one's).
+    pub fn of(&self, device: &wgpu::Device) -> bool {
+        self.device == *device
+    }
+}
+
 struct Texture {
+    /// Kept while the layer draws it, for another layer to find.
+    _picture: Arc<Picture>,
     bg: wgpu::BindGroup,
     /// The same texture through the filtering sampler, which a font's quads
     /// take under either `TextFilter` and the others' under `HudFilter::Sharp`.
@@ -857,32 +898,29 @@ impl Ui {
     /// `add_texture`, a font's if `font`, its size `logical` to the quads.
     #[allow(clippy::too_many_arguments)]
     fn add_texture_as(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, logical: (u32, u32), width: u32, height: u32, rgba: &[u8], font: bool) -> usize {
-        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ui"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: crate::TEXTURE_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(tex.as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
-        let view = tex.create_view(&Default::default());
+        self.add_picture_as(device, logical, Picture::rgba(device, queue, width, height, rgba), font)
+    }
+
+    /// `add_texture_sized` of a picture already on the card, this layer's or
+    /// another's.
+    pub fn add_picture(&mut self, device: &wgpu::Device, size: (u32, u32), picture: Arc<Picture>) -> usize {
+        self.add_picture_as(device, size, picture, false)
+    }
+
+    fn add_picture_as(&mut self, device: &wgpu::Device, logical: (u32, u32), picture: Arc<Picture>, font: bool) -> usize {
         let bind = |sampler: &wgpu::Sampler| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ui"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&picture.view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                 ],
             })
         };
         let (bg, filtered) = (bind(&self.sampler), bind(&self.filtering));
         let (width, height) = logical;
-        self.textures.push(Texture { bg, filtered, font, width, height });
+        self.textures.push(Texture { _picture: picture, bg, filtered, font, width, height });
         self.textures.len() - 1
     }
 
@@ -892,9 +930,16 @@ impl Ui {
     /// stays the one it was added at. Nothing for an index the layer does
     /// not hold.
     pub fn replace_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tex: usize, width: u32, height: u32, rgba: &[u8]) {
+        if tex < self.textures.len() {
+            self.replace_picture(device, tex, Picture::rgba(device, queue, width, height, rgba));
+        }
+    }
+
+    /// `replace_texture` by a picture already on the card.
+    pub fn replace_picture(&mut self, device: &wgpu::Device, tex: usize, picture: Arc<Picture>) {
         let Some(t) = self.textures.get(tex) else { return };
         let (logical, font) = ((t.width, t.height), t.font);
-        let at = self.add_texture_as(device, queue, logical, width, height, rgba, font);
+        let at = self.add_picture_as(device, logical, picture, font);
         let t = self.textures.pop().expect("just added");
         debug_assert_eq!(at, self.textures.len());
         self.textures[tex] = t;

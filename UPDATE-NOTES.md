@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · No more freeze when entering the world
+
+- With a texture pack on, the game could freeze for two to five seconds just as
+  you entered the world. It was unpacking the pack's HUD pictures one by one,
+  and then doing it all again for the map. They now go straight to the graphics
+  card, once.
+- The map and the HUD share their pictures, with or without a pack, which saves
+  graphics memory and shortens the start on slower computers and in the browser.
+
 ## 2026-12-17 · Footprints in sand and snow
 
 - **Extended > Graphics > Characters > Footprints** (off by default): you, other

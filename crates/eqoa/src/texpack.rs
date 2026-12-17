@@ -63,6 +63,8 @@
 
 use crate::texcache::{self, Prio};
 use esf::pcsx2::Name;
+use render::ui::Picture;
+use render::wgpu;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1358,20 +1360,91 @@ pub fn flush() {
     }
 }
 
-/// The base level to draw for a surface the 2D layer takes (`UiAssets`):
-/// the pack's, else its own (`Surface::decode`); and while the pack's is
-/// still being read, what to ask for it by (`ready_image`).
-pub fn image(c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(esf::Image, Option<Wanted>)> {
-    let p = pack();
-    if let Some(l) = p.as_ref().and_then(|p| p.levels_for(&c.data, s, era)).and_then(|l| l.into_iter().next()) {
-        return Some((l, None));
+/// A surface's picture for the 2D layers (`UiAssets`), on the card: the
+/// pack's, else its own (`Surface::decode`); and while the pack's is still
+/// being read, what to ask for it by (`ready_picture`). One on the card for
+/// every layer that draws it: the HUD's and the map's each made their own of
+/// every surface of UI.CSF, a pack's blocks decoded a texel at a time for
+/// each, which froze the frame the world was entered on for 2 to 5 seconds
+/// (jib's board 2198, 2026-12-17; twice, "play" and "hud" in a stall's line).
+/// The pack's blocks go up as they are.
+pub fn picture(device: &wgpu::Device, queue: &wgpu::Queue, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(Arc<Picture>, Option<Wanted>)> {
+    picture_of(pack().as_deref(), device, queue, c, s, era)
+}
+
+fn picture_of(p: Option<&Pack>, device: &wgpu::Device, queue: &wgpu::Queue, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(Arc<Picture>, Option<Wanted>)> {
+    let generation = p.map_or(0, |p| p.generation);
+    let k = key(&c.data, s, era);
+    if let Some(found) = p.and_then(|p| p.stand_in(&c.data, s, era)).and_then(|(path, size)| pictures(device, &On::Pack(generation, path, level_count(size, s)))) {
+        return Some((found, None));
+    }
+    if let Some(p) = p {
+        if let Some(d) = &p.dumper {
+            d.dump(&c.data, s, era);
+        }
+        if let Some((f, want)) = p.prepared(&c.data, s, era)
+            && let Some(made) = base_picture(device, queue, &f, want, p.shared.want.max_side)
+        {
+            if let Some((path, _)) = p.stand_in(&c.data, s, era) {
+                share(On::Pack(generation, path, want), &made);
+            }
+            return Some((made, None));
+        }
     }
     let wanted = p.and_then(|p| p.ask_full(None, &c.data, s, era, u64::MAX).map(|(_, path, want)| Wanted { generation: p.generation, path, want }));
-    Some((s.decode(&c.data)?, wanted))
+    let on = On::Own(c.data.as_ptr() as usize, k);
+    if let Some(found) = pictures(device, &on) {
+        return Some((found, wanted));
+    }
+    let img = s.decode(&c.data)?;
+    let made = Picture::rgba(device, queue, img.width, img.height, &img.rgba);
+    share(on, &made);
+    Some((made, wanted))
+}
+
+/// The base level of a file made ready, on the card: its blocks as they are
+/// where the card draws them, else decoded.
+fn base_picture(device: &wgpu::Device, queue: &wgpu::Queue, f: &texcache::Prepared, want: usize, max_side: u32) -> Option<Arc<Picture>> {
+    let mut p = f.slice(want, max_side)?;
+    p.levels.truncate(1);
+    if p.format.compressed() && !render::packed::bc_supported(device) {
+        let img = texcache::images(&p).into_iter().next()?;
+        return Some(Picture::rgba(device, queue, img.width, img.height, &img.rgba));
+    }
+    Some(Picture::packed(device, queue, &p))
+}
+
+/// What a picture on the card is of: a pack's file (the pack's generation,
+/// and the levels kept of it), or a surface's own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum On {
+    Pack(u64, Arc<Path>, usize),
+    Own(usize, Key),
+}
+
+thread_local! {
+    /// The pictures the 2D layers draw now, each gone with the last layer
+    /// that draws it.
+    static PICTURES: std::cell::RefCell<HashMap<On, std::sync::Weak<Picture>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn pictures(device: &wgpu::Device, on: &On) -> Option<Arc<Picture>> {
+    PICTURES.with(|p| p.borrow().get(on).and_then(|w| w.upgrade())).filter(|p| p.of(device))
+}
+
+fn share(on: On, made: &Arc<Picture>) {
+    PICTURES.with(|p| {
+        let mut p = p.borrow_mut();
+        // the dead swept as the map doubles
+        if p.len() == p.capacity() {
+            p.retain(|_, w| w.strong_count() > 0);
+        }
+        p.insert(on, Arc::downgrade(made));
+    });
 }
 
 /// A stand-in the 2D layer drew a surface's own for while it is read
-/// (`image`), asked again for each frame (`ready_image`): its file and how
+/// (`picture`), asked again for each frame (`ready_picture`): its file and how
 /// many levels the surface keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
@@ -1380,12 +1453,16 @@ pub struct Wanted {
     want: usize,
 }
 
-/// The base level of a stand-in the 2D layer is waiting for, once read:
-/// `Some(Some(image))`; `Some(None)` when it will not come (it would not
+/// The stand-in the 2D layer is waiting for, once read, on the card:
+/// `Some(Some(picture))`; `Some(None)` when it will not come (it would not
 /// read, or the pack it was asked of is gone: stop asking); `None` while it
 /// is being read.
-pub fn ready_image(w: &Wanted) -> Option<Option<esf::Image>> {
+pub fn ready_picture(device: &wgpu::Device, queue: &wgpu::Queue, w: &Wanted) -> Option<Option<Arc<Picture>>> {
     let Some(p) = pack().filter(|p| p.generation == w.generation) else { return Some(None) };
+    let on = On::Pack(w.generation, w.path.clone(), w.want);
+    if let Some(found) = pictures(device, &on) {
+        return Some(Some(found));
+    }
     let mut l = p.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
     if l.failed.contains(&w.path) {
         return Some(None);
@@ -1396,7 +1473,11 @@ pub fn ready_image(w: &Wanted) -> Option<Option<esf::Image>> {
         return None;
     };
     drop(l);
-    Some(f.slice(w.want, p.shared.want.max_side).and_then(|s| texcache::images(&s).into_iter().next()))
+    let made = base_picture(device, queue, &f, w.want, p.shared.want.max_side);
+    if let Some(made) = &made {
+        share(on, made);
+    }
+    Some(made)
 }
 
 /// Extended's rows of Textures (`options`) with a note of their own: Dump
@@ -2501,6 +2582,36 @@ mod tests {
         assert_eq!(sync.ask(Some(42), &c.data, &s, esf::Era::Frontiers), None, "nothing to ask: read as it is wanted");
         assert_eq!(sync.levels_for(&c.data, &s, esf::Era::Frontiers).map(|l| (l.len(), l[0].width)), Some((5, 256)), "the control: at the first ask");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One picture on the card for every 2D layer (`picture`): the HUD's and
+    /// the map's each made their own of every surface, the frame the world
+    /// was entered on (jib's board 2198). Of a surface's own and of a pack's
+    /// alike; a pack's is not its own, and one no layer draws any more is let
+    /// go and made again.
+    #[test]
+    fn two_layers_draw_one_picture() {
+        let Some((device, queue)) = gpu() else { return };
+        let (c, s) = surface(64, 64, 3);
+        let era = esf::Era::Frontiers;
+        let get = |p: Option<&Pack>| picture_of(p, &device, &queue, &c, &s, era).unwrap().0;
+        let (own, again) = (get(None), get(None));
+        assert!(Arc::ptr_eq(&own, &again), "the surface's own");
+        let (pack, dir) = one_stand_in("picture", &c, &s, (256, 256), 5, true, None);
+        let (hud, map) = (get(Some(&pack)), get(Some(&pack)));
+        assert!(Arc::ptr_eq(&hud, &map), "the pack's");
+        assert!(!Arc::ptr_eq(&hud, &own), "the control: the pack's is not the game's");
+        let gone = Arc::downgrade(&hud);
+        drop((hud, map));
+        assert!(gone.upgrade().is_none(), "nothing kept of a layer that went");
+        let _ = get(Some(&pack));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).ok()
     }
 
     /// A zone's stand-ins made ready before it is drawn (`prefetch`): once

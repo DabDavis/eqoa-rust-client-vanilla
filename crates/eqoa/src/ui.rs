@@ -281,7 +281,7 @@ pub struct UiAssets {
     /// notes where each is drawn (`pointer::Glyphs`).
     pub glyphs: Option<crate::pointer::GlyphTable>,
     /// Layer textures drawn as the surface's own while a texture pack's
-    /// stand-in for it is read (`texpack::image`), put in place once read
+    /// stand-in for it is read (`texpack::picture`), put in place once read
     /// (`poll`).
     pending: Vec<(usize, crate::texpack::Wanted)>,
 }
@@ -291,8 +291,8 @@ pub struct UiAssets {
 /// in (a pack's larger picture drawn over the same rectangles); and while
 /// the pack's is still being read, what to ask for it by (`poll`).
 fn add_texture(ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(usize, Option<crate::texpack::Wanted>)> {
-    let (img, wanted) = crate::texpack::image(c, s, era)?;
-    Some((ui.add_texture_sized(device, queue, (s.width.max(1) as u32, s.height.max(1) as u32), img.width, img.height, &img.rgba), wanted))
+    let (picture, wanted) = crate::texpack::picture(device, queue, c, s, era)?;
+    Some((ui.add_picture(device, (s.width.max(1) as u32, s.height.max(1) as u32), picture), wanted))
 }
 
 impl UiAssets {
@@ -349,12 +349,12 @@ impl UiAssets {
 
     /// The texture pack's stand-ins the layer drew surfaces' own for while
     /// they were read, each put in its texture's place once read
-    /// (`Ui::replace_texture`): called each frame the layer is drawn.
+    /// (`Ui::replace_picture`): called each frame the layer is drawn.
     pub fn poll(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.pending.retain(|(t, w)| match crate::texpack::ready_image(w) {
+        self.pending.retain(|(t, w)| match crate::texpack::ready_picture(device, queue, w) {
             None => true,
-            Some(Some(img)) => {
-                ui.replace_texture(device, queue, *t, img.width, img.height, &img.rgba);
+            Some(Some(picture)) => {
+                ui.replace_picture(device, *t, picture);
                 false
             }
             Some(None) => false,
