@@ -423,7 +423,7 @@ const typeHere = () => {
 // the browser from its paste, and the paste event is the one way to read the
 // clipboard that asks the player nothing. For it the focus goes to the hidden
 // input, as every browser fires it there, and the text goes to the client whole,
-// which keeps only what a console's keyboard can type (`editbox::paste_chars`). A
+// which filters it for the active field (`EditBox::paste`). A
 // phone's paste into that input comes the same way. With no edit box up, Copy takes
 // the chat lines selected, or the newest (`chat::copy_text`); its release stops here
 // too, as the game never saw the press (a C let go ends R2's history).

@@ -5998,12 +5998,11 @@ impl App {
                     t.pop();
                     return;
                 }
-                // this stand-in line has no `EditBox`, so its limits are held
-                // here: what a console's keyboard can type, 127 as its chat line
+                // The stand-in has no EditBox. Keep the same chat characters and length.
                 (Some(t), _) => {
                     if let Some(s) = &event.text {
                         let room = 127usize.saturating_sub(t.chars().count());
-                        t.extend(s.chars().filter(|&c| crate::editbox::typable(c)).take(room));
+                        t.extend(s.chars().filter(|&c| crate::editbox::chat_typable(c)).take(room));
                     }
                     return;
                 }

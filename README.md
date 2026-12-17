@@ -59,8 +59,9 @@ or a browser (each described where it lives below):
   goes to a server: the game sees a pad's presses.
 - **Copy and paste in the text boxes** (the user's of 2026-11-07, `clipboard`, `editbox`): Ctrl+V,
   Ctrl+C, Ctrl+X (⌘ on a Mac), natively and in a page (not on Android, whose keyboard pastes as
-  typing). A paste takes only what a console's keyboard can type, because the line reaches consoles:
-  a PS2's text box writes past its stack on a run of `|x` (`editbox::typable`). Line ends stay only
+  typing). Chat and Guild Say accept printable ASCII from the keyboard and clipboard except
+  `|`, which starts formatting codes on consoles. Other boxes keep their existing character
+  limits (`editbox::typable`). Line ends stay only
   in the two boxes where a console's Enter types them (a mail's body, a petition).
 - **Chat lines to the clipboard** (the user's of 2026-11-07, `chat`): with a mouse, natively and in a
   page (not on a phone), a drag over the chat box picks whole lines, on past its edges through the

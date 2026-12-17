@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-16 · Chat punctuation
+
+- You can now type and paste symbols like `$`, `<`, `>`, `[`, `]` and `&` in chat.
+  The chat font stays the same. The vertical bar (`|`) is reserved for formatting.
+
 ## 2026-12-16 · Targeting, groups and fights
 
 - **Auto Target** picks a creature fighting your group member or pet even when
