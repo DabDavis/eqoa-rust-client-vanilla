@@ -97,10 +97,28 @@ fn water_ripples(uv: vec2<f32>, rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) ->
     return s;
 }
 
-// The surface's normal: the mesh's, up, tilted by the slope.
+// Two zones can bake different amounts of sun into the same river edge.
+// Ease the correction in over the last 24 units of a 2000-unit zone.
+// A level pool keeps its bake. Reach full weight at a rise of one mesh
+// step per terrain patch (1/32 over 125).
+fn water_join(rel: vec3<f32>, face: vec3<f32>) -> f32 {
+    let world = rel.xz + frame.eye.xz;
+    let edge = abs(world - round(world / 2000.0) * 2000.0);
+    let grade = length(face.xz) / max(abs(face.y), 1e-10);
+    return smoothstep(0.0, 0.00025, grade) * (1.0 - smoothstep(0.0, 24.0, min(edge.x, edge.y)));
+}
+
+// At the join use the bake as a soft daylight mask. Fully shaded water
+// stays dark and the real-time shadows still apply.
+fn water_daylight(seen: f32) -> f32 {
+    return smoothstep(0.0, 0.25, seen);
+}
+
+// Surface vertices can share a bank or a vertical side of the water
+// volume. Use the face's own normal, turned up and tilted by the waves.
 fn water_normal(original: vec3<f32>, slope: vec2<f32>) -> vec3<f32> {
     var n = vec3<f32>(0.0, 1.0, 0.0);
-    if (dot(original, original) > 0.00001) {
+    if (dot(original, original) > 1e-20) {
         n = normalize(original);
     }
     if (n.y < 0.0) {

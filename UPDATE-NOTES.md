@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Improved Water in Mayfly Glade
+
+- With Improved Water on, the river in Mayfly Glade no longer has a
+  sharp-edged patch of the original water running across it.
+
 ## 2026-12-17 · Chat punctuation
 
 - You can now type and paste symbols like `$`, `<`, `>`, `[`, `]` and `&` in chat.
