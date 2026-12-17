@@ -13,6 +13,12 @@ is put on the page by `.github/workflows/notes.yml`.
 - Only the picture changes: nothing about how you move, and other players don't
   see yours unless they turn it on too.
 
+## 2026-12-17 · Gear wear and repair prices
+
+- Your gear's condition now stays current from the moment you enter the world,
+  in the inventory and in a blacksmith's repair prices. It used to keep up only
+  after your first visit to a blacksmith in a session.
+
 ## 2026-12-16 · Targeting, groups and fights
 
 - **Auto Target** picks a creature fighting your group member or pet even when
