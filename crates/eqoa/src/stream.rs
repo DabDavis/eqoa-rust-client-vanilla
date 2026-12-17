@@ -536,6 +536,11 @@ impl Streamer {
         Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect() }
     }
 
+    /// The world's file in the library.
+    pub fn file(&self) -> usize {
+        self.file
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn set_source(&mut self, s: Box<dyn ZoneSource>) {
         self.source = Some(s);

@@ -1566,6 +1566,8 @@ pub struct Renderer {
     fog16: Option<fog16::Fog16>,
     /// The characters' blob shadows' (`set_shadows`), made at the first.
     shadows: Option<shadow::Shadows>,
+    /// Extended's Footprints (`set_footprints`), while there are any.
+    footprints: Option<shadow::Shadows>,
     /// What is drawn over the scene with Z off (`set_overlay`), made at the
     /// first.
     overlay: Option<overlay::Overlay>,
@@ -1975,6 +1977,7 @@ impl Renderer {
             ps2_particles: false,
             fog16: None,
             shadows: None,
+            footprints: None,
             overlay: None,
             strips: Vec::new(),
             decor: Vec::new(),

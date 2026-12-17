@@ -88,9 +88,72 @@ pub(crate) struct Shadows {
     count: u32,
     eye: glam::Vec3,
     bias: Bias,
+    /// K of its texture's levels (`gs_lod_k`) when not the shadows' own (the
+    /// footprints', `set_footprints`).
+    lod_k: Option<f32>,
+}
+
+/// K of the footprints' levels: their picture is 128 texels down a print about
+/// half a unit long, so a texel is a pixel on a 1080-line screen about 4 from
+/// the eye.
+const FOOTPRINT_LOD_K: f32 = -2.0;
+
+/// A texture of the levels given, in the space every texture is drawn in.
+fn level_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, levels: &[esf::Image]) -> wgpu::TextureView {
+    let size = |w: u32, h: u32| wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: size(levels[0].width, levels[0].height),
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (k, l) in levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &l.rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * l.width), rows_per_image: None },
+            size(l.width, l.height),
+        );
+    }
+    t.create_view(&Default::default())
 }
 
 impl Shadows {
+    /// Textured by `view` from now on, known by `key`.
+    fn set_texture(&mut self, device: &wgpu::Device, key: u64, view: &wgpu::TextureView) {
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadows texture"),
+            layout: &self.tex_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) }],
+        });
+        self.group = Some((key, bg));
+    }
+
+    /// What is drawn from now on: `verts`, relative to `eye`, under `bias`.
+    fn set_verts(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, verts: &[Vertex], eye: glam::Vec3, bias: Bias) {
+        let n = verts.len() as u64;
+        if self.verts.as_ref().is_none_or(|(_, cap)| *cap < n) {
+            let cap = n.next_power_of_two().max(768);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadows"),
+                size: cap * std::mem::size_of::<Vertex>() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.verts = Some((buf, cap));
+        }
+        if let Some((buf, _)) = &self.verts {
+            queue.write_buffer(buf, 0, bytemuck::cast_slice(verts));
+        }
+        self.count = verts.len() as u32;
+        self.eye = eye;
+        self.bias = bias;
+    }
+
     /// The texture under `key` let go (`Renderer::let_go`): its bind group
     /// made again at the next `set_shadows`.
     pub(crate) fn forget_texture(&mut self, key: u64) {
@@ -182,7 +245,7 @@ impl Shadows {
             multiview_mask: None,
             cache: crate::pipecache::of(device).as_ref(),
         });
-        Shadows { pipeline, tex_layout, sampler, frame_buf, frame_bg, verts: None, group: None, stale: false, count: 0, eye: glam::Vec3::ZERO, bias: Bias::default() }
+        Shadows { pipeline, tex_layout, sampler, frame_buf, frame_bg, verts: None, group: None, stale: false, count: 0, eye: glam::Vec3::ZERO, bias: Bias::default(), lod_k: None }
     }
 }
 
@@ -221,30 +284,36 @@ impl Renderer {
         let format = self.format;
         let s = self.shadows.get_or_insert_with(|| Shadows::new(device, format));
         if std::mem::take(&mut s.stale) || s.group.as_ref().is_none_or(|(k, _)| *k != key) {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shadows texture"),
-                layout: &s.tex_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s.sampler) }],
-            });
-            s.group = Some((key, bg));
+            s.set_texture(device, key, &view);
         }
-        let n = verts.len() as u64;
-        if s.verts.as_ref().is_none_or(|(_, cap)| *cap < n) {
-            let cap = n.next_power_of_two().max(768);
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shadows"),
-                size: cap * std::mem::size_of::<Vertex>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            s.verts = Some((buf, cap));
+        s.set_verts(device, queue, verts, eye, bias);
+    }
+
+    /// The footprints drawn from now on (Extended > Graphics > Characters >
+    /// Footprints, not the game's), as `set_shadows` sets the shadows and drawn
+    /// as they are, just under them: the pipeline is the shadows', the rest
+    /// their own. `picture` makes their texture's levels, at the first.
+    pub fn set_footprints(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &dyn Fn() -> Vec<esf::Image>, verts: &[Vertex], eye: glam::Vec3, bias: Bias) {
+        if verts.is_empty() {
+            if let Some(s) = self.footprints.as_mut() {
+                s.count = 0;
+            }
+            return;
         }
-        if let Some((buf, _)) = &s.verts {
-            queue.write_buffer(buf, 0, bytemuck::cast_slice(verts));
-        }
-        s.count = verts.len() as u32;
-        s.eye = eye;
-        s.bias = bias;
+        let format = self.format;
+        let s = self.footprints.get_or_insert_with(|| {
+            let mut s = Shadows::new(device, format);
+            s.lod_k = Some(FOOTPRINT_LOD_K);
+            let view = level_texture(device, queue, "footprints", &picture());
+            s.set_texture(device, 0, &view);
+            s
+        });
+        s.set_verts(device, queue, verts, eye, bias);
+    }
+
+    /// No footprints from now on, their texture and buffers let go.
+    pub fn clear_footprints(&mut self) {
+        self.footprints = None;
     }
 
     /// `VIScene::Render`'s tail: the particle system's batches (the first
@@ -268,6 +337,9 @@ impl Renderer {
     ) {
         let k = self.particles_end.min(batches.len());
         self.draw_billboards(device, queue, encoder, target, depth, v, p, &batches[..k], textures);
+        if let Some(s) = &self.footprints {
+            s.draw(queue, encoder, target, depth, view);
+        }
         self.draw_shadows(queue, encoder, target, depth, view);
         self.draw_queued_strips(device, queue, encoder, target, depth, v, p, textures);
         self.draw_late_billboards(device, queue, encoder, target, depth, v, p, &batches[k..], textures);
@@ -281,13 +353,26 @@ impl Renderer {
     /// Draws the shadows `set_shadows` set over what is in `target` and
     /// `depth`, under `view`'s fog, if `view` is the one they were made for.
     pub fn draw_shadows(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, view: &View) {
-        if !self.shadows_pending(view) {
+        if let Some(s) = self.shadows.as_ref() {
+            s.draw(queue, encoder, target, depth, view);
+        }
+    }
+}
+
+impl Shadows {
+    /// What `set_verts` set, if it was for `view`'s eye.
+    fn draw(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, view: &View) {
+        let s = self;
+        if s.count == 0 || s.eye != view.eye {
             return;
         }
-        let Some(s) = self.shadows.as_ref() else { return };
         let (Some((buf, _)), Some((_, group))) = (&s.verts, &s.group) else { return };
         let rel = (view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3())).as_mat4();
-        let k = if crate::mipmaps() { crate::gs_lod_k(LOD_BIAS) } else { crate::BASE_LEVEL_K };
+        let k = match s.lod_k {
+            Some(k) => k,
+            None if crate::mipmaps() => crate::gs_lod_k(LOD_BIAS),
+            None => crate::BASE_LEVEL_K,
+        };
         let u = FrameU {
             view_proj: rel.to_cols_array_2d(),
             fog_color: view.fog.map_or([0.0; 4], |(_, _, c)| c.extend(1.0).to_array()),

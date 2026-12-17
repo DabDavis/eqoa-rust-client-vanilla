@@ -114,6 +114,7 @@ mod freecam;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
 mod feet;
+mod footprints;
 mod jump;
 mod livewords;
 mod hud;

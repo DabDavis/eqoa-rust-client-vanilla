@@ -211,6 +211,9 @@ struct Puppet {
     player: bool,
     /// Feet on Slopes' fit of its legs to the ground (`feet`).
     plant: crate::feet::Plant,
+    /// Whether it treads the ground as it was last posed, near the eye and its
+    /// skins shown: Footprints' (`footprints`).
+    treads: bool,
 }
 
 impl Puppet {
@@ -2114,7 +2117,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default() };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
                     p.set_casts();
                     Some(p)
                 })
@@ -2538,6 +2541,13 @@ fn hush(cs: &mut CSprite<Ee>, s: &mut crate::sound::Sound) {
 /// its name stay. No creature (none sent yet) is shown.
 fn skins_shown(c: Option<&net::entity::Creature>) -> bool {
     c.is_none_or(|c| c.flags262 & 1 == 0)
+}
+
+/// Whether a body leaves footprints (`footprints`): `can` it stand on the ground
+/// (on a floor, out of liquid, alive), `shown` at all, no Wisp, and its skins not
+/// hidden by invisibility.
+fn treads(can: bool, shown: bool, wisp: bool, c: Option<&net::entity::Creature>) -> bool {
+    can && shown && !wisp && skins_shown(c)
 }
 
 /// Whether the walker's plain body (the human the walk is built on) is drawn:
@@ -6012,6 +6022,7 @@ impl Play {
                     centre = m;
                 }
             }
+            p.treads = false;
             posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre });
         }
         // every pose back in its place
@@ -6047,6 +6058,7 @@ impl Play {
                             && matches!(self.airs[slot], crate::jump::Air::Ground)
                             && !crate::seabody::swims(cs)
                             && crate::lod::within(&at, &eye, crate::feet::NEAR);
+                        p.treads = treads(can, shown, p.wisp, e.creature.as_ref());
                         p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
                     }
                     if hidden {
@@ -14855,6 +14867,22 @@ impl Play {
         out
     }
 
+    /// The characters' feet for Footprints (`footprints::Footprints::body`), as
+    /// they were posed this frame: the player's on its walker, and every other
+    /// player's and creature's that treads the ground (`Puppet::treads`).
+    pub fn footprint_bodies(&self, walker: &mut Walker, lib: &Library, prints: &mut crate::footprints::Footprints) {
+        let me = self.self_id32();
+        let mine = self.entities.slots.iter().flatten().find(|e| Some(e.id) == me);
+        let can = treads(self.death.is_none(), true, self.self_wisp(), mine.and_then(|e| e.creature.as_ref()));
+        prints.walker(walker, can, lib);
+        for (slot, e) in self.entities.slots.iter().enumerate() {
+            let Some(e) = e.as_ref().filter(|e| Some(e.id) != me) else { continue };
+            let Some(p) = self.puppets[slot].as_ref() else { continue };
+            let Some(cs) = p.sprite.as_ref() else { continue };
+            prints.body(e.id, cs, &p.centre, glam::Vec3::from(e.actor_pos), p.treads, lib, &mut walker.scene);
+        }
+    }
+
     pub fn shadow_casters(&self, walker: &mut Walker, lib: &Library) -> Vec<crate::shadows::Caster> {
         let me = self.self_id32();
         let mut out = Vec::new();
@@ -19225,6 +19253,19 @@ mod commands {
         assert!(!skins_shown(Some(&c(0x1D))));
         assert!(skins_shown(Some(&c(0))) && skins_shown(Some(&c(4))) && skins_shown(Some(&c(8))));
         assert!(skins_shown(None));
+    }
+
+    /// Footprints are a body's that is on the ground and seen: not a hidden
+    /// one's, a Wisp's or an invisible one's. The control: a plain human's.
+    #[test]
+    fn the_unseen_and_the_wisps_leave_no_footprints() {
+        let seen = net::entity::Creature::default();
+        let invisible = net::entity::Creature { flags262: 1, ..Default::default() };
+        assert!(treads(true, true, false, Some(&seen)) && treads(true, true, false, None), "the control");
+        assert!(!treads(false, true, false, Some(&seen)), "dead, in water, in the air");
+        assert!(!treads(true, false, false, Some(&seen)), "hidden");
+        assert!(!treads(true, true, true, Some(&seen)), "a Wisp");
+        assert!(!treads(true, true, false, Some(&invisible)), "invisible");
     }
 
     /// An invisible Wisp keeps its cape (the owner, 2026-11-11: "let the capes

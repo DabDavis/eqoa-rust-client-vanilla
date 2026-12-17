@@ -555,6 +555,8 @@ pub fn shot_with(
         let mut frames = crate::frames::Frames::default();
         let mut game_frames = 0usize;
         let mut hud_drawn = false;
+        // Extended's Footprints, each frame's (`footprints`)
+        let mut footprints = crate::footprints::Footprints::default();
         // `EQOA_PAD`: a pad by script, through the game's pad path;
         // `EQOA_MOUSE`: the mouse's, through the window's
         let pad_script = crate::input::Script::from_env();
@@ -1238,6 +1240,13 @@ pub fn shot_with(
             }
             // UpdateSprite runs every frame in the game.
             let (self_m, _) = walker.pose();
+            if footprints.begin(lib, &walker.scene, streamer.file(), Vec3::from(walker.cam.walk.phys.position.to_array()), t) {
+                match play.as_ref() {
+                    Some(p) => p.footprint_bodies(&mut walker, lib, &mut footprints),
+                    None => footprints.walker(&mut walker, true, lib),
+                }
+                footprints.finish(walker.eye_position());
+            }
             let (proj, v) = walker.view(aspect);
             batches = parts.frame(&walker.scene, lib, walker.eye_position(), proj * v, t);
             // where the world's particles end (the spells', the held items'
@@ -1529,6 +1538,11 @@ pub fn shot_with(
             sh.frame(&mut walker.scene, lib, &casters, &shot_lod_eye, view.view_proj, view.eye);
             sh.upload(&mut renderer, &device, &queue, lib, &proj);
             eprintln!("{}", sh.describe());
+        }
+        if crate::settings::client().footprints {
+            footprints.finish(view.eye);
+            footprints.upload(&mut renderer, &device, &queue, &proj, view.eye, Vec3::from(shot_lod_eye.to_array()));
+            eprintln!("{}", footprints.describe());
         }
         streamed = Some(streamer);
         if let Some(p) = &mut play {
@@ -2858,6 +2872,8 @@ struct App {
     flora: Option<crate::flora::Flora>,
     /// The characters' blob shadows (`shadows.rs`).
     shadows: crate::shadows::Shadows,
+    /// Extended's Footprints (`footprints.rs`).
+    footprints: crate::footprints::Footprints,
     /// The sky and the weather (made once, kept across worlds as the
     /// scene's is), and this frame's sky billboards.
     weather: Option<crate::weather::Weather>,
@@ -3117,6 +3133,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         fx: None,
         flora: None,
         shadows: Default::default(),
+        footprints: Default::default(),
         weather: None,
         sky_batches: Vec::new(),
         body_at: 0,
@@ -7482,6 +7499,7 @@ impl App {
                 let fx = &mut self.fx;
                 let flora = &mut self.flora;
                 let shadows = &mut self.shadows;
+                let footprints = &mut self.footprints;
                 let weather = &mut self.weather;
                 let sky_batches = &mut self.sky_batches;
                 let mut bb_view = None;
@@ -7982,6 +8000,22 @@ impl App {
                         shadows.upload(&mut g.renderer, &g.device, &g.queue, lib, &proj);
                     } else {
                         shadows.clear(&mut g.renderer, &g.device, &g.queue, lib);
+                    }
+                    // Extended's Footprints: each foot that has come down on
+                    // sand or snow, in the poses drawn (`footprints`)
+                    let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                    if unseen {
+                        // nothing drawn: the prints as they were
+                    } else if loading || !streamer.as_ref().is_some_and(|s| footprints.begin(lib, &w.scene, s.file(), at, now)) {
+                        footprints.clear(&mut g.renderer);
+                    } else {
+                        match play.as_ref() {
+                            Some(p) => p.footprint_bodies(w, lib, footprints),
+                            None => footprints.walker(w, true, lib),
+                        }
+                        footprints.finish(lights.0.eye);
+                        let game_eye = crate::lod::eye(&w.cam, &w.eye.position);
+                        footprints.upload(&mut g.renderer, &g.device, &g.queue, &proj, lights.0.eye, Vec3::from(game_eye.to_array()));
                     }
                     mark(perf, 16);
                     if let Some(wx) = weather.as_mut() {

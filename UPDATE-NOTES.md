@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Footprints in sand and snow
+
+- **Extended > Graphics > Characters > Footprints** (off by default): you, other
+  players and two-legged creatures near you leave footprints when walking on
+  sand or snow. They fade away after half a minute.
+- Only the picture changes: nothing about how you move, and other players don't
+  see yours unless they turn it on too.
+
 ## 2026-12-16 · Targeting, groups and fights
 
 - **Auto Target** picks a creature fighting your group member or pet even when

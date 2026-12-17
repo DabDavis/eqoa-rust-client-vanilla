@@ -158,6 +158,10 @@ pub struct Walker {
     in_jump: bool,
     /// Feet on Slopes' fit of the character's legs (`feet`).
     plant: crate::feet::Plant,
+    /// Whether the character treads the ground as it was last posed (on a
+    /// floor, out of liquid, alive, not in a jump or flying): Footprints'
+    /// (`footprints`).
+    pub treads: bool,
     /// Freecam's camera while the mode is on (`freecam`): the view
     /// drawn is its, the game's camera going on under it.
     pub freecam: Option<crate::freecam::Cam>,
@@ -513,7 +517,7 @@ impl Walker {
         cam.set_orbit_distance(dist);
         cam.set_orbit_angle_behind();
         let eye = cam.process(&mut scene);
-        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), freecam: None }
+        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), treads: false, freecam: None }
     }
 
     /// `Respawn`'s placing: the character stood at `pos` (on the ground
@@ -641,6 +645,7 @@ impl Walker {
         // foot as drawn; on a floor, out of liquid, not in a jump or flying
         let p = &self.cam.walk.phys;
         let can = !self.flying && !self.in_jump && !cs.dead && !sea && p.flags & ON_FLOOR != 0 && p.flags & flags::LIQUID == 0;
+        self.treads = can;
         self.plant.plant(cs, &model, can, self.anims.time, &mut crate::feet::world_ground(&mut self.scene));
         cs.h.set_blend_matrices();
         (model.to_cols(), cs.h.blend.iter().map(|m| m.to_cols()).collect())

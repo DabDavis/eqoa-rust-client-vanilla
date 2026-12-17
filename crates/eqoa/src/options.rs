@@ -198,7 +198,9 @@
 //!   World until Ground Fog took its row, 2026-10-30) and Feet on Slopes
 //!   (On, by default since the owner's of 2026-11-26: a biped's legs fitted
 //!   to the ground under each foot as drawn, `feet`; Off, the game's: the
-//!   uphill foot in the hill);
+//!   uphill foot in the hill) and Footprints (Off, the game's, by default;
+//!   On: prints in sand and snow where the characters near walk,
+//!   `footprints`);
 //! - Sound: Sound in Background (one setting for every window: off, a window
 //!   not in front is not heard, `audio::set_heard`) and natively Output
 //!   Device (Default, the system's, followed when it changes, or a device
@@ -1474,6 +1476,9 @@ impl WndOptions {
                     // Feet on Slopes: the legs fitted or not from the next
                     // frame (`feet`)
                     FEET_ON_SLOPES => c.feet_on_slopes = !c.feet_on_slopes,
+                    // Footprints: laid from the next frame, or all let go
+                    // (`viewer`, `footprints`)
+                    FOOTPRINTS => c.footprints = !c.footprints,
                     // Improved Water: the water drawn so from the next frame
                     // (`viewer`, `render::water`)
                     IMPROVED_WATER => c.improved_water = !c.improved_water,
@@ -3149,6 +3154,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TOWN_MAP, "Town Map First"),
     (MAP_HD, "HD Map"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
+    (FOOTPRINTS, "Footprints"),
     (FIELD_OF_VIEW, "Field of View"),
     (MAX_BRIGHTNESS, "Max Brightness"),
     (SATURATION, "Saturation"),
@@ -3408,6 +3414,9 @@ pub(crate) const MAP_HD: i32 = 488;
 /// Feet on Slopes' (the owner's of 2026-11-26, on by default): a biped's legs
 /// fitted to the ground under each foot (`feet`), on Graphics' Characters page.
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
+/// Footprints' (the owner's of 2026-12-16, off by default): prints in sand and
+/// snow (`footprints`), under Feet on Slopes. 500, past every other.
+pub(crate) const FOOTPRINTS: i32 = 500;
 /// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
 pub(crate) const IMPROVED_WATER: i32 = 396;
 /// Character Reflections (2026-12-08, Graphics > World, with Improved Water;
@@ -3697,7 +3706,7 @@ const ALL_CATEGORIES: [Category; 39] = [
     // shows the farther ground
     Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS, PROCEDURAL_GRASS], note: Note::None, folder: F_GRAPHICS },
-    Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
+    Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES, FOOTPRINTS], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
     // HUD: its layout, its size and sharpness, the spell and utility bars,
     // the windows of the player's own state, the group's and raid's bars, the
@@ -4184,6 +4193,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         35 => on_off(c.mipmaps),
         46 => on_off(c.shadows),
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
+        FOOTPRINTS => on_off(c.footprints),
         IMPROVED_WATER => on_off(c.improved_water),
         CHARACTER_REFLECTIONS => on_off(c.character_reflections),
         IMPROVED_SKY => on_off(c.improved_sky),
@@ -6858,7 +6868,7 @@ mod tests {
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
-                    ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
+                    ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints"]),
                     ("Texture Packs", textures.clone()),
                 ],
                 "Graphics: how the world is drawn, every row Dynamic Lighting carries on its page, under it"

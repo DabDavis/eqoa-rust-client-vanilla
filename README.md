@@ -216,7 +216,7 @@ or a browser (each described where it lives below):
   to 200%; Touch Edge, 0 to 10% of the screen in from its sides; since 2026-11-14 all of them Touch
   Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, Turn Speed, Screen Shake, First Person Body),
   Characters (Level of Detail, NPC/PC Display and Distance, Name Distance,
-  Overlapping Names, Shadows, Feet on Slopes), Sound (Master Volume, Sound in Background, Output Device: the system's
+  Overlapping Names, Shadows, Feet on Slopes, Footprints), Sound (Master Volume, Sound in Background, Output Device: the system's
   default, followed when it changes, or a device by its name), natively Textures
   (Texture Packs, Dump Textures, and on a computer Texture Folder), Map (Map,
   Minimap, Map Markers, Quest Helper, Quest Tracker), Number Colors (Your Damage,
@@ -442,6 +442,15 @@ or a browser (each described where it lives below):
   read are changed after the pose; the walk, the collision, the positions sent and the network are the
   game's. Off, nothing runs and every node is the game's bit for bit. About 14 us a running troll a frame
   natively (two probes every few frames and the IK), 1.5 us standing.
+- **Footprints** (the owner's of 2026-12-16; Extended > Graphics > Characters, **off by default**,
+  `footprints=on` in `client.opt`; off, nothing of it runs and the picture is the same to the bit): a
+  character walking on sand or snow leaves prints, a boot's to each foot where it comes down, turned as the
+  body faces, whole for 14 s and gone by 30, 320 at the most (`footprints.rs`). The player, the other
+  players and the NPCs on two legs (`feet::legs_of`) within 40 of the eye; never in the air, in a liquid,
+  dead, unseen, or a Wisp. The ground is the terrain's own triangles: its base texture has to be one of the
+  216 land paintings picked by eye from the disc's six worlds (the example `ground_sheet` writes them out),
+  and the painting's colour under the foot sand's or snow's, so a road, a rock, a pool or a floor built over
+  the sand takes none. Drawing only; the print's picture is made in code.
 - **Sun Shadows** (2026-11-08; Extended > Lighting, off by default, drawn only with
   Dynamic Lighting on, and off every frame as it was): the sun's light stopped by
   what stands between a surface and the sun, which the strip programs let through

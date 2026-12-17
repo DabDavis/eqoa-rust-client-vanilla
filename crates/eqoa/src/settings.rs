@@ -757,14 +757,14 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 51] = [
+    pub const GRAPHICS_KEYS: [&str; 52] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
         "terrain_blending", "procedural_grass", "wet_surfaces",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
-        "entity_slots", "entity_view", "shadows", "feet_on_slopes",
+        "entity_slots", "entity_view", "shadows", "feet_on_slopes", "footprints",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
 
@@ -798,7 +798,7 @@ pub mod transfer {
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
-                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes,
+                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes, footprints: d.footprints,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
             }
@@ -2047,6 +2047,9 @@ pub struct ClientOptions {
     /// (`feet`); off, the game's: the body on the one floor point under it, the
     /// uphill foot in the hill.
     pub feet_on_slopes: bool,
+    /// Footprints (the owner's of 2026-12-16, off by default): prints in sand
+    /// and snow where the characters near walk (`footprints`).
+    pub footprints: bool,
     /// HD Map (Heirloom 4576: the map grainy on a 3440x1440 screen): each
     /// zone's map picture drawn and kept at twice the detail (`map::cells`
     /// TILE_HD), off by default; from the next world's map.
@@ -2624,6 +2627,7 @@ impl Default for ClientOptions {
             flora: SHARE_FULL,
             shadows: true,
             feet_on_slopes: true,
+            footprints: false,
             map_hd: false,
             environment: SHARE_FULL,
             weather: SHARE_FULL,
@@ -3095,6 +3099,10 @@ impl ClientOptions {
         // Feet on Slopes only when off
         if !self.feet_on_slopes {
             s.push_str("feet_on_slopes=off\n");
+        }
+        // Footprints only when on
+        if self.footprints {
+            s.push_str("footprints=on\n");
         }
         if let Some(v) = share_text(self.environment) {
             s.push_str(&format!("environment={v}\n"));
@@ -3613,6 +3621,8 @@ impl ClientOptions {
                 ("shadows", "off") => c.shadows = false,
                 ("feet_on_slopes", "on") => c.feet_on_slopes = true,
                 ("feet_on_slopes", "off") => c.feet_on_slopes = false,
+                ("footprints", "on") => c.footprints = true,
+                ("footprints", "off") => c.footprints = false,
                 ("environment", v) => {
                     if let Some(v) = share_of(v) {
                         c.environment = v;
@@ -7189,6 +7199,21 @@ mod tests {
         assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
     }
 
+    /// Footprints (the owner's of 2026-12-16): off by default, a client.opt
+    /// without the key reads off, and it is written only when on.
+    #[test]
+    fn footprints_are_off_unless_turned_on() {
+        let d = ClientOptions::default();
+        assert!(!d.footprints, "off by default");
+        assert!(!d.to_text().contains("footprints"));
+        assert!(!ClientOptions::from_text("lod=on\n").footprints, "an old client.opt");
+        let t = ClientOptions { footprints: true, ..Default::default() }.to_text();
+        assert!(t.contains("footprints=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t).footprints, "round trip");
+        assert!(!ClientOptions::from_text("footprints=off").footprints);
+        assert!(!ClientOptions::from_text("footprints=maybe").footprints, "the default");
+    }
+
     #[test]
     fn feet_on_slopes_is_on_unless_turned_off() {
         let d = ClientOptions::default();
@@ -8381,7 +8406,7 @@ mod tests {
             terrain_blending: true, procedural_grass: true, wet_surfaces: true,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
-            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes,
+            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d
         };
