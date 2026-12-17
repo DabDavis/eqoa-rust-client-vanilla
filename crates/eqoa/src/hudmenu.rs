@@ -1618,6 +1618,12 @@ impl HudMenus {
         used
     }
 
+    /// Whether `key` walks the bar up, not the round of the bars (`key`): the
+    /// directions Hold to Scroll keeps going.
+    pub fn walks(&self, key: Key) -> bool {
+        matches!(if self.stacked { across(key) } else { key }, Key::Up | Key::Down)
+    }
+
     /// The menu `d` (1, -1) round the carousel from the one up, past those
     /// not shown: the disc's 0, 1, 2 with the second bar, 0 and 2 without
     /// (`Interact`'s and `Attack`'s switches), the live client's sets after

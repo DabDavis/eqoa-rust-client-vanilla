@@ -1721,6 +1721,7 @@ impl WndOptions {
                     ATTACK_ABILITIES => c.attack_abilities = !c.attack_abilities,
                     // R2 Channel Switch: R2's next hold (`Play::chat_channel_step`)
                     R2_CHANNELS => c.r2_channels = !c.r2_channels,
+                    HOLD_SCROLL => c.hold_scroll = !c.hold_scroll,
                     // Move Touch Pad: the pad's parts dragged and pinched once
                     // the menu is left (`touch::editing`); a mode, not kept
                     MOVE_TOUCH => crate::touch::set_editing(!crate::touch::editing()),
@@ -3090,6 +3091,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (WEATHER, "Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
     (R2_CHANNELS, "R2 Changes Channel"),
+    (HOLD_SCROLL, "Hold to Scroll"),
     (PACK_MEMORY, "Pack Memory"),
     (PACK_PRECACHE, "Precache Textures"),
     (PACK_COMPRESS, "Pack Compression"),
@@ -3417,6 +3419,9 @@ pub(crate) const FEET_ON_SLOPES: i32 = 343;
 /// Footprints' (the owner's of 2026-12-16, off by default): prints in sand and
 /// snow (`footprints`), under Feet on Slopes. 500, past every other.
 pub(crate) const FOOTPRINTS: i32 = 500;
+/// Hold to Scroll's (Heirloom petition 4830, off by default): a direction held
+/// on a controller keeps walking the ability bar, on HUD's Action Bars page.
+pub(crate) const HOLD_SCROLL: i32 = 501;
 /// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
 pub(crate) const IMPROVED_WATER: i32 = 396;
 /// Character Reflections (2026-12-08, Graphics > World, with Improved Water;
@@ -3769,9 +3774,9 @@ const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 /// count (the Controller's Ability Bars, the PC's Spell Bar Rows: item 22
 /// either way), the Controller's Stacked Spell Bars and Spell Bar Layout,
 /// the PC's Spell Bar Size and Hotkey Label Size (`category`).
-const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
+const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS, HOLD_SCROLL];
 const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
-const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS];
+const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS, HOLD_SCROLL];
 /// Chat Window's: the PC's sizes, fade, wake and typing in the box, the
 /// Controller's R2 Changes Channel.
 const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, R2_CHANNELS, 73];
@@ -4270,6 +4275,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         AUTO_LOOT => on_off(c.auto_loot),
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
+        HOLD_SCROLL => on_off(c.hold_scroll),
         52 => on_off(c.dynamic_lighting),
         PERSONAL_LIGHT => on_off(c.personal_light),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
@@ -6876,7 +6882,7 @@ mod tests {
             let bars = if pc {
                 vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
             } else {
-                vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns"]
+                vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns", "Hold to Scroll"]
             };
             assert_eq!(
                 of(&["HUD"]),

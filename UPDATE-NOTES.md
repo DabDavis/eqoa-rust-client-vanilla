@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Hold to Scroll
+
+- **Extended > HUD > Action Bars > Hold to Scroll** (off by default): with a
+  controller, hold a direction to keep moving along the ability bar. The first
+  step is at once; after half a second it keeps going until you let go or press
+  something else. Off, it's one step for each press, as in the original game.
+
 ## 2026-12-17 · Browser graphics recovery
 
 - When the browser briefly loses its graphics, the game carries on again. Since

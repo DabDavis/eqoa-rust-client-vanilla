@@ -1861,6 +1861,10 @@ pub struct ClientOptions {
     /// Guild) instead of walking the item links (`Play::chat_channel_step`).
     /// Off by default, the game's R2.
     pub r2_channels: bool,
+    /// Hold to Scroll (Heirloom petition 4830, the owner's yes of 2026-12-17,
+    /// off by default): a direction held on a controller keeps walking the
+    /// ability bar (`Play::bar_hold_tick`); the game moves once a press.
+    pub hold_scroll: bool,
     /// Stacked Spell Bars (a player's ticket 1913): on a computer, the ability
     /// bars shown (two, or Ability Bars' three or four) drawn as rows of five
     /// above the chat box at 95%, as Spell Bar Layout stands them, with no
@@ -2591,6 +2595,7 @@ impl Default for ClientOptions {
             chat_wake_any_tab: false,
             inline_chat: true,
             r2_channels: false,
+            hold_scroll: false,
             stacked_bars: false,
             second_item_bar: false,
             spell_bar_opacity: 100,
@@ -2924,6 +2929,10 @@ impl ClientOptions {
         // R2 Channel Switch only when on
         if self.r2_channels {
             s.push_str("r2_channels=on\n");
+        }
+        // Hold to Scroll only when on
+        if self.hold_scroll {
+            s.push_str("hold_scroll=on\n");
         }
         // Chat Always Shown and Stacked Spell Bars only when on
         if self.chat_always {
@@ -3500,6 +3509,8 @@ impl ClientOptions {
                 }
                 ("r2_channels", "on") => c.r2_channels = true,
                 ("r2_channels", "off") => c.r2_channels = false,
+                ("hold_scroll", "on") => c.hold_scroll = true,
+                ("hold_scroll", "off") => c.hold_scroll = false,
                 ("chat_always", "off") => c.chat_always = false,
                 ("stacked_bars", "on") => c.stacked_bars = true,
                 ("stacked_bars", "off") => c.stacked_bars = false,
@@ -4841,6 +4852,11 @@ pub fn attack_abilities() -> bool {
 /// R2 Channel Switch (Extended > UI > Chat; the server owner, 2026-11-18).
 pub fn r2_channels() -> bool {
     client().r2_channels
+}
+
+/// Hold to Scroll (`ClientOptions::hold_scroll`).
+pub fn hold_scroll() -> bool {
+    client().hold_scroll
 }
 
 /// Chat Always Shown (Extended > UI > Chat; ticket 1914).
@@ -7197,6 +7213,19 @@ mod tests {
         assert!(t.contains("map_hd=on\n"), "{t}");
         assert!(ClientOptions::from_text(&t).map_hd, "round trip");
         assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
+    }
+
+    /// Hold to Scroll (petition 4830): off by default, written only when on.
+    #[test]
+    fn hold_scroll_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.hold_scroll, "off by default");
+        assert!(!d.to_text().contains("hold_scroll"));
+        let t = ClientOptions { hold_scroll: true, ..Default::default() }.to_text();
+        assert!(t.contains("hold_scroll=on\n"), "{t}");
+        assert!(ClientOptions::from_text(&t).hold_scroll, "round trip");
+        assert!(!ClientOptions::from_text("hold_scroll=off").hold_scroll);
+        assert!(!ClientOptions::from_text("lod=on\n").hold_scroll, "an old client.opt");
     }
 
     /// Footprints (the owner's of 2026-12-16): off by default, a client.opt
