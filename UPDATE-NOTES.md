@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Gear wear and repair prices
+
+- Your gear's condition now stays current from the moment you enter the world,
+  in the inventory and in a blacksmith's repair prices. It used to keep up only
+  after your first visit to a blacksmith in a session.
+
 ## 2026-12-16 · Targeting, groups and fights
 
 - **Auto Target** picks a creature fighting your group member or pet even when
