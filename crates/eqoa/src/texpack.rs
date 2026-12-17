@@ -1241,6 +1241,12 @@ pub fn generation() -> u64 {
 /// device in place of a lost one, `gpulost`: nothing made on the old one is
 /// drawn on it).
 pub fn redraw_all() {
+    // the 2D layers' pictures too: the lost device's HUD still holds its own
+    // as the new one's is made, and a page's new device, on an instance of
+    // its own, can carry the lost one's number, so `Picture::of` took them
+    // for its own (Live 6178, 2026-12-17: "Cannot get non-existent resource
+    // TextureViewId" half a second after the browser gave WebGL2 back)
+    PICTURES.with(|p| p.borrow_mut().clear());
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -2606,6 +2612,26 @@ mod tests {
         assert!(gone.upgrade().is_none(), "nothing kept of a layer that went");
         let _ = get(Some(&pack));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device in place of a lost one draws pictures of its own while the
+    /// lost one's layer still holds its (`redraw_all`): on an instance of its
+    /// own, as a page's is, it is the same device to wgpu's `==`, the numbers
+    /// starting again, and binding the old one's picture stopped the client.
+    #[test]
+    fn a_new_device_takes_no_picture_of_the_lost_one() {
+        let (Some((lost, lost_queue)), Some((new, queue))) = (gpu(), gpu()) else { return };
+        let (c, s) = surface(64, 64, 3);
+        let era = esf::Era::Frontiers;
+        let held = picture_of(None, &lost, &lost_queue, &c, &s, era).unwrap().0;
+        if held.of(&new) {
+            let taken = picture_of(None, &new, &queue, &c, &s, era).unwrap().0;
+            assert!(Arc::ptr_eq(&held, &taken), "the control: the two devices' numbers are one");
+        }
+        redraw_all();
+        let own = picture_of(None, &new, &queue, &c, &s, era).unwrap().0;
+        assert!(!Arc::ptr_eq(&held, &own), "the lost device's picture drawn on the new one");
+        println!("numbers alike: {}", held.of(&new));
     }
 
     fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Browser graphics recovery
+
+- When the browser briefly loses its graphics, the game carries on again. Since
+  today's earlier update, the browser version could stop with an error instead.
+
 ## 2026-12-17 · Improved Water in Mayfly Glade
 
 - With Improved Water on, the river in Mayfly Glade no longer has a

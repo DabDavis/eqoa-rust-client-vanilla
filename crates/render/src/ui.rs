@@ -634,8 +634,9 @@ impl Picture {
         Arc::new(Picture { view: crate::packed::upload(device, queue, p), device: device.clone() })
     }
 
-    /// Whether `device` made it (one replaced after the card was lost cannot
-    /// draw the last one's).
+    /// Whether `device` made it, by wgpu's number for it: two devices of two
+    /// instances can carry one number (a page's after a loss), so a new
+    /// device's pictures are also forgotten first (`texpack::redraw_all`).
     pub fn of(&self, device: &wgpu::Device) -> bool {
         self.device == *device
     }
