@@ -50,7 +50,9 @@ use glam::{Mat4, Vec3};
 
 /// The device taken as lost (eqoa's `gpulost`, as wgpu says so: its lost
 /// callback runs inside the call that found the loss), by `device_key`; 0
-/// none. A recovery's new device is another key, so what it makes is made.
+/// none. A recovery's new device is another key, so what it makes is made
+/// (or, on another instance, can be the same one: `gpulost::watch` lets it
+/// go then).
 static LOST_DEVICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A device's key for `set_lost_device` (never 0).

@@ -9,6 +9,8 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - When the browser briefly loses its graphics, the game carries on again. Since
   today's earlier update, the browser version could stop with an error instead.
+- In browsers that use WebGL2, the land and buildings now come back as well.
+  Until now, only the sky and your character did.
 
 ## 2026-12-17 · Improved Water in Mayfly Glade
 
