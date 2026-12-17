@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Search your bank
+
+- The bank's item page has a **Search** button under your inventory (**L2** on a
+  controller). Type part of an item's name and press Enter: both your bank and
+  your inventory show only the items whose names have it, capitals or not.
+  It works together with the Filter button.
+- To see everything again, open Search, delete the words and press Enter.
+  Escape closes the box and keeps your last search.
+- The button is there with **Inventory Style** set to **Bags** (**Options >
+  Extended > UI > Inventory**). Searching only changes what the bank shows you.
+
 ## 2026-12-17 · Sort your bank by class
 
 - The bank's **Sort** button now has **Class**, after Type. Items for a single
