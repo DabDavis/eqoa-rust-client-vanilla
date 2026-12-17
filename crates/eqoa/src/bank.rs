@@ -32,7 +32,9 @@
 //! The bank's sort (Heirloom petition 3843, `Sort`): at Bags the bank's grid
 //! is laid out by Bank Sort, ○ (or the Sort button under the Filter's) turning
 //! it: Bank Order, A-Z, Z-A, Type (gear by where it is worn, then quest items,
-//! gems and the rest, A-Z within each). The inventory's grid keeps Bag Sort.
+//! gems and the rest, A-Z within each), Class (one class's items, class by
+//! class, then several classes', then everyone's: `class_group`). The
+//! inventory's grid keeps Bag Sort.
 //! Only the client's view: the server's bank keeps its order, and a move
 //! still names the item's place in it.
 //!
@@ -92,7 +94,9 @@ pub fn page_line(d: i32) -> &'static str {
 /// options (`settings::bank_sort`). The client's own: nothing goes to a
 /// server, whose bank keeps its order, and a move names the item's place in
 /// it as before. Type is gear first by where it is worn (`SLOT_ORDER`), then
-/// quest items, gems and the rest (`kind_of`), A-Z within each.
+/// quest items, gems and the rest (`kind_of`), A-Z within each. Class
+/// (Heirloom petition 4839) is whose an item is (`class_group`), each group
+/// as Type has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
     /// the bank's own order (the server's)
@@ -101,10 +105,11 @@ pub enum Sort {
     AZ,
     ZA,
     Type,
+    Class,
 }
 
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::Bank, Sort::AZ, Sort::ZA, Sort::Type];
+    pub const ALL: [Sort; 5] = [Sort::Bank, Sort::AZ, Sort::ZA, Sort::Type, Sort::Class];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -112,6 +117,7 @@ impl Sort {
             Sort::AZ => "A-Z",
             Sort::ZA => "Z-A",
             Sort::Type => "Type",
+            Sort::Class => "Class",
         }
     }
 
@@ -122,6 +128,7 @@ impl Sort {
             Sort::AZ => "az",
             Sort::ZA => "za",
             Sort::Type => "type",
+            Sort::Class => "class",
         }
     }
 
@@ -169,8 +176,26 @@ pub fn kind_of(it: &NetItem) -> (u8, usize) {
     (3, 0)
 }
 
+/// The game's fifteen classes in an item's class mask.
+const ALL_CLASSES: i64 = 0x7FFF;
+
+/// Whose an item is under Class: 0 one class's (and which, in the game's
+/// order, the warrior's first), 1 several classes', 2 everyone's (every
+/// class's, or one that names none).
+pub fn class_group(it: &NetItem) -> (u8, u32) {
+    let mask = it.item.class_mask & 0xFFFF_FFFF;
+    if mask == 0 || mask & ALL_CLASSES == ALL_CLASSES {
+        (2, 0)
+    } else if mask.count_ones() == 1 {
+        (0, mask.trailing_zeros())
+    } else {
+        (1, 0)
+    }
+}
+
 /// The bank's indices in `sort`'s order: its own; by name, any case (the
-/// place in the bank breaking a tie, both ways); by `kind_of`, then name.
+/// place in the bank breaking a tie, both ways); by `kind_of`, then name; by
+/// `class_group`, then as Type.
 pub fn order(list: &ItemList, sort: Sort) -> Vec<usize> {
     let mut v: Vec<usize> = (0..list.items.len()).collect();
     let name = |k: usize| list.items[k].item.name.trim().to_lowercase();
@@ -179,6 +204,7 @@ pub fn order(list: &ItemList, sort: Sort) -> Vec<usize> {
         Sort::AZ => v.sort_by_cached_key(|&k| (name(k), k)),
         Sort::ZA => v.sort_by_cached_key(|&k| (std::cmp::Reverse(name(k)), k)),
         Sort::Type => v.sort_by_cached_key(|&k| (kind_of(&list.items[k]), name(k), k)),
+        Sort::Class => v.sort_by_cached_key(|&k| (class_group(&list.items[k]), kind_of(&list.items[k]), name(k), k)),
     }
     v
 }
@@ -1613,7 +1639,44 @@ mod tests {
             assert_eq!(Sort::from_key(s.key()), Some(s));
             assert_eq!(s.step(1).step(-1), s);
         }
-        assert_eq!((Sort::Type.step(1), Sort::from_key("size")), (Sort::Bank, None));
+        assert_eq!((Sort::Type.step(1), Sort::Class.step(1), Sort::from_key("size")), (Sort::Class, Sort::Bank, None));
+    }
+
+    /// Bank Sort's Class (Heirloom petition 4839): one class's items first,
+    /// class by class in the game's order, each class's as Type lays them
+    /// out (the helm before the boots before the scroll); then what several
+    /// classes use; then what every class does, or names none. The control:
+    /// Type does not look at the class.
+    #[test]
+    fn the_bank_sorts_by_class() {
+        let of = |name: &str, slot: i64, mask: i64| {
+            let mut it = named(name, slot);
+            it.item.class_mask = mask;
+            it
+        };
+        let (war, clr, alc) = (1, 1 << 9, 1 << 14);
+        let bank = ItemList {
+            p04: 0,
+            items: vec![
+                of("Bread", -1, 0),
+                of("Plain Helm", 1, 0x7FFF),
+                of("Scroll of Mending", -1, clr),
+                of("Alchemist Boots", 11, alc),
+                of("Shared Boots", 11, war | clr),
+                of("Cleric Boots", 11, clr),
+                of("Old Helm", 1, -1),
+                of("Cleric Helm", 1, clr),
+                of("Warrior Boots", 11, war),
+                of("Shared Helm", 1, clr | alc),
+            ],
+        };
+        let names = |o: Vec<usize>| o.into_iter().map(|k| bank.items[k].item.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            names(order(&bank, Sort::Class)),
+            ["Warrior Boots", "Cleric Helm", "Cleric Boots", "Scroll of Mending", "Alchemist Boots", "Shared Helm", "Shared Boots", "Old Helm", "Plain Helm", "Bread"]
+        );
+        assert_eq!(names(order(&bank, Sort::Type))[0], "Cleric Helm");
+        assert_eq!(class_group(&of("", 1, 0xFFFF_FFFF)), (2, 0), "a mask read unsigned");
     }
 
     /// Bank Sort on the item page at Bags (petition 3843): ○ (or a click on
@@ -1671,7 +1734,9 @@ mod tests {
         b.key(&vui, &r, &v, key::RIGHT, true, 0, &mut cues, &mut out);
         b.key(&vui, &r, &v, key::CROSS, true, 0, &mut cues, &mut out);
         assert_eq!(out.last(), Some(&BankOut::Move(1, 0, 1)), "the boots, the bank's first");
-        // round to Bank Order
+        // Class (none of these names one: as Type), then round to Bank Order
+        b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
+        assert_eq!(crate::settings::bank_sort(), Sort::Class);
         b.key(&vui, &r, &v, key::CIRCLE, true, 0, &mut cues, &mut out);
         assert_eq!(crate::settings::bank_sort(), Sort::Bank);
         // the control: Retail List, ○ does nothing and the rows are the bank's own

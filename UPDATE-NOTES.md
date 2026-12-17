@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-17 · Sort your bank by class
+
+- The bank's **Sort** button now has **Class**, after Type. Items for a single
+  class come first, class by class, then items several classes can use, then
+  everything else. Within each group, gear goes from head to feet, as with Type.
+- The button is there with **Inventory Style** set to **Bags** (**Options >
+  Extended > UI > Inventory**). Sorting only changes how the bank is shown to you.
+
 ## 2026-12-17 · Hold to Scroll
 
 - **Extended > HUD > Action Bars > Hold to Scroll** (off by default): with a
