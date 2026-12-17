@@ -7,9 +7,9 @@ struct WaterOut {
     @location(0) uv: vec2<f32>,
     // vs_main's light
     @location(1) light: vec3<f32>,
-    // the point less the eye, and the normal in the world
+    // the point less the eye, and the light without the baked sun
     @location(2) rel: vec3<f32>,
-    @location(3) nrm: vec3<f32>,
+    @location(3) indirect: vec3<f32>,
     // x: 1 no fog, 0 all; y: the sun's visibility (colour.a × static.a)
     @location(4) misc: vec2<f32>,
 };
@@ -30,7 +30,6 @@ fn vs_water(v: VsIn) -> WaterOut {
         v.uv.x * layer.uv0.y + v.uv.y * layer.uv0.w + layer.uv1.y + scroll.y,
     );
     let n = normalize((model * vec4<f32>(v.normal, 0.0)).xyz);
-    o.nrm = n;
     let seen = v.color.a * v.static_light.a;
     let sun = frame.sun.rgb * max(-dot(n, frame.sun_dir.xyz), 0.0) * seen;
     var point = vec3<f32>(0.0);
@@ -42,6 +41,7 @@ fn vs_water(v: VsIn) -> WaterOut {
         }
     }
     let ambient = frame.ambient.rgb + layer.emissive.rgb;
+    o.indirect = v.color.rgb + ambient + v.static_light.rgb + point;
     o.light = clamp(v.color.rgb + ambient + sun + v.static_light.rgb + point, vec3<f32>(0.0), vec3<f32>(1.0));
     o.misc = vec2<f32>(clamp((frame.fog.y - o.clip.w) / (frame.fog.y - frame.fog.x), 0.0, 1.0), seen);
     return o;
@@ -55,8 +55,18 @@ fn fs_water(i: WaterOut) -> @location(0) vec4<f32> {
     let texel = water_texel(ripples.uv);
     let below = water_floor(i.clip.xy);
     let alpha = water_alpha(texel.a * layer.tint.a, i.rel, below);
-    var rgb = tinted(texel.rgb) * i.light;
-    rgb = water_colour(rgb, i.rel, i.nrm, ripples.slope, clamp(i.misc.y, 0.0, 1.0), below, i.misc.x);
+    let face = cross(dx, dy);
+    var light = i.light;
+    var seen = clamp(i.misc.y, 0.0, 1.0);
+    if (i.rel.y <= 0.02) {
+        let join = water_join(i.rel, face);
+        let daylight = water_daylight(seen);
+        let sun = frame.sun.rgb * max(-dot(water_normal(face, vec2<f32>(0.0)), frame.sun_dir.xyz), 0.0) * daylight;
+        light = mix(light, clamp(i.indirect + sun, vec3<f32>(0.0), vec3<f32>(1.0)), join);
+        seen = mix(seen, daylight, join);
+    }
+    var rgb = tinted(texel.rgb) * light;
+    rgb = water_colour(rgb, i.rel, face, ripples.slope, seen, below, i.misc.x);
     // Character Reflections: the reflection, glints and foam
     // over the water and what shows through it
     let lay = water_surface(rgb, alpha);
