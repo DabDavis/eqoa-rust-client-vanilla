@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · Clicking a board talks to it again
+
+- A mouse click on a bulletin board (the **Mercenary Recruitment** board,
+  Real Estate Listings, the Board of Memories) or on an NPC with a title over
+  its name now talks to it. Before, the click could land on the name over it
+  instead, and nothing happened.
+
 ## 2026-12-18 · Spell sets for your mercenaries
 
 - A mercenary's spell window has a **Sets** button (**L2** on a controller,

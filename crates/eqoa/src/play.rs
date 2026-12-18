@@ -7627,6 +7627,15 @@ impl Play {
             if Some(e.id) == me || self.merc_hidden_by(e, merc_shown) {
                 continue;
             }
+            // nor one not selectable (byte 26 bit 0 clear, as CLIENT's pick
+            // and the target cycle skip it): a board's name plate, an NPC's
+            // title, a decor light. A plate is an unseen human body standing
+            // on its board, so a click on the board met the plate first and
+            // its talk was refused (Heirloom 4900: the Mercenary Recruitment
+            // board, and titled Christmas NPCs, "unable to use")
+            if e.p18 & 1 == 0 {
+                continue;
+            }
             let foot = glam::Vec3::from(e.actor_pos);
             let name_at = self.puppets.get(slot).and_then(|p| p.as_ref()).and_then(|p| p.name_at);
             let head = pick_head(foot, name_at);
@@ -16656,6 +16665,35 @@ mod commands {
         let c = m * glam::Vec4::new(0.0, 1.5, -30.0, 1.0);
         let at = (((c.x / c.w + 1.0) * 0.5 * 640.0) as f64, ((1.0 - c.y / c.w) * 0.5 * 480.0) as f64);
         assert_eq!(p.creature_at_for(at, (640, 480), m, true), Some(0x0010_0009));
+    }
+
+    /// A click passes through what is not selectable (byte 26 bit 0 clear),
+    /// as CLIENT's pick and the target cycle do (Heirloom 4900): a board's
+    /// name plate, an unseen body standing on the board, took the click and
+    /// its talk was refused. The control: the plate alone is never picked,
+    /// and the board alone is.
+    #[test]
+    fn a_click_passes_through_a_board_plate() {
+        let mut p = play();
+        let at_spot = |id: u32, p18: u8, name: &str| net::entity::Entity {
+            id,
+            kind: 130,
+            p18,
+            p19: 1,
+            pos: [0.0, 0.0, -30.0],
+            actor_pos: [0.0, 0.0, -30.0],
+            creature: Some(net::entity::Creature { name: name.into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::new(0.0, 1.0, 0.0), glam::Vec3::NEG_Z, glam::Vec3::Y);
+        let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
+        let c = m * glam::Vec4::new(0.0, 1.0, -30.0, 1.0);
+        let at = (((c.x / c.w + 1.0) * 0.5 * 640.0) as f64, ((1.0 - c.y / c.w) * 0.5 * 480.0) as f64);
+        p.entities.slots[0] = Some(at_spot(0x0010_0021, 0, "Mercenary Recruitment"));
+        assert_eq!(p.creature_at_for(at, (640, 480), m, true), None, "the plate alone: never picked");
+        p.entities.slots[1] = Some(at_spot(0x0010_0020, 1, "Mercenary Recruitment"));
+        assert_eq!(p.creature_at_for(at, (640, 480), m, true), Some(0x0010_0020), "the board under it");
+        assert_eq!(p.creature_at_for(at, (640, 480), m, false), Some(0x0010_0020), "a left click too");
     }
 
     /// No target cycle takes a familiar (petitions 1881, 1902, 1903): Tab and
