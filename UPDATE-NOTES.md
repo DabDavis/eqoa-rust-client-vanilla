@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · Inspect a player's gear
+
+- Target a player near you and type **/inspect**: chat lists what they are
+  wearing, one item a line. Click an item's name to see it, as with any item
+  link.
+- It needs **Item Links** on (**Options > Extended > Chat**) and a server that
+  offers it; elsewhere /inspect says so.
+- A macro that presses ○ no longer turns a quick-bar slot's Auto-Cast on or
+  off when it holds ○ for a second; only your own hold does.
+
 ## 2026-12-18 · Macros on any key, any frequency
 
 - A macro's trigger can now be almost any key, letters included. If a key

@@ -1258,6 +1258,12 @@ or a browser (each described where it lives below):
   the name's bar under it ends (`hud::draw_target`, `Play::target_level`). Extended > UI > Name Plates' Target Level, setting
   `target_level`, on by default; off, or on any other server, the game's box. A PS2 on the same server types `/t con`
   for the server's line "<name> is level N.".
+- **Inspect**, on a server that offers it (Heirloom petition 4854: see another player's gear; go-eqoa-server's offer
+  0x7ECA, the ask 0x7ECB with the target's id, the answer 0x7ECC: the id, a status, the player's name and each worn
+  item's slot, item-link id and name; `net::session::read_inspect_gear`, `Session::inspect`): `/inspect` asks for the
+  target's worn gear where the server offered it and Item Links are in force; the server judges whom (a player in
+  sight, not a hidden GM, in reach), and the answer is chat lines, the name and then an item a line, each item's name
+  an item link (`Play::inspect_gear`), a click opening it as any link.
 - **Item links in chat**, on a server that offers them (a GM's petition 1463, 2026-11-10: "In other games,
   like EQ1, you can shift click an item and if your chat is open it puts a link to that item. If people click it, they
   can view the items stats, name, icon"; go-eqoa-server's offer 0x7E4F (both ways: this client's answer is Extended >

@@ -1435,6 +1435,16 @@ pub const OP_ITEM_LINK_ASK: u16 = 0x7E52;
 /// The answer to [`OP_ITEM_LINK_ASK`]: the link id, and its item's snapshot as
 /// an inventory record or none (`itemlink::read_record`).
 pub const OP_ITEM_LINK_RECORD: u16 = 0x7E53;
+/// Inspect (Heirloom petition 4854): the server's offer, a u8 1, to a client
+/// it offers item links; nothing answers it.
+pub const OP_INSPECT_OFFER: u16 = 0x7ECA;
+/// A player's worn gear asked for, client to server: the u32 id the client
+/// knows the player by (`Session::inspect`).
+pub const OP_INSPECT_ASK: u16 = 0x7ECB;
+/// The answer to [`OP_INSPECT_ASK`]: the id, u8 status (0 no player in sight),
+/// then for 1 the player's name, and each worn item in its slot's order: its
+/// slot, an item link's id and its name (u8 lengths, UTF-8).
+pub const OP_INSPECT_GEAR: u16 = 0x7ECC;
 
 /// One quest on the tracker ([`OP_QUEST_PROGRESS_DATA`]): its name and its
 /// step's objectives.
@@ -1723,6 +1733,9 @@ pub enum Event {
     /// [`OP_ITEM_LINK_RECORD`]: a link's item as the server snapshotted it, or
     /// none (expired, or never made).
     ItemLinkRecord { id: u32, item: Option<Box<crate::dump::NetItem>> },
+    /// [`OP_INSPECT_GEAR`]: the player the client knows by `id` and its worn
+    /// items (slot, link id, name), or none (no player of that id in sight).
+    InspectGear { id: u32, gear: Option<(String, Vec<(u8, u32, String)>)> },
     /// [`OP_RAID_ROLL`]: a loot roll offered, or over (0 seconds left).
     RaidRoll(crate::raid::Roll),
     /// [`OP_RAID_MASTER_LOOT`]: the master looter's list for the corpse it
@@ -2152,6 +2165,9 @@ pub struct Session {
     /// connection, and what it was last told (none since the offer).
     pub item_links_offer: bool,
     item_links_asked: Option<bool>,
+    /// Whether the server offered Inspect ([`OP_INSPECT_OFFER`]) on this
+    /// connection.
+    pub inspect_offer: bool,
     /// Whether the server offered to take the profanity filter's setting
     /// ([`OP_PROFANITY_CHOICE`]) on this connection, and what it was last told
     /// (none since the offer).
@@ -2409,6 +2425,7 @@ impl Session {
             head_marks: Default::default(),
             item_links_offer: false,
             item_links_asked: None,
+            inspect_offer: false,
             profanity_offer: false,
             profanity_asked: None,
             con_level_offer: false,
@@ -3124,6 +3141,19 @@ impl Session {
         }
     }
 
+    /// Inspect: a player's worn gear asked for by the id this client knows it
+    /// by, only where the server offered it and links are in force (its items
+    /// come as links); false, and nothing sent, elsewhere.
+    pub fn inspect(&mut self, id: u32) -> bool {
+        if !self.inspect_offer || !self.item_links() {
+            return false;
+        }
+        let mut w = Writer::op(OP_INSPECT_ASK);
+        w.u32(id);
+        self.send(&w.data);
+        true
+    }
+
     /// Links are in force on this connection: the server offered them and was
     /// told this client takes them. Only then does a typed line carry links
     /// ([`say_linked`](Self::say_linked)) or a link open.
@@ -3543,6 +3573,7 @@ impl Session {
                 self.faction_track_asked = None;
                 self.item_links_offer = false;
                 self.item_links_asked = None;
+                self.inspect_offer = false;
                 self.profanity_offer = false;
                 self.profanity_asked = None;
                 self.con_level_offer = false;
@@ -4051,6 +4082,15 @@ impl Session {
                     self.dispatch(&inner, ev);
                 }
                 None => debug_line(&format!("[net] a linked chat line: {} bytes not read", m.data.len())),
+            },
+            OP_INSPECT_OFFER => {
+                if r.u8() == 1 && !r.error {
+                    self.inspect_offer = true;
+                }
+            }
+            OP_INSPECT_GEAR => match read_inspect_gear(&m.data[2.min(m.data.len())..]) {
+                Some((id, gear)) => ev.push(Event::InspectGear { id, gear }),
+                None => debug_line(&format!("[net] an inspect's answer: {} bytes not read", m.data.len())),
             },
             OP_ITEM_LINK_RECORD => match crate::itemlink::read_record(&m.data[2.min(m.data.len())..]) {
                 Some((id, item)) => ev.push(Event::ItemLinkRecord { id, item: item.map(Box::new) }),
@@ -8394,5 +8434,61 @@ mod tests {
         assert_eq!(s.dye_picker_version, 1, "an old server's 1: no No dye");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x95, 0x7E, 2, 1, 0, 0, 0]);
         assert!(matches!(&ev[..], [Event::Opcode { op: 0x7E95, data }] if data[..] == [2, 1, 0, 0, 0]), "{ev:?}");
+    }
+}
+
+/// [`OP_INSPECT_GEAR`]'s body (after its opcode): the id, and for status 1 the
+/// player's name and worn items (slot, link id, name). None when it is short.
+#[allow(clippy::type_complexity)]
+pub fn read_inspect_gear(data: &[u8]) -> Option<(u32, Option<(String, Vec<(u8, u32, String)>)>)> {
+    let mut r = Reader::new(data);
+    let id = r.u32();
+    let status = r.u8();
+    if r.error {
+        return None;
+    }
+    if status != 1 {
+        return Some((id, None));
+    }
+    let n = r.u8() as usize;
+    let name = String::from_utf8_lossy(r.bytes(n)).into_owned();
+    let count = r.u8() as usize;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let slot = r.u8();
+        let link = r.u32();
+        let l = r.u8() as usize;
+        items.push((slot, link, String::from_utf8_lossy(r.bytes(l)).into_owned()));
+    }
+    (!r.error).then_some((id, Some((name, items))))
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    /// The answer as go-eqoa-server's buildInspectGear writes it: the id, 1,
+    /// the name, two items; status 0 alone; the control: one cut short is
+    /// not read.
+    #[test]
+    fn an_inspect_answer_is_read() {
+        let mut d = vec![];
+        d.extend(7u32.to_le_bytes());
+        d.push(1);
+        d.push(3);
+        d.extend(b"Bob");
+        d.push(2);
+        for (slot, link, name) in [(2u8, 11u32, "Iron Helm"), (14, 12, "Rusty Sword")] {
+            d.push(slot);
+            d.extend(link.to_le_bytes());
+            d.push(name.len() as u8);
+            d.extend(name.as_bytes());
+        }
+        let (id, gear) = read_inspect_gear(&d).unwrap();
+        let (name, items) = gear.unwrap();
+        assert_eq!((id, name.as_str()), (7, "Bob"));
+        assert_eq!(items, vec![(2, 11, "Iron Helm".to_string()), (14, 12, "Rusty Sword".to_string())]);
+        assert_eq!(read_inspect_gear(&[9, 0, 0, 0, 0]), Some((9, None)));
+        assert_eq!(read_inspect_gear(&d[..d.len() - 2]), None, "the control: cut short");
     }
 }

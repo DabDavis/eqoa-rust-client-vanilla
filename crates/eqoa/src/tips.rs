@@ -218,7 +218,7 @@ mod tests {
         }
         let mut seen = std::collections::HashSet::new();
         assert!(t.iter().all(|l| seen.insert(*l)), "a tip twice");
-        for c in ["/help", "/stuck", "/readycheck", "/raidgroup", "/record", "/bug", "/home", "/dps", "/hud", "Extended"] {
+        for c in ["/help", "/stuck", "/readycheck", "/raidgroup", "/record", "/bug", "/home", "/dps", "/inspect", "/hud", "Extended"] {
             assert!(t.iter().any(|l| l.contains(c)), "no tip for {c}");
         }
     }
