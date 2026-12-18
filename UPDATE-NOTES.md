@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · /inspect answers in the tab you are looking at
+
+- What **/inspect** lists (and why it can't) now shows in the chat tab you are
+  looking at, as other typed commands' answers do; it could end up in the
+  **Experience** tab.
+
 ## 2026-12-18 · Inspect a player's gear
 
 - Target a player near you and type **/inspect**: chat lists what they are

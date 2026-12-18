@@ -14321,29 +14321,31 @@ impl Play {
             None
         };
         if let Some(line) = line {
-            self.add_chat(line.to_string(), [1.0; 4]);
+            self.add_chat_here(line.to_string(), [1.0; 4]);
         }
     }
 
     /// The answer to `/inspect`: the player's name, then each worn item on a
     /// line of its own, its name an item link a click opens as one in chat;
-    /// or why none.
+    /// or why none. Into the chat tab the player is looking at (`add_chat_here`,
+    /// as a typed command's answer; Heirloom petition 4881: it went to the
+    /// Experience tab).
     fn inspect_gear(&mut self, _id: u32, gear: Option<(String, Vec<(u8, u32, String)>)>) {
         let Some((name, items)) = gear else {
-            self.add_chat("You can only inspect a player near you.".to_string(), [1.0; 4]);
+            self.add_chat_here("You can only inspect a player near you.".to_string(), [1.0; 4]);
             return;
         };
         if items.is_empty() {
-            self.add_chat(format!("{name} wears nothing."), [1.0; 4]);
+            self.add_chat_here(format!("{name} wears nothing."), [1.0; 4]);
             return;
         }
-        self.add_chat(format!("{name}'s gear (click an item to see it):"), [1.0; 4]);
+        self.add_chat_here(format!("{name}'s gear (click an item to see it):"), [1.0; 4]);
         for (_, link, item) in items {
             let len = item.encode_utf16().count().min(u16::MAX as usize) as u16;
             // the link on the line just added (`add_chat_to` takes the links
             // of the event before the current one)
             self.next_links = Some((self.event_no.wrapping_sub(1), vec![net::itemlink::ChatLink { start: 2, len, id: link }]));
-            self.add_chat(format!("  {item}"), [1.0; 4]);
+            self.add_chat_here(format!("  {item}"), [1.0; 4]);
         }
     }
 
@@ -19708,6 +19710,7 @@ mod commands {
         assert_eq!(lines[0], ("Bob's gear (click an item to see it):".to_string(), vec![]));
         assert_eq!(lines[1], ("  Iron Helm".to_string(), vec![net::itemlink::ChatLink { start: 2, len: 9, id: 11 }]));
         assert_eq!(lines[2], ("  Rusty Sword".to_string(), vec![net::itemlink::ChatLink { start: 2, len: 11, id: 12 }]));
+        assert!(p.chat_pending[n - 3..].iter().all(|l| l.5), "into the tab looked at, not by its words (petition 4881)");
         p.event_no += 1;
         p.inspect_gear(0x500, None);
         assert_eq!(last_line(&p), "You can only inspect a player near you.");
