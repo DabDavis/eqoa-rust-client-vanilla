@@ -971,7 +971,18 @@ impl AutoCast {
             Kind::Potion => now.alchemist_pack.is_some_and(|pack| can_brew(a, pack)),
         };
         let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff, Kind::Potion] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack, Kind::Potion] };
-        let (a, kind) = order.iter().find_map(|&k| ready.iter().find(|(a, kk)| *kk == k && wanted(a, k)).copied())?;
+        // attacks take turns: of those ready, the one sent longest ago (never
+        // sent first), then the bars' order. By the bars' order alone, the
+        // first slots, back off their timers by the time their turn came
+        // round, kept a later one from ever firing (Heirloom petition 4909:
+        // a paladin's Taunt, Provoke, Bait and Incite, 1.5 s apart on slots
+        // 10-13, never let Goad on 14 go)
+        let sent = |a: &Ability| self.tries.get(&a.id).map_or(i64::MIN, |t| t.sent);
+        let pick = |k: Kind| {
+            let mut of_kind = ready.iter().filter(|(a, kk)| *kk == k && wanted(a, k));
+            if k == Kind::Attack { of_kind.min_by_key(|(a, _)| (sent(a), a.slot)).copied() } else { of_kind.next().copied() }
+        };
+        let (a, kind) = order.iter().find_map(|&k| pick(k))?;
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
         let watch = matches!(kind, Kind::Buff | Kind::Pet | Kind::Potion).then_some(now.ms + cast_ms + SEE_MS);
         let misses = self.tries.get(&a.id).map_or(0, |t| t.misses);
@@ -1649,6 +1660,35 @@ mod tests {
         // off it again: it fires
         list[0].lockout = 0;
         assert!(c.choose(&book(&list), &now).is_some());
+    }
+
+    #[test]
+    fn attacks_take_turns_so_a_later_slot_is_not_starved() {
+        // Heirloom petition 4909: four taunts on slots 10-13, each back off its
+        // timer before its turn came round again, and Goad on 14
+        let names = ["Taunt", "Provoke", "Bait", "Incite", "Goad"];
+        let mut list: Vec<Ability> = names.iter().enumerate().map(|(i, n)| ab(i as i64 + 1, 10 + i as i64, n, "Target, Increase Hate by 100", 1)).collect();
+        let mut c = auto(&names.iter().enumerate().map(|(i, _)| (i as i64 + 1, Kind::Attack)).collect::<Vec<_>>());
+        let mut now = calm(10_000);
+        now.bars = 3;
+        now.attacking = true;
+        now.foe = Some(Foe { distance: 5.0, reach: 0.0 });
+        let mut fired = Vec::new();
+        for step in 0..10 {
+            now.ms = 10_000 + step * GAP_MS;
+            // each comes off its timer before the gap's next turn
+            for a in list.iter_mut() {
+                a.lockout = 0;
+            }
+            if let Some(cast) = c.choose(&book(&list), &now) {
+                fired.push(cast.id);
+            }
+        }
+        assert!(fired.contains(&5), "Goad fired: {fired:?}");
+        // the bars' order for the first round
+        assert_eq!(&fired[..5], &[1, 2, 3, 4, 5]);
+        // and every one takes a turn in each round after
+        assert_eq!(&fired[5..], &[1, 2, 3, 4, 5]);
     }
 
     #[test]

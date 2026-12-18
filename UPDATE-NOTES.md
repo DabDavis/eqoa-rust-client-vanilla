@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · Every auto-cast attack takes its turn
+
+- With several attacks or taunts on auto-cast, the ones first on your bars no
+  longer hog every turn: each one that is ready now fires in turn. Before, a
+  quick-recasting set (Taunt, Provoke, Bait and Incite, say) could keep a
+  later one such as **Goad** from ever going off.
+
 ## 2026-12-18 · Clicking a board talks to it again
 
 - A mouse click on a bulletin board (the **Mercenary Recruitment** board,
