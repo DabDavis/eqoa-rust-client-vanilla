@@ -63,6 +63,9 @@ pub struct MercPlay {
     items: crate::itemmenu::ItemMenu,
     /// the spell window: the player's spell book over the merc's
     book: crate::spellbook::SpellBook,
+    /// the spell window's saved sets (`mercsets`), and its Sets button's hit
+    sets: crate::mercsets::SetsPanel,
+    sets_hits: crate::pointer::Hits,
     /// the windows to open with the next HUD frame, which has the raster
     items_open: bool,
     book_open: bool,
@@ -277,10 +280,18 @@ impl Play {
     pub fn merc_win_point(&mut self, f: [f32; 2]) -> Vec<i32> {
         match self.mode {
             ITEMS_MODE => self.merc.items.point(f),
+            SPELLS_MODE if self.merc.sets.visible => self.merc.sets.point(f),
+            SPELLS_MODE if crate::mercsets::on_button(&self.merc.sets_hits, f) => vec![crate::pointer::key::L2],
             SPELLS_MODE => self.merc.book.point(f),
             crate::mercenarymenu::MODE => self.merc.native.point(f),
             _ => Vec::new(),
         }
+    }
+
+    /// The spell window's Sets panel is typing a set's name (it takes the
+    /// keyboard as an edit box does).
+    pub fn merc_win_typing(&self) -> bool {
+        self.mode == SPELLS_MODE && self.merc.sets.typing()
     }
 
     /// Whether a window may open over what is up: play, or the merc's box the
@@ -319,6 +330,7 @@ impl Play {
                     eprintln!("play: {}'s spells, {} in its book, slots {:?}", s.name, s.spells.len(), s.slots);
                     if s.flags & GONE != 0 {
                         self.merc.spells = None;
+                        self.merc.sets.visible = false;
                         if self.mode == SPELLS_MODE {
                             self.mercenary_child_closed();
                         }
@@ -329,6 +341,10 @@ impl Play {
                         self.merc.book_open = true;
                         self.merc.keys.clear();
                         self.mode = SPELLS_MODE;
+                    }
+                    match &s.sets {
+                        Some(sets) => self.merc.sets.refresh(sets),
+                        None => self.merc.sets.visible = false,
                     }
                     self.merc.spells = Some(s);
                 }
@@ -389,6 +405,7 @@ impl Play {
                 self.session.send(&net::mercwin::ask(slot, net::mercwin::ASK_CLOSE, 0, 0));
             }
             self.merc.book.visible = false;
+            self.merc.sets.visible = false;
             return;
         }
         match self.mode {
@@ -470,11 +487,49 @@ impl Play {
         }
         let abilities = self.merc_abilities();
         let class = self.merc.spells.as_ref().map_or(0, |s| s.class as i32);
+        let sets = self.merc.spells.as_ref().and_then(|s| s.sets.clone());
         let mut out = Vec::new();
+        let mut asks = Vec::new();
         for (k, down) in std::mem::take(&mut self.merc.keys) {
-            out.extend(self.merc.book.key(&abilities, 2, k, down, now));
+            match &sets {
+                // the Sets panel up has the keys (`mercsets`)
+                Some(sets) if self.merc.sets.visible => self.merc.sets.key(vui, &*r, sets, k, down, now, &mut asks),
+                // L2 (Z, the Sets button) opens it, on a server that keeps them
+                Some(_) if k == crate::pointer::key::L2 => {
+                    if down {
+                        self.merc.sets.open();
+                        asks.push(crate::mercsets::SetsOut::Sound(13));
+                    }
+                }
+                _ => out.extend(self.merc.book.key(&abilities, 2, k, down, now)),
+            }
         }
         out.extend(self.merc.book.draw(vui, r, &abilities, class, 2, now));
+        self.merc.sets_hits.clear();
+        if let Some(sets) = &sets {
+            r.anchor(render::ui::Anchor::Middle);
+            crate::mercsets::draw_button(vui, r, &mut self.merc.sets_hits);
+            let class_name = crate::infotext::CLASS_SHORT.get(class as usize).map_or_else(String::new, |&id| vui.words.get(id, vui.language).to_string());
+            let mut cues = Vec::new();
+            self.merc.sets.draw(vui, r, sets, &class_name, now, &mut cues);
+            self.cues.extend(cues.into_iter().map(crate::sound::Cue::Ui));
+        }
+        for a in asks {
+            use crate::mercsets::SetsOut;
+            use net::mercwin::{SPELLS_DELETE, SPELLS_LOAD, SPELLS_SAVE, spells_rename_ask, spells_set_ask};
+            let msg = match a {
+                SetsOut::Sound(n) => {
+                    self.cues.push(crate::sound::Cue::Ui(n));
+                    continue;
+                }
+                SetsOut::Save(n) => spells_set_ask(slot, SPELLS_SAVE, &n),
+                SetsOut::Load(n) => spells_set_ask(slot, SPELLS_LOAD, &n),
+                SetsOut::Delete(n) => spells_set_ask(slot, SPELLS_DELETE, &n),
+                SetsOut::Rename(from, to) => spells_rename_ask(slot, &from, &to),
+            };
+            eprintln!("play: the merc's spell sets: ask {} (0x7E76)", msg[3]);
+            self.session.send(&msg);
+        }
         for o in out {
             match o {
                 Out::Sound(n) => self.cues.push(crate::sound::Cue::Ui(n)),
@@ -825,5 +880,135 @@ mod window_tests {
             press(&mut p, 132);
         }
         assert_eq!(p.mode, 0, "△ closed it");
+    }
+
+    /// Unmemorize on a slotted spell's popup asks its slot emptied (spell 0
+    /// on its slot); Unmemorize All asks the ten cleared (0x7E76's 3).
+    #[test]
+    fn the_spell_window_unmemorizes() {
+        let mut p = crate::play::liveplay::tests::play();
+        let mut slots = [0; SLOTS];
+        slots[1] = 951;
+        p.merc_win_opcode(net::mercwin::OP_MERC_SPELLS_STATE, &spells_body(OPEN | SET, &[(950, 5, -1), (951, 8, 1)], slots));
+        let (vui, mut r) = (vui(), NullRaster);
+        p.run_merc_windows(&vui, &mut r);
+        // the second row (951, on slot 1), its popup, Unmemorize (third)
+        press(&mut p, 139);
+        press(&mut p, 134);
+        press(&mut p, 139);
+        press(&mut p, 139);
+        press(&mut p, 134);
+        assert_eq!(sent(&p), vec![vec![0x76, 0x7E, 1, 2, 1, 0, 0, 0, 0]], "slot 1 emptied");
+        // its popup again, Unmemorize All (fourth)
+        press(&mut p, 134);
+        for _ in 0..3 {
+            press(&mut p, 139);
+        }
+        press(&mut p, 134);
+        assert_eq!(sent(&p).last(), Some(&vec![0x76, 0x7E, 1, 3]), "the ten cleared");
+    }
+
+    /// The Sets panel (`mercsets`) on a server that sends the sets: L2 (Z,
+    /// the Sets button) opens it; a set's Load asks its load; Save as New Set
+    /// takes a typed name and asks the save; Save Over, Rename (typed) and
+    /// Delete (asked again: Keep it first) ask theirs; △ backs out. Nothing
+    /// changes until the state comes back; a set gone with it takes the panel
+    /// back to the list.
+    #[test]
+    fn the_spell_window_saves_and_loads_sets() {
+        use net::mercwin::testing::sets_tail;
+        let mut p = crate::play::liveplay::tests::play();
+        let mut slots = [0; SLOTS];
+        slots[0] = 950;
+        let mut b = spells_body(OPEN | SET, &[(950, 5, 0)], slots);
+        b.extend(sets_tail(10, &[("Nukes", slots)]));
+        p.merc_win_opcode(net::mercwin::OP_MERC_SPELLS_STATE, &b);
+        let (vui, mut r) = (vui(), NullRaster);
+        p.run_merc_windows(&vui, &mut r);
+        assert_eq!(p.window_point(crate::pointer::testing::mid(crate::mercsets::BUTTON)), vec![crate::pointer::key::L2], "the Sets button is L2");
+        let (l2, up, down, cross, tri) = (141, 138, 139, 134, 132);
+        press(&mut p, l2);
+        assert!(p.merc.sets.visible && sent(&p).is_empty());
+        // Nukes, Load
+        press(&mut p, down);
+        press(&mut p, cross);
+        press(&mut p, cross);
+        assert_eq!(sent(&p), vec![net::mercwin::spells_set_ask(1, net::mercwin::SPELLS_LOAD, "Nukes")]);
+        assert!(!p.merc.sets.visible, "down after a load");
+        // Save as New Set, typed
+        press(&mut p, l2);
+        press(&mut p, cross);
+        assert!(p.merc_win_typing());
+        for c in "Raid  Night".chars() {
+            press(&mut p, c as i32);
+        }
+        press(&mut p, 13);
+        assert!(!p.merc_win_typing());
+        assert_eq!(sent(&p).last(), Some(&net::mercwin::spells_set_ask(1, net::mercwin::SPELLS_SAVE, "Raid Night")));
+        // Nukes: Save Over
+        press(&mut p, l2);
+        press(&mut p, down);
+        press(&mut p, cross);
+        press(&mut p, down);
+        press(&mut p, cross);
+        assert_eq!(sent(&p).last(), Some(&net::mercwin::spells_set_ask(1, net::mercwin::SPELLS_SAVE, "Nukes")));
+        // Nukes: Rename, its name in the box: two letters off, "ed" typed
+        press(&mut p, l2);
+        press(&mut p, down);
+        press(&mut p, cross);
+        press(&mut p, down);
+        press(&mut p, down);
+        press(&mut p, cross);
+        assert!(p.merc_win_typing());
+        press(&mut p, 8);
+        press(&mut p, 8);
+        for c in "ed".chars() {
+            press(&mut p, c as i32);
+        }
+        press(&mut p, 13);
+        assert_eq!(sent(&p).last(), Some(&net::mercwin::spells_rename_ask(1, "Nukes", "Nuked")));
+        // Nukes: Delete, then Keep it (the first): nothing; again, Delete
+        let n = sent(&p).len();
+        press(&mut p, l2);
+        press(&mut p, down);
+        press(&mut p, cross);
+        for _ in 0..3 {
+            press(&mut p, down);
+        }
+        press(&mut p, cross);
+        press(&mut p, cross);
+        assert_eq!(sent(&p).len(), n, "Keep it asks nothing");
+        assert!(p.merc.sets.visible, "back at the list");
+        press(&mut p, down);
+        press(&mut p, cross);
+        for _ in 0..3 {
+            press(&mut p, down);
+        }
+        press(&mut p, cross);
+        press(&mut p, up);
+        press(&mut p, cross);
+        assert_eq!(sent(&p).last(), Some(&net::mercwin::spells_set_ask(1, net::mercwin::SPELLS_DELETE, "Nukes")));
+        // a set's page, the set gone in the state: the list again; △ closes
+        // the panel, a second △ the window
+        press(&mut p, down);
+        press(&mut p, cross);
+        let mut b = spells_body(SET, &[(950, 5, 0)], slots);
+        b.extend(sets_tail(10, &[]));
+        p.merc_win_opcode(net::mercwin::OP_MERC_SPELLS_STATE, &b);
+        assert_eq!(p.merc.spells.as_ref().and_then(|s| s.sets.as_ref()).map(|s| s.list.len()), Some(0));
+        press(&mut p, tri);
+        assert!(!p.merc.sets.visible && p.mode == SPELLS_MODE, "△ took the panel down, the window up");
+    }
+
+    /// A server before the sets: no Sets; L2 reaches the book (nothing asked).
+    #[test]
+    fn no_sets_from_an_older_server() {
+        let mut p = crate::play::liveplay::tests::play();
+        p.merc_win_opcode(net::mercwin::OP_MERC_SPELLS_STATE, &spells_body(OPEN, &[(950, 5, -1)], [0; SLOTS]));
+        let (vui, mut r) = (vui(), NullRaster);
+        p.run_merc_windows(&vui, &mut r);
+        press(&mut p, 141);
+        assert!(!p.merc.sets.visible && sent(&p).is_empty());
+        assert!(p.window_point(crate::pointer::testing::mid(crate::mercsets::BUTTON)) != vec![crate::pointer::key::L2], "no button");
     }
 }

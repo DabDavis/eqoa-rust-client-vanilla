@@ -166,6 +166,7 @@ mod itemmenu;
 mod itemquickbar;
 mod bags;
 mod compare;
+mod mercsets;
 mod mercwnd;
 mod mercenarymenu;
 mod classmastery;

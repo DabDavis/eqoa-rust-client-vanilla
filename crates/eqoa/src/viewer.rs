@@ -1887,6 +1887,8 @@ pub(crate) fn merc_key_of(key: &Key, mode: i32) -> Option<i32> {
         Key::Named(NamedKey::ArrowRight) => Some(K::RIGHT),
         Key::Named(NamedKey::PageUp) if spells => Some(142),
         Key::Named(NamedKey::PageDown) if spells => Some(143),
+        // the spell window's Sets (L2, the game's Z)
+        Key::Character(c) if spells && c.eq_ignore_ascii_case("z") => Some(141),
         Key::Named(NamedKey::Enter) => Some(K::CROSS),
         Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(K::CROSS),
         Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
@@ -5614,6 +5616,25 @@ impl App {
             && p.merc_win_owns()
         {
             let down = event.state == ElementState::Pressed;
+            // the spell window's Sets panel naming a set: an edit box's keys
+            if p.merc_win_typing() {
+                let named = match &event.logical_key {
+                    Key::Named(NamedKey::Backspace) => Some(8),
+                    Key::Named(NamedKey::Escape) => Some(27),
+                    Key::Named(NamedKey::Enter) => Some(13),
+                    Key::Named(NamedKey::ArrowLeft) => Some(17),
+                    Key::Named(NamedKey::ArrowRight) => Some(18),
+                    _ => None,
+                };
+                if let Some(k) = named {
+                    p.merc_win_key(k, down);
+                } else if down && let Some(t) = &event.text {
+                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
+                        p.merc_win_key(c as i32, true);
+                    }
+                }
+                return;
+            }
             if let Some(k) = merc_key_of(&event.logical_key, p.mode)
                 && !(down && event.repeat)
             {
@@ -8516,6 +8537,9 @@ mod tests {
         }
         assert_eq!(merc_key_of(&Key::Named(NamedKey::PageDown), 62), Some(143));
         assert_eq!(merc_key_of(&Key::Named(NamedKey::PageDown), 61), None);
+        // Z is L2 in the spell window: its Sets
+        assert_eq!(merc_key_of(&Key::Character("z".into()), 62), Some(141));
+        assert_eq!(merc_key_of(&Key::Character("Z".into()), 61), None);
     }
 
     /// The corpse, merchant and trade windows' keys: the attack's key (G,

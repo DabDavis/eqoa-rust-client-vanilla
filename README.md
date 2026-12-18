@@ -1581,7 +1581,11 @@ or a browser (each described where it lives below):
   and `/merc <name> spells` open the player's spell book over the merc's book
   with its ten slots: Memorize puts a spell on one, Unmemorize takes it off,
   Unmemorize All empties them, and the merc casts only what they hold once
-  set. The inventory's own popups have Give to Merc while the merc is out.
+  set. Its Sets button (L2, Z, a click; `mercsets`) keeps the ten as named
+  spell sets for the merc's class, offered on every merc of that class the
+  character hires: Save as New Set (a name typed), and a set's Load, Save
+  Over, Rename and Delete; on a server that sends no sets, no button. The
+  inventory's own popups have Give to Merc while the merc is out.
   Every move is asked of the server and shown when its state comes back; on
   any other server, and on a PS2, the merc's boxes.
 - **Sorted lists**: the Who list and the guild's roster by name, or by any

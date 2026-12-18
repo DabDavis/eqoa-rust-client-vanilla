@@ -12469,6 +12469,7 @@ impl Play {
             || (self.fishing_owns() && self.fishing_typing())
             || (self.admin_owns() && self.admin_typing())
             || (self.lfg_owns() && self.lfg_typing())
+            || (self.merc_win_owns() && self.merc_win_typing())
     }
 
     /// The modes whose window takes the start menu's keys.

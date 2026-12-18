@@ -5,6 +5,23 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · Spell sets for your mercenaries
+
+- A mercenary's spell window has a **Sets** button (**L2** on a controller,
+  **Z** on the keyboard, or click it). Save your merc's ten spells as a named
+  set, then load it again any time with one choice.
+- Sets are kept by class: a set you save on one wizard is there for every
+  wizard you hire. Up to 10 sets a class.
+- Pick a set to **Load**, **Save Over** it with the spells on now,
+  **Rename** or **Delete** it.
+- Loading leaves a slot empty if your merc can't cast that spell yet, and
+  chat says how many.
+- **Unmemorize** (one spell) and **Unmemorize All** are in each spell's popup
+  in the window, as in your own spell book.
+- In chat (on a PS2 too): **/merc spellset list**, **save**, **load** or
+  **delete** followed by a set's name, and **/merc unmem all** or
+  **/merc unmem 3** for one slot.
+
 ## 2026-12-18 · /inspect answers in the tab you are looking at
 
 - What **/inspect** lists (and why it can't) now shows in the chat tab you are
