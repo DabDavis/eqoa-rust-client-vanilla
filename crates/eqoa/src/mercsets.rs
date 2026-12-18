@@ -268,7 +268,9 @@ impl SetsPanel {
         let rows = self.rows(sets);
         self.sel = self.sel.clamp(0, (rows.len() as i32 - 1).max(0));
         let [x, y, w] = PANEL;
-        let h = ROW * (rows.len() as i32 + 2) + 12;
+        // the legend below the last row (which ends at ROW * (n + 2) + 4), with a gap
+        let legend_y = y + ROW * (rows.len() as i32 + 2) + 10;
+        let h = legend_y - y + ROW + 2;
         let rect = [x, y, x + w, y + h];
         r.fill_fan([0.08, 0.06, 0.04, 0.95], [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]]);
         crate::bags::outline(r, [0.62, 0.52, 0.28, 1.0], rect, 2);
@@ -284,16 +286,16 @@ impl SetsPanel {
                 r.fill_fan([0.35, 0.27, 0.1, 0.9], [[row[0], row[1]], [row[2], row[1]], [row[2], row[3]], [row[0], row[3]]]);
             }
             let c = if !on { [0.55, 0.55, 0.55, 1.0] } else if i as i32 == self.sel { [1.0, 1.0, 0.0, 1.0] } else { [1.0; 4] };
-            vui.draw_string_ex(r, &wide(label), row[0] + 8, row[1] + 3, c, true);
+            vui.draw_string_ex(r, &wide(label), row[0] + 8, row[1] + 1, c, true);
             self.hits.push(row, i as i32);
         }
         // the pad's legend, in its glyphs (the dye picker's way)
         let legend = wide("|x Choose   |t Back");
         let mut win = vi::ui::Window::default();
         let lw = win.text_width(vui, r, &legend);
-        win.init(vui, r, [x, y + h - ROW], w, 1, 0);
+        win.init(vui, r, [x, legend_y], w, 1, 0);
         win.open(true);
-        win.draw_text_internal(vui, r, &legend, x + (w - lw) / 2, y + h - ROW, [0.85, 0.85, 0.85, 1.0], 1);
+        win.draw_text_internal(vui, r, &legend, x + (w - lw) / 2, legend_y, [0.85, 0.85, 0.85, 1.0], 1);
         if self.typing.is_some() {
             self.edit.draw(vui, r, now, cues);
         }
