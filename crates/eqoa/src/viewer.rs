@@ -3843,6 +3843,12 @@ impl App {
         if report.buttons != before && crate::input::trace() {
             crate::say(&format!("[pad] macros: {:#06x} (the sources {before:#06x})", report.buttons));
         }
+        // ○ pressed by a macro alone (no source holds it) never turns a
+        // slot's auto (Heirloom petition 4859: a macro's ○ held a second did)
+        let macro_circle = report.buttons & crate::input::bit::CIRCLE != 0 && before & crate::input::bit::CIRCLE == 0;
+        if let Some(p) = self.play.as_mut() {
+            p.macro_circle = macro_circle;
+        }
         // a macro set up: the pad is there from then on, controller or none
         connected |= self.macro_run.connects();
         // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)

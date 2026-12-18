@@ -285,8 +285,10 @@ impl Play {
 
     /// ○ or E pressed or let go in play: held a second on a bar's ability,
     /// its auto turns (`auto_frame`).
+    /// A ○ a macro holds (`macro_circle`, the player's pad not holding it)
+    /// is no hold (Heirloom petition 4859: a macro's press turned the auto).
     pub(super) fn auto_use_held(&mut self, down: bool) {
-        let id = if down && (self.mode == 0 || self.mode == 38) { self.hud_menus.selected_ability() } else { None };
+        let id = if down && !self.macro_circle && (self.mode == 0 || self.mode == 38) { self.hud_menus.selected_ability() } else { None };
         self.autocast.hold(id, down, self.session.now() as i64);
     }
 
@@ -404,6 +406,24 @@ mod tests {
         p.session.flush();
         sent.borrow_mut().clear();
         (p, sent)
+    }
+
+    /// ○ held a second on a bar's ability turns its auto, but not a ○ a
+    /// macro holds (Heirloom petition 4859: a macro's ○ held a second turned
+    /// it). The control: the same hold from the player's own pad turns it.
+    #[test]
+    fn a_macros_circle_turns_no_auto() {
+        let held = |macro_circle: bool| {
+            let (mut p, _) = rig(&[ability(12, 0, "Shroud of Death", 2)]);
+            p.hud_menus.defs[0] = crate::hudmenu::MenuDef { count: 1, entries: vec![crate::hudmenu::Entry { icon2: 5, x08: -1, msg: 0x8060000, id: 12, ..Default::default() }] };
+            p.hud_menus.menus[0].sel = 0;
+            p.mode = 0;
+            p.macro_circle = macro_circle;
+            p.auto_use_held(true);
+            p.autocast.held_long(p.session.now() as i64 + crate::autocast::HOLD_MS)
+        };
+        assert_eq!(held(false), Some(12), "the control: the player's hold");
+        assert_eq!(held(true), None, "a macro's ○");
     }
 
     fn ability(id: i64, slot: i64, name: &str, scope: i64) -> net::dump::Ability {
