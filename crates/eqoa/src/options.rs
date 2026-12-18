@@ -692,7 +692,7 @@ impl WndOptions {
     /// Search's edit box has the keys: typed characters are its
     /// (`viewer`: Backspace 8, Enter 13, Escape 27, the arrows 17 and 18).
     pub fn typing(&self) -> bool {
-        self.page == 3 && self.search.editing
+        (self.page == 3 && self.search.editing) || (self.page == 5 && self.macros.typing)
     }
 
     /// Search's edit box opened over Extended's first menu, on the words
@@ -772,6 +772,9 @@ impl WndOptions {
             return self.controls.point(p);
         }
         if self.page == 5 {
+            if self.macros.typing {
+                return self.macros.edit_point(p);
+            }
             return self.macros.point(p);
         }
         if self.typing() {
@@ -876,6 +879,10 @@ impl WndOptions {
 
     /// A key let go: the Controls or Macros page's held direction ends.
     pub fn release(&mut self, key: i32) {
+        if self.page == 5 && self.macros.typing {
+            self.macros.edit_key_up(key);
+            return;
+        }
         if self.typing() {
             self.search.edit.key_up(key);
             return;
@@ -968,6 +975,10 @@ impl WndOptions {
             return;
         }
         if self.save_count != 0 {
+            return;
+        }
+        if self.page == 5 && self.macros.typing {
+            self.macros.edit_key(vui, &*r, key, now, cues);
             return;
         }
         if self.typing() {
@@ -2278,7 +2289,10 @@ impl WndOptions {
                 }
             }
             4 => self.controls.draw(vui, r, &mut self.window2, &mut self.controls_cues),
-            5 => self.macros.draw(vui, r, &mut self.window2, &mut self.controls_cues),
+            5 => {
+                self.macros.draw(vui, r, &mut self.window2, &mut self.controls_cues);
+                self.macros.draw_edit(vui, r, &mut self.controls_cues);
+            }
             _ => {}
         }
         let w = |id: i32| wide(vui.words.get(id, vui.language));

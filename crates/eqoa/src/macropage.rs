@@ -37,6 +37,7 @@
 //! Triangle on the menu puts them back, as the window does with the rest.
 
 use crate::bindpage::{self, Column};
+use crate::editbox::{EditBox, EditUp};
 use crate::binds::{self, CHORD_MOST, FREQUENCY_PAGE_MOST, Input, MACROS, Macro, MacroKey, PRESSURE_LEAST, TRIGGERS_MOST, WAYS};
 use crate::input::bit;
 use crate::pointer::{Hits, MOVED, key, rows_rect};
@@ -193,6 +194,43 @@ pub struct MacrosPage {
     /// the sliders as drawn: their row and their bar's left and right
     /// (frame pixels), for a click's place
     bars: Vec<(i32, i32, i32)>,
+    /// Frequency typed (Gimha's petition 4853): the game's edit box up over
+    /// the page, a number of frames in it; it has the keys while up
+    pub typing: bool,
+    freq: FrequencyBox,
+}
+
+/// The edit box Frequency is typed into: made anew when the page is
+/// copied (it is drawn only while up, and opened afresh each time).
+#[derive(Default)]
+struct FrequencyBox(EditBox);
+
+impl Clone for FrequencyBox {
+    fn clone(&self) -> Self {
+        FrequencyBox::default()
+    }
+}
+
+impl std::fmt::Debug for FrequencyBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FrequencyBox")
+    }
+}
+
+/// The most frames Frequency takes typed: PCSX2's, a u16's top.
+pub const FREQUENCY_TYPED_MOST: u16 = u16::MAX;
+
+/// A typed Frequency: a whole number of frames, 0 (Off) up to
+/// `FREQUENCY_TYPED_MOST`; "off" is 0. None: not a number it takes.
+pub fn typed_frequency(s: &str) -> Option<u16> {
+    let t = s.trim();
+    if t.eq_ignore_ascii_case("off") {
+        return Some(0);
+    }
+    if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<u32>().ok().filter(|&n| n <= u32::from(FREQUENCY_TYPED_MOST)).map(|n| n as u16)
 }
 
 impl MacrosPage {
@@ -369,6 +407,11 @@ impl MacrosPage {
                 crate::settings::set_binds(b);
                 cues.push(13);
             }
+            Line::Frequency => {
+                let now_f = b.macros[m].frequency;
+                self.open_frequency(now_f, now);
+                cues.push(8);
+            }
             Line::Binds(g) => {
                 let mac = &mut b.macros[m];
                 match GRID[(g * 8 + self.cell) as usize] {
@@ -381,6 +424,70 @@ impl MacrosPage {
             }
             _ => cues.push(9),
         }
+    }
+
+    /// Frequency's edit box up on its value (Gimha's petition 4853: any
+    /// number of frames, not only the slider's 0 to 60).
+    fn open_frequency(&mut self, frequency: u16, now: i64) {
+        let e = &mut self.freq.0;
+        e.set_rows(1);
+        e.set_multi_line(false);
+        e.set_allow_spaces(false);
+        e.set_center([320, 180]);
+        e.set_max_length(6);
+        e.title = wide(&format!("Frequency: frames between presses (0 is Off, up to {FREQUENCY_TYPED_MOST})"));
+        e.set_text(&wide(&frequency.to_string()));
+        e.focus(now);
+        self.typing = true;
+        self.note = None;
+    }
+
+    /// A key while Frequency's edit box is up (`typing`): Done sets the
+    /// macro's Frequency to the number typed, Cancel leaves it.
+    pub fn edit_key(&mut self, vui: &Vui, r: &dyn Raster, key: i32, now: i64, cues: &mut Vec<i32>) {
+        match self.freq.0.key(vui, r, key, now, cues) {
+            EditUp::Done(_) => {
+                self.typing = false;
+                let s = String::from_utf16_lossy(&self.freq.0.text);
+                let Some(m) = self.macro_at() else { return };
+                match typed_frequency(&s) {
+                    Some(f) => {
+                        let mut b = crate::settings::binds();
+                        b.macros[m].frequency = f;
+                        crate::settings::set_binds(b);
+                        self.note = Some(if f == 0 {
+                            format!("Macro {}'s Frequency is Off: held while it runs.", m + 1)
+                        } else {
+                            format!("Macro {} is let go and pressed every {f} frames.", m + 1)
+                        });
+                        cues.push(13);
+                    }
+                    None => {
+                        self.note = Some(format!("\"{}\" is no Frequency: type a whole number of frames, 0 (Off) to {FREQUENCY_TYPED_MOST}.", s.trim()));
+                        cues.push(9);
+                    }
+                }
+            }
+            EditUp::Cancel => self.typing = false,
+            EditUp::None => {}
+        }
+    }
+
+    /// A key let go while Frequency's edit box is up.
+    pub fn edit_key_up(&mut self, key: i32) {
+        self.freq.0.key_up(key);
+    }
+
+    /// Frequency's edit box drawn over the page, while up.
+    pub fn draw_edit(&mut self, vui: &Vui, r: &mut dyn Raster, cues: &mut Vec<i32>) {
+        if self.typing {
+            self.freq.0.draw(vui, r, vui.time, cues);
+        }
+    }
+
+    /// A pointer on Frequency's edit box, while up.
+    pub fn edit_point(&mut self, p: [f32; 2]) -> Vec<i32> {
+        self.freq.0.point(p).flatten().into_iter().collect()
     }
 
     /// A trigger awaited: `slot` replaced, or another.
@@ -420,9 +527,10 @@ impl MacrosPage {
 
     /// A key pressed while a trigger is awaited (its name, `binds::name_of`):
     /// Escape gives up; Backspace takes off the trigger being bound; a key of
-    /// the window's own, or one a row of the Controls page is on, is refused
-    /// (the wait goes on); any other is held in the trigger.
-    pub fn capture_key(&mut self, vui: &Vui, name: &str, cues: &mut Vec<i32>) {
+    /// the window's own (`binds::macro_reserved`) is refused (the wait goes
+    /// on); any other is held in the trigger, a key a row of the Controls page
+    /// is on too (the row is left with none, Heirloom petition 4852).
+    pub fn capture_key(&mut self, _vui: &Vui, name: &str, cues: &mut Vec<i32>) {
         let Some(c) = self.capture.as_ref() else { return };
         if name == "escape" {
             self.capture = None;
@@ -442,10 +550,6 @@ impl MacrosPage {
         match b.check_trigger(&[Input::Key(name.to_string())]) {
             Err(MacroKey::Reserved(k)) => {
                 self.note = Some(format!("{} is not for binding: choose another key.", binds::display(&k)));
-                cues.push(9);
-            }
-            Err(MacroKey::Row(k, r)) => {
-                self.note = Some(format!("{} is {}'s: choose a free key, or move that row on the Controls page.", binds::display(&k), bindpage::label(vui, r)));
                 cues.push(9);
             }
             _ => self.hold(Input::Key(name.to_string()), cues),
@@ -527,6 +631,9 @@ impl MacrosPage {
                 for &(_, r) in &t.rows {
                     note.push_str(&format!(" {} has no button now.", bindpage::label(vui, r)));
                 }
+                for (k, r) in &t.keys {
+                    note.push_str(&format!(" {} has no key now: {} is the macro's (the Controls page gives it another).", bindpage::label(vui, *r), binds::display(k)));
+                }
                 note.push_str(&freed_note(&t.freed));
                 crate::settings::set_binds(b);
                 self.note = Some(note);
@@ -537,7 +644,7 @@ impl MacrosPage {
                 self.note = Some(format!("Macro {} keeps {} triggers: take one off first.", m + 1, TRIGGERS_MOST));
                 cues.push(9);
             }
-            Err(MacroKey::Reserved(k) | MacroKey::Row(k, _)) => {
+            Err(MacroKey::Reserved(k)) => {
                 self.note = Some(format!("{} cannot be in a trigger: choose another key.", binds::display(&k)));
                 cues.push(9);
             }
@@ -815,7 +922,7 @@ impl MacrosPage {
             Some(Line::Add) => "Another trigger: any one of them runs the macro (PCSX2's Shift+click).".into(),
             Some(Line::Clear) => "Every trigger off: their keys free, their buttons the game's again.".into(),
             Some(Line::Toggle) => "On: a press starts the macro and the next stops it. Off: it runs while a trigger is held.".into(),
-            Some(Line::Frequency) => "Off: held while it runs. N: let go and pressed every N frames, 60 a second; the game, at 30, sees 2 as 15 presses a second, 4 as 7.5.".into(),
+            Some(Line::Frequency) => "Off: held while it runs. N: let go and pressed every N frames, 60 a second; the game, at 30, sees 2 as 15 presses a second, 4 as 7.5. |x types any number.".into(),
             Some(Line::Pressure) => "How far it pushes a stick: under 24% the game reads it at rest, from 24% a walk, from 60% a run. A button is pressed at any.".into(),
             Some(Line::Deadzone) => "How far a stick, or L2 or R2, in a trigger must go to count. A key or a button counts unless it is 100%.".into(),
             Some(Line::Binds(_)) => "What it presses, all at once: |x ticks the button or the stick's way under the cursor.".into(),
@@ -938,8 +1045,9 @@ mod tests {
     /// and L1 and Y held, Y let go: the chord kept, L1 off the game's field
     /// (said); Add a Trigger and R3; □ on it takes it off, R3 the game's
     /// again; Clear Triggers and L1 is too; △ back to the list; Defaults
-    /// clears every macro; △ on the list back to the menu. The control: a
-    /// key Talk is on is refused and the wait goes on.
+    /// clears every macro; △ on the list back to the menu. The control: Enter
+    /// is refused and the wait goes on. A key Talk is on is taken, Talk left
+    /// with none (Heirloom petition 4852).
     #[test]
     fn a_macro_is_set_by_the_keys() {
         testing::reset(false);
@@ -956,15 +1064,16 @@ mod tests {
         press(&mut page, key::CROSS);
         assert!(page.capturing().is_some(), "its trigger awaited");
         page.capture_button(bit_of(bit::L1), &mut cues);
+        page.capture_key(&vui, "enter", &mut cues);
+        assert!(page.note.as_deref().is_some_and(|n| n.contains("is not for binding")), "{:?}", page.note);
+        assert!(page.capturing().is_some(), "the control: Enter refused, the wait goes on");
         page.capture_key(&vui, "q", &mut cues);
-        assert!(page.note.as_deref().is_some_and(|n| n.starts_with("Q is Talk")), "{:?}", page.note);
-        assert!(page.capturing().is_some(), "the control: refused, the wait goes on");
-        page.capture_key(&vui, "y", &mut cues);
-        page.capture_key_up(&vui, "y", &mut cues);
+        page.capture_key_up(&vui, "q", &mut cues);
         let b = settings::binds();
-        assert_eq!(b.macros[2].triggers, vec![vec![Input::Button(bit_of(bit::L1)), Input::Key("y".into())]]);
+        assert_eq!(b.macros[2].triggers, vec![vec![Input::Button(bit_of(bit::L1)), Input::Key("q".into())]]);
+        assert_eq!(b.alias("q"), crate::binds::Alias::Macro, "Q, Talk's, the trigger's now");
         assert_eq!((page.capturing(), b.remap(bit::L1)), (None, 0), "kept at the first let go; L1 the trigger's");
-        assert!(page.note.as_deref().is_some_and(|n| n.starts_with("Macro 3: |7 + Y.") && n.contains("has no button now")), "{:?}", page.note);
+        assert!(page.note.as_deref().is_some_and(|n| n.starts_with("Macro 3: |7 + Q.") && n.contains("has no button now") && n.contains("has no key now: Q is the macro's")), "{:?}", page.note);
         // Add a Trigger: R3
         press(&mut page, key::DOWN);
         press(&mut page, key::CROSS);
@@ -1055,6 +1164,45 @@ mod tests {
         page.key(key::TRIANGLE, true, 6000, &mut cues);
         assert!(page.capture.is_none());
         testing::reset(false);
+    }
+
+    /// Frequency typed (Gimha's petition 4853): ✕ on its row opens the edit
+    /// box on its value; Done sets any number of frames up to a u16's top,
+    /// past the slider's 60; a word, or past the top, is refused and leaves
+    /// it; Cancel leaves it. The control: without the box nothing is typed.
+    #[test]
+    fn frequency_takes_any_number_typed() {
+        testing::reset(false);
+        let vui = vui();
+        let mut page = MacrosPage { editing: true, ..MacrosPage::default() };
+        page.row = lines(&Macro::default()).iter().position(|&x| x == Line::Frequency).unwrap() as i32;
+        let m = || settings::binds().macros[0].frequency;
+        let mut cues = Vec::new();
+        let mut typed = |page: &mut MacrosPage, text: &str, k: i32| {
+            press(page, key::CROSS);
+            assert!(page.typing, "the box is up");
+            page.freq.0.set_text(&wide(text));
+            page.edit_key(&vui, &NullRaster, k, 0, &mut cues);
+        };
+        typed(&mut page, "240", 13);
+        assert_eq!((m(), page.typing), (240, false), "past the slider's 60");
+        typed(&mut page, "65535", 13);
+        assert_eq!(m(), 65535);
+        typed(&mut page, "65536", 13);
+        assert_eq!(m(), 65535, "past a u16's top: refused");
+        assert!(page.note.as_deref().unwrap_or("").contains("is no Frequency"));
+        typed(&mut page, "fast", 13);
+        assert_eq!(m(), 65535, "a word: refused");
+        typed(&mut page, "7", 27);
+        assert_eq!((m(), page.typing), (65535, false), "Cancel leaves it");
+        typed(&mut page, "off", 13);
+        assert_eq!(m(), 0);
+        assert_eq!(typed_frequency(" 12 "), Some(12));
+        assert_eq!(typed_frequency("-3"), None);
+        // the control: a key on the page with no box types nothing
+        page.typing = false;
+        press(&mut page, key::RIGHT);
+        assert_eq!(m(), 1, "the slider steps as before");
     }
 
     /// Each setting steps in PCSX2's range: Press To Toggle turns over (left,

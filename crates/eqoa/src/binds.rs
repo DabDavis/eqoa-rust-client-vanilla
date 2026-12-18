@@ -80,8 +80,9 @@
 //! and sticks' ways it presses together, Press To Toggle, a Frequency, a
 //! Pressure and a Deadzone; set on the Options window's Macros page
 //! (`macropage`). Every input stays in one place: a key in a trigger is no
-//! row's (a row's key is refused; a row moved onto it takes it back, and
-//! with it every trigger it was in); a button in a trigger leaves the field
+//! row's (a row's key is taken, the row left with none until no trigger has
+//! it, Heirloom petition 4852; a row moved onto it takes it back, and with it
+//! every trigger it was in); a button in a trigger leaves the field
 //! or row it was on (a field or row given it back takes it, and every
 //! trigger it was in goes); a stick's way in a trigger is no longer the
 //! game's (`mask_ways`). Several macros may share an input, as chords with
@@ -324,6 +325,12 @@ fn default_row(name: &str) -> Option<usize> {
 /// `name_of` gives no name.
 pub fn reserved(name: &str) -> bool {
     matches!(name, "f3" | "f11" | "f12")
+}
+
+/// The keys no macro's trigger takes: `reserved`'s, and Escape and Enter
+/// (the windows' and the chat line's, which a player must always have).
+pub fn macro_reserved(name: &str) -> bool {
+    reserved(name) || matches!(name, "escape" | "enter")
 }
 
 /// The 16 buttons by their bit (`input::bit`): their names in `keys.opt` and
@@ -581,8 +588,6 @@ impl Macro {
 pub enum MacroKey {
     /// a key of the page's and the window's own (its name)
     Reserved(String),
-    /// a key a row is on now: its name, the row's index
-    Row(String, usize),
     /// no input at all, or the macro has as many triggers as it keeps
     Nothing,
 }
@@ -598,6 +603,9 @@ pub struct Taken {
     pub rows: Vec<(u8, usize)>,
     /// the buttons given back, each now on a field
     pub freed: Vec<u8>,
+    /// (the key, the row) for each key taken off a row of the Controls page,
+    /// which has no key now (Heirloom petition 4852)
+    pub keys: Vec<(String, usize)>,
 }
 
 /// The player's bindings.
@@ -996,13 +1004,14 @@ impl Binds {
         if chord.is_empty() {
             return Err(MacroKey::Nothing);
         }
+        // a key a row of the Controls page is on is the trigger's too: the row is
+        // left with no key (`put_trigger`). Until Heirloom petition 4852 (the
+        // owner, 2026-12-17: "yes open macro triggers to most keys") such a key
+        // was refused, and the default rows hold nearly every letter.
         for i in chord {
             if let Input::Key(k) = i {
-                if reserved(k) {
+                if macro_reserved(k) {
                     return Err(MacroKey::Reserved(k.clone()));
-                }
-                if let Some(r) = self.row_on(k).or_else(|| default_row(k).filter(|&r| !self.moved(r))) {
-                    return Err(MacroKey::Row(k.clone(), r));
                 }
             }
         }
@@ -1043,6 +1052,23 @@ impl Binds {
             return taken;
         }
         for i in &c {
+            if let Input::Key(k) = i {
+                // a row on the key gives it up: no key on it now (the page says
+                // so; the Controls page gives it another, and taking the key
+                // back there takes it out of the trigger: `bind_key`)
+                if let Some(r) = self.row_on(k) {
+                    self.set_key(r, None);
+                    taken.keys.push((k.clone(), r));
+                }
+                for r in 0..ROWS.len() {
+                    if self.pc_keys[r].as_deref() == Some(k.as_str()) {
+                        self.pc_keys[r] = Some(String::new());
+                        if !taken.keys.iter().any(|(_, t)| *t == r) {
+                            taken.keys.push((k.clone(), r));
+                        }
+                    }
+                }
+            }
             if let Input::Button(b) = *i {
                 if let Some(f) = self.field_of(b) {
                     self.pad[f as usize] = NO_BUTTON;
@@ -1104,6 +1130,27 @@ impl Binds {
                 && self.place_free(*b).is_some()
             {
                 out.push(*b);
+            }
+            // a key no trigger has any more goes back to the row it is the
+            // default of, if that row was left with none by a trigger
+            // (`put_trigger`) and no other row took it since
+            if let Input::Key(k) = i
+                && !self.key_in_macros(k)
+            {
+                if let Some(r) = ROWS.iter().position(|r| r.keys.first() == Some(&k.as_str()))
+                    && self.keys[r].as_deref() == Some("")
+                    && self.row_on(k).is_none()
+                {
+                    self.keys[r] = None;
+                }
+                for r in 0..ROWS.len() {
+                    if self.pc_keys[r].as_deref() == Some("")
+                        && Self::profile_default(r, true) == Some(k.as_str())
+                        && self.pc_keys.iter().all(|p| p.as_deref() != Some(k.as_str()))
+                    {
+                        self.pc_keys[r] = None;
+                    }
+                }
             }
         }
         out
@@ -2626,9 +2673,9 @@ mod tests {
         assert_eq!(pad_key(0), None);
     }
 
-    /// A macro's triggers (PCSX2's list of bindings, each a chord): a key a
-    /// row is on is refused (its other key too, the attack's G, the page's
-    /// own), a free key taken (its alias the macros'); a chord of a key and
+    /// A macro's triggers (PCSX2's list of bindings, each a chord): the
+    /// page's own keys are refused (F12, Enter, Escape), a free key taken (its
+    /// alias the macros'); a chord of a key and
     /// a button takes the button off its field (the game no longer sees it
     /// there, `PadEdge` gives it to the triggers); a second macro shares the
     /// button in a chord of its own; a stick's way leaves the game's stick;
@@ -2645,12 +2692,31 @@ mod tests {
         let key = |k: &str| Input::Key(k.to_string());
         let mut b = Binds::default();
         let (talk, cycle, attack) = (row_named("talk").unwrap(), row_named("cycle_target").unwrap(), row_named("attack").unwrap());
-        assert_eq!(b.set_trigger(0, None, vec![key("q")]), Err(MacroKey::Row("q".into(), talk)));
-        assert_eq!(b.set_trigger(0, None, vec![key("y"), key("~")]), Err(MacroKey::Row("~".into(), cycle)), "a row's other key, in a chord");
         assert_eq!(b.set_trigger(0, None, vec![key("f12")]), Err(MacroKey::Reserved("f12".into())));
-        assert_eq!(b.set_trigger(0, None, vec![key("g")]), Err(MacroKey::Row("g".into(), attack)), "the attack's");
+        assert_eq!(b.set_trigger(0, None, vec![key("enter")]), Err(MacroKey::Reserved("enter".into())), "the chat line's");
+        assert_eq!(b.set_trigger(0, None, vec![key("escape")]), Err(MacroKey::Reserved("escape".into())));
         assert_eq!(b.set_trigger(0, None, vec![]), Err(MacroKey::Nothing));
         assert!(b.is_default(), "nothing refused was kept");
+        // Heirloom petition 4852: a key a row is on is the trigger's, the row
+        // left with no key; the Controls page giving the row the key back
+        // takes it out of the trigger. The control: a row on another key
+        // keeps it.
+        {
+            let mut r = Binds::default();
+            let t = r.set_trigger(0, None, vec![key("q")]).unwrap();
+            assert_eq!(t.keys, vec![("q".to_string(), talk)]);
+            assert_eq!((r.alias("q"), r.key(talk)), (Alias::Macro, Some("")), "Q the macro's, Talk keyless");
+            assert_eq!(r.key(attack), Some("g"), "the control: the attack keeps G");
+            let t = r.set_trigger(1, None, vec![key("g"), key("~")]).unwrap();
+            assert_eq!(t.keys, vec![("g".to_string(), attack)], "the attack's G; ~ is no row's own");
+            assert_eq!((r.alias("g"), r.alias("~"), r.key(cycle)), (Alias::Macro, Alias::Macro, ROWS[cycle].keys.first().copied()));
+            r.bind_key(talk, "q");
+            assert_eq!((r.alias("q"), r.key(talk), r.macros[0].triggers.len()), (Alias::Same, Some("q"), 0), "Talk takes Q back");
+            let back = Binds::from_text(&r.to_text());
+            assert_eq!((back.key(attack), back.alias("g")), (Some(""), Alias::Macro), "keys.opt keeps it");            r.clear_macros();
+            assert_eq!((r.key(attack), r.alias("g")), (Some("g"), Alias::Same), "no trigger has G: the attack's again");
+            assert!(r.is_default(), "every key back where it began");
+        }
         let (l1, cross, l3) = (bit_index(bit::L1).unwrap(), bit_index(bit::CROSS).unwrap(), bit_index(bit::L3).unwrap());
         let t = b.set_trigger(0, None, vec![key("y"), Input::Button(l1)]).unwrap();
         assert_eq!(t, Taken { fields: vec![(l1, l1)], ..Taken::default() });

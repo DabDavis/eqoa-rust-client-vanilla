@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-18 · Macros on any key, any frequency
+
+- A macro's trigger can now be almost any key, letters included. If a key
+  already does something on the Controls page, the macro takes it, and that
+  control is left with no key until you give it one there (the page tells you
+  which). Take the trigger off, or clear the macros, and the key goes back.
+- Escape, Enter, F3, F11 and F12 stay as they are and can't be triggers.
+- A macro's **Frequency** can be any number of frames now, not only 1 to 60:
+  press ✕ (Enter) on it and type the number (0 is Off, up to 65,535).
+
 ## 2026-12-17 · Search your bank
 
 - The bank's item page has a **Search** button under your inventory (**L2** on a
