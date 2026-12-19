@@ -180,6 +180,13 @@ or a browser (each described where it lives below):
   Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
+- **The Music Player** (the owner's of 2026-12-19, "a mp3 player that plays the discs songs";
+  Extended > Gameplay > Music Player, off until turned on; `jukebox.rs`): every music track on the
+  player's own disc (`\BGM\*.BGM`, its voice folders aside, and `\MUSIC\MUSIC0`, `MUSIC1`) by name,
+  Track stepping round them, Shuffle, and Repeat All, One or Off. On, the track plays on the battle
+  music's BGM slot (`Sound::battle_music`), over the zone's music, a fight's and an arena's, under
+  Music Volume; off, or out of the world, the slot is the game's again. A track's end is its file's
+  length after it was first heard, then the next as Shuffle and Repeat say. Nothing but the disc is read.
 - **Walk Through Players** (Extended > Gameplay > Movement & Travel, off by default).
   Ignored players always let you pass, even if you entered their name in a different
   case. Inside a heroic raid the server sets bit 4 of the raid state (0x7E44) for

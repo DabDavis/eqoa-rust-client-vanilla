@@ -4961,6 +4961,8 @@ impl App {
         self.sky_at = None;
         if let Some(s) = self.sound.as_mut() {
             s.world_changed();
+            // out of the world: the Music Player's track stops with it
+            s.jukebox = None;
             s.battle_music(None);
             s.release_sounds(&self.walker_sounds);
         }

@@ -147,6 +147,9 @@ pub struct Sound {
     /// the arena's music (`arenamusic`): its BGM path while the player stands
     /// past its intro in an arena whose track is in, set by `play` each frame
     pub arena: Option<String>,
+    /// the Music Player's track (`jukebox`): its BGM path while the player is
+    /// on, set by `play` each frame; it out-ranks the arena's and the fight's
+    pub jukebox: Option<String>,
     /// whether the device streams an arena track (said in the log when it
     /// starts and stops)
     arena_heard: bool,
@@ -242,6 +245,7 @@ impl Sound {
     /// callback and the game's thread take, never waits on the disc.
     pub fn new(iso_path: &std::path::Path) -> Option<Sound> {
         let disc = iso::Iso::open(iso_path).ok()?;
+        crate::jukebox::set_disc(disc.entries());
         #[cfg(not(target_arch = "wasm32"))]
         let music: Box<dyn snd::Disc> = {
             let bgm = crate::bgm::Bgm::new(disc.entries());
@@ -364,6 +368,7 @@ impl Sound {
             battle_option: 9,
             preview: None,
             arena: None,
+            jukebox: None,
             arena_heard: false,
             weather: F::ZERO,
             outdoors: F::ONE,
@@ -507,6 +512,11 @@ impl Sound {
     pub fn battle_music(&mut self, fighting: Option<bool>) {
         if let Some(t) = self.preview {
             self.battle_play(t);
+        } else if let Some(path) = self.jukebox.as_ref() {
+            // the Music Player's track, whatever Battle Music says (it is
+            // the player's own choice); the next fight past it picks its own
+            self.battle.0 = 0;
+            self.dev.play_bgm(0, path);
         } else if let Some(path) = self.arena.as_ref().filter(|_| fighting.is_some() && self.battle_option != 0) {
             // the next fight past the arena picks its own song
             self.battle.0 = 0;
@@ -523,6 +533,11 @@ impl Sound {
             self.arena_heard = heard;
             crate::say(&format!("arena music: {} streams", if heard { self.dev.bgm_playing() } else { "no arena track" }));
         }
+    }
+
+    /// The BGM the device streams now, empty for none (`jukebox::frame`).
+    pub fn bgm_streaming(&self) -> &str {
+        self.dev.bgm_playing()
     }
 
     /// The Options window's `m_music.StopNow()`: its slot stopped and
@@ -1231,6 +1246,57 @@ mod tests {
         s.arena = None;
         run(&mut s, Some(true), 150);
         assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "the battle music comes back");
+    }
+
+    /// The Music Player's track (`jukebox`, the disc's own) takes the battle
+    /// music's slot over a fight's song and an arena's, plays under Music
+    /// Volume, and gives the slot back when it is off. Off the disc's list:
+    /// `jukebox::tracks_of` names `music\music0\sol_ro.bgm` as the driver finds it.
+    #[test]
+    fn the_music_players_track_takes_the_slot_and_gives_it_back() {
+        let Some(path) = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from("../../run/eqoa.iso")).filter(|p| p.exists())) else {
+            eprintln!("SKIP: no EQOA_ISO or run/eqoa.iso");
+            return;
+        };
+        let tracks = crate::jukebox::tracks_of(iso::Iso::open(&path).unwrap().entries());
+        assert!(tracks.len() >= 60, "the disc's music: {}", tracks.len());
+        let sol_ro = tracks.iter().find(|t| t.name == "Solusek Ro").expect("a Frontiers zone's track").path.clone();
+        let mut s = Sound::offline(&path).unwrap();
+        let run = |s: &mut Sound, fighting: Option<bool>, frames: usize| {
+            let mut pcm = Vec::new();
+            for _ in 0..frames {
+                s.battle_music(fighting);
+                s.frame_alone();
+                pcm.extend(s.audio.render(1600));
+            }
+            pcm
+        };
+        let loud = |pcm: &[i16]| pcm.iter().filter(|&&v| v.unsigned_abs() > 64).count();
+        s.battle_option = 3;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "a fight's song first");
+        // on, in the fight and in an arena: the player's track
+        s.jukebox = Some(sol_ro.clone());
+        s.arena = Some("bgm\\arena_nothing.bgm".into());
+        let pcm = run(&mut s, Some(true), 180);
+        assert_eq!(s.dev.bgm_playing(), sol_ro, "the Music Player's track streams");
+        let tail = &pcm[pcm.len() / 2..];
+        assert!(loud(tail) > tail.len() / 4, "music: {} of {} samples", loud(tail), tail.len());
+        // Battle Music None does not stop it: it is the player's own choice
+        s.battle_option = 0;
+        run(&mut s, Some(false), 30);
+        assert_eq!(s.dev.bgm_playing(), sol_ro);
+        // Music Volume at 0: silent
+        s.dev.set_sound_class_volume(1, 0.0);
+        let muted = run(&mut s, Some(false), 60);
+        assert_eq!(loud(&muted[muted.len() / 2..]), 0, "Music Volume 0 silences it");
+        s.dev.set_sound_class_volume(1, 1.0);
+        // off: the slot given back (out of a fight, nothing on it)
+        s.jukebox = None;
+        s.arena = None;
+        s.battle_option = 3;
+        run(&mut s, Some(false), 150);
+        assert_eq!(s.dev.bgm_playing(), "", "off: the zone's music again");
     }
 
     /// The title's music plays: SETUP.CSF's `splash_screen` is uploaded

@@ -1725,6 +1725,13 @@ pub struct ClientOptions {
     /// longest ago first (`autocast::AutoCast::choose`). Off by default: the
     /// bars' order, the first ready slot first.
     pub auto_take_turns: bool,
+    /// The Music Player (the owner, 2026-12-19, `jukebox`): the track last
+    /// chosen, its place in the disc's list (kept only past the first);
+    /// Shuffle (kept only when on); Repeat, `jukebox::REPEAT_ALL` (the
+    /// default), `REPEAT_ONE` or `REPEAT_OFF` (kept only when not All).
+    pub music_track: u8,
+    pub music_shuffle: bool,
+    pub music_repeat: u8,
     /// Mouseover Casting (Heirloom petition 2960): in the PC interface, a heal,
     /// buff or friend's utility spell (petition 3350) cast at a target goes to the friend under the mouse (the
     /// player's pet, group or their mercs) without targeting it: Mouseover
@@ -2576,6 +2583,9 @@ impl Default for ClientOptions {
             auto_heal_group: true,
             auto_target_swap: false,
             auto_take_turns: false,
+            music_track: 0,
+            music_shuffle: false,
+            music_repeat: crate::jukebox::REPEAT_ALL,
             mouseover_cast: MouseoverCast::Off,
             inventory_bags: false,
             bag_sort: crate::bags::Sort::Pack,
@@ -2931,6 +2941,16 @@ impl ClientOptions {
         // Auto-Cast Take Turns only when on
         if self.auto_take_turns {
             s.push_str("auto_take_turns=on\n");
+        }
+        // the Music Player's, each only when not its default
+        if self.music_track != 0 {
+            s.push_str(&format!("music_track={}\n", self.music_track));
+        }
+        if self.music_shuffle {
+            s.push_str("music_shuffle=on\n");
+        }
+        if self.music_repeat != crate::jukebox::REPEAT_ALL {
+            s.push_str(&format!("music_repeat={}\n", crate::jukebox::repeat_name(self.music_repeat).to_ascii_lowercase()));
         }
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
@@ -3483,6 +3503,12 @@ impl ClientOptions {
                 ("auto_target_swap", "off") => c.auto_target_swap = false,
                 ("auto_take_turns", "on") => c.auto_take_turns = true,
                 ("auto_take_turns", "off") => c.auto_take_turns = false,
+                ("music_track", v) if v.parse::<u8>().is_ok() => c.music_track = v.parse::<u8>().unwrap_or(0),
+                ("music_shuffle", "on") => c.music_shuffle = true,
+                ("music_shuffle", "off") => c.music_shuffle = false,
+                ("music_repeat", "all") => c.music_repeat = crate::jukebox::REPEAT_ALL,
+                ("music_repeat", "one") => c.music_repeat = crate::jukebox::REPEAT_ONE,
+                ("music_repeat", "off") => c.music_repeat = crate::jukebox::REPEAT_OFF,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
                 ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,

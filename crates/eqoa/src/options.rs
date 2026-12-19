@@ -1723,6 +1723,20 @@ impl WndOptions {
                     // Auto-Cast Take Turns (petitions 4909, 4910): the next
                     // auto cast
                     AUTO_TAKE_TURNS => c.auto_take_turns = !c.auto_take_turns,
+                    // the Music Player (`jukebox`): on or off at the next
+                    // frame (`Play`'s `Sound::jukebox`); with no disc tracks
+                    // it stays off
+                    MUSIC_PLAYER => {
+                        crate::jukebox::set_playing(!crate::jukebox::playing());
+                        if crate::jukebox::count() == 0 {
+                            cues.push(9);
+                        }
+                    }
+                    // Music Track: round the disc's list, the new one started
+                    // while the player is on
+                    MUSIC_TRACK => c.music_track = crate::jukebox::step(d).min(255) as u8,
+                    MUSIC_SHUFFLE => c.music_shuffle = !c.music_shuffle,
+                    MUSIC_REPEAT => c.music_repeat = crate::jukebox::repeat_step(c.music_repeat, d),
                     // Weapon Swap Back (work board 1581): a weapon set's next
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
@@ -3193,6 +3207,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
     (AUTO_TAKE_TURNS, "Auto-Cast Take Turns"),
+    (MUSIC_PLAYER, "Music Player"),
+    (MUSIC_TRACK, "Track"),
+    (MUSIC_SHUFFLE, "Shuffle"),
+    (MUSIC_REPEAT, "Repeat"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
     (CHARACTER_REFLECTIONS, "Character Reflections"),
@@ -3352,6 +3370,13 @@ pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
 /// Auto-Cast Take Turns' item (Heirloom petitions 4909, 4910), after Auto
 /// Target Swap on Combat's page; off with Auto-Cast. 382, beside 380 and 381.
 pub(crate) const AUTO_TAKE_TURNS: i32 = 382;
+/// The Music Player's rows (the owner, 2026-12-19: "a mp3 player that plays
+/// the discs songs", `jukebox`), a page of Gameplay's: the player on or off,
+/// the track by name, Shuffle, Repeat. 502-505.
+pub(crate) const MUSIC_PLAYER: i32 = 502;
+pub(crate) const MUSIC_TRACK: i32 = 503;
+pub(crate) const MUSIC_SHUFFLE: i32 = 504;
+pub(crate) const MUSIC_REPEAT: i32 = 505;
 /// Spell Effects' item (jibrish, 2026-12-06: "make this adjustable ... default
 /// PC is 64 but they can turn it down to 24 and maybe increase it to 96"): how
 /// many spell visuals play at once (`settings::ClientOptions::spell_effects`),
@@ -3712,7 +3737,7 @@ const F_SYSTEM: &[&str] = &["System"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 39] = [
+const ALL_CATEGORIES: [Category; 40] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3778,6 +3803,8 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
+    // the Music Player (2026-12-19): the disc's music in the zone's place
+    Category { name: "Music Player", items: &[MUSIC_PLAYER, MUSIC_TRACK, MUSIC_SHUFFLE, MUSIC_REPEAT], note: Note::None, folder: F_GAMEPLAY },
     // Mercenaries (2026-12-09): which mercs are drawn in the world (others',
     // the group's, the raid's: "toggle visibility of other peoples, group,
     // raid mercenary's"), then their names and raid list rows; then their
@@ -4305,6 +4332,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         AUTO_HEAL_GROUP => on_off(c.auto_heal_group),
         AUTO_TARGET_SWAP => on_off(c.auto_target_swap),
         AUTO_TAKE_TURNS => on_off(c.auto_take_turns),
+        MUSIC_PLAYER => on_off(crate::jukebox::playing()),
+        MUSIC_TRACK => wide(&crate::jukebox::track_name()),
+        MUSIC_SHUFFLE => on_off(c.music_shuffle),
+        MUSIC_REPEAT => wide(crate::jukebox::repeat_name(c.music_repeat)),
         WEAPON_SWAP_BACK => on_off(c.weapon_swap_back),
         AUTO_WEAPON_SWAP => on_off(c.auto_weapon_swap),
         AUTO_LOOT => on_off(c.auto_loot),
@@ -6973,6 +7004,7 @@ mod tests {
                     ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
                     ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
+                    ("Music Player", vec!["Music Player", "Track", "Shuffle", "Repeat"]),
                 ],
                 "Gameplay"
             );

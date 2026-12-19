@@ -5,6 +5,18 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · A music player for the game's soundtrack
+
+- New: **Extended > Gameplay > Music Player**. Turn it on and listen to any of
+  the game's music from your own disc, by name: the title theme, every city,
+  Frontiers' zones and the battle tracks.
+- **Track** picks the song (left and right step through the list; while it
+  plays, the new one starts at once). **Shuffle** plays them in a random order,
+  and **Repeat** plays the list round (All), one song over and over (One), or
+  the list once (Off).
+- While it is on it plays in place of the zone's and the fight's music, at your
+  Music Volume. Turn it off and the zone's music comes back.
+
 ## 2026-12-19 · A rat over a boss's head
 
 - Bosses can't be turned into a rat any more: the Transmutive Potion still

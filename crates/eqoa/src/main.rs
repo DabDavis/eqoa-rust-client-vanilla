@@ -96,6 +96,8 @@ mod guild;
 mod bgm;
 // a dungeon's own music, fetched from the game's site (`Sound::battle_music`)
 mod arenamusic;
+// the Music Player: the disc's music by name in the zone music's place (`Sound::battle_music`)
+mod jukebox;
 mod finale;
 mod bindpage;
 mod binds;

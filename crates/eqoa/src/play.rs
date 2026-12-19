@@ -5838,6 +5838,14 @@ impl Play {
                 crate::say(&format!("arena music: {}", arena.as_deref().unwrap_or("off")));
                 s.arena = arena;
             }
+            // the Music Player's track in the zone music's place, the next
+            // one as it ends (`jukebox`)
+            let c = crate::settings::client();
+            let juke = crate::jukebox::frame(game_ms as i64, s.bgm_streaming(), c.music_shuffle, c.music_repeat);
+            if juke != s.jukebox {
+                crate::say(&format!("music player: {}", juke.as_deref().unwrap_or("off")));
+                s.jukebox = juke;
+            }
         }
         // the options saved: ToggleCameraStyle when the follow option and the
         // style disagree

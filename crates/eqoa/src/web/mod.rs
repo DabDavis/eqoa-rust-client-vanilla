@@ -1423,6 +1423,7 @@ pub async fn boot(file: web_sys::File, opts: JsValue) -> Result<(), JsValue> {
             }
         }
         let bgm = crate::bgm::Bgm::new(&disc.entries);
+        crate::jukebox::set_disc(&disc.entries);
         let fetch = {
             let (bgm, file) = (bgm.clone(), disc.file());
             Box::new(move || bgm::fetch(&bgm, &file))
