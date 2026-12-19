@@ -1575,6 +1575,11 @@ pub struct ClientOptions {
     /// that turns the spell bars' additions off (`qol::SPELL_BARS`: the game's
     /// carousel) turns this to Slot.
     pub item_icons: bool,
+    /// Bar Counts (Heirloom petition 4928, Norotunes; the owner's yes,
+    /// 2026-12-19): the pack's count in an item quick slot's corner (a
+    /// potion's, a ration's: every stack of the record), and a bow's or a
+    /// crossbow's ammunition on its weapon set (`barcounts`). On by default.
+    pub bar_counts: bool,
     /// Spell Cooldowns (Heirloom petition 2946: "a raw number on each spell
     /// icon on our bar representing how long until we can recast, or ...
     /// darkened with a clock swipe"): an ability's icon on the bars darkened
@@ -2543,6 +2548,7 @@ impl Default for ClientOptions {
             blood_count: true,
             stat_window: false,
             item_icons: true,
+            bar_counts: true,
             spell_cooldowns: true,
             head_marks: true,
             target_level: true,
@@ -2807,6 +2813,10 @@ impl ClientOptions {
         }
         if !self.item_icons {
             s.push_str("item_icons=slot\n");
+        }
+        // Bar Counts only when off
+        if !self.bar_counts {
+            s.push_str("bar_counts=off\n");
         }
         if !self.head_marks {
             s.push_str("head_marks=off\n");
@@ -3409,6 +3419,8 @@ impl ClientOptions {
                 ("spell_cooldowns", "off") => c.spell_cooldowns = false,
                 ("item_icons", "item") => c.item_icons = true,
                 ("item_icons", "slot") => c.item_icons = false,
+                ("bar_counts", "on") => c.bar_counts = true,
+                ("bar_counts", "off") => c.bar_counts = false,
                 ("head_marks", "on") => c.head_marks = true,
                 ("head_marks", "off") => c.head_marks = false,
                 ("target_level", "on") => c.target_level = true,
@@ -4162,7 +4174,7 @@ pub mod qol {
             crate::options::STAT_WINDOW => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
             78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::AUTO_TAKE_TURNS | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
-            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
+            22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::BAR_COUNTS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
             _ => return None,
         })
     }
@@ -4235,6 +4247,7 @@ pub mod qol {
         if off(SPELL_BARS) {
             (c.ability_bars, c.stacked_bars, c.spell_bar_layout, c.utility_layout) = (super::ABILITY_BARS_GAME, false, crate::hudmenu::Layout::Stacked, crate::hudmenu::UtilityLayout::UpperLeft);
             (c.item_icons, c.spell_cooldowns, c.second_item_bar) = (false, false, false);
+            c.bar_counts = false;
         }
         c
     }
@@ -4289,6 +4302,7 @@ pub mod qol {
         if off(SPELL_BARS) {
             (v.ability_bars, v.stacked_bars, v.spell_bar_layout, v.utility_layout) = (kept.ability_bars, kept.stacked_bars, kept.spell_bar_layout, kept.utility_layout);
             (v.item_icons, v.spell_cooldowns, v.second_item_bar) = (kept.item_icons, kept.spell_cooldowns, kept.second_item_bar);
+            v.bar_counts = kept.bar_counts;
         }
         v
     }
@@ -4655,6 +4669,12 @@ pub fn hotkey_label_scale() -> f32 {
 /// (`hudmenu`).
 pub fn item_icons() -> bool {
     client().item_icons
+}
+
+/// Bar Counts (Heirloom petition 4928), off where the server turns the
+/// spell bars' extras off (`qol::SPELL_BARS`).
+pub fn bar_counts() -> bool {
+    client().bar_counts
 }
 
 /// The Stat Window shown or hidden (F4, `/stats`), kept as Save Changes keeps
@@ -6937,6 +6957,12 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
         assert!(ClientOptions::from_text("item_icons=item").item_icons);
         assert!(ClientOptions::from_text("item_icons=banner").item_icons, "the default");
+        // Bar Counts (Heirloom petition 4928): on by default, kept only when off
+        assert!(d.bar_counts && !d.to_text().contains("bar_counts"));
+        let c = ClientOptions { bar_counts: false, ..d.clone() };
+        assert!(c.to_text().contains("bar_counts=off\n"));
+        assert!(!ClientOptions::from_text("bar_counts=off").bar_counts);
+        assert!(ClientOptions::from_text("bar_counts=on").bar_counts);
     }
 
     /// Inventory Style, Bag Sort and Compare Gear (petition 3118): the

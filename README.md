@@ -642,6 +642,12 @@ or a browser (each described where it lives below):
   a Utility Bars cell names what is on it ("Empty item slot" for none), as the equipment bar's cells are
   named. Extended > UI > HUD Extras' Item Slot Icons: Item (the default) or Slot (the game's). A server
   that turns the spell bars' additions off (`settings::qol::SPELL_BARS`) keeps the game's slot icons.
+- **Bar Counts** (Heirloom petition 4928; `barcounts`): an item quick slot shows in its corner how many of
+  its item the pack holds (every stack of the record; a potion, a ration, anything that stacks), and a
+  weapon set whose main hand is a bow or a crossbow how much of its ammunition (arrows of kind 1, bolts of
+  kind 2, never worn: `HasAmmoFor`'s count), on the Utility Bars, the stacked bars and the carousel. Extended
+  > HUD > Action Bars' Bar Counts (Status Windows with a controller): On (the default) or Off; off where the
+  server turns the spell bars' additions off.
 - **Spell Cooldowns** (petition 2946; `hudmenu::Cooldowns`): an ability's icon on the bars (the stacked
   and PC bars, the carousel's list) darkened by its recast time left, a clock's hand sweeping it clear from
   twelve, and the seconds left in its middle ("12", "3m"): the server's lockout (0x00CD's milliseconds,

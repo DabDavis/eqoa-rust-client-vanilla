@@ -95,17 +95,21 @@ pub struct Entry {
     /// place with Extended's Item Slot Icons at Item (petitions 2926, 2928);
     /// -1 for none.
     pub art: i32,
+    /// The count drawn in the slot's corner with Extended's Bar Counts
+    /// (`barcounts`, Heirloom petition 4928): an item quick slot's item in
+    /// the pack, a ranged weapon set's ammunition; -1 none.
+    pub count: i64,
 }
 
 impl Default for Entry {
     fn default() -> Self {
-        Entry { icon2: -1, icon_back: -1, x08: -1, msg: 0, id: 0, art: -1 }
+        Entry { icon2: -1, icon_back: -1, x08: -1, msg: 0, id: 0, art: -1, count: -1 }
     }
 }
 
 impl Entry {
     fn spell(a: &Ability) -> Self {
-        Self { icon2: a.icon_front as i32, icon_back: a.icon_back, x08: if a.lockout > 0 { 61 } else { -1 }, msg: 0x8060000, id: a.id, art: -1 }
+        Self { icon2: a.icon_front as i32, icon_back: a.icon_back, x08: if a.lockout > 0 { 61 } else { -1 }, msg: 0x8060000, id: a.id, art: -1, count: -1 }
     }
 }
 
@@ -603,6 +607,7 @@ impl HudMenu {
             if !(art && e.msg != 0 && draw_art(r, e.art, mid, ART_SIZE, a)) {
                 vui.blit_ex(r, id, list, 3, a, 0);
             }
+            draw_count(r, &e, [list[0], list[1], list[0] + size[0], list[1] + size[1]], a);
             list[1] += 32;
             n += 1;
         }
@@ -642,6 +647,7 @@ impl HudMenu {
                     r.blit(id as u32, 0, list, [0, 0], [22, 22], 3, a);
                 }
             }
+            draw_count(r, &e, [list[0], list[1], list[0] + 22, list[1] + 22], a);
             list[1] += 32;
             n += 1;
         }
@@ -654,6 +660,28 @@ fn draw_auto_mark(r: &mut dyn Raster, icon: [i32; 2], a: f32) {
     let at = [icon[0] + 13, icon[1] + 11];
     r.fill_fan([0.0, 0.0, 0.0, 0.7 * a], [at, [at[0] + 11, at[1]], [at[0] + 11, at[1] + 12], [at[0], at[1] + 12]]);
     r.draw_centered_string([at[0] + 6, at[1] + 6], [1.0, 0.82, 0.25, a], &[b'A' as u16], 0);
+}
+
+/// Bar Counts (`barcounts`, Heirloom petition 4928): entry `e`'s count in
+/// the bottom right corner of `cell` (x0, y0, x1, y1), as the pack draws a
+/// stack (`bags`): white with a shadow, as big as fits the cell's lower half
+/// (at most the font's own size), at alpha `a`; nothing without a count or
+/// with the option off.
+fn draw_count(r: &mut dyn Raster, e: &Entry, cell: [i32; 4], a: f32) {
+    if e.count < 0 || e.msg == 0 || !crate::settings::bar_counts() {
+        return;
+    }
+    let s = crate::ui::wide(&crate::barcounts::text(e.count));
+    let (w, font) = (r.string_width(&s) as f32, r.point_size() as f32);
+    if w <= 0.0 || font <= 0.0 {
+        return;
+    }
+    let room = [(cell[2] - cell[0] - 3) as f32, (cell[3] - cell[1]) as f32 * 0.5];
+    let scale = 1.0f32.min(room[0] / w).min(room[1] / font);
+    let at = [cell[2] as f32 - 2.0 - w * scale, cell[3] as f32 - 1.0 - font * scale];
+    let shadow = shortcut_shadow(scale);
+    r.draw_string_scaled([at[0] + shadow, at[1] + shadow], [0.0, 0.0, 0.0, a], &s, scale);
+    r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
 }
 
 /// A macro gem (`macrogems`, the client's own) in rectangle `rect` (x, y, w,
@@ -1068,7 +1096,9 @@ impl HudMenus {
             let q = it.quick_slot;
             if (0..4).contains(&q) && (!bars.gear || matches!(it.item.p4c, 2 | 7)) {
                 // (the count, `m_number`, is not drawn by the stack)
-                m2.entries[q as usize] = Entry { icon2: -1, x08: -1, msg: 0x2030000, id: k as i64, ..Entry::default() };
+                // (the count, `m_number`, is not drawn by the stack; the
+                // client's own Bar Counts draws the pack's, `barcounts`)
+                m2.entries[q as usize] = Entry { icon2: -1, x08: -1, msg: 0x2030000, id: k as i64, count: crate::barcounts::item(inventory, k).unwrap_or(-1), ..Entry::default() };
             }
         }
         // the live client's BuildGearMenu (0x01359FD0) and SetGearMenuItem
@@ -1080,7 +1110,7 @@ impl HudMenus {
         }
         for k in 0..crate::gear::ENTRIES as i64 {
             if k == crate::gear::BARE_HANDS || !gear.empty(k) {
-                m3.entries[k as usize] = Entry { icon2: gear.icon(k, inventory), x08: gear.badge(k, inventory), msg: crate::gear::MSG, id: k, ..Entry::default() };
+                m3.entries[k as usize] = Entry { icon2: gear.icon(k, inventory), x08: gear.badge(k, inventory), msg: crate::gear::MSG, id: k, count: gear.ammo(k, inventory).unwrap_or(-1), ..Entry::default() };
             }
         }
         if !shown(self.up(), bars) {
@@ -1165,6 +1195,7 @@ impl HudMenus {
                 r.stretch_blit(vui.entry_id(&frame), 0, at, [cw, ch], frame.uv0, frame.uv1, 3, if unavailable { opacity * 0.35 } else { opacity });
                 let e = if unavailable { Entry::default() } else { def.entries.get(n as usize).copied().unwrap_or_default() };
                 let icon = draw_stacked_icon(vui, r, e, at, pc);
+                draw_count(r, &e, [x, y, x + cw, y + ch], 1.0);
                 // a macro gem (`macrogems`): over the cell's inside on a
                 // computer's bars (its key's label over it), else the icon's
                 if e.msg == crate::macrogems::MSG && let Some(m) = self.macro_names.get(&e.id) {
@@ -1374,6 +1405,7 @@ impl HudMenus {
                     }
                 }
             }
+            draw_count(r, &e, c, 1.0);
             if menu == up && n == self.menus[menu].sel {
                 outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], [1.0, 0.85, 0.3, 1.0]);
             }
@@ -1465,6 +1497,7 @@ impl HudMenus {
                 msg: crate::itemquickbar::USE,
                 id: slot as i64,
                 art: crate::inventory::item_icon(item, flags) as i32,
+                count: index.and_then(|i| crate::barcounts::item(inventory, i)).unwrap_or(-1),
                 ..Entry::default()
             });
         }

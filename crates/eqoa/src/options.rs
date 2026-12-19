@@ -1323,6 +1323,8 @@ impl WndOptions {
                     // Item Slot Icons (petitions 2926, 2928): Item or Slot,
                     // the quick slots drawn so from the next frame (`hudmenu`)
                     ITEM_ICONS => c.item_icons = !c.item_icons,
+                    // Bar Counts (Heirloom petition 4928): the next frame
+                    BAR_COUNTS => c.bar_counts = !c.bar_counts,
                     // Inventory (petition 3118): the item menu's grid or the
                     // game's list, its order and the comparison, from the
                     // next frame (`itemmenu`)
@@ -3133,6 +3135,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (BLOOD_COUNT, "Blood Count"),
     (STAT_WINDOW, "Stat Window"),
     (ITEM_ICONS, "Item Slot Icons"),
+    (BAR_COUNTS, "Bar Counts"),
     (HOTKEY_LABEL, "Hotkey Label Size"),
     (SPELL_COOLDOWNS, "Spell Cooldowns"),
     (HUD_PROFILE, "Load HUD Layout"),
@@ -3596,6 +3599,11 @@ pub(crate) const BUFF_TIMERS: i32 = 251;
 pub(crate) const BLOOD_COUNT: i32 = 493;
 pub(crate) const STAT_WINDOW: i32 = 252;
 pub(crate) const ITEM_ICONS: i32 = 253;
+/// Bar Counts' item (Heirloom petition 4928, the owner's yes 2026-12-19):
+/// counts on the item quick slots and a ranged weapon set's ammunition, after
+/// Item Slot Icons on Action Bars; off with the spell bars' extras. 383, the
+/// next free after Auto-Cast Take Turns' 382.
+pub(crate) const BAR_COUNTS: i32 = 383;
 /// Spell Cooldowns (petition 2946), with HUD Extras' rows.
 pub(crate) const SPELL_COOLDOWNS: i32 = 255;
 /// Mouseover Casting (petition 2960), with Combat's rows (the PC's).
@@ -3795,9 +3803,12 @@ const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 /// count (the Controller's Ability Bars, the PC's Spell Bar Rows: item 22
 /// either way), the Controller's Stacked Spell Bars and Spell Bar Layout,
 /// the PC's Spell Bar Size and Hotkey Label Size (`category`).
-const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS, HOLD_SCROLL];
-const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
+const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, BAR_COUNTS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS, HOLD_SCROLL];
+const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, BAR_COUNTS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
 const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS, HOLD_SCROLL];
+/// Status Windows' rows with a controller: Bar Counts at their end, the
+/// controller's Action Bars page holding its nine already.
+const STATUS_WINDOWS_PAD: &[i32] = &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE, BAR_COUNTS];
 /// Chat Window's: the PC's sizes, fade, wake and typing in the box, the
 /// Controller's R2 Changes Channel.
 const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, R2_CHANNELS, 73];
@@ -3819,6 +3830,7 @@ fn category(i: usize) -> Category {
         "Chat Window" if pc => CHAT_WINDOW_PC,
         "Chat Window" => CHAT_WINDOW_PAD,
         "Casting & Targeting" if !pc => AUTO_CAST_PAD,
+        "Status Windows" if !pc => STATUS_WINDOWS_PAD,
         _ => cat.items,
     };
     cat
@@ -4174,6 +4186,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         BLOOD_COUNT => on_off(c.blood_count),
         STAT_WINDOW => on_off(c.stat_window),
         ITEM_ICONS => wide(if c.item_icons { "Item" } else { "Slot" }),
+        BAR_COUNTS => on_off(c.bar_counts),
         ITEM_QUICKBARS if crate::settings::qol::off(crate::settings::qol::SPELL_BARS) => on_off(false),
         ITEM_QUICKBARS => wide(if c.second_item_bar { "2" } else { "1" }),
         INVENTORY_STYLE => wide(if crate::settings::inventory_bags() { "Bags" } else { "Retail List" }),
@@ -6902,7 +6915,7 @@ mod tests {
                 "Graphics: how the world is drawn, every row Dynamic Lighting carries on its page, under it"
             );
             let bars = if pc {
-                vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
+                vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Bar Counts", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
             } else {
                 vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns", "Hold to Scroll"]
             };
@@ -6912,7 +6925,7 @@ mod tests {
                     ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
                     ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
                     ("Action Bars", bars),
-                    ("Status Windows", vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"]),
+                    ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
                     ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
                     ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
                     ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
@@ -7604,7 +7617,7 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, BAR_COUNTS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");

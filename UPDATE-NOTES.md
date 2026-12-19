@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Counts on your item and weapon bars
+
+- Your item quick slots now show how many of that item you carry in the
+  corner: potions, rations and anything else that stacks.
+- A weapon set with a bow or crossbow shows how many arrows or bolts you have
+  left.
+- Don't want them? Turn off **Extended > HUD > Action Bars > Bar Counts**
+  (with a controller it's under **HUD > Status Windows**).
+
 ## 2026-12-19 · Android: no crash when the screen isn't ready yet
 
 - On some Android devices (emulators especially) the game closed straight

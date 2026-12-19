@@ -165,6 +165,7 @@ mod pages;
 mod itemmenu;
 mod itemquickbar;
 mod bags;
+mod barcounts;
 mod compare;
 mod mercsets;
 mod mercwnd;
