@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Android: no crash when the screen isn't ready yet
+
+- On some Android devices (emulators especially) the game closed straight
+  away at start, when the screen wasn't ready to draw yet. It now waits a
+  moment and tries again instead.
+
 ## 2026-12-19 · Auto-Cast Take Turns is now an option
 
 - Auto-cast is back to how it was: the first ready ability on your bars goes

@@ -6354,7 +6354,23 @@ impl ApplicationHandler for App {
         render::rt::set_reflect(traced_reflect());
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
         let size = window.inner_size();
-        let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
+        // a surface not ready yet offers no configuration (an Android
+        // emulator's): the GS's format, made again and configured by the
+        // frames (`resumed`'s configure below)
+        let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap_or_else(|| {
+            crate::say("graphics: the window's surface offered no configuration yet: the game's own is used");
+            wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: render::TARGET_FORMAT,
+                width: size.width.max(1),
+                height: size.height.max(1),
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: Vec::new(),
+                color_space: wgpu::SurfaceColorSpace::Auto,
+            }
+        });
         // The bytes go out as the GS's do: no sRGB encode (render::TARGET_FORMAT).
         config.format = config.format.remove_srgb_suffix();
         // VSync (the Extended page): on, Fifo, a frame shown only at the
@@ -6368,13 +6384,31 @@ impl ApplicationHandler for App {
         config.present_mode = present_mode(&offered, crate::settings::vsync());
         crate::settings::set_display_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         eprintln!("present mode {:?} (vsync {}; offered {offered:?})", config.present_mode, if crate::settings::vsync() { "on" } else { "off" });
+        // in an error scope natively: a window whose surface is not ready yet
+        // (an Android emulator's, F3 crashes 2026-12-19: "In Surface::configure
+        // Invalid surface") refused this, and wgpu's default handler panicked;
+        // now the surface is made again by the frames (`remake_surface`,
+        // tried each second), never a panic
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&device, &config);
+        #[cfg(not(target_arch = "wasm32"))]
+        let refused = pollster::block_on(scope.pop());
+        #[cfg(target_arch = "wasm32")]
+        let refused: Option<wgpu::Error> = None;
         #[cfg(not(target_arch = "wasm32"))]
         start.done();
         let ps2_sums = render::fog16::supported(&adapter);
         self.attach(window, Some(surface), config, device, queue, ps2_sums);
         if let Some(g) = self.gfx.as_mut() {
             g.present_modes = offered;
+            if let Some(e) = refused {
+                let line = e.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+                crate::say(&format!("graphics: the window's surface refused its first configure ({line}): it is made again"));
+                g.surface_state = crate::surface::State::Remake;
+                g.surface_retry = Some(Instant::now() + crate::surface::RETRY);
+                g.window.request_redraw();
+            }
         }
     }
 
