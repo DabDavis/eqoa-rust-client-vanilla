@@ -807,6 +807,21 @@ pub const OP_GROUP_EFFECTS_DATA: u16 = 0x7EC1;
 /// carry a name alone, so a PS2 ignores the offer and is sent none; nothing is
 /// asked of a server that made no offer.
 pub const OP_NPC_DEBUFFS: u16 = 0x7EC2;
+/// Icons over creatures' heads (go-eqoa-server's `npcoverhead.go`; the owner,
+/// 2026-12-19: a boss keeps its body under the rat potion, and carries the rat's
+/// icon over its head instead): offered by the server at world entry (a u32,
+/// 1), answered with a u32, 1 to be sent them and 0 to stop
+/// (`agree_npc_overhead`). CLIENT draws none.
+pub const OP_NPC_OVERHEAD: u16 = 0x7EA2;
+/// The icons over creatures' heads, from a server the client asked
+/// ([`OP_NPC_OVERHEAD`]), the whole set each time: a u8 count, then each
+/// creature's u32 id (as its entity channel names it), a u8 kind
+/// ([`NPC_OVERHEAD_UI`], [`NPC_OVERHEAD_ITEM`]) and the icon's u32 DictID.
+pub const OP_NPC_OVERHEAD_DATA: u16 = 0x7EA3;
+/// An [`OP_NPC_OVERHEAD_DATA`] icon's kind: a UI.CSF surface (a spell's icon,
+/// square) or an ITEMICON.ESF one (an item's, twice as wide as high).
+pub const NPC_OVERHEAD_UI: u8 = 0;
+pub const NPC_OVERHEAD_ITEM: u8 = 1;
 /// The creatures' effects, from a server the client asked ([`OP_NPC_DEBUFFS`]),
 /// whenever they change: a u8 count of creatures, then each its u32 id (as the
 /// entity channels name it), a u8 count of effects and per effect its u32 icon
@@ -1219,6 +1234,18 @@ fn read_npc_debuffs(r: &mut Reader) -> Option<Vec<(u32, Vec<NpcDebuff>)>> {
             fx.push(NpcDebuff { icon, whose, left_ms: if left == 0 { crate::buffs::NO_END } else { left }, name });
         }
         out.push((id, fx));
+    }
+    (!r.error).then_some(out)
+}
+
+/// [`OP_NPC_OVERHEAD_DATA`]'s body, each creature's id, its icon's kind and
+/// its icon, or None when it is short.
+fn read_npc_overhead(r: &mut Reader) -> Option<Vec<(u32, u8, u32)>> {
+    let n = r.u8() as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (id, kind, icon) = (r.u32(), r.u8(), r.u32());
+        out.push((id, kind, icon));
     }
     (!r.error).then_some(out)
 }
@@ -2111,6 +2138,11 @@ pub struct Session {
     npc_debuffs_asked: Option<bool>,
     pub npc_debuffs: Vec<(u32, Vec<NpcDebuff>)>,
     pub npc_debuffs_at: u32,
+    /// The same for the icons over creatures' heads ([`OP_NPC_OVERHEAD`],
+    /// [`OP_NPC_OVERHEAD_DATA`]): each creature's id, its icon's kind and icon.
+    pub npc_overhead_offer: bool,
+    npc_overhead_asked: Option<bool>,
+    pub npc_overhead: Vec<(u32, u8, u32)>,
     /// Whether the server offered the number tags ([`OP_NUMBER_TAGS_OFFER`])
     /// on this connection, and what it was last told (none since the offer).
     pub number_tags_offer: bool,
@@ -2399,6 +2431,9 @@ impl Session {
             npc_debuffs_asked: None,
             npc_debuffs: Vec::new(),
             npc_debuffs_at: 0,
+            npc_overhead_offer: false,
+            npc_overhead_asked: None,
+            npc_overhead: Vec::new(),
             number_tags_offer: false,
             number_tags_layout: 0,
             number_tags_asked: None,
@@ -2879,6 +2914,26 @@ impl Session {
         }
         self.npc_debuffs_asked = Some(want);
         self.send_op_int(OP_NPC_DEBUFFS, want as u32);
+    }
+
+    /// Icons over creatures' heads: a server that offered them
+    /// ([`OP_NPC_OVERHEAD`]) is told whether to send them (`want`). Off, the
+    /// set it sent is forgotten.
+    pub fn agree_npc_overhead(&mut self, want: bool) {
+        if !want {
+            self.npc_overhead.clear();
+        }
+        if !self.npc_overhead_offer || self.npc_overhead_asked == Some(want) {
+            return;
+        }
+        self.npc_overhead_asked = Some(want);
+        self.send_op_int(OP_NPC_OVERHEAD, want as u32);
+    }
+
+    /// The icon the server last sent over creature `id`'s head (as the entity
+    /// channels name it): its kind and DictID; none for most.
+    pub fn npc_overhead_of(&self, id: u32) -> Option<(u8, u32)> {
+        self.npc_overhead.iter().find(|(i, _, _)| *i == id).map(|&(_, k, icon)| (k, icon))
     }
 
     /// The player's effects on creature `id` (as the entity channels name it)
@@ -3553,6 +3608,9 @@ impl Session {
                 self.npc_debuffs_offer = false;
                 self.npc_debuffs_asked = None;
                 self.npc_debuffs.clear();
+                self.npc_overhead_offer = false;
+                self.npc_overhead_asked = None;
+                self.npc_overhead.clear();
                 self.buffs_offer = false;
                 self.buffs_asked = None;
                 self.buffs.clear();
@@ -4318,6 +4376,20 @@ impl Session {
                 if let Some(set) = read_npc_debuffs(&mut r) {
                     self.npc_debuffs = set;
                     self.npc_debuffs_at = self.now();
+                }
+            }
+            // the icons over creatures' heads offered (again at every world
+            // entry): told afresh (`agree_npc_overhead`)
+            OP_NPC_OVERHEAD => {
+                r.u32();
+                if !r.error {
+                    self.npc_overhead_offer = true;
+                    self.npc_overhead_asked = None;
+                }
+            }
+            OP_NPC_OVERHEAD_DATA => {
+                if let Some(set) = read_npc_overhead(&mut r) {
+                    self.npc_overhead = set;
                 }
             }
             // the number tags offered (again at every world entry): told
@@ -6689,6 +6761,51 @@ mod tests {
     // from when it came, one over left out, a creature it left out with none; a
     // short set not taken; off, stopped and forgotten; a new connection asks
     // nothing until it is offered again.
+    // Icons over creatures' heads: asked once after the offer, the set taken
+    // whole, a short one not; off, stopped and forgotten; a new connection
+    // asks nothing until offered again.
+    #[test]
+    fn npc_overhead_offer_answer_and_set() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<(u8, Vec<u8>)> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(_, d)| d.starts_with(&[0xA2, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        s.agree_npc_overhead(true);
+        assert_eq!(answers(&mut s), [], "no offer, nothing asked");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA2, 0x7E, 1, 0, 0, 0]);
+        s.agree_npc_overhead(true);
+        s.agree_npc_overhead(true);
+        assert_eq!(answers(&mut s), [(251, vec![0xA2, 0x7E, 1, 0, 0, 0])], "asked once");
+
+        let mut m = vec![0xA3, 0x7E, 2];
+        m.extend_from_slice(&0x0133_E8A0u32.to_le_bytes());
+        m.push(NPC_OVERHEAD_ITEM);
+        m.extend_from_slice(&0xA85A_E101u32.to_le_bytes());
+        m.extend_from_slice(&0x0200_0001u32.to_le_bytes());
+        m.push(NPC_OVERHEAD_UI);
+        m.extend_from_slice(&0x42u32.to_le_bytes());
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m.clone());
+        assert_eq!(s.npc_overhead_of(0x0133_E8A0), Some((NPC_OVERHEAD_ITEM, 0xA85A_E101)));
+        assert_eq!(s.npc_overhead_of(0x0200_0001), Some((NPC_OVERHEAD_UI, 0x42)));
+        assert_eq!(s.npc_overhead_of(7), None, "the control: one it left out has none");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m[..m.len() - 2].to_vec());
+        assert_eq!(s.npc_overhead.len(), 2, "a short set is not taken");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA3, 0x7E, 0]);
+        assert_eq!(s.npc_overhead_of(0x0133_E8A0), None, "an empty set: none");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, m);
+        s.agree_npc_overhead(false);
+        assert_eq!(answers(&mut s), [(251, vec![0xA2, 0x7E, 0, 0, 0, 0])], "and stopped");
+        assert!(s.npc_overhead.is_empty(), "off: the set forgotten");
+
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        s.agree_npc_overhead(true);
+        assert_eq!(answers(&mut s), [], "a new connection: nothing asked before its offer");
+    }
+
     #[test]
     fn npc_debuffs_offer_answer_and_set() {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

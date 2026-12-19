@@ -1576,6 +1576,9 @@ pub fn shot_with(
                     // Debuff Icons under the plates kept (petition 2997)
                     let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
                     p.draw_debuffs(u, &marks, (w, h));
+                    // icons over creatures' heads (a boss's rat)
+                    let heads = crate::play::head_icons(&plates, &pv, view.view_proj, t);
+                    p.draw_head_icons(u, &heads, (w, h));
                 }
             }
         }
@@ -8239,6 +8242,9 @@ impl App {
                             // Debuff Icons under the plates kept (petition 2997)
                             let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
                             p.draw_debuffs(u, &marks, (g.config.width, g.config.height));
+                            // icons over creatures' heads (a boss's rat)
+                            let heads = crate::play::head_icons(&plates, &pv, view.view_proj, t);
+                            p.draw_head_icons(u, &heads, (g.config.width, g.config.height));
                         }
                     }
                     // the frame's sends leave at its end (`Play::flush`)

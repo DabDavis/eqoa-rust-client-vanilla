@@ -311,6 +311,11 @@ pub struct Plate {
     /// creature the server sent, each its icon and ms left (`NO_END` for no
     /// end), drawn small under the plate (`debuff_quads`); none for most.
     pub debuffs: Vec<(u32, u32)>,
+    /// An icon over its head from a server that sends them
+    /// (`Session::npc_overhead_of`: a boss that kept its body under the rat
+    /// potion carries the rat's), its kind and DictID, drawn over the name and
+    /// any quest mark (`head_icon_quads`); none for most.
+    pub over: Option<(u8, u32)>,
 }
 
 /// A quest mark's colour (a GM's petition 1813: "yellow ! and ?").
@@ -2786,6 +2791,78 @@ fn debuff_marks_by(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, wi
         .collect()
 }
 
+/// One plate's icon over its head (`Plate::over`) where `head_icons` placed
+/// it: the point its foot sits on, centred, in normalised device coordinates
+/// (y up), the plates' size, the plate's fade, and its kind and DictID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadIcon {
+    pub at: [f32; 2],
+    pub scale: f32,
+    pub fade: f32,
+    pub kind: u8,
+    pub icon: u32,
+}
+
+/// The plates `labels` keeps that carry an icon over the head, each its foot's
+/// place: a little over the name's top, or over its quest mark's when it has
+/// one (`labels_by`'s placing), the same plates as the names drawn.
+pub fn head_icons(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, text: &render::text::Text) -> Vec<HeadIcon> {
+    head_icons_by(plates, view, view_proj, |s| text.width(s), text.height())
+}
+
+fn head_icons_by(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<HeadIcon> {
+    if plates.iter().all(|p| p.over.is_none()) {
+        return Vec::new();
+    }
+    let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
+    kept_plates(plates, view, view_proj, width, height)
+        .into_iter()
+        .filter_map(|(w, ndc, p, fade)| {
+            let (kind, icon) = p.over?;
+            let up = if p.tag.is_some() { line } else { 0.0 };
+            // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
+            let top = match p.mark.and_then(net::headmarks::sign) {
+                Some(_) => ndc.y + up + line * (0.5 + mark_size(w) + 0.15),
+                None => ndc.y + up + 0.5 * line,
+            };
+            Some(HeadIcon { at: [ndc.x, top + 0.15 * line], scale: view.scale, fade, kind, icon })
+        })
+        .collect()
+}
+
+/// An icon over the head's height at the plates' size 1 (the HUD's frame's
+/// pixels); an item's icon is twice as wide as high, a spell's square.
+const HEAD_ICON: f32 = 20.0;
+
+/// The rectangle (x, y, width, height, in the HUD's frame) of an icon over a
+/// head: centred over its foot, at the plates' size (no smaller than half).
+pub fn head_icon_rect(m: &HeadIcon, size: (u32, u32)) -> [f32; 4] {
+    let foot = render::ui::frame_from_ndc(size, m.at);
+    let h = HEAD_ICON * m.scale.max(0.5);
+    let w = if m.kind == net::session::NPC_OVERHEAD_ITEM { 2.0 * h } else { h };
+    [foot[0] - w / 2.0, foot[1] - h, w, h]
+}
+
+/// The icons' quads (`head_icon_rect`), whole and at the plate's fade, cut
+/// only to the target; an icon the layer lacks is left out.
+pub fn head_icon_quads(assets: &crate::ui::UiAssets, marks: &[HeadIcon], size: (u32, u32)) -> Vec<render::ui::Quad> {
+    marks
+        .iter()
+        .filter_map(|m| {
+            let tex = assets.surface(m.icon)?;
+            let r = head_icon_rect(m, size);
+            Some(render::ui::Quad {
+                tex,
+                blend: 0,
+                pos: [[r[0], r[1]], [r[0] + r[2], r[1]], [r[0] + r[2], r[1] + r[3]], [r[0], r[1] + r[3]]],
+                uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                color: [1.0, 1.0, 1.0, m.fade],
+                clip: Some(render::ui::WHOLE),
+            })
+        })
+        .collect()
+}
+
 /// A Debuff Icon's side, the gap under the plate and between icons, and how
 /// many go in a row, at the plates' size 1 (the HUD's frame's pixels: the
 /// buff window's icons are 32, the group bars' tiny ones 10).
@@ -3692,7 +3769,7 @@ mod name_plates {
     /// A plate at `at` (the view is the identity, so its x and y are where
     /// it is on the screen, -1 to 1).
     fn plate(at: [f32; 3], name: &str) -> Plate {
-        Plate { at, color: [1.0; 4], name: name.into(), tag: None, mark: None, debuffs: Vec::new() }
+        Plate { at, color: [1.0; 4], name: name.into(), tag: None, mark: None, debuffs: Vec::new(), over: None }
     }
 
     fn names(view: &PlateView, plates: &[Plate]) -> Vec<String> {
@@ -3739,6 +3816,36 @@ mod name_plates {
         let [mut gnoll, bare, _, _] = plates;
         gnoll.debuffs.clear();
         assert_eq!(debuff_marks_by(&[gnoll, bare], &view, Mat4::IDENTITY, width, 12), [], "the control: no debuffs, no marks");
+    }
+
+    /// An icon over the head (a boss's rat) sits a little over the name's top,
+    /// or over its quest mark's; an item's twice as wide as high, centred. The
+    /// control: a plate with none has none.
+    #[test]
+    fn head_icons_sit_over_the_name_and_its_mark() {
+        let eye = Vec3::new(0.0, 0.0, -1.0);
+        let view = PlateView::game(eye);
+        let mut boss = plate([0.0, 0.0, 0.5], "Lord Nagafen");
+        boss.over = Some((net::session::NPC_OVERHEAD_ITEM, 0xA85A_E101));
+        let mut giver = plate([0.5, 0.0, 0.5], "a quest giver");
+        giver.over = Some((net::session::NPC_OVERHEAD_UI, 7));
+        giver.mark = Some(net::headmarks::TAKE);
+        let bare = plate([-0.5, 0.0, 0.5], "a bat");
+        let plates = [boss, giver, bare];
+        let marks = head_icons_by(&plates, &view, Mat4::IDENTITY, width, 12);
+        assert_eq!(marks.len(), 2, "the boss and the giver, not the bat: {marks:?}");
+        let line = 2.0 * 12.0 / 448.0;
+        let b = marks.iter().find(|m| m.icon == 0xA85A_E101).unwrap();
+        assert!((b.at[1] - 0.65 * line).abs() < 1e-6 && b.at[0] == 0.0, "over the name's top: {:?}", b.at);
+        let g = marks.iter().find(|m| m.icon == 7).unwrap();
+        assert!(g.at[1] > b.at[1] + line, "over the quest mark: {:?} vs {:?}", g.at, b.at);
+        let r = head_icon_rect(b, (640, 448));
+        let foot = render::ui::frame_from_ndc((640, 448), b.at);
+        assert_eq!((r[2], r[3]), (2.0 * HEAD_ICON, HEAD_ICON), "an item's icon is twice as wide");
+        assert!((r[0] + r[2] / 2.0 - 320.0).abs() < 1e-3 && (r[1] + r[3] - foot[1]).abs() < 1e-3, "centred on its foot: {r:?}");
+        assert_eq!(head_icon_rect(g, (640, 448))[2], HEAD_ICON, "a spell's is square");
+        let [_, _, bare] = plates;
+        assert_eq!(head_icons_by(&[bare], &view, Mat4::IDENTITY, width, 12), [], "the control: none");
     }
 
     /// A merc's tag (`mercplay`) sits where its name would, the name a line
@@ -5657,6 +5764,8 @@ impl Play {
         // Debuff Icons: the same for the player's effects on creatures (off,
         // none drawn under their plates)
         self.session.agree_npc_debuffs(crate::settings::npc_debuffs());
+        // icons over creatures' heads (a boss's rat): always wanted
+        self.session.agree_npc_overhead(true);
         // Power Bars: the server told what its row says (off, what it sent
         // forgotten and the raid list's power not drawn)
         self.session.agree_power_bars(crate::settings::power_bars());
@@ -6617,7 +6726,9 @@ impl Play {
             // while Extended's Debuff Icons says Name Plate (petitions 2997,
             // 3020; Target Window's go in the target box, `target_effects`)
             let debuffs = if crate::settings::debuff_icons() == crate::settings::DebuffIcons::Plate { self.session.npc_debuffs_left(e.id, self.session.now()) } else { Vec::new() };
-            out.push(Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: self.merc_tag(c), mark, debuffs });
+            // an icon over its head, from a server that sends them (a boss's rat)
+            let over = self.session.npc_overhead_of(e.id);
+            out.push(Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: self.merc_tag(c), mark, debuffs, over });
         }
         // Own Name Plate (Heirloom petition 3081): the player's own, drawn as
         // the others' are, while its body is drawn (not from inside it, a
@@ -6637,7 +6748,7 @@ impl Play {
         let at = self.self_name_at?;
         let me = self.self_id32()?;
         let c = self.entities.slots.iter().flatten().find(|e| e.id == me)?.creature.as_ref()?;
-        (!c.name.is_empty()).then(|| Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: None, mark: None, debuffs: Vec::new() })
+        (!c.name.is_empty()).then(|| Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: None, mark: None, debuffs: Vec::new(), over: None })
     }
 
     /// A creature's name as its plate and its details box show it: a
@@ -6665,6 +6776,17 @@ impl Play {
         }
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
         let quads = debuff_quads(ui, assets, marks, size, crate::settings::buff_timers());
+        ui.quads.splice(0..0, quads);
+    }
+
+    /// The icons over creatures' heads for this frame's kept plates
+    /// (`head_icons`), under the HUD as the Debuff Icons are.
+    pub fn draw_head_icons(&self, ui: &mut render::ui::Ui, marks: &[HeadIcon], size: (u32, u32)) {
+        if marks.is_empty() {
+            return;
+        }
+        let Some((_, assets, _)) = self.hud.as_ref() else { return };
+        let quads = head_icon_quads(assets, marks, size);
         ui.quads.splice(0..0, quads);
     }
 

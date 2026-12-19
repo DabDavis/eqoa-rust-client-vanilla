@@ -775,6 +775,14 @@ or a browser (each described where it lives below):
   plate as above; Off, or on a server that sends none, nothing is drawn, as on a PS2 (a client.opt
   from before reads on as Target Window, off as Off). A server that turns Pet Effects off
   (`qol::PET_EFFECTS`) turns this off too.
+- **Icons over creatures' heads** (the server owner's of 2026-12-19: a boss keeps its body under
+  the rat potion, "put a rat icon over the boss' head"). From a server that offers them
+  (go-eqoa-server's 0x7EA2, answered 1 always; 0x7EA3 the whole set, each creature's channel id, a
+  kind and a DictID, `Session::npc_overhead_of`) a kept plate's creature gets the icon over its name,
+  or over its quest mark (`play::head_icons`): 20 pixels high at the plates' size, an item's
+  ITEMICON.ESF icon twice as wide, a spell's UI.CSF one square, at the plate's fade, drawn with the
+  Debuff Icons under the HUD. A boss the Transmutive Potion hits carries the Mechanical Rat Tail's.
+  CLIENT draws none, and a server that offers none sends none.
 - **Icetomb sacrifices**. The Named King's target bar shows a Sacrifice icon with the total
   absorbed this pull. The dungeon HUD sends the count for the King's object ID on each viewer's
   connection. The icon and its gold number stay visible with Debuff Icons or Buff Timers off.

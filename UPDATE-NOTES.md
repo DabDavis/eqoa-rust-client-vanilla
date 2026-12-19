@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · A rat over a boss's head
+
+- Bosses can't be turned into a rat any more: the Transmutive Potion still
+  lands all its debuffs on them, but they keep their own shape.
+- While those debuffs last, the boss shows a rat icon over its head, so you
+  can tell it's been hit.
+
 ## 2026-12-19 · Counts on your item and weapon bars
 
 - Your item quick slots now show how many of that item you carry in the
