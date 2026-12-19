@@ -1718,6 +1718,9 @@ impl WndOptions {
                     AUTO_HEAL_GROUP => c.auto_heal_group = !c.auto_heal_group,
                     // Auto Target Swap (petition 3921): the next game frame
                     AUTO_TARGET_SWAP => c.auto_target_swap = !c.auto_target_swap,
+                    // Auto-Cast Take Turns (petitions 4909, 4910): the next
+                    // auto cast
+                    AUTO_TAKE_TURNS => c.auto_take_turns = !c.auto_take_turns,
                     // Weapon Swap Back (work board 1581): a weapon set's next
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
@@ -3186,6 +3189,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (COMBAT_TEXT, "Combat Text"),
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
+    (AUTO_TAKE_TURNS, "Auto-Cast Take Turns"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
     (CHARACTER_REFLECTIONS, "Character Reflections"),
@@ -3342,6 +3346,9 @@ pub(crate) const AUTO_HEAL_GROUP: i32 = 380;
 /// Combat's page (a long page since); off with Auto-Cast. 381, not the next
 /// free, as Debuff Icons' 260 (380 is Auto-Cast Group Heals', built beside it).
 pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
+/// Auto-Cast Take Turns' item (Heirloom petitions 4909, 4910), after Auto
+/// Target Swap on Combat's page; off with Auto-Cast. 382, beside 380 and 381.
+pub(crate) const AUTO_TAKE_TURNS: i32 = 382;
 /// Spell Effects' item (jibrish, 2026-12-06: "make this adjustable ... default
 /// PC is 64 but they can turn it down to 24 and maybe increase it to 96"): how
 /// many spell visuals play at once (`settings::ClientOptions::spell_effects`),
@@ -3797,8 +3804,8 @@ const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OP
 const CHAT_WINDOW_PC: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, 73];
 const CHAT_WINDOW_PAD: &[i32] = &[89, CHAT_TEXT_SIZE, R2_CHANNELS, 73];
 /// Casting & Targeting's: Mouseover Casting the mouse's (petition 2960).
-const AUTO_CAST_PAGE: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, MOUSEOVER_CAST];
-const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP];
+const AUTO_CAST_PAGE: &[i32] = &[78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, MOUSEOVER_CAST];
+const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP];
 
 /// Category `i` as this interface has it: the pages whose rows differ
 /// between the PC's and the Controller's (`ACTION_BARS`, `CHAT_WINDOW`,
@@ -4284,6 +4291,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         79 => on_off(c.auto_target),
         AUTO_HEAL_GROUP => on_off(c.auto_heal_group),
         AUTO_TARGET_SWAP => on_off(c.auto_target_swap),
+        AUTO_TAKE_TURNS => on_off(c.auto_take_turns),
         WEAPON_SWAP_BACK => on_off(c.weapon_swap_back),
         AUTO_WEAPON_SWAP => on_off(c.auto_weapon_swap),
         AUTO_LOOT => on_off(c.auto_loot),
@@ -6930,7 +6938,7 @@ mod tests {
                 ],
                 "Map & Quests"
             );
-            let auto = if pc { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap", "Mouseover Casting"] } else { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap"] };
+            let auto = if pc { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Cast Take Turns", "Auto-Target", "Auto-Target Swap", "Mouseover Casting"] } else { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Cast Take Turns", "Auto-Target", "Auto-Target Swap"] };
             assert_eq!(
                 of(&["Combat"]),
                 vec![
@@ -7596,7 +7604,7 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");

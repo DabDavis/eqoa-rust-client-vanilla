@@ -1713,6 +1713,13 @@ pub struct ClientOptions {
     /// target (a merc, a group member, a friendly NPC) is left for the nearest
     /// creature hitting the player. Off by default: a healer keeps its friend.
     pub auto_target_swap: bool,
+    /// Auto-Cast Take Turns (Heirloom petition 4909, Perdition: Goad on slot
+    /// 14 never fired behind four quicker taunts; petition 4910, Spelle: "I
+    /// like that my later autocasts dont go off if I have an earlier one pop
+    /// recast"): with it on, the ready auto attacks take turns, the one sent
+    /// longest ago first (`autocast::AutoCast::choose`). Off by default: the
+    /// bars' order, the first ready slot first.
+    pub auto_take_turns: bool,
     /// Mouseover Casting (Heirloom petition 2960): in the PC interface, a heal,
     /// buff or friend's utility spell (petition 3350) cast at a target goes to the friend under the mouse (the
     /// player's pet, group or their mercs) without targeting it: Mouseover
@@ -2562,6 +2569,7 @@ impl Default for ClientOptions {
             auto_target: false,
             auto_heal_group: true,
             auto_target_swap: false,
+            auto_take_turns: false,
             mouseover_cast: MouseoverCast::Off,
             inventory_bags: false,
             bag_sort: crate::bags::Sort::Pack,
@@ -2909,6 +2917,10 @@ impl ClientOptions {
         // Auto Target Swap only when on
         if self.auto_target_swap {
             s.push_str("auto_target_swap=on\n");
+        }
+        // Auto-Cast Take Turns only when on
+        if self.auto_take_turns {
+            s.push_str("auto_take_turns=on\n");
         }
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
@@ -3457,6 +3469,8 @@ impl ClientOptions {
                 ("auto_heal_group", "off") => c.auto_heal_group = false,
                 ("auto_target_swap", "on") => c.auto_target_swap = true,
                 ("auto_target_swap", "off") => c.auto_target_swap = false,
+                ("auto_take_turns", "on") => c.auto_take_turns = true,
+                ("auto_take_turns", "off") => c.auto_take_turns = false,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
                 ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,
@@ -4147,7 +4161,7 @@ pub mod qol {
             83 | crate::options::BUFF_TIMERS | crate::options::BLOOD_COUNT => BUFF_WINDOW,
             crate::options::STAT_WINDOW => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
-            78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
+            78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::AUTO_TAKE_TURNS | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
             22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
             _ => return None,
         })
@@ -4212,6 +4226,7 @@ pub mod qol {
             (c.auto_cast, c.auto_target, c.mouseover_cast, c.auto_loot, c.attack_abilities) = (false, false, super::MouseoverCast::Off, false, false);
             c.auto_heal_group = false;
             c.auto_target_swap = false;
+            c.auto_take_turns = false;
             (c.coach_talk, c.strafe_match) = (false, false);
         }
         if off(ITEM_LINKS) {
@@ -4264,6 +4279,7 @@ pub mod qol {
             (v.auto_cast, v.auto_target, v.mouseover_cast, v.auto_loot, v.attack_abilities) = (kept.auto_cast, kept.auto_target, kept.mouseover_cast, kept.auto_loot, kept.attack_abilities);
             v.auto_heal_group = kept.auto_heal_group;
             v.auto_target_swap = kept.auto_target_swap;
+            v.auto_take_turns = kept.auto_take_turns;
             (v.coach_talk, v.strafe_match) = (kept.coach_talk, kept.strafe_match);
         }
         if off(ITEM_LINKS) {
@@ -4825,6 +4841,12 @@ pub fn auto_heal_group() -> bool {
 /// auto-cast off (`qol::AUTO_CAST`).
 pub fn auto_target_swap() -> bool {
     client().auto_target_swap
+}
+
+/// Auto-Cast Take Turns (Heirloom petitions 4909, 4910), off where the
+/// server turns auto-cast off (`qol::AUTO_CAST`).
+pub fn auto_take_turns() -> bool {
+    client().auto_take_turns
 }
 
 /// Weapon Swap Back (work board 1581).

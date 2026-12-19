@@ -860,10 +860,13 @@ or a browser (each described where it lives below):
   with Auto Target Swap (Heirloom petition 3921, off by default) a friendly target (a merc,
   a group member, a friendly NPC, the player) is left too, for the nearest creature that
   hit the player itself (one on the pet or the group alone leaves a healer on its friend).
+  With Auto-Cast Take Turns (Heirloom petitions 4909/4910, off by default) the ready auto
+  attacks take turns, the one sent longest ago first, so quick ones early on the bars do
+  not keep a later one from firing; off, the first ready slot on the bars goes first.
   Each is what a press sends, so the server sees ordinary casts and targets and nothing
   new goes on the wire (any server, a PS2's too). The auto slots are kept per character
   (`autocast.opt`, by the ability's id); Extended > Combat: Auto-Cast (on: no slot is auto
-  until marked), Auto-Cast Group Heals, Auto Target and Auto Target Swap.
+  until marked), Auto-Cast Group Heals, Auto-Cast Take Turns, Auto Target and Auto Target Swap.
 - **Weapon Swap Back** (a GM's of 2026-11-16, "I have 2 swords equipped / I hit button to
   switch to bow, I now have bow / I go and hit the same button again, and now its those same 2
   swords"; work board 1581; `gear::use_message`): with Extended > Other > Combat > Weapon Swap

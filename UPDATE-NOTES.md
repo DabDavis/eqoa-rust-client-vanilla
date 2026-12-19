@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Auto-Cast Take Turns is now an option
+
+- Auto-cast is back to how it was: the first ready ability on your bars goes
+  first, so your earlier slots keep priority.
+- Want them to take turns instead? Turn on **Extended > Combat > Auto-Cast
+  Take Turns**: each ready attack then fires in order of how long it has
+  waited, so a quick-recasting set (Taunt, Provoke, Bait and Incite, say) no
+  longer keeps a later one such as **Goad** from ever going off.
+
 ## 2026-12-18 · Every auto-cast attack takes its turn
 
 - With several attacks or taunts on auto-cast, the ones first on your bars no

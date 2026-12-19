@@ -254,6 +254,7 @@ impl Play {
             carried: self.carried_gem(),
             group_heals: self.autocast.group_heals,
             mates: if self.autocast.group_heals { self.auto_mates(me, sent) } else { Vec::new() },
+            take_turns: crate::settings::auto_take_turns(),
         };
         if let Some(c) = self.autocast.choose(&self.abilities, &now) {
             let target = c.at.unwrap_or(if c.at_self { me.unwrap_or(self.target) } else { self.target });

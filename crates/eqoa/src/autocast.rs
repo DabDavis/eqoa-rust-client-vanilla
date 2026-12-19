@@ -627,6 +627,10 @@ pub struct Now<'a> {
     /// heals may go to (none: the player's alone)
     pub group_heals: bool,
     pub mates: Vec<Mate>,
+    /// Auto-Cast Take Turns (Heirloom petitions 4909, 4910): the ready
+    /// attacks take turns, the one sent longest ago first; off, the bars'
+    /// order, the first ready slot first
+    pub take_turns: bool,
 }
 
 /// An auto cast to send: the ability (its id), and whether at the player
@@ -971,16 +975,18 @@ impl AutoCast {
             Kind::Potion => now.alchemist_pack.is_some_and(|pack| can_brew(a, pack)),
         };
         let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff, Kind::Potion] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack, Kind::Potion] };
-        // attacks take turns: of those ready, the one sent longest ago (never
-        // sent first), then the bars' order. By the bars' order alone, the
-        // first slots, back off their timers by the time their turn came
-        // round, kept a later one from ever firing (Heirloom petition 4909:
-        // a paladin's Taunt, Provoke, Bait and Incite, 1.5 s apart on slots
-        // 10-13, never let Goad on 14 go)
+        // with Auto-Cast Take Turns, attacks take turns: of those ready, the
+        // one sent longest ago (never sent first), then the bars' order. By
+        // the bars' order alone, the first slots, back off their timers by
+        // the time their turn came round, keep a later one from ever firing
+        // (Heirloom petition 4909: a paladin's Taunt, Provoke, Bait and
+        // Incite, 1.5 s apart on slots 10-13, never let Goad on 14 go); some
+        // want just that, a later slot only when the first are on their
+        // timers (petition 4910), so it is an option, off by default
         let sent = |a: &Ability| self.tries.get(&a.id).map_or(i64::MIN, |t| t.sent);
         let pick = |k: Kind| {
             let mut of_kind = ready.iter().filter(|(a, kk)| *kk == k && wanted(a, k));
-            if k == Kind::Attack { of_kind.min_by_key(|(a, _)| (sent(a), a.slot)).copied() } else { of_kind.next().copied() }
+            if k == Kind::Attack && now.take_turns { of_kind.min_by_key(|(a, _)| (sent(a), a.slot)).copied() } else { of_kind.next().copied() }
         };
         let (a, kind) = order.iter().find_map(|&k| pick(k))?;
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
@@ -1673,6 +1679,21 @@ mod tests {
         now.bars = 3;
         now.attacking = true;
         now.foe = Some(Foe { distance: 5.0, reach: 0.0 });
+        // off (the default, petition 4910): the bars' order, the first ready
+        // slot every time
+        let mut off = auto(&names.iter().enumerate().map(|(i, _)| (i as i64 + 1, Kind::Attack)).collect::<Vec<_>>());
+        let mut fired_off = Vec::new();
+        for step in 0..10 {
+            now.ms = 10_000 + step * GAP_MS;
+            for a in list.iter_mut() {
+                a.lockout = 0;
+            }
+            if let Some(cast) = off.choose(&book(&list), &now) {
+                fired_off.push(cast.id);
+            }
+        }
+        assert!(!fired_off.contains(&5), "off: the first slots keep their turn: {fired_off:?}");
+        now.take_turns = true;
         let mut fired = Vec::new();
         for step in 0..10 {
             now.ms = 10_000 + step * GAP_MS;
