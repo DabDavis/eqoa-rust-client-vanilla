@@ -2905,6 +2905,7 @@ pub fn debuff_quads(ui: &render::ui::Ui, assets: &crate::ui::UiAssets, marks: &[
         clip: Some(render::ui::WHOLE),
     };
     let mut out = Vec::new();
+    let vision = crate::accessibility::current();
     for m in marks {
         for (r, &(icon, left)) in debuff_rects(m, size).into_iter().zip(&m.icons) {
             let Some(tex) = assets.surface(icon) else { continue };
@@ -2912,6 +2913,12 @@ pub fn debuff_quads(ui: &render::ui::Ui, assets: &crate::ui::UiAssets, marks: &[
                 out.push(whole(white, [r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], [0.0, 0.0, 0.0, 0.5 * m.fade]));
             }
             out.push(whole(tex, r, [1.0, 1.0, 1.0, m.fade]));
+            if let Some(white) = assets.white {
+                crate::accessibility::effect_mark(&vision, crate::accessibility::Effect::Debuff, r, |rect,mut color| {
+                    color[3] *= m.fade;
+                    out.push(whole(white, rect, color));
+                });
+            }
             let t = crate::buffwnd::short_time(left);
             let Some(font) = assets.font.filter(|_| timers && !t.is_empty()) else { continue };
             let fh = ui.fonts[font].height.max(1) as f32;
@@ -6705,8 +6712,31 @@ impl Play {
     }
 
     /// `SetName`'s plates for every creature drawn: its name, in
+    fn name_role(&self, c: &net::entity::Creature) -> (crate::accessibility::Ink, &'static str) {
+        use crate::accessibility::Ink;
+        match c.p256 {
+            0 | 1 => (Ink::Npc, "NPC"),
+            _ if c.p299 & 1 != 0 => (Ink::Pvp, "PvP"),
+            2 => (Ink::Player, "PC"),
+            3 if self.session.mercs.as_ref().is_some_and(|m| m.is(&c.name)) => (Ink::Merc, "Merc"),
+            _ => (Ink::Pet, "Pet"),
+        }
+    }
+
+    // Keep entity names untouched for targeting, inspection and chat.
+    fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String) {
+        let (ink, tag) = self.name_role(c);
+        let color = vision.color(ink).unwrap_or_else(|| self.name_color(c));
+        let mut name = self.plate_name(c);
+        if vision.cue(crate::accessibility::Cue::Names) {
+            name = format!("[{tag}] {name}");
+        }
+        (color, name)
+    }
+
     /// `NameColors[ApplyLook's pick]`, at its name node.
     pub fn plates(&self) -> Vec<Plate> {
+        let vision = crate::accessibility::current();
         let mut out = Vec::new();
         if self.loading.up() {
             return out;
@@ -6733,7 +6763,8 @@ impl Play {
             let debuffs = if crate::settings::debuff_icons() == crate::settings::DebuffIcons::Plate { self.session.npc_debuffs_left(e.id, self.session.now()) } else { Vec::new() };
             // an icon over its head, from a server that sends them (a boss's rat)
             let over = self.session.npc_overhead_of(e.id);
-            out.push(Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: self.merc_tag(c), mark, debuffs, over });
+            let (color, name) = self.displayed_plate(c, &vision);
+            out.push(Plate { at, color, name, tag: self.merc_tag(c), mark, debuffs, over });
         }
         // Own Name Plate (Heirloom petition 3081): the player's own, drawn as
         // the others' are, while its body is drawn (not from inside it, a
@@ -6753,7 +6784,10 @@ impl Play {
         let at = self.self_name_at?;
         let me = self.self_id32()?;
         let c = self.entities.slots.iter().flatten().find(|e| e.id == me)?.creature.as_ref()?;
-        (!c.name.is_empty()).then(|| Plate { at, color: self.name_color(c), name: self.plate_name(c), tag: None, mark: None, debuffs: Vec::new(), over: None })
+        (!c.name.is_empty()).then(|| {
+            let (color, name) = self.displayed_plate(c, &crate::accessibility::current());
+            Plate { at, color, name, tag: None, mark: None, debuffs: Vec::new(), over: None }
+        })
     }
 
     /// A creature's name as its plate and its details box show it: a
@@ -12983,6 +13017,8 @@ impl Play {
     /// its name and role are the minimap's tooltip under the mouse's pointer
     /// (petition 3093).
     fn mini_view(&self) -> crate::map::mini::MiniView {
+        let vision = crate::accessibility::current();
+        let symbols = vision.cue(crate::accessibility::Cue::Map);
         let me = self.self_id32();
         let group: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
         let (colors, mine) = crate::settings::minimap_colors();
@@ -13008,7 +13044,11 @@ impl Play {
                 if c.npc_flags & 0x80 != 0 && c.p256 < 2 && !c.name.is_empty() {
                     names.push((at, c.name.clone(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
                 }
-                Some((at, role.and_then(|r| crate::minimapcolor::rgba(r, &colors)).unwrap_or_else(|| self.name_color(c))))
+                let ink = role.map(crate::accessibility::map).unwrap_or_else(|| self.name_role(c).0);
+                let color = vision.color(ink)
+                    .or_else(|| role.and_then(|r| crate::minimapcolor::rgba(r, &colors)))
+                    .unwrap_or_else(|| self.name_color(c));
+                Some((at, color, role.filter(|_| symbols)))
             })
             .collect();
         let target = self.actor_pos(self.target).filter(|_| Some(self.target) != me).map(|p| [p[0], p[2]]);
@@ -13217,6 +13257,7 @@ impl Play {
             heading,
             chat_open: self.wnd_chat.as_ref().is_some_and(|c| c.mode != 0),
             target_name: target.and_then(|e| e.creature.as_ref()).map(|c| c.name.clone()),
+            target_con: self.target_info.and(self.rings.con),
             target_level: self.target_level(crate::settings::target_level()),
             target_hp: target.map_or(0, |e| e.p19 as i32),
             target_effects: self.target_effects(target.filter(|e| e.creature.is_some()).map(|e| e.id)),
@@ -13272,7 +13313,7 @@ impl Play {
             // VIClient's m_p4FD28.Process: after the scene, before the windows
             let font = assets.surface(vi::hash::hash_resource_id("damage_font.tga"));
             let (slots, puppets, self_at, me, world) = (&self.entities.slots, &self.puppets, self.self_at, self.self_id32(), self.player.world);
-            self.damage.frame(font, time_ms, view_proj, |id| {
+            self.damage.frame(font, assets.white, time_ms, view_proj, |id| {
                 let k = slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == id))?;
                 if Some(id) == me {
                     return self_at.map(|(pos, slot4)| crate::damage::Target { pos, slot4 });
@@ -18651,6 +18692,17 @@ mod commands {
         let mv = p.mini_view();
         assert_eq!(mv.dots.iter().find(|d| d.0 == [10.0, 0.0]).unwrap().1, rgba("yellow"), "a merchant: Merchants' yellow");
         assert_eq!(mv.dots.iter().find(|d| d.0 == [20.0, 0.0]).unwrap().1, NAME_COLORS[0], "Bankers Default: the name's colour");
+        assert!(mv.dots.iter().all(|d| d.2.is_none()));
+        c.vision.contrast = true;
+        crate::settings::set_client(c);
+        let accessible = p.mini_view();
+        assert_eq!(accessible.names, mv.names);
+        let bank = accessible.dots.iter().find(|d| d.0 == [20.0,0.0]).unwrap();
+        assert_eq!(bank.2, Some(crate::minimapcolor::Role::Bankers));
+        assert_eq!(Some(bank.1), c.vision.color(crate::accessibility::Ink::Bank));
+        let creature = p.entities.slots[2].as_ref().unwrap().creature.as_ref().unwrap();
+        assert_eq!(p.displayed_plate(creature, &c.vision).1, "[NPC] Banker Lars");
+        assert_eq!(p.plate_name(creature), "Banker Lars");
         crate::settings::testing::reset(false);
     }
 

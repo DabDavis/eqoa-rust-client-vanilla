@@ -275,7 +275,7 @@ pub const TIP_TEXT: [f32; 4] = [0.95, 0.93, 0.86, 1.0];
 #[derive(Clone, Debug, Default)]
 pub struct MiniView {
     /// the creatures and players in view: (x, z) and their names' colour
-    pub dots: Vec<([f32; 2], [f32; 4])>,
+    pub dots: Vec<([f32; 2], [f32; 4], Option<crate::minimapcolor::Role>)>,
     /// the target's place (x, z), when it is in view
     pub target: Option<[f32; 2]>,
     /// marks of every kind (`Mark`): the XP camps and coach stops, the
@@ -415,6 +415,32 @@ fn plain(ui: &mut Ui, white: usize, pos: [[f32; 2]; 4], color: [f32; 4], cut: Op
 fn square_dot(ui: &mut Ui, white: usize, cut: Option<[i32; 4]>, p: [f32; 2], r: f32, o: f32, color: [f32; 4]) {
     plain(ui, white, square(p, r + o), OUTLINE, cut);
     plain(ui, white, square(p, r), color, cut);
+}
+
+/// The same role the tooltip names. Keep the outline, shape and initial
+/// together under the minimap clip, including the outermost dots.
+fn role_dot(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32;2], role: crate::minimapcolor::Role, color: [f32;4]) {
+    use crate::minimapcolor::Role::*;
+    let mark = match role {
+        Spells => "S", Smiths => "F", Merchants => "M", Bankers => "B",
+        Trainers => "T", Coachmen => "C", QuestGivers => "!",
+    };
+    let [x,y] = p;
+    let fill = [0.015,0.02,0.03,1.0];
+    for (r,c) in [(7.0,color),(5.8,fill)] {
+        let shape = match role {
+            Bankers => [[x,y-1.35*r],[x+1.35*r,y],[x,y+1.35*r],[x-1.35*r,y]],
+            QuestGivers => [[x,y-1.45*r],[x+1.25*r,y+r],[x-1.25*r,y+r],[x,y-1.45*r]],
+            _ => square(p,r),
+        };
+        plain(ui,white,shape,c,None);
+    }
+    if let Some(f) = font {
+        let label = vi::ui::wide(mark);
+        let scale = 10.0 / ui.fonts[f].height.max(1) as f32;
+        let w = ui.fonts[f].string_width(&label) as f32 * scale;
+        ui.text_scaled(f,x-w*0.5,y-5.0,scale,[1.0;4],&label);
+    }
 }
 
 /// A badge at frame point `p`, a camp's ("XP" in gold on red) or a port's:
@@ -690,10 +716,16 @@ impl Map {
         for q in &mut ui.quads[from..] {
             q.clip = cut;
         }
-        for &(at, color) in mv.dots.iter().filter(|_| !hide) {
+        for &(at, color, role) in mv.dots.iter().filter(|_| !hide) {
             let q = to_px(at);
             if on(q, dot + dot_o) {
-                square_dot(ui, white, cut, f(q), dot / px_line, dot_o / px_line, color);
+                if let Some(role) = role {
+                    let start = ui.quads.len();
+                    role_dot(ui, white, font, f(q), role, color);
+                    for quad in &mut ui.quads[start..] { quad.clip = cut; }
+                } else {
+                    square_dot(ui, white, cut, f(q), dot / px_line, dot_o / px_line, color);
+                }
             }
         }
         // the target: a white ring round its dot

@@ -5,6 +5,18 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Color vision and visual cues
+
+- Open **Options > Extended > Accessibility > Color Vision** to try Protanopia,
+  Deuteranopia or Tritanopia. High Contrast works on its own or with any palette.
+  The original appearance stays on until you choose a change.
+- Turn on written con colors, signed damage and healing, bar markers, map symbols,
+  name tags, effect marks or chat tags separately. Auto follows the color mode
+  and High Contrast.
+- The five Custom pages let you choose a color for each part of the HUD.
+  Editing a swatch selects Custom. You can switch back to a preset without
+  losing your choices.
+
 ## 2026-12-20 · Separate first-person and third-person turn speeds
 
 - In **Options > Extended > Gameplay > Camera**, you can now slow down

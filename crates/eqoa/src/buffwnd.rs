@@ -452,6 +452,17 @@ impl BuffWnd {
         pieces
     }
 
+    pub fn marks(&self) -> impl Iterator<Item=([f32;4], crate::accessibility::Effect)> + '_ {
+        use crate::accessibility::Effect;
+        self.cells.iter().filter_map(|c| {
+            let line = self.lines.get(c.line)?;
+            if line.id == BLOOD_ID || line.id == 0 { return None; }
+            let k = scale_of(c);
+            let at = [c.r[0]+3.0*k, c.r[1]+6.0*k, 32.0*k, 32.0*k];
+            Some((at, if line.removable { Effect::Removable } else { Effect::Other }))
+        })
+    }
+
     /// Over the rows (`pieces`): the lit buff framed, and under the rows its
     /// name, its time left at `now` and what may be done with it; with none
     /// lit, the one the mouse is over (`hover`), unframed. The box is drawn

@@ -1418,6 +1418,7 @@ impl std::fmt::Debug for DeviceName {
 /// The client's own settings: the Options window's Extended page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientOptions {
+    pub vision: crate::accessibility::Vision,
     /// The selected interface, independent of the last device that sent input.
     pub pc_mode: bool,
     /// Visible ten-slot shortcut rows in the PC layout, independent of spell memorization capacity.
@@ -2524,6 +2525,7 @@ pub fn step_name_distance(v: u8, d: i32) -> Option<u8> {
 impl Default for ClientOptions {
     fn default() -> Self {
         ClientOptions {
+            vision: Default::default(),
             pc_mode: false,
             pc_action_rows: 4,
             chat_detached: [false; crate::chat::TABS],
@@ -2735,6 +2737,7 @@ impl ClientOptions {
     /// when on (Ambient Occlusion and Dynamic Lighting the same).
     pub fn to_text(self) -> String {
         let mut s = format!("lod={}\nbrightness={}\ncamera_distance={}\n", if self.lod { "on" } else { "off" }, self.brightness, self.camera_distance);
+        self.vision.save(&mut s);
         if self.pc_mode { s.push_str("ui_mode=pc\n"); }
         if self.pc_action_rows != 4 { s.push_str(&format!("pc_action_rows={}\n", self.pc_action_rows)); }
         let detached = self.chat_detached.iter().enumerate().fold(0u8, |mask, (i, &on)| mask | (u8::from(on) << i));
@@ -3362,6 +3365,7 @@ impl ClientOptions {
         for line in s.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match (k.trim(), v.trim()) {
+                (key, value) if key.starts_with("vision.") => c.vision.load(&key[7..], value),
                 ("ui_mode", "pc") => c.pc_mode = true,
                 ("ui_mode", "controller") => c.pc_mode = false,
                 ("pc_action_rows", v) => {
@@ -4744,7 +4748,8 @@ pub fn power_bars() -> bool {
 /// Health Numbers: the health as a percentage over the group's, the pet's
 /// and the target's bars and in the raid list's rows (`hud`, `raidlist`).
 pub fn health_numbers() -> bool {
-    client().health_numbers
+    let c = client();
+    c.health_numbers || (!qol::off(qol::POWER_BARS) && c.vision.cue(crate::accessibility::Cue::Meters))
 }
 
 /// Raid Mercenaries: the raid list draws the raid's mercs' rows (Shown) or

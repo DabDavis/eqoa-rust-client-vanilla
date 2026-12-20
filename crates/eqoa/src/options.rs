@@ -1259,6 +1259,9 @@ impl WndOptions {
                     }
                 };
                 match self.item {
+                    item if crate::accessibility::Vision::item(item) => {
+                        c.vision.change(item, d);
+                    }
                     12 => c.lod = !c.lod,
                     18 => c.screen_shake = !c.screen_shake,
                     // A/D Keys (petition 2909): Strafe or Turn, the keyboard's
@@ -2454,6 +2457,13 @@ impl WndOptions {
             let row = k as i32 + 1;
             self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if self.row == k as i32 { 96 } else { 64 });
             let (c, shadow) = paints.get(k).copied().flatten().map_or((UI_COLORS[0], 0), |c| (c, 1));
+            if shadow != 0 && crate::accessibility::Vision::item(self.item) {
+                // A pale sample needs a dark field on the parchment.
+                let x = self.window2.top_left()[0] + width - 176;
+                let y = self.window2.row_center(vui, r, row)[1] - 5;
+                let height = vui.font_height(r) - 7;
+                vui.fill_rectangle(r, [[x,y],[x+132,y+height]], [0.0,0.0,0.0,1.0]);
+            }
             self.window2.text_box(vui, r, v, width - 176, row, 132, 1, c, 8 | 2 | shadow);
             // the frame's two halves (its side arrows are glyphs)
             let at = self.window2.top_left()[0] + width - 176;
@@ -2766,6 +2776,8 @@ impl WndOptions {
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
                 item => transfer_row(item).map(|row| self.transfer.note(row)),
             },
+            Note::ColorVision => Some("Auto follows mode or contrast".to_string()),
+            Note::CustomColors => Some("Editing enables Custom".to_string()),
             Note::None => None,
             Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
         }
@@ -3026,6 +3038,51 @@ const CENTER: [i32; 2] = [320, 246];
 /// A row is drawn by its item (`value_text`, or `slider_at` for a slider)
 /// and shown on the page of the category that lists it (`CATEGORIES`).
 const EXTENDED_ITEMS: &[(i32, &str)] = &[
+    (600, "Colorblind Mode"),
+    (601, "High Contrast"),
+    (602, "Con labels"),
+    (603, "Combat signs"),
+    (604, "Bar markers"),
+    (605, "Map symbols"),
+    (606, "Name tags"),
+    (607, "Effect marks"),
+    (608, "Chat tags"),
+    (610, "Red con"),
+    (611, "Yellow con"),
+    (612, "White con"),
+    (613, "Dark blue con"),
+    (614, "Light blue con"),
+    (615, "Green con"),
+    (616, "Damage dealt"),
+    (617, "Damage received"),
+    (618, "Healing"),
+    (619, "Health"),
+    (620, "Power"),
+    (621, "Active effect"),
+    (622, "Debuff"),
+    (623, "NPC"),
+    (624, "Player"),
+    (625, "Pet"),
+    (626, "Mercenary"),
+    (627, "PvP"),
+    (628, "Spell merchant"),
+    (629, "Smith"),
+    (630, "Merchant"),
+    (631, "Banker"),
+    (632, "Trainer"),
+    (633, "Coach"),
+    (634, "Quest giver"),
+    (635, "Say"),
+    (636, "Tells"),
+    (637, "Group"),
+    (638, "Guild"),
+    (639, "Shouts"),
+    (640, "Combat"),
+    (641, "Loot"),
+    (642, "Rolls"),
+    (643, "Experience"),
+    (644, "System"),
+    (645, "Raid"),
     (12, "Level of Detail"),
     (13, "Brightness"),
     (14, "Frame Rate Limit"),
@@ -3651,6 +3708,8 @@ const SLOW_UNFOCUSED: i32 = 82;
 /// What a category's page says beside its Back legend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
+    ColorVision,
+    CustomColors,
     None,
     Movement,
     /// what Character Reflections needs, or does, while it is chosen
@@ -3737,11 +3796,12 @@ const F_MERCS: &[&str] = &["Mercenaries"];
 /// been used (`folder_shown`)
 const F_TOUCH: &[&str] = &["Touch Screen"];
 const F_SYSTEM: &[&str] = &["System"];
+const F_ACCESS: &[&str] = &["Accessibility"];
 
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 40] = [
+const ALL_CATEGORIES: [Category; 46] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3827,6 +3887,12 @@ const ALL_CATEGORIES: [Category; 40] = [
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
+    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 606, 607, 608], note: Note::ColorVision, folder: F_ACCESS },
+    Category { name: "Custom Con Colors", items: &[610, 611, 612, 613, 614, 615], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Combat", items: &[616, 617, 618, 619, 620, 621, 622], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Names", items: &[623, 624, 625, 626, 627], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Map", items: &[628, 629, 630, 631, 632, 633, 634], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Chat", items: &[635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645], note: Note::CustomColors, folder: F_ACCESS },
 ];
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 
@@ -4167,6 +4233,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
     let c = crate::settings::client();
     let on_off = |on: bool| wide(vui.words.get(if on { 551 } else { 552 }, vui.language));
     Some(match item {
+        i if crate::accessibility::Vision::item(i) => wide(c.vision.value(i)),
         12 => on_off(c.lod),
         14 => wide(match crate::settings::frame_rate() {
             FrameRate::Thirty => "30",
@@ -4366,6 +4433,9 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
 /// The colour an Extended row's value is drawn in, none for the windows'
 /// own: a Number Colors row's colour (Default none).
 fn value_paint(item: i32) -> Option<[f32; 4]> {
+    if crate::accessibility::Vision::item(item) {
+        return crate::accessibility::current().swatch(item);
+    }
     // a Minimap Colors row's too (petition 3092)
     if let Some(row) = crate::minimapcolor::row_of_item(item) {
         return crate::numcolor::swatch(crate::settings::client().minimap_colors[row]);
@@ -6781,6 +6851,47 @@ mod tests {
     /// aside; the rows whose own label holds them first; a long list says
     /// how many more.
     #[test]
+    fn accessibility_controls_and_custom_swatches_work_from_extended() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::accessibility::{MODE, CONTRAST, FIRST_COLOR, FIRST_CUE, Cue};
+        use crate::settings;
+        settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        let mut press = |w: &mut WndOptions, o: &mut GameOptions, k| {
+            w.key(&vui, &mut r, o, k, 0, &mut Vec::new(), &mut Vec::new());
+        };
+        press(&mut w, &mut o, key::CROSS);
+        go(&mut w, &vui, &mut o, "Color Vision");
+        assert_eq!(w.item, MODE);
+        assert_eq!(value_text(&vui, MODE), Some(wide("Off")));
+        assert_eq!(path_of(MODE).as_deref(), Some("Extended > Accessibility > Color Vision"));
+        for label in ["Protanopia", "Deuteranopia", "Tritanopia", "Custom", "Off"] {
+            press(&mut w, &mut o, key::RIGHT);
+            assert_eq!(value_text(&vui, MODE), Some(wide(label)));
+        }
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!(w.item, CONTRAST);
+        assert!(settings::client().vision.contrast);
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::LEFT);
+        assert_eq!(w.item, FIRST_CUE);
+        assert!(!settings::client().vision.cue(Cue::Con));
+        go(&mut w, &vui, &mut o, "Custom Con Colors");
+        let before = value_paint(FIRST_COLOR).unwrap();
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!(value_text(&vui, MODE), Some(wide("Custom")));
+        assert_ne!(value_paint(FIRST_COLOR), Some(before));
+        assert_eq!(value_paint(FIRST_COLOR), settings::client().vision.color(crate::accessibility::Ink::RedCon));
+        settings::testing::reset(false);
+    }
+
+    #[test]
     fn search_rows_hold_every_word() {
         crate::settings::testing::reset(false);
         let shadows = search_rows("SHADOWS");
@@ -6820,7 +6931,7 @@ mod tests {
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let tops = top_folders();
-        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System"], "nine folders, each a thing on screen or a kind of play");
+        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System", "Accessibility"]);
         // the folders' window holds them and, a row clear, the legend
         assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 4, wide(EXTENDED)), "the folders' window (and Search)");
         let bottom = |w: &Window| w.top_left()[1] + w.size[1];
@@ -7053,7 +7164,7 @@ mod tests {
             );
             for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
                 let c = category(i);
-                assert!(c.items.len() <= 9 || c.name == "Chat Tabs", "{}: {} rows", c.name, c.items.len());
+                assert!(c.items.len() <= 9 || matches!(c.name, "Chat Tabs" | "Custom Chat"), "{}: {} rows", c.name, c.items.len());
             }
         }
         crate::settings::testing::reset(false);
@@ -7559,6 +7670,12 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let by_name = |n: &str| CATEGORIES.iter().position(|c| c.name == n).unwrap();
         for (page, kind) in [
+            ("Color Vision", Note::ColorVision),
+            ("Custom Con Colors", Note::CustomColors),
+            ("Custom Combat", Note::CustomColors),
+            ("Custom Names", Note::CustomColors),
+            ("Custom Map", Note::CustomColors),
+            ("Custom Chat", Note::CustomColors),
             ("Multi-boxing", Note::Reads),
             ("Size & Opacity", Note::Reads),
             ("Touch Layout", Note::TouchLayout),
@@ -7587,7 +7704,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 20 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 26 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

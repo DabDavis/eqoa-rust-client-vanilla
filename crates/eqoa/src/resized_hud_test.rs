@@ -7,6 +7,54 @@ use std::time::Duration;
 type Size = (u32, u32);
 type Rect = [f32; 4];
 
+#[test]
+#[ignore = "manual real-disc offline GPU, color vision menu and HUD"]
+fn offline_color_vision() {
+    use crate::pointer::key;
+    use crate::settings;
+    let (lib, source, out) = offline_assets();
+    settings::testing::reset(false);
+    hudlayout::testing_reset();
+    settings::set_ui_mode(false).unwrap();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.target_info = Some(2);
+    p.rings.con = Some(0);
+    let mut world = World::new(lib, &source, &mut p);
+    let mut capture = |p: &mut Play, size: Size, file: &str| {
+        for _ in 0..12 { world.frame(p, size); }
+        let image = world.pixels(p, size);
+        crate::texpack::write_png(&out.join(file), size.0, size.1, &image).unwrap();
+    };
+    let size = (960, 540);
+    capture(&mut p, size, "original.png");
+    let mut opts = settings::client();
+    opts.vision.change(crate::accessibility::MODE, 1);
+    opts.vision.contrast = true;
+    opts.combat_text = crate::damage::Layout::Split;
+    settings::set_client(opts);
+    p.damage.add_row(-120, 1, None, 1.0);
+    p.damage.add_row(120, 1, None, 1.0);
+    capture(&mut p, size, "controller.png");
+    settings::set_ui_mode(true).unwrap();
+    capture(&mut p, (640, 480), "pc.png");
+    p.open_options();
+    assert_eq!(p.mode, 34);
+    let press = |p: &mut Play, k| {
+        p.panel_key(k, true);
+        p.panel_key(k, false);
+    };
+    for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] { press(&mut p, k); }
+    // Search follows the last folder even when Touch or Mercenaries is hidden.
+    for _ in 0..12 { press(&mut p, key::DOWN); }
+    for k in [key::UP, key::CROSS, key::CROSS, key::RIGHT] { press(&mut p, k); }
+    capture(&mut p, (640,480), "color-vision.png");
+    assert_eq!(settings::client().vision.value(crate::accessibility::MODE), "Deuteranopia");
+    for k in [key::TRIANGLE, key::DOWN, key::CROSS, key::RIGHT] { press(&mut p, k); }
+    capture(&mut p, size, "custom.png");
+    assert_eq!(settings::client().vision.value(crate::accessibility::MODE), "Custom");
+}
+
 // Keep one static world, camera and GPU for every input and timed observation.
 // This also makes the terrain behind each chat pane a stable pixel reference.
 struct World {

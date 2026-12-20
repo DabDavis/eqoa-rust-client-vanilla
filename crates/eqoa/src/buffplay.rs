@@ -109,6 +109,7 @@ impl Play {
         let lines = self.buff_lines();
         let pieces = self.buffs.pieces(vui, &lines, crate::settings::pet_effects(), [0.0; 2]);
         crate::hud::draw_fx_pieces(vui, r, &pieces, 1.0);
+        crate::hud::draw_effect_marks(r, self.buffs.marks());
         if crate::settings::buff_timers() {
             crate::hud::draw_icon_times(r, &self.buffs.timers(), crate::hud::IconTimes::Buffs);
         }

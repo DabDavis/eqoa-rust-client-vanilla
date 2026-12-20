@@ -511,7 +511,13 @@ fn draw_row(vui: &Vui, ui: &mut UiRaster, r: [i32; 4], row: &Row) {
     for (v, image, top, h) in bars(row, bar[1]) {
         let w = ((bar[2] - bar[0]) as f32 * v as f32 / 255.0).round() as i32;
         if w > 0 {
-            vui.stretch_blit_ex(ui, image, [bar[0], top], [w, h], 3, 1.0);
+            use crate::accessibility::Ink;
+            let ink = if image == 7 { Ink::Health } else { Ink::Power };
+            if let Some(color) = crate::accessibility::current().color(ink) {
+                ui.solid(3, color, corners([bar[0], top, bar[0]+w, top+h]));
+            } else {
+                vui.stretch_blit_ex(ui, image, [bar[0], top], [w, h], 3, 1.0);
+            }
         }
     }
 }
