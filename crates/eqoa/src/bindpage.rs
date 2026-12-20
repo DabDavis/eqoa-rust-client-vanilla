@@ -13,7 +13,8 @@
 //! back, as the window does with the rest.
 //!
 //! A pointer: a row's words select it, a cell its column too, and the
-//! selection already there is ✕; while a key is awaited any click gives up.
+//! selection already there is ✕. Clear key (□) empties the selected keyboard
+//! cell. While a key is awaited a click anywhere else gives up.
 //!
 //! The macros (`binds::Macro`, `macros`) have a page of their own, Macros,
 //! on the Options window's menu (`macropage`; the user, 2026-11-10: "lets
@@ -62,6 +63,8 @@ const KEY_X: i32 = 280;
 const KEY_W: i32 = 110;
 const PAD_X: i32 = 138;
 const PAD_W: i32 = 90;
+/// Row hits are nonnegative. The footer button acts on the selected cell.
+const CLEAR_KEY: i32 = -1;
 /// A held direction repeats after this long, then this often (ms).
 const REPEAT_AFTER: i64 = 400;
 const REPEAT_EVERY: i64 = 90;
@@ -142,6 +145,10 @@ impl ControlsPage {
             }
             return false;
         }
+        if k == key::SQUARE || (self.capture.is_none() && matches!(k, 113 | 81)) {
+            self.clear_key(cues);
+            return false;
+        }
         if self.capture.is_some() {
             // △ (or Escape, which the window hands on as 27) gives up
             if matches!(k, 27 | 132) {
@@ -173,6 +180,19 @@ impl ControlsPage {
             _ => {}
         }
         false
+    }
+
+    fn clear_key(&mut self, cues: &mut Vec<i32>) {
+        if self.col != 0 || !Self::bindable(self.row, self.col) {
+            return;
+        }
+        let mut b = crate::settings::binds();
+        if b.clear_key_profile(self.row as usize, binds::pc_shortcuts()) {
+            crate::settings::set_binds(b);
+            self.capture = None;
+            self.note = Some("Key cleared.".into());
+            cues.push(13);
+        }
     }
 
     /// Up or down a row, sound 11, or 9 at an end.
@@ -269,6 +289,10 @@ impl ControlsPage {
             cues.push(8);
             return;
         }
+        if c == Column::Keyboard && b.field_of(phys) == binds::bit_index(crate::input::bit::SQUARE) {
+            self.clear_key(cues);
+            return;
+        }
         if c != Column::Pad {
             return;
         }
@@ -301,13 +325,16 @@ impl ControlsPage {
         cues.push(13);
     }
 
-    /// A pointer at frame point `p`: the keys to press. While a key is
-    /// awaited a click gives up (△).
+    /// While waiting for a key, only Clear key takes precedence over cancel.
     pub fn point(&mut self, p: [f32; 2]) -> Vec<i32> {
+        let hit = self.hits.at(p);
+        if hit == Some(CLEAR_KEY) {
+            return vec![key::SQUARE];
+        }
         if self.capture.is_some() {
             return vec![key::TRIANGLE];
         }
-        let Some(h) = self.hits.at(p) else { return Vec::new() };
+        let Some(h) = hit else { return Vec::new() };
         let (entry, part) = (h / 4, h % 4);
         let mut keys = crate::pointer::steps(self.row, entry, key::UP, key::DOWN);
         if let Some(c) = match part {
@@ -372,7 +399,7 @@ impl ControlsPage {
             let mut kt = if waiting(Column::Keyboard) {
                 "Press a key".to_string()
             } else {
-                b.profile_key(entry as usize, pc).filter(|s| !s.is_empty()).map_or_else(|| "-".to_string(), binds::display)
+                b.profile_key(entry as usize, pc).filter(|s| !s.is_empty()).map_or_else(|| "Unbound".to_string(), binds::display)
             };
             // A long chord can wrap past this single-line cell. Keep its
             // base key visible and spell out the selected binding below.
@@ -436,8 +463,16 @@ impl ControlsPage {
         };
         w.text_box(vui, r, &wide(&help), 40, list_end, width - 80, 2, UI_COLORS[0], 2);
         w.text_box(vui, r, &wide(&window_keys(&b)), 40, list_end + 2, width - 80, 2, UI_COLORS[1], 0);
-        let legend = format!("|x Change   |V|v Keyboard, Controller   |t {}", vui.words.get(217, vui.language));
-        w.text(vui, r, &wide(&legend), 40, rows - 1, UI_COLORS[0], 0);
+        let legend = format!("|x Change   |V|v Column   |t {}", vui.words.get(217, vui.language));
+        let clear_x = width - 40 - KEY_W;
+        w.text_box(vui, r, &wide(&legend), 40, rows - 1, clear_x - 56, 1, UI_COLORS[0], 0);
+        if self.col == 0 && Self::bindable(self.row, self.col)
+            && b.profile_key(self.row as usize, pc).is_some_and(|s| !s.is_empty())
+        {
+            w.draw_frame(vui, r, clear_x, rows - 1, KEY_W, 1, 0x40);
+            w.text_box(vui, r, &wide("|s Clear key"), clear_x, rows - 1, KEY_W, 1, UI_COLORS[1], 8);
+            self.hits.push(rows_rect(w, vui, r, clear_x + 20, rows - 1, KEY_W - 20, 1), CLEAR_KEY);
+        }
     }
 }
 
@@ -515,7 +550,7 @@ pub fn window_keys(b: &binds::Binds) -> String {
         if ids.contains(&"attack") && binds::space_is_jumps(b) {
             v.push(binds::display("space"));
         }
-        if v.is_empty() { "-".into() } else { v.join(", ") }
+        if v.is_empty() { "Unbound".into() } else { v.join(", ") }
     };
     format!(
         "In a window:  |x {}   |t {}   |s {}\n|c {}   |8 {}   |( {}",
@@ -798,8 +833,63 @@ mod tests {
         assert_eq!(page.row, defaults());
     }
 
+    #[test]
+    fn clear_key_button_distinguishes_minus_and_works_during_capture() {
+        use crate::pointer::testing::Said;
+        testing::reset(false);
+        let vui = vui();
+        let mut w = window();
+        let mut page = ControlsPage::default();
+        let mut cues = Vec::new();
+        page.key(key::CROSS, true, 0, &mut cues);
+        page.capture_key(&vui, "-", &mut cues);
+        let mut text = Said::default();
+        page.draw(&vui, &mut text, &mut w, &mut cues);
+        assert!(text.0.iter().any(|s| s == "-"));
+        assert!(text.0.iter().any(|s| s.contains("Clear key")));
+        let clear = page.hits.middle_of(CLEAR_KEY).unwrap();
+        assert_eq!(page.point(clear), vec![key::SQUARE]);
+        page.key(key::CROSS, true, 0, &mut cues);
+        drawn(&mut page, &mut w);
+        assert_eq!(page.capture, Some(Column::Keyboard));
+        for k in page.point(clear) {
+            page.key(k, true, 0, &mut cues);
+        }
+        assert_eq!(page.capture, None);
+        assert_eq!(page.note.as_deref(), Some("Key cleared."));
+        assert_eq!(settings::binds().alias("-"), binds::Alias::Nothing);
+        let mut text = Said::default();
+        page.draw(&vui, &mut text, &mut w, &mut cues);
+        assert!(text.0.iter().any(|s| s == "Unbound"));
+        assert!(page.hits.middle_of(CLEAR_KEY).is_none());
+        assert!(page.point(clear).is_empty());
+        testing::reset(false);
+    }
+
+    #[test]
+    fn clear_key_is_only_for_the_selected_keyboard_cell() {
+        testing::reset(false);
+        let mut w = window();
+        let mut cues = Vec::new();
+        let mut page = ControlsPage { row: binds::row_named("talk").unwrap() as i32, col: 1, ..Default::default() };
+        for (row, col) in [(page.row, 1), (defaults(), 0)] {
+            (page.row, page.col) = (row, col);
+            drawn(&mut page, &mut w);
+            assert!(page.hits.middle_of(CLEAR_KEY).is_none());
+            page.key(key::SQUARE, true, 0, &mut cues);
+            assert!(settings::binds().is_default());
+        }
+        page.row = 0;
+        page.key(113, true, 0, &mut cues); // Q on the title screen
+        assert_eq!(settings::binds().alias("w"), binds::Alias::Nothing);
+        page.key(key::CROSS, true, 0, &mut cues);
+        page.capture_key(&vui(), "q", &mut cues);
+        assert_eq!(settings::binds().alias("q"), binds::Alias::To("w"), "Q stays bindable");
+        testing::reset(false);
+    }
+
     /// A pointer: a row's words select it, a cell its column, the selection
-    /// already there is ✕; while a key is awaited, any click gives up. The
+    /// already there is ✕; while a key is awaited, a click outside cancels. The
     /// control: with no rows drawn nothing is hit.
     #[test]
     fn a_pointer_on_the_controls() {
