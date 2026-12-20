@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Mouseover casting from the bars
+
+- Mouseover Casting: a spell you click on a bar now goes to your target. Before,
+  a groupmate or pet drawn behind the bar on screen could be taken as the one
+  under your mouse. Mouseover casting from your keys works as before.
+
 ## 2026-12-20 · Group target keys
 
 - Target: group 2 to group 5 now always pick the members in the order the group

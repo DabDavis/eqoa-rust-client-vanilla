@@ -1658,6 +1658,11 @@ thread_local! {
     /// camera angle): the ray's pitch, what was picked, and the creatures
     /// nearest the cursor with how each was or was not met.
     static LAST_PICK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Set while a click or tap on the game's windows is handled
+    /// (`Play::point`): an ability it uses was pressed on a bar, with the
+    /// pointer on the bar, so Mouseover Casting does not read whoever is drawn
+    /// under the bar as the friend under the mouse (Live 6292).
+    static CLICK_CAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How far a body's node box (`node_box`) is grown before the mouse picks
@@ -7903,7 +7908,7 @@ impl Play {
     pub fn mouseover_target(&self, a: &net::dump::Ability) -> Option<u32> {
         use crate::settings::MouseoverCast;
         let order = crate::settings::mouseover_cast();
-        if order == MouseoverCast::Off || !crate::settings::pc_mode() || !crate::autocast::mouseover(a) {
+        if order == MouseoverCast::Off || !crate::settings::pc_mode() || !crate::autocast::mouseover(a) || CLICK_CAST.with(|f| f.get()) {
             return None;
         }
         let (at, (vp, size)) = (self.pointer?, self.pointer_view?);
@@ -7963,6 +7968,13 @@ impl Play {
     }
 
     pub fn point(&mut self, c: crate::mouse::Click, size: (u32, u32), finger: bool) -> bool {
+        CLICK_CAST.with(|f| f.set(true));
+        let took = self.point_windows(c, size, finger);
+        CLICK_CAST.with(|f| f.set(false));
+        took
+    }
+
+    fn point_windows(&mut self, c: crate::mouse::Click, size: (u32, u32), finger: bool) -> bool {
         use crate::hudlayout::{Beyond, Piece, local_point};
         use crate::mouse::Click;
         // a mouse means a keyboard beside it (the edit boxes' compact face,
@@ -16477,6 +16489,12 @@ mod commands {
         set(MouseoverCast::MouseoverFirst, true);
         assert_eq!(p.mouseover_target(&heal), Some(pet), "the pet under the mouse");
         assert_eq!(p.mouseover_target(&bolt), None, "the control: a harm goes at the target");
+        // a click on a bar (Live 6292): the pointer is on the bar, not on
+        // whoever is drawn under it
+        CLICK_CAST.with(|f| f.set(true));
+        assert_eq!(p.mouseover_target(&heal), None, "a bar clicked: the target");
+        CLICK_CAST.with(|f| f.set(false));
+        assert_eq!(p.mouseover_target(&heal), Some(pet), "a key again: the pet under the mouse");
         // a friend's utility spell too (petition 3350), never one on a creature
         let utility = |name: &str, desc: &str| net::dump::Ability { id: 11, scope: 1, name: name.into(), desc: desc.into(), ..Default::default() };
         for (name, desc) in [("Superior Invisibility", "Target, invis, 10min"), ("Levitate", "Target, Levitate, 10min"), ("Illusion: Dwarf", "Target, Dwarf form, Faction Change, 10min")] {
