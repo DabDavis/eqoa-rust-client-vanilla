@@ -63,10 +63,10 @@ impl Mode {
 // The presets use luminance as well as hue. Cues carry the same information
 // even where six difficulty levels cannot be distinguished by color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Paint { White, Silver, Gold, Amber, Peach, Coral, Rose, Pink, Lilac, Violet, Blue, Sky, Cyan, Aqua, Mint, Lime, Yellow, Sand, Red, Green }
+enum Paint { White, Silver, Gold, Amber, Peach, Coral, Rose, Pink, Lilac, Violet, Blue, Sky, Cyan, Aqua, Mint, Lime, Yellow, Sand, Red, Green, Berry, Teal }
 
 use Paint::*;
-const SWATCHES: [(Paint, &str, [u8; 3]); 20] = [
+const SWATCHES: [(Paint, &str, [u8; 3]); 22] = [
     (White,"White",[255,255,255]), (Silver,"Silver",[182,193,201]),
     (Gold,"Gold",[255,213,79]), (Amber,"Amber",[255,166,48]),
     (Peach,"Peach",[255,198,155]), (Coral,"Coral",[255,133,104]),
@@ -77,6 +77,7 @@ const SWATCHES: [(Paint, &str, [u8; 3]); 20] = [
     (Mint,"Mint",[144,255,195]), (Lime,"Lime",[196,246,104]),
     (Yellow,"Yellow",[255,245,112]), (Sand,"Sand",[255,231,181]),
     (Red,"Red",[255,95,95]), (Green,"Green",[74,227,108]),
+    (Berry,"Berry",[230,90,130]), (Teal,"Teal",[0,174,168]),
 ];
 
 type Scheme = [Paint; COUNT];
@@ -362,6 +363,27 @@ mod tests {
         assert_ne!(marks(&vision,Effect::Other),marks(&vision,Effect::Debuff));
         vision.cues[Cue::Effects as usize] = Some(false);
         assert!(marks(&vision,Effect::Debuff).is_empty());
+    }
+
+    #[test]
+    fn darker_swatches_wrap_and_round_trip_by_name() {
+        let mut c = ClientOptions::default();
+        let hit = FIRST_COLOR + Ink::Hit as i32;
+        let heal = FIRST_COLOR + Ink::Heal as i32;
+        c.vision.change(hit,-1); // White wraps to the last swatch.
+        assert_eq!(c.vision.value(hit),"Teal");
+        c.vision.change(hit,-1);
+        c.vision.load("color.heal","Teal");
+        assert_eq!(c.vision.value(hit),"Berry");
+        assert_eq!(c.vision.rgb(Ink::Hit),Some([230,90,130]));
+        assert_eq!(c.vision.rgb(Ink::Heal),Some([0,174,168]));
+        assert_eq!(c.vision.swatch(heal),c.vision.color(Ink::Heal));
+        let saved = c.to_text();
+        assert!(saved.contains("vision.color.hit=Berry\n"));
+        assert!(saved.contains("vision.color.heal=Teal\n"));
+        assert_eq!(ClientOptions::from_text(&saved).vision,c.vision);
+        c.vision.change(heal,1);
+        assert_eq!(c.vision.value(heal),"White");
     }
 
     #[test]
