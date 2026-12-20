@@ -176,8 +176,8 @@
 //!   (the sizes, the edge and every move back, by ✕, left or right). Since
 //!   2026-11-14 they are all Touch Controls' (Size & Look, Layout);
 //! - Camera: Camera Distance (a slider: the follow orbit's zoom-out ceiling,
-//!   8 to 50, `camstyle`), Camera Turn Speed (a slider: how fast the stick
-//!   and the keys turn the view, 25% to 300% of the game's speed,
+//!   8 to 50, `camstyle`), 3rd Person Turn Speed and 1st Person Turn Speed
+//!   (stick and keyboard, each 25% to 300% of the game's speed,
 //!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
 //!   default; On: the player's own arms, weapon and lower body drawn in
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
@@ -1154,8 +1154,8 @@ impl WndOptions {
     /// stops at its end with sound 9. Items from 12 on are the client's
     /// Extended rows (`EXTENDED_ITEMS`): Level of Detail, Screen Shake (18),
     /// Capture Controller (19) and Sound in Background (21) turn over,
-    /// Brightness (13), Fog (20), Camera Distance (15) and Camera Turn Speed
-    /// (17) step as a volume does (stopping at their ends with sound 9),
+    /// Brightness (13), Fog (20), Camera Distance (15) and both turn speeds
+    /// step as a volume does (stopping at their ends with sound 9),
     /// Frame Rate (14) goes round 30, 60 and the display's, Controller Focus
     /// (16) round its seven and Ability Bars (22) round 2, 3 and 4 as Battle
     /// Music goes round its tracks; NPC/PC Display (23) steps by eights from
@@ -1825,8 +1825,8 @@ impl WndOptions {
                     61 => slide(&mut c.touch_opacity, TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX, TOUCH_OPACITY_STEP),
                     62 => slide(&mut c.touch_edge, 0, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP),
                     15 => slide(&mut c.camera_distance, CAMERA_MIN, CAMERA_MAX, CAMERA_STEP),
-                    17 => {
-                        let t = &mut c.camera_turn;
+                    THIRD_PERSON_TURN | FIRST_PERSON_TURN => {
+                        let t = if self.item == FIRST_PERSON_TURN { &mut c.first_person_turn } else { &mut c.third_person_turn };
                         if (d < 0 && *t > TURN_MIN) || (d > 0 && *t < TURN_MAX) {
                             *t = (*t as i32 + d.signum() * TURN_STEP as i32).clamp(TURN_MIN as i32, TURN_MAX as i32) as u16;
                             cues.push(11);
@@ -3032,7 +3032,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SHOW_FPS, "Show FPS"),
     (15, "Camera Distance"),
     (16, "Controller Focus"),
-    (17, "Camera Turn Speed"),
+    (THIRD_PERSON_TURN, "3rd Person Turn Speed"),
+    (FIRST_PERSON_TURN, "1st Person Turn Speed"),
     (18, "Screen Shake"),
     (19, "Capture Controller"),
     (20, "Fog"),
@@ -3607,6 +3608,9 @@ const CHAT_WAKE_ON_MESSAGE: i32 = 248;
 const CHAT_TEXT_SIZE: i32 = 249;
 /// A/D Keys' item (petition 2909). 250, as Interface Size's 240s.
 const AD_KEYS: i32 = 250;
+/// Third person keeps the original shared slider's item.
+const THIRD_PERSON_TURN: i32 = 17;
+const FIRST_PERSON_TURN: i32 = 506;
 /// First Person Body's item (Heirloom ticket 4021: "see your arms and
 /// weapons in first person"), on Gameplay's Camera page: the player's own
 /// body drawn in first person, its head left out (`play::fp_body_geometry`).
@@ -3800,7 +3804,7 @@ const ALL_CATEGORIES: [Category; 40] = [
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
     // Gameplay
     // First Person Body (Heirloom ticket 4021) under Screen Shake
-    Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
+    Category { name: "Camera", items: &[15, THIRD_PERSON_TURN, FIRST_PERSON_TURN, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
     Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
     // the Music Player (2026-12-19): the disc's music in the zone's place
@@ -4436,7 +4440,8 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
         13 => (c.brightness as f32 / BRIGHTNESS_STEPS as f32, None),
         20 => (c.fog as f32 / crate::fog::STEPS as f32, None),
         15 => (at(c.camera_distance as f32, CAMERA_MIN as f32, CAMERA_MAX as f32), None),
-        17 => (at(c.camera_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
+        THIRD_PERSON_TURN => (at(c.third_person_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
+        FIRST_PERSON_TURN => (at(c.first_person_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
         23 => (at(c.entity_slots as f32, ENTITY_SLOTS_GAME as f32, ENTITY_SLOTS_MAX as f32), Some(c.entity_slots as u16)),
         24 => (at(c.entity_view as f32, ENTITY_VIEW_GAME as f32, ENTITY_VIEW_MAX as f32), Some(c.entity_view)),
         27 => name_distance_slider(&c),
@@ -5236,7 +5241,7 @@ mod tests {
     /// stops at its last with sound 9, Triangle goes back to the categories
     /// and from them to the menu. Each row's left and right as it was on the
     /// one page: Level of Detail turns over, Brightness, Fog, Camera Distance
-    /// and Camera Turn Speed stop at their ends with sound 9, Frame Rate goes
+    /// and both turn speeds stop at their ends with sound 9, Frame Rate goes
     /// round from the platform's; Triangle on the menu puts them back; Save
     /// Changes keeps them, and the game's, where nothing was kept before (the
     /// control).
@@ -5987,7 +5992,7 @@ mod tests {
             assert_eq!((c.touch_stick, c.touch_buttons, c.touch_edge, c.touch_moves), (100, 100, 0, [[0; 2]; 3]), "back ({k})");
             assert_eq!((c.touch_opacity, c.touch_low_start, cues.last()), (200, true, Some(&8)), "opacity and layout left, its sound ({k})");
         }
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake
+        // Camera: Camera Distance, both turn speeds, Screen Shake
         goto!(15);
         assert_eq!(w.item, 15, "Camera, Camera Distance");
         for _ in 0..15 {
@@ -5995,23 +6000,34 @@ mod tests {
         }
         assert_eq!(settings::client().camera_distance, 50, "11 to 50 in 13 steps of 3");
         assert_eq!(&cues[cues.len() - 3..], &[11, 9, 9]);
-        goto!(17);
-        assert_eq!(w.item, 17, "Camera Turn Speed");
-        assert_eq!(settings::camera_turn(), 100, "the game's");
-        for _ in 0..9 {
-            press(&mut w, &mut o, key::RIGHT, &mut cues);
-        }
-        assert_eq!(settings::camera_turn(), 300, "100 to 300 in 8 steps of 25");
-        assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
-        for _ in 0..10 {
+        for item in [THIRD_PERSON_TURN, FIRST_PERSON_TURN] {
+            goto!(item);
+            let speed = || {
+                let c = settings::client();
+                if item == FIRST_PERSON_TURN { c.first_person_turn } else { c.third_person_turn }
+            };
+            assert_eq!(speed(), 100, "changing third person leaves first person at the default");
+            for _ in 0..9 {
+                press(&mut w, &mut o, key::RIGHT, &mut cues);
+            }
+            assert_eq!(speed(), 300, "100 to 300 in 8 steps of 25");
+            assert_eq!(slider_at(item), Some((1.0, None)));
+            assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
+            if item == FIRST_PERSON_TURN {
+                assert_eq!(settings::client().third_person_turn, 25);
+                assert_eq!(slider_at(THIRD_PERSON_TURN), Some((0.0, None)));
+            }
+            for _ in 0..10 {
+                press(&mut w, &mut o, key::LEFT, &mut cues);
+            }
+            assert_eq!(speed(), 50);
             press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(speed(), 25, "one more step to quarter speed");
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(speed(), 25);
+            assert_eq!(slider_at(item), Some((0.0, None)));
+            assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
         }
-        assert_eq!(settings::camera_turn(), 50, "the previous minimum");
-        press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(settings::camera_turn(), 25, "one more step to quarter speed");
-        press(&mut w, &mut o, key::LEFT, &mut cues);
-        assert_eq!(settings::camera_turn(), 25);
-        assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
         goto!(18);
         assert_eq!(w.item, 18, "Screen Shake");
         assert!(settings::screen_shake(), "the game's shake");
@@ -6604,11 +6620,11 @@ mod tests {
             // Graphics > World: Fog (its first row) a step down
             .chain(downs(world - display))
             .chain([key::CROSS, key::LEFT, key::TRIANGLE, key::TRIANGLE])
-            // Gameplay > Camera: Camera Turn Speed (its second row) a step up
+            // Gameplay > Camera: third person a step up, first person a step down
             .chain(downs(gameplay))
             .chain([key::CROSS])
             .chain(downs(turn))
-            .chain([key::CROSS, key::DOWN, key::RIGHT, key::TRIANGLE, key::TRIANGLE, key::TRIANGLE])
+            .chain([key::CROSS, key::DOWN, key::RIGHT, key::DOWN, key::LEFT, key::TRIANGLE, key::TRIANGLE, key::TRIANGLE])
             // Save Changes (past Controls and Macros), Yes
             .chain([key::DOWN, key::DOWN, key::DOWN, key::CROSS, key::LEFT, key::CROSS])
             .collect();
@@ -6620,7 +6636,7 @@ mod tests {
             w.draw(&vui, &mut NullRaster, &o, &mut ups);
         }
         let kept = String::from_utf8(testing::kept("client.opt").unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=4\ncamera_distance=11\ncamera_turn=125\nfog=4\n");
+        assert_eq!(kept, "lod=on\nbrightness=4\ncamera_distance=11\ncamera_turn=125\nfirst_person_turn=75\nfog=4\n");
         assert_eq!(GameOptions::from_card(&testing::kept("game.opt").unwrap()).unwrap().auto_attack, 1);
         testing::reset(false);
     }
@@ -7005,7 +7021,7 @@ mod tests {
             assert_eq!(
                 of(&["Gameplay"]),
                 vec![
-                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
+                    ("Camera", vec!["Camera Distance", "3rd Person Turn Speed", "1st Person Turn Speed", "Screen Shake", "First Person Body"]),
                     ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                     ("Music Player", vec!["Music Player", "Track", "Shuffle", "Repeat"]),
@@ -7390,20 +7406,22 @@ mod tests {
         let left = w.window2.top_left()[0] as f32;
         let frame = left + (width - 176) as f32;
         let slider = left + (width - 180) as f32;
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake, First Person Body
-        assert_eq!(w.point(label(&w, 2)), vec![key::DOWN, key::DOWN], "Screen Shake's label");
+        // Camera: Camera Distance, two turn speeds, Screen Shake, First Person Body
+        assert_eq!(w.point(label(&w, 3)), vec![key::DOWN; 3], "Screen Shake's label");
         assert_eq!(w.point(label(&w, 0)), vec![key::RIGHT], "Camera Distance's, selected: stepped on");
         // Camera Distance at 11 of 8..50: its knob near the left end
         assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::RIGHT]);
         assert_eq!(w.point([slider + 2.0, y(&w, 0)]), vec![key::LEFT]);
-        // Camera Turn Speed at 100 of 25..300: three steps from the left
-        assert_eq!(w.point([slider + 70.0, y(&w, 1)]), down(1, key::RIGHT));
-        assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
-        assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");
-        assert_eq!(w.point([frame + 20.0, y(&w, 2)]), down(2, key::LEFT));
-        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "First Person Body's value (ticket 4021)");
-        assert!(w.point([frame + 110.0, y(&w, 4)]).is_empty(), "the row under the last: nothing");
-        assert!(w.point([slider + 70.0, y(&w, 5)]).is_empty(), "the legend's row: nothing");
+        // Both speeds at 100 of 25..300: three steps from the left
+        for row in [1, 2] {
+            assert_eq!(w.point([slider + 70.0, y(&w, row)]), down(row as usize, key::RIGHT));
+            assert_eq!(w.point([slider + 2.0, y(&w, row)]), down(row as usize, key::LEFT));
+        }
+        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "Screen Shake's value");
+        assert_eq!(w.point([frame + 20.0, y(&w, 3)]), down(3, key::LEFT));
+        assert_eq!(w.point([frame + 110.0, y(&w, 4)]), down(4, key::RIGHT), "First Person Body's value (ticket 4021)");
+        assert!(w.point([frame + 110.0, y(&w, 5)]).is_empty(), "the row under the last: nothing");
+        assert!(w.point([slider + 70.0, y(&w, 6)]).is_empty(), "the legend's row: nothing");
         // Movement & Travel: A/D Keys' value (petition 2909)
         go(&mut w, &vui, &mut o, "Movement & Travel");
         assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "A/D Keys' value");

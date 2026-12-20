@@ -7,7 +7,7 @@
 //! not keep: it has no server select). The client does the same with the
 //! options it shows, and keeps its own beside them in `client.opt`: the
 //! Options window's Extended page (Level of Detail, Brightness, Frame Rate,
-//! Camera Distance, Camera Turn Speed, and each window's Controller Focus by its place among the
+//! Camera Distance, first and third person turn speeds, and each window's Controller Focus by its place among the
 //! client's windows open, `multibox`), which the game does not have; and in `keys.opt` the
 //! Controls page's keys and buttons (`binds`), per device as the card keeps
 //! every option, not per character. `server.opt` holds the title's Network
@@ -1227,7 +1227,7 @@ pub const CAMERA_MIN: u8 = 8;
 pub const CAMERA_MAX: u8 = 50;
 pub const CAMERA_STEP: u8 = 3;
 
-/// The Extended page's Camera Turn Speed, in percent of the game's own
+/// The Extended page's two turn speeds, in percent of the game's own
 /// (`camstyle::turn_speed`). The slider steps by 25 percentage points.
 pub const TURN_MIN: u16 = 25;
 pub const TURN_MAX: u16 = 300;
@@ -1443,8 +1443,10 @@ pub struct ClientOptions {
     /// (the game options' 3rd Person Camera: Follow, petition 2909),
     /// `CAMERA_MIN` to `CAMERA_MAX`
     pub camera_distance: u8,
-    /// Camera Turn Speed: percent of the game's, `TURN_MIN` to `TURN_MAX`
-    pub camera_turn: u16,
+    /// 3rd Person Turn Speed for both orbits and Follow, in percent.
+    pub third_person_turn: u16,
+    /// 1st Person Turn Speed at eye height, in percent.
+    pub first_person_turn: u16,
     /// Screen Shake: the camera shaken as the game shakes it (the spell
     /// effects' shake events, `camstyle::screen_shake`), or never
     pub screen_shake: bool,
@@ -2532,7 +2534,8 @@ impl Default for ClientOptions {
             frame_rate: None,
             show_fps: false,
             camera_distance: crate::camstyle::FOLLOW_MAX_DISTANCE as u8,
-            camera_turn: TURN_GAME,
+            third_person_turn: TURN_GAME,
+            first_person_turn: TURN_GAME,
             screen_shake: true,
             ad_turn: false,
             first_person_body: false,
@@ -2711,7 +2714,7 @@ impl Default for ClientOptions {
 }
 
 impl ClientOptions {
-    /// `client.opt`: a line a setting, `name=value`; Camera Turn Speed and
+    /// `client.opt`: a line a setting, `name=value`; 3rd Person Turn Speed and
     /// Fog only when they are not the game's, Screen Shake only when off, a
     /// window's Controller Focus as `controller.<window>` (from 1) only when
     /// it is not Auto, a window's Slow in Background as
@@ -2747,8 +2750,13 @@ impl ClientOptions {
         if self.show_fps {
             s.push_str("show_fps=on\n");
         }
-        if self.camera_turn != TURN_GAME {
-            s.push_str(&format!("camera_turn={}\n", self.camera_turn));
+        // Keep the old shared key for third person. A different first-person
+        // speed needs its own line even when it's the default 100%.
+        if self.third_person_turn != TURN_GAME {
+            s.push_str(&format!("camera_turn={}\n", self.third_person_turn));
+        }
+        if self.first_person_turn != self.third_person_turn {
+            s.push_str(&format!("first_person_turn={}\n", self.first_person_turn));
         }
         if self.fog != crate::fog::GAME {
             s.push_str(&format!("fog={}\n", self.fog));
@@ -3349,6 +3357,7 @@ impl ClientOptions {
     pub fn from_text(s: &str) -> ClientOptions {
         let mut c = ClientOptions::default();
         let (mut old_size, mut stick, mut buttons) = (None, None, None);
+        let mut first_person_turn = None;
         let ranged = |v: &str, lo: u8, hi: u8| v.parse::<u8>().ok().filter(|t| (lo..=hi).contains(t));
         for line in s.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -3386,9 +3395,13 @@ impl ClientOptions {
                         c.camera_distance = d;
                     }
                 }
-                ("camera_turn", v) => {
+                (key @ ("camera_turn" | "first_person_turn"), v) => {
                     if let Some(t) = v.parse::<u16>().ok().filter(|t| (TURN_MIN..=TURN_MAX).contains(t)) {
-                        c.camera_turn = t;
+                        if key == "camera_turn" {
+                            c.third_person_turn = t;
+                        } else {
+                            first_person_turn = Some(t);
+                        }
                     }
                 }
                 ("fog", v) => {
@@ -3863,6 +3876,8 @@ impl ClientOptions {
                 _ => {}
             }
         }
+        // A shared speed from an older client seeds both sliders on load.
+        c.first_person_turn = first_person_turn.unwrap_or(c.third_person_turn);
         c.touch_stick = stick.or(old_size).unwrap_or(c.touch_stick);
         c.touch_buttons = buttons.or(old_size).unwrap_or(c.touch_buttons);
         // Older profiles omitted dimensions for a detached pane. Snapshot
@@ -4342,11 +4357,6 @@ pub fn set_platform_rate(r: FrameRate) {
 /// The follow orbit's zoom-out ceiling now (Camera Distance).
 pub fn camera_distance() -> f32 {
     client().camera_distance as f32
-}
-
-/// The camera's turn now, in percent of the game's (Camera Turn Speed).
-pub fn camera_turn() -> u16 {
-    client().camera_turn
 }
 
 /// Fog now, 0 (off) to `fog::STEPS`, the game's at `fog::GAME`.
@@ -5738,7 +5748,7 @@ mod tests {
         let none = game_options();
         assert_eq!(none, GameOptions { compact: 1, ..Default::default() });
         let o = changed();
-        let mine = ClientOptions { lod: false, brightness: 8, frame_rate: Some(FrameRate::Sixty), camera_distance: 50, camera_turn: 175, ..Default::default() };
+        let mine = ClientOptions { lod: false, brightness: 8, frame_rate: Some(FrameRate::Sixty), camera_distance: 50, third_person_turn: 175, first_person_turn: 25, ..Default::default() };
         set_client(mine);
         assert!(save(&o));
         CLIENT.with(|c| c.set(None));
@@ -5868,8 +5878,10 @@ mod tests {
             ClientOptions { lod: false, brightness: 0, frame_rate: Some(FrameRate::Thirty), camera_distance: 8, ..Default::default() },
             ClientOptions { lod: true, brightness: 10, frame_rate: Some(FrameRate::Display), camera_distance: 50, ..Default::default() },
             ClientOptions { show_fps: true, ..Default::default() },
-            ClientOptions { camera_turn: TURN_MIN, ..Default::default() },
-            ClientOptions { camera_turn: TURN_MAX, ..Default::default() },
+            ClientOptions { third_person_turn: TURN_MIN, ..Default::default() },
+            ClientOptions { third_person_turn: TURN_MAX, ..Default::default() },
+            ClientOptions { first_person_turn: TURN_MIN, ..Default::default() },
+            ClientOptions { first_person_turn: TURN_MAX, ..Default::default() },
             ClientOptions { controller: std::array::from_fn(|k| Focus::ALL[k % Focus::ALL.len()]), ..Default::default() },
             ClientOptions { screen_shake: false, capture: true, ..Default::default() },
             ClientOptions { fog: 0, ..Default::default() },
@@ -5959,7 +5971,7 @@ mod tests {
             assert!(ClientOptions::from_text(bad).loading_longer, "{bad}: Longer, the default");
         }
         assert_eq!(ClientOptions::default().to_text(), "lod=on\nbrightness=5\ncamera_distance=11\n", "no Frame Rate until one is chosen, no game's turn, no window's Auto");
-        assert_eq!(ClientOptions { camera_turn: 250, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ncamera_turn=250\n");
+        assert_eq!(ClientOptions { third_person_turn: 250, first_person_turn: 250, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ncamera_turn=250\n");
         assert_eq!(
             ClientOptions { screen_shake: false, capture: true, ..Default::default() }.to_text(),
             "lod=on\nbrightness=5\ncamera_distance=11\nscreen_shake=off\ncapture_controller=on\n",
@@ -5969,11 +5981,17 @@ mod tests {
         let odd = ClientOptions::from_text("brightness=11\nlod=maybe\nframe_rate=120\ncamera_distance=51\nwhat=ever\nnoise\ncontroller.0=pad1\ncontroller.17=pad1\ncontroller.2=pad5\ncontroller.x=off");
         assert_eq!(odd, ClientOptions::default());
         assert_eq!(ClientOptions::from_text("camera_distance=7").camera_distance, 11);
-        for bad in ["camera_turn=24", "camera_turn=301", "camera_turn=fast", "camera_turn=-100"] {
-            assert_eq!(ClientOptions::from_text(bad).camera_turn, TURN_GAME, "{bad}: the game's");
+        let turns = |text: &str| {
+            let c = ClientOptions::from_text(text);
+            (c.third_person_turn, c.first_person_turn)
+        };
+        for bad in ["24", "301", "fast", "-100"] {
+            assert_eq!(turns(&format!("camera_turn={bad}")), (TURN_GAME, TURN_GAME));
+            assert_eq!(turns(&format!("camera_turn=75\nfirst_person_turn={bad}")), (75, 75));
         }
-        assert_eq!(ClientOptions::from_text("camera_turn=25").camera_turn, 25);
-        assert_eq!(ClientOptions::from_text("camera_turn=300").camera_turn, 300);
+        assert_eq!(turns("camera_turn=25"), (25, 25));
+        assert_eq!(turns("camera_turn=300"), (300, 300));
+        assert_eq!(turns("first_person_turn=25\ncamera_turn=150"), (150, 25));
         let two = ClientOptions::from_text("controller.2=pad3\ncontroller.16=window");
         assert_eq!((two.controller[1], two.controller[15], two.controller[0]), (Focus::Pad(3), Focus::Window, Focus::Auto));
         for bad in ["fog=11", "fog=-1", "fog=thick"] {
