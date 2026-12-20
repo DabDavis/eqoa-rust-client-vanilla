@@ -2292,6 +2292,24 @@ mod tests {
         assert!(text.contains("key.map=y\n") && text.contains("button.map=r3\n"), "{text}");
     }
 
+    #[test]
+    fn f2_rebound_to_group_cycle_does_not_also_toggle_freecam() {
+        let cycle = row_named("cycle_target").unwrap();
+        let camera = row_named("freecam").unwrap();
+        for pc in [false, true] {
+            let mut b = Binds::default();
+            assert_eq!(b.bind_key_profile(cycle, "f2", pc), Moved::Swapped(camera));
+            let b = Binds::from_text(&b.to_text());
+            let mut edge = KeyEdge { pc_mode: pc, ..Default::default() };
+            for (row, key, action) in [(cycle, "f2", "`"), (camera, "`", "f2")] {
+                assert_eq!(b.profile_key(row, pc), Some(key));
+                for (down, repeat) in [(true, false), (true, true), (false, false)] {
+                    assert_eq!(edge.key(key, down, repeat, false, &b), Some(Sent::Key(action.into())));
+                }
+            }
+        }
+    }
+
     /// Moving a row: to a free key it goes there and its key is free; to
     /// another row's it swaps; onto itself nothing. A shifted alternate goes
     /// with its row.

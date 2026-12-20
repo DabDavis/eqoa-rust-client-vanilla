@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Group targeting
+
+- When a selected group member leaves view and comes back, the target panel
+  shows them again without another click or press of L1.
+
 ## 2026-12-19 · Clear a key in Controls
 
 - In **Options > Controls**, highlight a **Keyboard** cell and click **Clear key**.
