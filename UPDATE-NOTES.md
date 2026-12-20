@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Clear a key in Controls
+
+- In **Options > Controls**, highlight a **Keyboard** cell and click **Clear key**.
+  You can also press Square (Q by default) before starting a rebind.
+  Back out one screen and choose **Save Changes** to keep it.
+- Empty keyboard cells now say **Unbound**. A dash (`-`) means the minus key is assigned.
+
 ## 2026-12-19 · A music player for the game's soundtrack
 
 - New: **Extended > Gameplay > Music Player**. Turn it on and listen to any of
