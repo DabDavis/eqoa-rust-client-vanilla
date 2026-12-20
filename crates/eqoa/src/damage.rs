@@ -270,6 +270,7 @@ impl Damage {
     /// the 24 slots, answering for an entity with an actor.
     pub fn step(&mut self, now_ms: i64, find: impl Fn(u32) -> Option<Target>) -> Vec<Shown> {
         const BOUNCE: [f32; 3] = [0.8, 1.0, 1.25];
+        let vision = crate::accessibility::current();
         let dt = self.delta(now_ms);
         self.dt = dt;
         let mut out = Vec::new();
@@ -288,7 +289,9 @@ impl Damage {
             n.time += dt * 1.1;
             let mut at = Vec3::from(e.pos) + Vec3::from(n.offset);
             at.y += (n.time * 3.1415 * 0.7).sin() * BOUNCE[n.slot as usize];
-            let color = if let Some([r, g, b]) = n.rgb {
+            let color = if let Some(color) = vision.combat(n.amount, n.z != 0) {
+                color
+            } else if let Some([r, g, b]) = n.rgb {
                 [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
             } else if n.amount > 0 {
                 [0.0, 1.0, 0.0, 1.0]
@@ -324,7 +327,8 @@ impl Damage {
     /// `rand()`s are the game's, a frame each). Where they go on the screen
     /// is `place`'s, every frame drawn, so a number keeps to its creature
     /// while the view and the creature move between the game's frames.
-    pub fn frame(&mut self, tex: Option<usize>, now_ms: i64, view_proj: Mat4, find: impl Fn(u32) -> Option<Target>) {
+    pub fn frame(&mut self, tex: Option<usize>, white: Option<usize>, now_ms: i64, view_proj: Mat4, find: impl Fn(u32) -> Option<Target>) {
+        let vision = crate::accessibility::current();
         let shown = self.step(now_ms, find);
         self.laid.clear();
         self.step_rows(self.dt);
@@ -334,7 +338,9 @@ impl Damage {
         for k in 0..self.rows.len() {
             let r = self.rows[k];
             let mut quads = Vec::new();
-            draw_row(&mut quads, tex, r.amount, row_color(&r), r.time, r.size);
+            let color = vision.combat(r.amount, r.side != 0).unwrap_or_else(|| row_color(&r));
+            draw_row(&mut quads, tex, r.amount, color, r.time, r.size);
+            decorate(&mut quads, white, r.amount, &vision);
             self.laid_rows.push((r.side, r.lift, quads));
         }
         for s in shown {
@@ -343,6 +349,7 @@ impl Damage {
             }
             let mut quads = Vec::new();
             self.draw(&mut quads, tex, [0.0, 0.0], s.amount, s.color, s.time, s.size);
+            decorate(&mut quads, white, s.amount, &vision);
             self.laid.push(Laid { defender: s.defender, rel: s.at - s.from, at: s.at, quads });
         }
     }
@@ -419,7 +426,9 @@ impl Damage {
         } else {
             1.0
         };
-        let shake = if t < 0.6 { 1.0 - t / 0.6 } else { 0.0 };
+        let vision = crate::accessibility::current();
+        let steady = vision.contrast || vision.cue(crate::accessibility::Cue::Signs);
+        let shake = if !steady && t < 0.6 { 1.0 - t / 0.6 } else { 0.0 };
         let a = a.clamp(0.0, 1.0);
         let text = amount.wrapping_abs().to_string();
         let len = text.len() as f32;
@@ -436,6 +445,44 @@ impl Damage {
             }
             out.push(Quad { tex, blend: 3, pos: q, uv, color: [col[0], col[1], col[2], a], clip: None });
             p[0] += scale * 10.0;
+        }
+    }
+}
+
+/// The disc's damage texture only supplies digits. Use the UI's white texel
+/// for a sign and a dark backing, in the same space and fade as the digits.
+fn decorate(digits: &mut Vec<Quad>, white: Option<usize>, amount: i32, vision: &crate::accessibility::Vision) {
+    let sign = amount != 0 && vision.cue(crate::accessibility::Cue::Signs);
+    if !sign && !vision.contrast { return; }
+    let (Some(tex), Some(first)) = (white, digits.first().copied()) else { return };
+    let scale = (first.pos[2][1] - first.pos[0][1]) / 24.0;
+    let [x,y] = first.pos[0];
+    let dx = if sign { 6.0 * scale } else { 0.0 };
+    let right = digits.last().unwrap().pos[2][0] + dx;
+    for digit in digits.iter_mut() {
+        for p in &mut digit.pos { p[0] += dx; }
+    }
+    let rect = |l,t,r,b,color| Quad {
+        tex, blend: 3, pos: [[l,t],[r,t],[r,b],[l,b]], uv: [[0.5;2];4], color, clip: None,
+    };
+    let left = x - dx;
+    let mid = y + 12.0*scale;
+    if vision.contrast {
+        let bg = [0.0,0.0,0.0,first.color[3]];
+        digits.insert(0, rect(left-scale, y, right+scale, y+24.0*scale, bg));
+    }
+    if sign {
+        let mark = |s: f32, c| {
+            let radius = (5.0+s)*scale;
+            let thick = (1.4+s)*scale;
+            let center = left+5.0*scale;
+            [rect(center-radius,mid-thick,center+radius,mid+thick,c),
+             rect(center-thick,mid-radius,center+thick,mid+radius,c)]
+        };
+        for (s,c) in [(1.0,[0.0,0.0,0.0,first.color[3]]),(0.0,first.color)] {
+            let [h,v] = mark(s,c);
+            digits.push(h);
+            if amount > 0 { digits.push(v); }
         }
     }
 }
@@ -500,6 +547,37 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_signs_and_backing_follow_both_layouts() {
+        use crate::settings;
+        settings::testing::reset(false);
+        let mut c = settings::client();
+        c.vision.contrast = true;
+        settings::set_client(c);
+        let mut d = Damage::default();
+        let target = |_| Some(Target { pos: [0.0,0.0,0.2], slot4: None });
+        d.frame(Some(1), Some(2), 0, Mat4::IDENTITY, target);
+        d.add(7, -120, 0);
+        d.add_row(120, 1, None, 1.0);
+        d.frame(Some(1), Some(2), 33, Mat4::IDENTITY, target);
+        let hit = &d.laid[0].quads;
+        let heal = &d.laid_rows[0].2;
+        for q in [hit,heal] {
+            assert_eq!(q.iter().filter(|d| d.tex == 1).count(), 3);
+            assert_eq!(q[0].color[..3], [0.0;3]);
+            assert_eq!(q[0].tex, 2);
+            assert!(q.iter().all(|d| d.color[3] == q[0].color[3]));
+        }
+        assert_eq!((hit.len(),heal.len()),(6,8), "backing, three digits and outlined minus or plus");
+        assert_eq!(hit[1].color[..3], c.vision.color(crate::accessibility::Ink::Hit).unwrap()[..3]);
+        assert_eq!(heal[1].color[..3], c.vision.color(crate::accessibility::Ink::Heal).unwrap()[..3]);
+        c.vision.contrast = false;
+        settings::set_client(c);
+        d.frame(Some(1),Some(2),66,Mat4::IDENTITY,target);
+        assert_eq!((d.laid[0].quads.len(), d.laid_rows[0].2.len()), (3,3));
+        settings::testing::reset(false);
+    }
+
+    #[test]
     fn numbers_cycle_their_bounce_and_the_list_holds_32() {
         let mut d = Damage::default();
         for k in 0..5 {
@@ -525,14 +603,14 @@ mod tests {
     fn split_rows_stack_beside_the_player_and_hold_40() {
         let mut d = Damage::default();
         let none = |_: u32| None::<Target>;
-        d.frame(Some(1), 0, Mat4::IDENTITY, none);
+        d.frame(Some(1), None, 0, Mat4::IDENTITY, none);
         d.add_row(-47, 0, None, 1.0);
-        d.frame(Some(1), 100, Mat4::IDENTITY, none);
+        d.frame(Some(1), None, 100, Mat4::IDENTITY, none);
         d.add_row(-52, 0, None, 1.0);
         d.add_row(-22, 1, None, 1.0);
         d.add_row(96, 1, None, 1.0);
         for k in 0..4 {
-            d.frame(Some(1), 200 + k * 33, Mat4::IDENTITY, none);
+            d.frame(Some(1), None, 200 + k * 33, Mat4::IDENTITY, none);
         }
         // the classic list is untouched: none over a creature, nothing placed
         assert!(d.active.is_empty() && d.laid.is_empty());
@@ -560,7 +638,7 @@ mod tests {
         }
         // the column stays put while numbers come and go
         d.add_row(-5, 0, None, 1.0);
-        d.frame(Some(1), 340, Mat4::IDENTITY, none);
+        d.frame(Some(1), None, 340, Mat4::IDENTITY, none);
         assert_eq!(d.row_quads(0).unwrap().0.pos, lcol.pos);
         // 40 at most, the oldest giving way
         for k in 0..50 {
@@ -570,7 +648,7 @@ mod tests {
         assert_eq!(d.rows[0].amount, -11, "the first 10 given way");
         // and all gone after their 1.3 s
         for k in 0..60 {
-            d.frame(Some(1), 400 + k * 33, Mat4::IDENTITY, none);
+            d.frame(Some(1), None, 400 + k * 33, Mat4::IDENTITY, none);
         }
         assert!(d.rows.is_empty() && d.row_quads(0).unwrap().1.is_empty() && d.row_quads(1).unwrap().1.is_empty());
     }
@@ -727,7 +805,7 @@ mod tests {
             let mut d = Damage::default();
             d.add_sized(3, -8, 0, None, size);
             for f in 0..30 {
-                d.frame(Some(7), 1000 + f * 33, vp, find);
+                d.frame(Some(7), None, 1000 + f * 33, vp, find);
             }
             let q = d.place(vp, (640, 448), |id| find(id).map(|t| t.pos));
             assert_eq!(q.len(), 1, "one digit, past its shake");
@@ -771,7 +849,7 @@ mod tests {
         for t in [1000, 1033, 1067, 1100] {
             let shown = a.step(t, find);
             drawn = a.quads(&shown, vp, (640, 448), 7);
-            b.frame(Some(7), t, vp, find);
+            b.frame(Some(7), None, t, vp, find);
             placed = b.place(vp, (640, 448), |id| find(id).map(|t| t.pos));
         }
         assert_eq!(drawn.len(), 2, "two digits");
@@ -809,8 +887,8 @@ mod tests {
         was.add(3, -42, 0);
         now.add(3, -42, 0);
         for t in [1000, 1033] {
-            was.frame(Some(7), t, vp, at(1.0));
-            now.frame(Some(7), t, vp, at(1.5));
+            was.frame(Some(7), None, t, vp, at(1.0));
+            now.frame(Some(7), None, t, vp, at(1.5));
         }
         let here = |x: f32| move |id: u32| at(x)(id).map(|t| t.pos);
         let ran = was.place(vp, (640, 448), here(1.5));

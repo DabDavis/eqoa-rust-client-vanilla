@@ -32,6 +32,8 @@ pub struct HudState {
     pub chat_open: bool,
     /// The target's name when it is a creature (`GetTargetName` answering 0).
     pub target_name: Option<String>,
+    /// The target's known difficulty band, independent of disposition and level.
+    pub target_con: Option<u8>,
     /// The target's level, drawn after "Target" (Live petition 5130): only a
     /// creature's, only on a server that offered it (`Session::con_level_offer`)
     /// with Extended's Target Level on; `None` is the game's box.
@@ -307,6 +309,12 @@ fn draw_health_number(ui: &mut UiRaster, n: &HealthNumber) {
     let scale = NUMBER_H / font.height.max(1) as f32;
     let w = font.string_width(&s) as f32 * scale;
     let (x, y) = (n.at[0] as f32 - w / 2.0, n.at[1] as f32 - NUMBER_H / 2.0);
+    let vision = crate::accessibility::current();
+    if vision.contrast || vision.cue(crate::accessibility::Cue::Meters) {
+        use crate::ui::Layout;
+        let (l,t,r,b) = (x-1.0,y,x+w+1.0,y+NUMBER_H);
+        ui.solid(3, [0.0,0.0,0.0,1.0], [[l,t],[r,t],[r,b],[l,b]]);
+    }
     ui.ui.text_scaled(f, x + 1.0, y + 1.0, scale, [0.0, 0.0, 0.0, 0.85], &s);
     ui.ui.text_scaled(f, x, y, scale, [1.0; 4], &s);
 }
@@ -376,7 +384,9 @@ pub fn pet_effects_pieces(vui: &Vui, at: [i32; 2], icons: &[u32]) -> Vec<FxPiece
 /// The row drawn: each piece's texels over its rectangle, in floats (half the
 /// strip's size falls between the frame's pixels), as `Blit` draws them.
 fn draw_pet_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], icons: &[u32]) {
-    draw_fx_pieces(vui, ui, &pet_effects_pieces(vui, at, icons), 1.0);
+    let pieces = pet_effects_pieces(vui, at, icons);
+    draw_fx_pieces(vui, ui, &pieces, 1.0);
+    draw_effect_marks(ui, pieces.iter().filter(|p| matches!(p.art, FxArt::Icon(_))).map(|p| (p.r, crate::accessibility::Effect::Other)));
 }
 
 /// Group Effects (jibrish, 2026-11-22: "add very small / tiny icon versions
@@ -428,17 +438,18 @@ fn bar_effects_pieces(at: [i32; 2], slots: usize, icons: &[u32], compact: bool) 
 fn draw_member_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], status: usize, fx: &[MemberFx], timers: bool) -> Vec<FxPiece> {
     let icons: Vec<u32> = fx.iter().map(|e| e.icon).collect();
     let pieces = member_effects_pieces(at, status, &icons);
-    draw_tiny_pieces(vui, ui, &pieces, fx, timers);
+    draw_tiny_pieces(vui, ui, &pieces, fx, timers, crate::accessibility::Effect::Other);
     pieces
 }
 
 /// Tiny icons' `pieces` drawn (a member's, the target box's): each one's
 /// translucent tile, the icons whole, then with `timers` their times.
-fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool) {
+fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool, effect: crate::accessibility::Effect) {
     for p in pieces {
         ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [p.r[2] as i32, p.r[3] as i32], 3, MEMBER_FX_SHADE);
     }
     draw_fx_pieces(vui, ui, pieces, 1.0);
+    draw_effect_marks(ui, pieces.iter().map(|p| (p.r,effect)));
     if timers {
         draw_icon_times(ui, &member_fx_times(pieces, fx), IconTimes::Tiny);
     }
@@ -559,6 +570,17 @@ fn draw_member_fx_name(vui: &Vui, r: &mut UiRaster, cell: [f32; 4], name: &str, 
     vui.blit_frame(r, at, [w, h], &fp, 3, 1.0, true);
     vui.draw_string_ex(r, &name, at[0] + 10, at[1] + 5, [1.0, 1.0, 0.0, 1.0], true);
     vui.draw_string_ex(r, &left, at[0] + w - 10 - lw, at[1] + 5, [1.0; 4], true);
+}
+
+pub fn draw_effect_marks(ui: &mut UiRaster, marks: impl Iterator<Item=([f32;4],crate::accessibility::Effect)>) {
+    use crate::ui::Layout;
+    let vision = crate::accessibility::current();
+    if !vision.cue(crate::accessibility::Cue::Effects) { return; }
+    for (at, effect) in marks {
+        crate::accessibility::effect_mark(&vision, effect, at, |[x,y,w,h],color| {
+            ui.solid(3, color, [[x,y],[x+w,y],[x+w,y+h],[x,y+h]]);
+        });
+    }
 }
 
 /// Pieces of an effects' row drawn (the pet's, `buffwnd`'s), each at `alpha`.
@@ -1089,7 +1111,29 @@ impl Hud {
         let has = s.target_name.is_some();
         self.glow0_on = if has { 1 } else { -1 };
         let name = wide(s.target_name.as_deref().unwrap_or(""));
-        vui.draw_word_ex(ui, 408, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        let vision = crate::accessibility::current();
+        // A con prefix in the scrolling name would vanish on long names.
+        // Keep the band stationary and leave room for the server's level.
+        let con = vision.con_label(s.target_con.filter(|_| has));
+        if let Some(label) = con {
+            let target = vui.words.get(408, vui.language);
+            let mut title = wide(&format!("{target} [{label}]"));
+            if let Some(level) = s.target_level {
+                let level = wide(&target_level_text(vui.words.get(503, vui.language), level));
+                let available = TARGET_NAMEPLATE_WIDTH - vui.string_width(ui, &level) - 4;
+                if vui.string_width(ui, &title) > available {
+                    title = wide(&format!("[{label}]"));
+                    if vui.string_width(ui, &title) > available { title = wide(label); }
+                }
+            }
+            if vision.contrast {
+                let h = vui.font_height(ui);
+                vui.fill_rectangle(ui, [p, [p[0]+TARGET_NAMEPLATE_WIDTH,p[1]+h]], [0.0,0.0,0.0,1.0]);
+            }
+            vui.draw_string_ex(ui, &title, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        } else {
+            vui.draw_word_ex(ui, 408, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        }
         // a server's: the level, "Level" (word 503) and the number, ending
         // where the bar under it ends (Live petition 5130)
         if let (Some(level), true) = (s.target_level, has) {
@@ -1139,7 +1183,7 @@ impl Hud {
         // beside its con, as a member's bar carries its tiny icons
         let pieces = target_effects_pieces(at, s);
         if !pieces.is_empty() {
-            draw_tiny_pieces(vui, ui, &pieces, &s.target_effects, crate::settings::buff_timers());
+            draw_tiny_pieces(vui, ui, &pieces, &s.target_effects, crate::settings::buff_timers(), crate::accessibility::Effect::Debuff);
             if let Some(f) = self.fx_point {
                 let ui = &*ui;
                 if let Some((r, name, left)) = member_fx_at(&pieces, &s.target_effects, f, |q| ui.ui.placed(q)) {
@@ -1284,6 +1328,30 @@ pub fn draw_gauge(vui: &Vui, ui: &mut dyn Raster, bar: i32, frame: i32, at: [i32
     let inset = if bar == 152 { [3, 1] } else { [2, 2] };
     let at = [at[0] + inset[0], at[1] + inset[1]];
     let size = [(fill.uv1[0] as f32 * v) as i32, -1];
+    if matches!(bar, 7 | 9) {
+        use crate::accessibility::{Cue, Ink};
+        let vision = crate::accessibility::current();
+        let [x,y] = at;
+        let [w,h] = fill.uv1;
+        if let Some(color) = vision.color(if bar == 7 { Ink::Health } else { Ink::Power }) {
+            vui.fill_rectangle(ui, [at, [x+w, y+h]], [0.025, 0.035, 0.055, 1.0]);
+            let width = size[0].clamp(0,w);
+            if width > 0 {
+                vui.fill_rectangle(ui, [at, [x+width, y+h]], color);
+            }
+        } else {
+            vui.blit_ex_size(ui, fill.x00, at, size, 3, alpha, 0);
+        }
+        // Power carries three divisions. Health carries a number where allowed.
+        if bar == 9 && vision.cue(Cue::Meters) {
+            for i in 1..4 {
+                let t = x + i*w/4;
+                vui.fill_rectangle(ui, [[t,y], [t+1,y+h]], [0.0,0.0,0.0,1.0]);
+                vui.fill_rectangle(ui, [[t+1,y], [t+2,y+2]], [1.0;4]);
+            }
+        }
+        return;
+    }
     vui.blit_ex_size(ui, fill.x00, at, size, 3, alpha, 0);
 }
 

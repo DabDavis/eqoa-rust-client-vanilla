@@ -89,6 +89,9 @@ pub fn holds(focus: &Focus, e: Option<(&str, u8, i64)>, world: i64) -> bool {
 /// Each of the game's con colours (`rings::CON_COLORS`) as a text colour; none
 /// known, white.
 pub fn con_color(con: Option<u8>) -> [f32; 4] {
+    if let Some(c) = con.and_then(crate::accessibility::con).and_then(|i| crate::accessibility::current().color(i)) {
+        return c;
+    }
     match con.and_then(|c| crate::rings::CON_COLORS.get(c as usize)) {
         Some(&[r, g, b]) => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0],
         None => WHITE,
@@ -170,17 +173,19 @@ pub fn draw(ui: &mut UiRaster, s: &Shown) {
     if s.power.is_some() {
         r[3] += (POWER_H + 1) as f32;
     }
-    ui.solid(3, BACK, corners(r));
+    use crate::accessibility::Ink;
+    let vision = crate::accessibility::current();
+    ui.solid(3, if vision.contrast { [0.0, 0.0, 0.0, 1.0] } else { BACK }, corners(r));
     let (b, fill) = bar(s.hp);
     ui.solid(3, BAR_BACK, corners(b));
     if fill > b[0] {
-        ui.solid(3, BAR_FILL, corners([b[0], b[1], fill, b[3]]));
+        ui.solid(3, vision.color(Ink::Health).unwrap_or(BAR_FILL), corners([b[0], b[1], fill, b[3]]));
     }
     if let Some(power) = s.power {
         let (p, fill) = power_bar(power);
         ui.solid(3, BAR_BACK, corners(p));
         if fill > p[0] {
-            ui.solid(3, POWER_FILL, corners([p[0], p[1], fill, p[3]]));
+            ui.solid(3, vision.color(Ink::Power).unwrap_or(POWER_FILL), corners([p[0], p[1], fill, p[3]]));
         }
     }
     if let Some(font) = ui.assets.font {
@@ -201,7 +206,8 @@ pub fn draw(ui: &mut UiRaster, s: &Shown) {
             text(ui, r[2] - 4.0 - w, ty(0), WHITE, &t);
         }
         // the name, cut to the window's width
-        let mut name: Vec<char> = s.name.chars().collect();
+        let label = vision.target(s.con, &s.name);
+        let mut name: Vec<char> = label.as_deref().unwrap_or(&s.name).chars().collect();
         while !name.is_empty() && width(ui, &wide(&name.iter().collect::<String>())) > (WIDTH - 8) as f32 {
             name.pop();
         }

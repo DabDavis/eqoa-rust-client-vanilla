@@ -181,10 +181,34 @@ or a browser (each described where it lives below):
   **Combat** (Casting & Targeting, Attacks & Weapons, the folder Damage Numbers with
   Number Sizes and Number Colors, DPS Meter), **Gameplay** (Camera, Movement & Travel,
   Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
-  screen is used, `touch::used`) and **System** (Updates & Loading, Saving & Sharing with
+  screen is used, `touch::used`), **Accessibility** (Color Vision and five Custom pages)
+  and **System** (Updates & Loading, Saving & Sharing with
   Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
+- **Color vision** (Extended > Accessibility, `accessibility.rs`). Colorblind Mode
+  offers Off, Protanopia, Deuteranopia, Tritanopia and Custom. High Contrast
+  adds brighter HUD colors and dark backings to combat numbers and chat.
+  With the mode Off, High Contrast has its own palette. The world stays as it was.
+  Each visual cue has Auto (on with a palette or High Contrast), On and Off.
+  To restore the original display, choose Off for the mode and High Contrast
+  and return individual cues to Auto. Save Changes keeps the settings for this window.
+  The first custom edit starts from the displayed palette (Protanopia when both
+  options are off). Further edits use the saved Custom palette. Swatch names
+  and colors appear together. The original Number Colors and Minimap Colors
+  choices are retained and return when the accessibility palettes are off.
+  - Con labels use the six original color names on the target and focus.
+    A label appears only for a known con. Combat signs mark damage with a
+    minus and healing with a plus in both layouts. Bar markers show health
+    percentages where allowed and quarter marks on power gauges.
+  - Name tags distinguish PC, NPC, Pet, Merc and PvP. Minimap symbols include
+    B for banker, M for merchant, S for spell merchant, F for forge (smith),
+    T for trainer, C for coach and ! for quest giver.
+  - A plus marks a removable effect, a minus a known target debuff and a square
+    an effect whose type is unspecified. No effect is classified by its name.
+  - Chat uses S for say, T for tell, G for group, U for guild, R for raid,
+    ! for shout, C for combat, L for loot, # for rolls, X for experience
+    and * for system. Links are underlined. Copying and clicking use the original text.
 - **The Music Player** (the owner's of 2026-12-19, "a mp3 player that plays the discs songs";
   Extended > Gameplay > Music Player, off until turned on; `jukebox.rs`): every music track on the
   player's own disc (`\BGM\*.BGM`, its voice folders aside, and `\MUSIC\MUSIC0`, `MUSIC1`) by name,

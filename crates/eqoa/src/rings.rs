@@ -199,13 +199,17 @@ impl<M: Model> Track<M> {
         }
         let t = self.t - f(0.2);
         let t2 = t * t;
+        let tint = con.and_then(|k| {
+            let ink = crate::accessibility::con(k)?;
+            crate::accessibility::current().rgb(ink).or_else(|| CON_COLORS.get(k as usize).copied())
+        });
         // the rings' alpha from the clock; the first material's colour eased
         // toward the con colour, once for each of its layers
         for (i, mat) in self.layers.iter_mut().enumerate() {
             for c in mat.iter_mut() {
                 c[3] = byte(t2 * f(255.0));
                 if i == 0 {
-                    if let Some(w) = con.and_then(|k| CON_COLORS.get(k as usize)).filter(|_| step) {
+                    if let Some(w) = tint.filter(|_| step) {
                         for (k, &w) in w.iter().enumerate() {
                             let want = F::<M>::from_int(w as i32) / f(255.0);
                             self.color[k] += (want - self.color[k]) * f(0.05);
@@ -599,9 +603,10 @@ mod tests {
     /// billboard keeps them facing the camera. SKIPs without the disc.
     #[test]
     fn the_rings_sprite_off_the_disc() {
-        let iso_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let iso_path = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso"));
         let Ok(mut disc) = iso::Iso::open(&iso_path) else {
-            eprintln!("SKIP: no run/eqoa.iso");
+            eprintln!("SKIP: no disc at EQOA_ISO or run/eqoa.iso");
             return;
         };
         let mut lib = esf::Library::new();

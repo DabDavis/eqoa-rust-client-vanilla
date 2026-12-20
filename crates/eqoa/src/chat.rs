@@ -89,6 +89,7 @@ impl Channel {
 /// existing history, including tabs which are currently hidden.
 #[derive(Clone, Debug)]
 struct Message {
+    channel: Kind,
     text: Vec<u16>,
     color: [f32; 4],
     time: u32,
@@ -100,6 +101,8 @@ struct Message {
 
 #[derive(Clone, Debug, Default)]
 pub struct ChatLine {
+    // Kept separately from the UTF-16 text and from the age flag (kind).
+    channel: Option<Kind>,
     pub text: Vec<u16>,
     pub color: [f32; 4],
     /// 1 while it is fresh (`Age` clears it after 20 s).
@@ -187,7 +190,7 @@ impl ChatText {
 
     pub fn reset(&mut self) {
         self.messages.clear();
-        self.lines = (0..LINES).map(|_| ChatLine { text: Vec::new(), color: [1.0; 4], kind: 0, time: 0, seq: 0, links: Vec::new(), name: None }).collect();
+        self.lines = (0..LINES).map(|_| ChatLine { text: Vec::new(), color: [1.0; 4], kind: 0, time: 0, seq: 0, links: Vec::new(), name: None, channel: None }).collect();
         self.head = 0;
         self.tail = 0;
     }
@@ -228,7 +231,7 @@ impl ChatText {
     /// `AddText`: wraps at the width, at most 63 characters a line, at the
     /// last space when there is one; a continuation line starts with a
     /// space. `width` measures a run of text in the font. (The game's lines
-    /// all come through `add_text_named`, links or none.)
+    /// all come through `add_channel`, links or none.)
     #[cfg(test)]
     pub fn add_text(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32) {
         self.add_text_linked(s, c, now, width, &[]);
@@ -246,9 +249,14 @@ impl ChatText {
     /// `add_text_linked` for a line with its speaker's name (`speaker`, the
     /// client's): its place in `s` (UTF-16 units), kept on the line's first row
     /// (`ChatLine::name`) where the row holds it whole.
+    #[cfg(test)]
     pub fn add_text_named(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
-        self.wrap(s, c, now, width, links, name);
-        self.remember(Message { text: s.to_vec(), color: c, time: now, links: links.to_vec(), name, end_seq: self.seq });
+        self.add_channel(s, c, now, width, links, name, kind_of(&String::from_utf16_lossy(s), c));
+    }
+
+    fn add_channel(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>, channel: Kind) {
+        self.wrap(s, c, now, width, links, name, channel);
+        self.remember(Message { text: s.to_vec(), color: c, time: now, links: links.to_vec(), name, channel, end_seq: self.seq });
     }
 
     fn remember(&mut self, message: Message) {
@@ -264,13 +272,13 @@ impl ChatText {
         self.reset();
         self.width = width - 30;
         for mut m in messages {
-            self.wrap(&m.text, m.color, m.time, measure, &m.links, m.name);
+            self.wrap(&m.text, m.color, m.time, measure, &m.links, m.name, m.channel);
             m.end_seq = self.seq;
             self.remember(m);
         }
     }
 
-    fn wrap(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+    fn wrap(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>, channel: Kind) {
         self.src.clear();
         self.name = name;
         self.spans = links
@@ -289,7 +297,7 @@ impl ChatText {
                 }
                 if at(s, pos) == b'\n' as u16 && at(s, pos + 1) != 0 {
                     pos += 1;
-                    self.add_line(c, now);
+                    self.add_line(c, now, channel);
                     space = 0;
                     w = 0;
                     n = 1;
@@ -315,24 +323,25 @@ impl ChatText {
                 self.src.truncate(space);
                 pos -= n - space - 1;
             }
-            self.add_line(c, now);
+            self.add_line(c, now, channel);
             space = 0;
             n = 1;
             self.lines[self.tail].text = vec![b' ' as u16];
             self.src = vec![usize::MAX];
             w = 0;
         }
-        self.add_line(c, now);
+        self.add_line(c, now, channel);
         self.spans.clear();
         self.name = None;
     }
 
     /// `AddLine`: the line at the tail is finished; the ring moves on.
-    fn add_line(&mut self, c: [f32; 4], now: u32) {
+    fn add_line(&mut self, c: [f32; 4], now: u32, channel: Kind) {
         let links = self.row_links();
         // the speaker's name, on the line's first row, whole there
         let name = self.name.take().filter(|&(a, n)| n > 0 && a as usize + n as usize <= self.lines[self.tail].text.len());
         let l = &mut self.lines[self.tail];
+        l.channel = Some(channel);
         l.name = name;
         l.color = c;
         l.kind = 1;
@@ -552,6 +561,15 @@ pub enum Kind {
 }
 
 impl Kind {
+    // One glyph in the row margin, even for a wrapped or linked line.
+    fn marker(self) -> u16 {
+        match self {
+            Self::Say => b'S', Self::Tells => b'T', Self::Group => b'G',
+            Self::Guild => b'U', Self::Shouts => b'!', Self::Combat => b'C',
+            Self::Loot => b'L', Self::Rolls => b'#', Self::Experience => b'X',
+            Self::System => b'*', Self::Raid => b'R',
+        }.into()
+    }
     pub const ALL: [Kind; KINDS] = [
         Kind::Say, Kind::Tells, Kind::Group, Kind::Guild, Kind::Shouts, Kind::Combat,
         Kind::Loot, Kind::Rolls, Kind::Experience, Kind::System, Kind::Raid,
@@ -1132,20 +1150,20 @@ impl WndChat {
             if self.wake_on_message { pane.activity(now); }
             let at_end = pane.scroll == 1 && pane.bottom == pane.text.end();
             let seq = pane.text.seq;
-            pane.text.add_text_named(&wide, c, now, width, links, name);
+            pane.text.add_channel(&wide, c, now, width, links, name, kind);
             if at_end && !pane.selecting() { pane.set_scroll(1); }
             else if pane.scroll == 1 { pane.arrived += (pane.text.seq - seq) as usize; }
         } else if t == self.tabs.active {
             if self.wake_on_message { self.activity(now); }
             let seq = self.text.seq;
-            self.text.add_text_named(&wide, c, now, width, links, name);
+            self.text.add_channel(&wide, c, now, width, links, name, kind);
             if self.scroll == 1 { self.arrived += (self.text.seq - seq) as usize; }
         } else {
             // a tab not shown is marked unread; only Any Tab wakes Main for
             // it (Heirloom petition 2953)
             if self.wake_on_message && self.wake_any_tab { self.activity(now); }
             let ring = self.tabs.parked[t].get_or_insert_with(|| ChatText::new(self.size.wrap_width()));
-            ring.add_text_named(&wide, c, now, width, links, name);
+            ring.add_channel(&wide, c, now, width, links, name, kind);
             self.tabs.unread[t] = true;
             if kind == Kind::Tells && tell_to_player(text) {
                 self.tabs.told[t] = true;
@@ -1168,7 +1186,7 @@ impl WndChat {
         here.activity(now);
         let follow = here.scroll == 1 && here.rows_below() <= here.arrived;
         let seq = here.text.seq;
-        here.text.add_text_named(&wide, c, now, width, links, name);
+        here.text.add_channel(&wide, c, now, width, links, name, kind_of(text, c));
         if follow && !here.selecting() {
             here.set_scroll(1);
         } else if here.scroll == 1 {
@@ -1598,6 +1616,7 @@ impl WndChat {
         self.shown.clear();
         self.link_hits.clear();
         self.name_hits.clear();
+        let vision = crate::accessibility::current();
         let mut row = (self.lines - 1).max(0);
         let mut i = ChatText::prev(it);
         let stop = ChatText::prev(self.text.first());
@@ -1607,9 +1626,25 @@ impl WndChat {
                 && l.text[0] != 0
                 && (self.scroll == 1 || (self.scroll == 0 && l.kind == 1) || self.fixed())
             {
-                let (text, color, seq, name) = (l.text.clone(), l.color, l.seq, l.name);
+                let channel = l.channel.unwrap_or(Kind::System);
+                let color = vision.color(crate::accessibility::channel(channel)).unwrap_or(l.color);
+                let (text, seq, name) = (l.text.clone(), l.seq, l.name);
                 let links = if self.show_links { l.links.clone() } else { Vec::new() };
                 let (mid, step) = (self.window.row_center(vui, ui, row)[1], h - 4);
+                // Use the margin, never insert a prefix into copied or clickable text.
+                let tags = vision.cue(crate::accessibility::Cue::Chat);
+                // The rightmost 13 pixels of the original frame can fall
+                // outside 4:3. ChatText reserves 30 pixels after the wrap.
+                let right = self.window.size[0] - 40;
+                if vision.contrast || tags {
+                    let x = self.window.top_left()[0];
+                    let left = if vision.contrast { 23 } else { right };
+                    let top = mid - step/2;
+                    vui.fill_rectangle(ui, [[x+left, top], [x+right+17, top+step]], [0.0,0.0,0.0,1.0]);
+                }
+                if tags {
+                    self.window.text_box(vui, ui, &[channel.marker()], right, row, 17, 1, [1.0;4], 8 | 2);
+                }
                 if links.is_empty() {
                     self.window.text_box(vui, ui, &text, 25, row, self.window.size[0] - 45, 1, color, 0);
                 } else {
@@ -1987,8 +2022,13 @@ impl WndChat {
                 x += self.window.text_width(vui, ui, run);
             }
             let run = &text[a..b];
-            self.window.text(vui, ui, run, x, row, crate::itemlink::COLOR, 0);
+            let vision = crate::accessibility::current();
+            let link_color = if vision.contrast { [1.0, 1.0, 0.55, 1.0] } else { crate::itemlink::COLOR };
+            self.window.text(vui, ui, run, x, row, link_color, 0);
             let w = self.window.text_width(vui, ui, run);
+            if vision.cue(crate::accessibility::Cue::Chat) {
+                vui.fill_rectangle(ui, [[x0+x,y[1]-1], [x0+x+w,y[1]]], link_color);
+            }
             self.link_hits.push(LinkHit { rect: [x0 + x, y[0], x0 + x + w, y[1]], id: l.id, inst: l.inst });
             x += w;
             at = b;
@@ -3432,6 +3472,24 @@ mod tests {
         net::itemlink::ChatLink { start: start as u16, len: len as u16, id }
     }
 
+    /// Rewrapping should keep a message's original channel on every row.
+    #[test]
+    fn accessibility_preserves_chat_links_speakers_and_channel_on_rewrap() {
+        let line = crate::ui::wide("Bob tells the group: loot Sword today");
+        let mut t = ChatText::new(170);
+        t.add_channel(&line,[1.0;4],1,width,&[link(26,5,7)],Some((0,3)),Kind::Group);
+        for w in [170,420] {
+            t.rewrap(w,&width);
+            assert!((0..t.count()).all(|k| t.lines[k].channel == Some(Kind::Group)));
+            assert_eq!(t.lines[0].name, Some((0,3)));
+            assert_eq!(t.messages[0].text, line);
+            assert!(t.lines.iter().any(|l| l.links.iter().any(|r| r.id == 7)));
+        }
+        let mut marks = Kind::ALL.map(|k| k.marker());
+        marks.sort();
+        assert!(marks.windows(2).all(|p| p[0] != p[1]));
+    }
+
     /// A line's links keep their place through `AddText`'s wrap: each row holds
     /// its part of a link that wrapped, under one number, and the rows' words are
     /// the plain line's character for character. The control: the same line
@@ -3483,6 +3541,16 @@ mod tests {
         let beside = [h.rect[0] as f32 - 20.0, on[1]];
         assert!(c.press(beside, (2.0, 2.0)));
         assert_eq!(c.release(false), Let::Click(2.0, 2.0), "the line beside it");
+        let saved = crate::settings::client();
+        let mut contrast = saved;
+        contrast.vision.contrast = true;
+        crate::settings::set_client(contrast);
+        r.0.clear();
+        c.draw(&v, &mut r, 0, 0.1);
+        assert_eq!(c.link_hits[0].rect, h.rect, "the tag must not shift a click");
+        assert!(c.press(on, (1.0, 1.0)));
+        assert_eq!(c.release(false), Let::Link(42, "Rusty Sword".into()));
+        crate::settings::set_client(saved);
         c.show_links = false;
         r.0.clear();
         c.draw(&v, &mut r, 0, 0.1);
