@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Separate first-person and third-person turn speeds
+
+- In **Options > Extended > Gameplay > Camera**, you can now slow down
+  first-person aiming while keeping third-person turns fast. Both sliders
+  start at your previous Camera Turn Speed and go from 25% to 300%.
+- These settings apply to the controller stick and keyboard. Follow and
+  both orbit views use **3rd Person Turn Speed**.
+
 ## 2026-12-19 · Slower camera turns
 
 - In **Options > Extended > Gameplay > Camera**, move **Camera Turn Speed**

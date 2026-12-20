@@ -172,9 +172,9 @@ pub fn set_style<S: Scene<Ee>>(cam: &mut WalkCamera<Ee>, style: i32, rc: Option<
     }
 }
 
-/// The Extended page's Camera Turn Speed (`settings::camera_turn`, percent
-/// of the game's), the client's own: how fast the stick and the keys turn
-/// the view. In the orbiting cameras (1 and 3) the orbit's push
+/// The Extended page's turn speeds for the stick and keys. Only mode 0
+/// is first person. Follow (2) turns the body but is still third person.
+/// In the orbiting cameras (1 and 3) the orbit's push
 /// (`angle_accel`, `InitCameraIntermediate`'s from the default orbit speed,
 /// a quarter turn a second); in the two that look out of the body (0 and 2)
 /// the body's turn (`turn_rate`, `SetCameraStyle`'s quarter turn a second,
@@ -183,7 +183,8 @@ pub fn set_style<S: Scene<Ee>>(cam: &mut WalkCamera<Ee>, style: i32, rc: Option<
 /// stays the game's. At 100 the game's values, bit for bit. Run every frame,
 /// as Camera Distance's ceiling is, so a slider moved applies at once; the
 /// mouse and the touch screen look by the pixel and are not changed.
-pub fn turn_speed(cam: &mut WalkCamera<Ee>, percent: u16) {
+pub fn turn_speed(cam: &mut WalkCamera<Ee>, options: &crate::settings::ClientOptions) {
+    let percent = if cam.camera_mode == 0 { options.first_person_turn } else { options.third_person_turn };
     let f = F::<Ee>::new;
     let scaled = |v: F<Ee>| if percent == crate::settings::TURN_GAME { v } else { v * f(percent as f32 / 100.0) };
     let dt = F::new(cam.walk.tick_ms as f32) * f(0.001);
@@ -204,7 +205,7 @@ pub fn turn_speed(cam: &mut WalkCamera<Ee>, percent: u16) {
 /// start: `VISpellEventDriver`'s `Shake`/`ShakeTerp`); off, a shake started
 /// is ended before the camera next applies it, so the view never shakes.
 /// Only the eye is shaken (the body, and what the server is sent, never
-/// were). Run every frame after the spell effects, as Camera Turn Speed is.
+/// were). Run every frame after the spell effects, as the turn speed is.
 pub fn screen_shake(cam: &mut WalkCamera<Ee>, on: bool) {
     if !on {
         cam.effect.reset();
@@ -332,6 +333,10 @@ mod tests {
         [cam.angle_accel.bits(), cam.walk.turn_rate.bits(), cam.walk.turn_accel.bits()]
     }
 
+    fn speeds(first_person_turn: u16, third_person_turn: u16) -> crate::settings::ClientOptions {
+        crate::settings::ClientOptions { first_person_turn, third_person_turn, ..Default::default() }
+    }
+
     /// At the game's own speed every style keeps the game's numbers bit for
     /// bit, and gets them back after another speed; another speed changes
     /// them (the control), but never the body's own turn in the orbits.
@@ -340,9 +345,9 @@ mod tests {
         for style in 0..4 {
             let (mut cam, _) = styled(style);
             let game = turns(&cam);
-            turn_speed(&mut cam, 100);
+            turn_speed(&mut cam, &speeds(100, 100));
             assert_eq!(turns(&cam), game, "style {style}");
-            turn_speed(&mut cam, 175);
+            turn_speed(&mut cam, &speeds(175, 175));
             let fast = turns(&cam);
             assert_ne!(fast[0], game[0], "style {style}: the orbit's push");
             if matches!(style, 0 | 2) {
@@ -350,21 +355,44 @@ mod tests {
             } else {
                 assert_eq!(fast[1..], game[1..], "style {style}: the body's own turn stays the game's");
             }
-            turn_speed(&mut cam, 100);
+            turn_speed(&mut cam, &speeds(100, 100));
             assert_eq!(turns(&cam), game, "style {style}: back to the game's");
         }
+    }
+
+    #[test]
+    fn switching_views_restores_each_turn_speed() {
+        let options = speeds(25, 200);
+        let (mut cam, mut scene) = styled(2);
+        turn_speed(&mut cam, &options);
+        let follow = turns(&cam);
+        cycle(&mut cam, true, None, &mut scene);
+        turn_speed(&mut cam, &options);
+        let first = turns(&cam);
+        assert_ne!(first, follow);
+        cycle(&mut cam, true, None, &mut scene);
+        turn_speed(&mut cam, &options);
+        assert_eq!(turns(&cam), follow);
+
+        let back = zoom_in(&mut cam, None, &mut scene);
+        turn_speed(&mut cam, &options);
+        assert_eq!(turns(&cam), first);
+        zoom_out(&mut cam, &back, None, &mut scene);
+        turn_speed(&mut cam, &options);
+        assert_eq!(turns(&cam), follow);
     }
 
     /// How far the view turns in two seconds of the game's frames with the
     /// stick held over: the orbit's angle in the orbiting styles (1 and 3),
     /// the body's heading in the two that look out of it (0 and 2).
-    fn turned(style: i32, percent: u16) -> f32 {
+    fn turned(style: i32, first: u16, third: u16) -> f32 {
+        let options = speeds(first, third);
         let (mut cam, mut scene) = styled(style);
         let orbit = matches!(style, 1 | 3);
         let angle = |c: &WalkCamera<Ee>| if orbit { c.cur.orbit.x.0 } else { c.walk.phys.angles.x.0 };
         let (mut total, mut last) = (0.0f32, angle(&cam));
         for _ in 0..60 {
-            turn_speed(&mut cam, percent);
+            turn_speed(&mut cam, &options);
             if orbit {
                 cam.orbit_right(F::ONE);
             } else {
@@ -413,19 +441,21 @@ mod tests {
         assert_eq!(shaken(false, Some(false)), calm, "off with no shake: the game's still view");
     }
 
-    /// Camera Turn Speed turns the view that much faster or slower, by the
-    /// stick and the keys alike (both are these inputs), in every style.
+    /// Only the active view's slider affects how far the stick and keys turn it.
     #[test]
     fn the_turn_speed_scales_the_views_turn() {
         for style in 0..4 {
-            let game = turned(style, 100);
+            let game = turned(style, 100, 100);
             assert!(game > 1.0, "style {style}: the game's turns ({game})");
-            let twice = turned(style, 200) / game;
+            let active = |percent| if style == 0 { turned(style, percent, 100) } else { turned(style, 100, percent) };
+            let twice = active(200) / game;
             assert!((1.9..2.1).contains(&twice), "style {style}: twice the game's, {twice}");
-            let half = turned(style, 50) / game;
+            let half = active(50) / game;
             assert!((0.45..0.55).contains(&half), "style {style}: half the game's, {half}");
-            let quarter = turned(style, 25) / game;
+            let quarter = active(25) / game;
             assert!((0.225..0.275).contains(&quarter), "style {style}: quarter speed, {quarter}");
+            let split = turned(style, 25, 200);
+            assert_eq!(split, active(if style == 0 { 25 } else { 200 }), "style {style}: the other slider has no effect");
         }
     }
 }

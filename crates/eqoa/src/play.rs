@@ -6309,8 +6309,8 @@ impl Play {
                 walker.cam.set_orbit_distance(ceiling);
             }
         }
-        // and its Camera Turn Speed: the view's turn by the stick and the keys
-        crate::camstyle::turn_speed(&mut walker.cam, crate::settings::camera_turn());
+        // Apply the active view's stick and keyboard speed every frame.
+        crate::camstyle::turn_speed(&mut walker.cam, &crate::settings::client());
         // and its Screen Shake: off, the spell effects' shake ended before
         // the camera applies it
         crate::camstyle::screen_shake(&mut walker.cam, crate::settings::screen_shake());
