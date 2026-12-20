@@ -5067,10 +5067,7 @@ impl Play {
                 // 0x00F8: `m_speed`, then SetSpeed (a speed buff, a snare)
                 Event::Speed(v) => self.set_speed(v),
                 Event::LevelExp { level, exp } => self.level_exp(level, exp),
-                Event::GroupRoster { ids, names } => {
-                    let me = self.self_id32();
-                    self.group.roster(&ids, &names, me);
-                }
+                Event::GroupRoster { ids, names } => self.group_roster(&ids, &names),
                 Event::RaidRoster { total, first, rows } => self.group.raid_page(total, first, rows),
                 // the DPS meter's fight as it stands (`dpsmeter`);
                 // `EQOA_DPS_TRACE`: each as read, on stderr
@@ -9290,6 +9287,26 @@ impl Play {
                 self.show_word(1195);
                 self.following = false;
             }
+        }
+    }
+
+    /// A member who leaves view gets a temporary roster ID and can return
+    /// with a new object ID. Only follow a name unique in both rosters.
+    fn group_roster(&mut self, ids: &[u32], names: &[String]) {
+        let me = self.self_id32();
+        let old = &self.group.members[..self.group.count()];
+        let selected = old.iter().find(|m| m.id == self.target && Some(m.id) != me && !matches!(m.id, 0 | u32::MAX));
+        let replacement = selected.and_then(|m| {
+            if ids.contains(&m.id) || m.name.is_empty() || old.iter().filter(|other| other.name == m.name).count() != 1 {
+                return None;
+            }
+            let mut matching = ids.iter().zip(names).filter_map(|(&id, name)| (name == &m.name).then_some(id));
+            let id = matching.next()?;
+            (matching.next().is_none() && Some(id) != me && !matches!(id, 0 | u32::MAX)).then_some(id)
+        });
+        self.group.roster(ids, names, me);
+        if let Some(id) = replacement {
+            self.target_id(id);
         }
     }
 
@@ -17255,6 +17272,117 @@ mod commands {
         let px = ((c.x / c.w + 1.0) * 0.5 * 640.0, (1.0 - c.y / c.w) * 0.5 * 480.0);
         assert_eq!(p.creature_at((f64::from(px.0), f64::from(px.1)), (640, 480), m), Some(other_merc), "a click still targets it");
         crate::settings::set_client(crate::settings::ClientOptions::default());
+    }
+
+    #[test]
+    fn group_target_follows_the_member_across_visibility_ids() {
+        let names = ["Me", "Cleric", "Mage", "Bard"].map(String::from);
+        let member = |id| net::entity::Entity {
+            id, kind: net::entity::TYPE_CREATURE, p18: 1, p19: 255,
+            creature: Some(net::entity::Creature { name: "Cleric".into(), p256: 2, ..Default::default() }),
+            ..Default::default()
+        };
+        for click in [true, false] {
+            let mut p = play();
+            p.group.in_group = true;
+            let roster = [0x100, 0x200, 0x300, 0x400];
+            p.group_roster(&roster, &names);
+            p.entities.slots[4] = Some(member(0x200));
+            if click {
+                p.click(Some(0x200), false);
+            } else {
+                for _ in 0..2 {
+                    let m = glam::Mat4::IDENTITY;
+                    p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, m, m);
+                }
+            }
+            assert_eq!(p.target, 0x200);
+            p.target_info = Some(1);
+            p.session.record = Some(Vec::new());
+            p.group_roster(&roster, &names);
+            p.refresh_target_state();
+            assert_eq!((p.target, p.target_info), (0x200, Some(1)));
+            assert!(p.session.record.as_ref().unwrap().is_empty());
+
+            p.entities.slots[4] = None;
+            let far = 0x7f00_002a;
+            p.group_roster(&[0x100, far, 0x300, 0x400], &names);
+            assert!(p.target_name().is_none());
+            assert_eq!(p.target, far, "the group bar should stay selected");
+            assert_eq!(p.target_info, None);
+            p.entities.slots[8] = Some(member(0x501));
+            p.group_roster(&[0x100, 0x501, 0x300, 0x400], &names);
+            assert_eq!(p.target_name().as_deref(), Some("Cleric"));
+            assert_eq!(p.target, 0x501);
+            assert!(p.session.record.as_ref().unwrap().iter().any(|(_, m)| m.starts_with(&[0x10, 0]) && m[6..] == 0x501u32.to_le_bytes()));
+            p.clear_target();
+            p.group_roster(&roster, &names);
+            assert_eq!(p.target, u32::MAX);
+        }
+    }
+
+    #[test]
+    fn group_target_from_a_bar_click_when_the_member_is_out_of_view() {
+        use crate::hudlayout::{self, Beyond, Piece};
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let size = (1280, 720);
+        for pc in [false, true] {
+            crate::settings::testing::reset(false);
+            crate::settings::set_ui_mode(pc).unwrap();
+            hudlayout::testing_reset();
+            let mut p = play();
+            p.group.in_group = true;
+            let names = ["Me", "Bard", "Mage", "Cleric"].map(String::from);
+            let far = 0x7f00_002a;
+            p.group_roster(&[0x100, 0x300, 0x400, far], &names);
+            let state = crate::hud::HudState {
+                group_count: 4,
+                group: p.group.members[1..].iter().map(|m| crate::hud::MemberState {
+                    id: m.id, name: m.name.clone(), ..Default::default()
+                }).collect(),
+                ..Default::default()
+            };
+            let vui = crate::ui::Vui::new(Default::default(), Default::default(), vec![vi::ui::UiTexEntry::default(); 161]);
+            let assets = crate::ui::UiAssets::default();
+            let mut hud = crate::hud::Hud::new();
+            ui.begin(size);
+            hudlayout::frame_begin();
+            hud.draw(&vui, &mut assets.raster(&mut ui), &state);
+            hudlayout::frame_end();
+            p.hud = Some((vui, assets, hud));
+            let pos = hudlayout::frame_point(Piece::Group, [40.0, 201.0], Beyond::of(size));
+            let [x, y] = render::ui::window_from_frame(size, pos);
+            assert!(p.point(crate::mouse::Click::Target(x.into(), y.into()), size, false));
+            assert_eq!(p.target, far, "the third group bar, PC={pc}");
+            p.group_roster(&[0x100, 0x501, 0x400, 0x300], &["Me", "Cleric", "Mage", "Bard"].map(String::from));
+            assert_eq!(p.target, 0x501, "the same character after a reorder, PC={pc}");
+        }
+        crate::settings::testing::reset(false);
+        hudlayout::testing_reset();
+    }
+
+    #[test]
+    fn group_roster_does_not_guess_a_target_or_override_a_new_choice() {
+        let mut p = play();
+        p.group.in_group = true;
+        let names = ["Me", "Cleric", "Bard"].map(String::from);
+        let same = ["Me", "Cleric", "Cleric"].map(String::from);
+        let other = ["Me", "Mage", "Bard"].map(String::from);
+        for (before, after, target) in [
+            (&names, &other, 0x200), (&names, &same, 0x200), (&same, &names, 0x200),
+            (&names, &names, 0x100), (&names, &names, 0x300), (&names, &names, 0x900),
+        ] {
+            p.group_roster(&[0x100, 0x200, 0x300], before);
+            p.target_id(target);
+            p.session.record = Some(Vec::new());
+            p.group_roster(&[0x100, 0x501, 0x300], after);
+            assert_eq!(p.target, target);
+            assert!(p.session.record.as_ref().unwrap().is_empty());
+        }
     }
 
     fn grouped(p: &mut Play, ids: &[u32]) {
