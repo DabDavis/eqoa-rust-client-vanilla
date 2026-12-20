@@ -10,6 +10,13 @@ is put on the page by `.github/workflows/notes.yml`.
 - When a selected group member leaves view and comes back, the target panel
   shows them again without another click or press of L1.
 
+## 2026-12-19 · Clear a key in Controls
+
+- In **Options > Controls**, highlight a **Keyboard** cell and click **Clear key**.
+  You can also press Square (Q by default) before starting a rebind.
+  Back out one screen and choose **Save Changes** to keep it.
+- Empty keyboard cells now say **Unbound**. A dash (`-`) means the minus key is assigned.
+
 ## 2026-12-19 · A music player for the game's soundtrack
 
 - New: **Extended > Gameplay > Music Player**. Turn it on and listen to any of

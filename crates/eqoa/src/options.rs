@@ -7222,9 +7222,26 @@ mod tests {
             press(&mut w, &mut o, k);
         }
         for _ in 0..3 {
-            w.draw(&vui, &mut NullRaster, &o, &mut ups);
+            w.draw(&vui, &mut NullRaster, &o, &mut Vec::new());
         }
         assert_eq!(String::from_utf8(testing::kept("keys.opt").unwrap()).unwrap(), "key.walk_forward=up\nkey.menu_up=w\n");
+        // Clear only the first cell. Backing out restores the saved swap.
+        w.open_controls(&vui, &NullRaster, &o);
+        for k in [key::SQUARE, key::TRIANGLE, key::TRIANGLE] {
+            press(&mut w, &mut o, k);
+        }
+        assert_eq!(settings::binds().alias("up"), crate::binds::Alias::To("w"));
+        // Save Changes keeps the empty cell and the other half of the swap.
+        w.open_controls(&vui, &NullRaster, &o);
+        for k in [key::SQUARE, key::TRIANGLE, key::DOWN, key::DOWN, key::CROSS, key::LEFT, key::CROSS] {
+            press(&mut w, &mut o, k);
+        }
+        for _ in 0..3 {
+            w.draw(&vui, &mut NullRaster, &o, &mut ups);
+        }
+        let saved = String::from_utf8(testing::kept("keys.opt").unwrap()).unwrap();
+        assert_eq!(saved, "key.walk_forward=\nkey.menu_up=w\n");
+        assert_eq!(crate::binds::Binds::from_text(&saved), settings::binds());
         settings::set_binds(Default::default());
         testing::reset(false);
     }

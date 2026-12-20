@@ -6772,10 +6772,10 @@ impl App {
                 // Shift+Up and Shift+Down: character select's moves (`charorder`)
                 let k = crate::pregame::client::select::shifted(k, self.shift_held);
                 let down = event.state == ElementState::Pressed;
-                // a held key repeats only where it types
-                let typing = matches!(k, 8 | 32..=126);
-                if !event.repeat || typing {
-                    self.host.as_mut().unwrap().key(k, down);
+                // Repeat only in an edit box. Holding Q after assigning it in
+                // Controls must not immediately clear the new binding.
+                if !event.repeat || (matches!(k, 8 | 32..=126) && host.pre.typing()) {
+                    host.key(k, down);
                 }
                 // (an arrow let go with Shift held or not is the one pressed)
                 let plain = crate::pregame::client::select::plain;

@@ -703,7 +703,29 @@ impl Binds {
                 _ => Alias::Nothing,
             };
         }
-        if matches!(name, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0") || self.row_on(name).is_some_and(|r| self.pc_keys[r].is_some()) { Alias::Nothing } else { self.alias(name) }
+        // An override also replaces the row's alternate defaults (e.g. V
+        // for Jump or Shift+Minus for Map zoom out).
+        if matches!(name, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0")
+            || self.row_on(name).or_else(|| default_row(name)).is_some_and(|r| self.pc_keys[r].is_some())
+        {
+            Alias::Nothing
+        } else {
+            self.alias(name)
+        }
+    }
+
+    /// Leave just this keyboard cell empty. An empty PC override masks the
+    /// shared binding and PC defaults without changing either one.
+    pub fn clear_key_profile(&mut self, row: usize, pc: bool) -> bool {
+        if self.profile_key(row, pc).is_none_or(str::is_empty) {
+            return false;
+        }
+        if pc {
+            self.pc_keys[row] = Some(String::new());
+        } else {
+            self.clear_key(row);
+        }
+        true
     }
 
     pub fn bind_key_profile(&mut self, row: usize, name: &str, pc: bool) -> Moved {
@@ -1377,12 +1399,9 @@ impl Binds {
         !chord.is_empty()
     }
 
-    /// Takes a row's key away (a hand-written `key.<row>=`): its key does
-    /// nothing.
+    /// An empty `key.<row>=` or a macro taking a default key.
     fn clear_key(&mut self, row: usize) {
-        if !ROWS[row].keys.is_empty() {
-            self.keys[row] = Some(String::new());
-        }
+        self.set_key(row, None);
     }
 
     /// What was moved, or that nothing was (said when the keys are read).
@@ -2017,6 +2036,45 @@ mod tests {
         assert_eq!(old.key(row), Some(""));
         assert_eq!(Binds::from_text(&old.to_text()), old);
     }
+    #[test]
+    fn clear_one_key_survives_reload_in_both_profiles() {
+        use super::*;
+        let slot = row_named("bar3_slot1").unwrap();
+        let zoom = row_named("map_out").unwrap();
+        for pc in [false, true] {
+            let mut b = Binds::from_text("macro.1.key=y\n");
+            b.bind_row_button(zoom, bit::L3.trailing_zeros() as u8);
+            assert!(!b.clear_key_profile(slot, pc), "already empty");
+            b.bind_key_profile(slot, "-", pc);
+            assert_eq!(b.profile_alias("-", pc), Alias::Slot(2, 0));
+            let before = b.clone();
+            assert!(b.clear_key_profile(slot, pc));
+            assert!(!b.clear_key_profile(slot, pc));
+            assert_eq!(b.profile_alias("-", pc), Alias::Nothing);
+            assert_eq!(b.profile_key(zoom, pc), before.profile_key(zoom, pc));
+            assert_eq!((&b.pad, &b.rows, &b.macros), (&before.pad, &before.rows, &before.macros));
+            assert_eq!(Binds::from_text(&b.to_text()), b);
+            b.bind_key_profile(slot, "delete", pc);
+            assert_eq!(b.profile_alias("delete", pc), Alias::Slot(2, 0));
+        }
+    }
+
+    #[test]
+    fn clearing_pc_defaults_masks_all_their_keys_only_in_pc_mode() {
+        use super::*;
+        let mut b = Binds::default();
+        for id in ["jump", "map_out", "bar1_slot1"] {
+            assert!(b.clear_key_profile(row_named(id).unwrap(), true));
+        }
+        let b = Binds::from_text(&b.to_text());
+        for name in ["space", "v", "-", "_", "1"] {
+            assert_eq!(b.profile_alias(name, true), Alias::Nothing, "{name}");
+            assert_eq!(b.profile_alias(name, false), Alias::Same, "{name}");
+        }
+        assert_eq!(b.profile_alias("2", true), Alias::Slot(0, 1));
+        assert_eq!(b.controls_defaults_profile(true), Binds::default());
+    }
+
     #[test]
     fn pc_number_defaults_preserve_overrides_and_typing() {
         use super::*;
