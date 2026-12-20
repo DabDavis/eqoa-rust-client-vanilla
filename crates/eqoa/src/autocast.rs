@@ -503,7 +503,10 @@ pub fn summons_pet(a: &Ability) -> bool {
 /// cast was followed by another pet is made a pet slot only without them
 /// (petition 1997: Ebonweave, a necromancer's AC buff, was).
 pub fn names_a_change(a: &Ability) -> bool {
-    has(&a.desc.to_lowercase(), &["increase", "decrease", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
+    // "raises"/"lowers" too (Heirloom 5018: the shaman's Deftness, "Raises the
+    // target's AGI and DEX by 25 for 30 minutes", cast as a pet came, was made
+    // a pet slot and never put back)
+    has(&a.desc.to_lowercase(), &["increase", "decrease", "raise", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
 }
 
 /// A buff's length as its description gives it ("Pet, Increase STR & DEX by
@@ -1571,6 +1574,16 @@ mod tests {
         }
         // a harm that says it cannot be cured is no cure
         assert!(!cures(&ab(1, 0, "Christmas Rabies", "Enraged Gertrude's foaming bite: 5,000 disease damage at once and every 6 seconds for a minute. It cannot be cured.", 1)));
+    }
+
+    /// Heirloom 5018: a buff whose words say "Raises" names a change, so a
+    /// pet that came as it was cast never makes it a pet slot.
+    #[test]
+    fn a_raise_is_a_change() {
+        let ab = Ability { scope: 1, name: "Deftness".into(), desc: "Raises the target's AGI and DEX by 25 for 30 minutes.".into(), ..Default::default() };
+        assert!(names_a_change(&ab));
+        assert!(!summons_pet(&ab));
+        assert_eq!(guess(&ab), Some(Kind::Buff));
     }
 
     /// Heirloom 5007: "Minor" in a heal's name is no minutes: Minor Healing,

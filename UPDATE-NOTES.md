@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Deftness in Auto Cast
+
+- Auto Cast: a buff whose words say "Raises" (the shaman's Deftness) is no
+  longer taken for a pet spell when a pet arrives as it is cast; a slot it
+  turned into a pet slot goes back to a buff on its own.
+
 ## 2026-12-20 · The touch pad over the map
 
 - On a touch screen the on-screen controller now shows over the map. It was
