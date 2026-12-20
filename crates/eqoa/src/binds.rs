@@ -2134,6 +2134,25 @@ mod tests {
         assert_eq!(with_macro.profile_alias("1", true), Alias::Slot(0, 0));
         assert_eq!(with_macro.alias("1"), Alias::Macro);
     }
+
+    /// Heirloom 4989: on the PC profile, group 2, 3 and 4 moved to 9, 8 and 7
+    /// (off the second quick bar's slots) are each their own row's key, sent
+    /// on as the row's own 2, 3 and 4, before and after a restart.
+    #[test]
+    fn pc_group_targets_on_the_second_bars_keys_stay_apart() {
+        let mut b = Binds::default();
+        for (row, key) in [("target_2", "9"), ("target_3", "8"), ("target_4", "7")] {
+            b.bind_key_profile(row_named(row).unwrap(), key, true);
+        }
+        for b in [b.clone(), Binds::from_text(&b.to_text())] {
+            let mut edge = KeyEdge { pc_mode: true, ..Default::default() };
+            for (key, sent) in [("9", "2"), ("8", "3"), ("7", "4")] {
+                assert_eq!(edge.key(key, true, false, false, &b), Some(Sent::Key(sent.into())), "{key}");
+                assert_eq!(edge.key(key, false, false, false, &b), Some(Sent::Key(sent.into())), "{key} let go");
+            }
+            assert_eq!(edge.key("6", true, false, false, &b), Some(Sent::Slot(1, 0)), "the second bar keeps its untouched slots");
+        }
+    }
     use super::*;
 
     /// Set Focus and Target Focus (petition 3038) are on `[` and `]` by

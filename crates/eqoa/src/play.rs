@@ -11837,19 +11837,22 @@ impl Play {
     }
 
     /// `SelectTarget(which)`, the keyboard's 1 to 6 in play: 1 the player,
-    /// 2 to 5 the group's others in roster order (a place holding the player
-    /// gives the next), 6 the pet; past the group, or anything else, none.
-    /// The auto-attack stops; 0x0010 with the token and the choice.
+    /// 2 to 5 the group's others in roster order, as the group window lists
+    /// them, 6 the pet; past the group, or anything else, none. The
+    /// auto-attack stops; 0x0010 with the token and the choice.
+    ///
+    /// CLIENT's takes place `which - 2` of the roster, which holds the player
+    /// too, and the next place only when that one is the player's: every
+    /// place after the player's was one short, so two keys took the same
+    /// member (Heirloom 4989: group 3 and group 4 alike with the player
+    /// second, group 2 and 3 with the player first). Here the player is left
+    /// out first, so each key has its own member.
     pub fn select_target(&mut self, which: i32) {
         let me = self.self_id32();
-        let ids: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
-        let n = ids.len() as i32;
+        let others: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).filter(|&id| Some(id) != me).collect();
         self.target = match which {
             1 => me.unwrap_or(u32::MAX),
-            2..=5 if which <= n => {
-                let k = (which - 2) as usize;
-                if Some(ids[k]) == me { ids.get(k + 1).copied().unwrap_or(u32::MAX) } else { ids[k] }
-            }
+            2..=5 => others.get((which - 2) as usize).copied().unwrap_or(u32::MAX),
             6 => self.pet_id,
             _ => u32::MAX,
         };
@@ -17404,6 +17407,28 @@ mod commands {
         }
         crate::settings::testing::reset(false);
         hudlayout::testing_reset();
+    }
+
+    /// Heirloom 4989: the keyboard's 2 to 5 are the group's others in the
+    /// group window's order wherever the player stands in the roster; CLIENT's
+    /// `SelectTarget` gave two keys the same member past the player's place.
+    #[test]
+    fn group_target_keys_each_take_their_own_member() {
+        let names = ["A", "B", "C", "D"].map(String::from);
+        for roster in [[0x100, 0x200, 0x300, 0x400], [0x200, 0x100, 0x300, 0x400], [0x200, 0x300, 0x100, 0x400], [0x200, 0x300, 0x400, 0x100]] {
+            let mut p = play();
+            p.session.self_id = Some(0x100);
+            p.group.in_group = true;
+            p.group_roster(&roster, &names);
+            let picks: Vec<u32> = (1..=5).map(|k| { p.select_target(k); p.target }).collect();
+            assert_eq!(picks, [0x100, 0x200, 0x300, 0x400, u32::MAX], "roster {roster:x?}");
+        }
+        let mut p = play();
+        p.session.self_id = Some(0x100);
+        p.group.in_group = true;
+        p.group_roster(&[0x300, 0x100], &["A", "B"].map(String::from));
+        let picks: Vec<u32> = (2..=4).map(|k| { p.select_target(k); p.target }).collect();
+        assert_eq!(picks, [0x300, u32::MAX, u32::MAX], "a group of two");
     }
 
     #[test]
