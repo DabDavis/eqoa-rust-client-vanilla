@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · The touch pad over the map
+
+- On a touch screen the on-screen controller now shows over the map. It was
+  hidden under the map while still taking taps, so a press could land on a
+  button you could not see. Where a map button (such as Quests) sits on a
+  controller button, the map button is the one shown and tapped.
+
 ## 2026-12-20 · Minor Healing in Auto Cast
 
 - Auto Cast: Minor Healing (and any heal named "Minor") is treated as a heal,

@@ -723,6 +723,10 @@ pub struct Ui {
     /// creation's scene, drawn into its viewport): the quads before it are
     /// under it, the rest over it. None: no 3D.
     pub split: Option<usize>,
+    /// Quads drawn after the full-screen map rather than with the rest of
+    /// the layer (the touch pad's while the map is up: Heirloom 5010), set
+    /// each frame by whoever makes them. None: every quad with the layer.
+    pub lifted: Option<std::ops::Range<usize>>,
     /// This layer's own number (`serial`).
     serial: u64,
     /// The frames' vertex buffers, destroyed a few frames on (`Retire`).
@@ -820,7 +824,7 @@ impl Ui {
         let sharp = set("ui sharp text", "fs_sharp_tested", "fs_sharp");
         let smooth = set("ui smooth text", "fs_smooth_tested", "fs_smooth");
         let art_sharp = set("ui sharp", "fs_art_sharp_tested", "fs_art_sharp");
-        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
     }
 
     /// A new frame's quads, for a `size` target: none yet, and those made
@@ -839,6 +843,7 @@ impl Ui {
         self.hud_scale = HudScale::IDENTITY;
         self.viewport = None;
         self.split = None;
+        self.lifted = None;
     }
 
     /// The 3D goes here: the quads made so far are drawn under it.
@@ -1086,6 +1091,23 @@ impl Ui {
     /// (the caller clears `quads` when it rebuilds them).
     pub fn draw<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32)) {
         self.draw_range(device, pass, size, 0..self.quads.len());
+    }
+
+    /// The ranges `draw` covers: every quad, less those `lifted` (drawn
+    /// later, over the map, by `draw_range`).
+    pub fn unlifted(&self) -> [std::ops::Range<usize>; 2] {
+        let n = self.quads.len();
+        match &self.lifted {
+            Some(r) => [0..r.start.min(n), r.end.min(n)..n],
+            None => [0..n, n..n],
+        }
+    }
+
+    /// `draw`, less the quads `lifted`.
+    pub fn draw_unlifted<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32)) {
+        for r in self.unlifted() {
+            self.draw_range(device, pass, size, r);
+        }
     }
 
     /// `draw`, for the quads in `range` only (around a window's 3D, `split`).

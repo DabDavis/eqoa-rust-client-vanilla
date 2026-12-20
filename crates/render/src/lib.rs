@@ -2767,7 +2767,7 @@ impl Renderer {
             o.draw(&mut pass);
         }
         if let Some(u) = quads {
-            u.draw(device, &mut pass, size);
+            u.draw_unlifted(device, &mut pass, size);
         }
     }
 

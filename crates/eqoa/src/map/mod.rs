@@ -707,6 +707,20 @@ impl Map {
         }).map(|b| b.1)
     }
 
+    /// The map's buttons in a `size` window's pixels while it is up (none
+    /// shut): where a tap is theirs (`touch_button`), which the touch pad,
+    /// drawn over the map, leaves clear (`TouchPad::under_map`).
+    pub fn button_rects(&self, size: (u32, u32)) -> Vec<[f32; 4]> {
+        if !self.open {
+            return Vec::new();
+        }
+        let window = |x: f32, y: f32| render::ui::window_from_frame(size, [x, y]);
+        self.buttons.iter().map(|(r, _)| {
+            let (a, b) = (window(r[0] as f32, r[1] as f32), window(r[2] as f32, r[3] as f32));
+            [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+        }).collect()
+    }
+
     /// A visible map button owns its tap even when a virtual pad button lies underneath.
     pub fn touch_button(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) -> bool {
         if !self.open {

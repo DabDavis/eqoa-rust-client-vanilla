@@ -8384,6 +8384,10 @@ impl App {
                 if let Some(p) = &self.play {
                     p.map.draw(&g.device, &mut enc, &f.color, &f.depth, window, f.size);
                 }
+                // and the touch pad over it, while the map is up (`Ui::lifted`)
+                if let Some(r) = g.renderer.ui.as_ref().and_then(|u| u.lifted.clone()) {
+                    g.renderer.draw_ui(&g.device, &mut enc, &f.color, &f.depth, f.size, r);
+                }
                 g.renderer.scale.resolve(&mut enc, &target);
                 mark(&mut self.perf, 11);
                 let sent = g.queue.submit([enc.finish()]);

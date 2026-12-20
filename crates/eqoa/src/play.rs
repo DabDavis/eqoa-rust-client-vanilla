@@ -13136,9 +13136,16 @@ impl Play {
     /// The touch screen's pad over the HUD (`touch.rs`): its discs, and the
     /// atlas's glyphs once SUPPORT's atlas is here.
     pub fn draw_touch(&self, ui: &mut render::ui::Ui, device: &render::wgpu::Device, queue: &render::wgpu::Queue, touch: &mut crate::touch::TouchPad, size: (u32, u32)) {
+        ui.lifted = None;
         if self.cutscene.active() { return; }
         let parts = self.hud.as_ref().map(|(vui, assets, _)| (vui, assets));
+        touch.under_map = self.map.button_rects(size);
+        // while the map is up, the pad's quads are drawn over it, not under
+        // it with the rest of the layer (Heirloom 5010: the pad hidden by the
+        // map still took taps)
+        let from = ui.quads.len();
         crate::touch::draw_pad(ui, device, queue, touch, size, self.window_up(), parts);
+        ui.lifted = (self.map.open && ui.quads.len() > from).then(|| from..ui.quads.len());
     }
 
     /// The HUD on a frame drawn: on one of the game's (`step`, `frames.rs`)

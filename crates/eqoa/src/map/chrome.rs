@@ -504,6 +504,36 @@ mod tests {
         crate::settings::set_client(saved);
     }
 
+    /// Heirloom 5010: the map's buttons in window pixels, what the touch pad
+    /// drawn over the map leaves clear: Quests over the phone pad's Start
+    /// covers it, and every tap `touch_button` owns lies in one. Shut: none.
+    #[test]
+    fn the_map_buttons_rects_are_where_its_taps_are() {
+        use crate::touch::Opts;
+        use render::ui::frame_from_window;
+
+        let size = (844, 390);
+        let mut c = chrome(false);
+        c.corners = [[0.0, 0.0], [size.0 as f32, size.1 as f32]].map(|p| frame_from_window(size, p));
+        c.quests = Some(false);
+        let buttons = draw(&mut NullRaster, &vui(), &c);
+        let mut map = super::super::Map { open: true, buttons, ..Default::default() };
+        let rects = map.button_rects(size);
+        assert_eq!(rects.len(), map.buttons.len());
+        let inside = |p: [f32; 2]| rects.iter().any(|r| p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]);
+        for r in &rects {
+            let mid = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+            assert!(map.touch_button(9, crate::touch::Phase::Started, mid, size), "{r:?}: a tap inside is the map's");
+            map.touch_button(9, crate::touch::Phase::Cancelled, mid, size);
+        }
+        let start = crate::touch::layout(size, &Opts::default()).buttons.into_iter().find(|b| b.bit == crate::input::bit::START).unwrap();
+        let near = rects.iter().any(|r| start.at[0] + start.r > r[0] && start.at[0] - start.r < r[2] && start.at[1] + start.r > r[1] && start.at[1] - start.r < r[3]);
+        assert!(near, "the fixture: Quests overlaps Start");
+        assert!(!inside([400., 200.]));
+        map.open = false;
+        assert!(map.button_rects(size).is_empty());
+    }
+
     /// While a server offers quest marks the chrome has their button, R3's
     /// (hidden or shown), left of the others and pressed where drawn; the
     /// control: with none, no R3 anywhere.
