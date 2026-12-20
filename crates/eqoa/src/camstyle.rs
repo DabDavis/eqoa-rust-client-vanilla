@@ -424,6 +424,8 @@ mod tests {
             assert!((1.9..2.1).contains(&twice), "style {style}: twice the game's, {twice}");
             let half = turned(style, 50) / game;
             assert!((0.45..0.55).contains(&half), "style {style}: half the game's, {half}");
+            let quarter = turned(style, 25) / game;
+            assert!((0.225..0.275).contains(&quarter), "style {style}: quarter speed, {quarter}");
         }
     }
 }

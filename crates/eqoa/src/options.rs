@@ -177,7 +177,7 @@
 //!   2026-11-14 they are all Touch Controls' (Size & Look, Layout);
 //! - Camera: Camera Distance (a slider: the follow orbit's zoom-out ceiling,
 //!   8 to 50, `camstyle`), Camera Turn Speed (a slider: how fast the stick
-//!   and the keys turn the view, half to three times the game's,
+//!   and the keys turn the view, 25% to 300% of the game's speed,
 //!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
 //!   default; On: the player's own arms, weapon and lower body drawn in
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
@@ -6003,11 +6003,15 @@ mod tests {
         }
         assert_eq!(settings::camera_turn(), 300, "100 to 300 in 8 steps of 25");
         assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
-        for _ in 0..11 {
+        for _ in 0..10 {
             press(&mut w, &mut o, key::LEFT, &mut cues);
         }
-        assert_eq!(settings::camera_turn(), 50, "down to half");
-        assert_eq!(cues.last(), Some(&9));
+        assert_eq!(settings::camera_turn(), 50, "the previous minimum");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::camera_turn(), 25, "one more step to quarter speed");
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::camera_turn(), 25);
+        assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
         goto!(18);
         assert_eq!(w.item, 18, "Screen Shake");
         assert!(settings::screen_shake(), "the game's shake");
@@ -7392,7 +7396,7 @@ mod tests {
         // Camera Distance at 11 of 8..50: its knob near the left end
         assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::RIGHT]);
         assert_eq!(w.point([slider + 2.0, y(&w, 0)]), vec![key::LEFT]);
-        // Camera Turn Speed at 100 of 50..300: its knob a fifth of the way
+        // Camera Turn Speed at 100 of 25..300: three steps from the left
         assert_eq!(w.point([slider + 70.0, y(&w, 1)]), down(1, key::RIGHT));
         assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
         assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");

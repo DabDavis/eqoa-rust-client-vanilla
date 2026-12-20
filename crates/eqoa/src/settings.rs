@@ -1228,9 +1228,8 @@ pub const CAMERA_MAX: u8 = 50;
 pub const CAMERA_STEP: u8 = 3;
 
 /// The Extended page's Camera Turn Speed, in percent of the game's own
-/// (`camstyle::turn_speed`): from half to three times it in quarters (11
-/// places on the slider), the game's own the default.
-pub const TURN_MIN: u16 = 50;
+/// (`camstyle::turn_speed`). The slider steps by 25 percentage points.
+pub const TURN_MIN: u16 = 25;
 pub const TURN_MAX: u16 = 300;
 pub const TURN_STEP: u16 = 25;
 pub const TURN_GAME: u16 = 100;
@@ -5970,9 +5969,10 @@ mod tests {
         let odd = ClientOptions::from_text("brightness=11\nlod=maybe\nframe_rate=120\ncamera_distance=51\nwhat=ever\nnoise\ncontroller.0=pad1\ncontroller.17=pad1\ncontroller.2=pad5\ncontroller.x=off");
         assert_eq!(odd, ClientOptions::default());
         assert_eq!(ClientOptions::from_text("camera_distance=7").camera_distance, 11);
-        for bad in ["camera_turn=49", "camera_turn=301", "camera_turn=fast", "camera_turn=-100"] {
+        for bad in ["camera_turn=24", "camera_turn=301", "camera_turn=fast", "camera_turn=-100"] {
             assert_eq!(ClientOptions::from_text(bad).camera_turn, TURN_GAME, "{bad}: the game's");
         }
+        assert_eq!(ClientOptions::from_text("camera_turn=25").camera_turn, 25);
         assert_eq!(ClientOptions::from_text("camera_turn=300").camera_turn, 300);
         let two = ClientOptions::from_text("controller.2=pad3\ncontroller.16=window");
         assert_eq!((two.controller[1], two.controller[15], two.controller[0]), (Focus::Pad(3), Focus::Window, Focus::Auto));

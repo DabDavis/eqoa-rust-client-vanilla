@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-19 · Slower camera turns
+
+- In **Options > Extended > Gameplay > Camera**, move **Camera Turn Speed**
+  one step below the old minimum to turn at 25% speed with the stick or keyboard.
+  Your current setting stays the same.
+
 ## 2026-12-19 · Group targeting
 
 - When a selected group member leaves view and comes back, the target panel
