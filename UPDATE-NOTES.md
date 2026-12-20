@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Name tags and health bars
+
+- Under **Options > Extended > Accessibility > Name Tags**, choose On, Off or Auto
+  for [PC], [NPC], [Pet], [Merc] and [PvP] separately. Auto follows your color
+  mode or High Contrast. Your previous Name tags choice carries over to all five.
+- Bar markers and High Contrast now outline health percentages so you can see
+  the bar behind the numbers.
+
 ## 2026-12-20 · Darker custom colors
 - Choose Berry or Teal on any Custom page under **Options > Extended > Accessibility**.
   Both follow Green in the color list.

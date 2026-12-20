@@ -6711,30 +6711,30 @@ impl Play {
         NAME_COLORS[k]
     }
 
-    /// `SetName`'s plates for every creature drawn: its name, in
-    fn name_role(&self, c: &net::entity::Creature) -> (crate::accessibility::Ink, &'static str) {
-        use crate::accessibility::Ink;
+    /// Color, label switch and text for the same role, including PvP precedence.
+    fn name_role(&self, c: &net::entity::Creature) -> (crate::accessibility::Ink, crate::accessibility::Cue, &'static str) {
+        use crate::accessibility::{Cue, Ink};
         match c.p256 {
-            0 | 1 => (Ink::Npc, "NPC"),
-            _ if c.p299 & 1 != 0 => (Ink::Pvp, "PvP"),
-            2 => (Ink::Player, "PC"),
-            3 if self.session.mercs.as_ref().is_some_and(|m| m.is(&c.name)) => (Ink::Merc, "Merc"),
-            _ => (Ink::Pet, "Pet"),
+            0 | 1 => (Ink::Npc, Cue::Npc, "NPC"),
+            _ if c.p299 & 1 != 0 => (Ink::Pvp, Cue::Pvp, "PvP"),
+            2 => (Ink::Player, Cue::Player, "PC"),
+            3 if self.session.mercs.as_ref().is_some_and(|m| m.is(&c.name)) => (Ink::Merc, Cue::Merc, "Merc"),
+            _ => (Ink::Pet, Cue::Pet, "Pet"),
         }
     }
 
     // Keep entity names untouched for targeting, inspection and chat.
     fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String) {
-        let (ink, tag) = self.name_role(c);
+        let (ink, cue, tag) = self.name_role(c);
         let color = vision.color(ink).unwrap_or_else(|| self.name_color(c));
         let mut name = self.plate_name(c);
-        if vision.cue(crate::accessibility::Cue::Names) {
+        if vision.cue(cue) {
             name = format!("[{tag}] {name}");
         }
         (color, name)
     }
 
-    /// `NameColors[ApplyLook's pick]`, at its name node.
+    /// `SetName`'s plates for every creature drawn, at its name node.
     pub fn plates(&self) -> Vec<Plate> {
         let vision = crate::accessibility::current();
         let mut out = Vec::new();
@@ -18580,6 +18580,36 @@ mod commands {
         p.self_name_at = None;
         assert!(p.plates().iter().all(|pl| pl.name != "Dabtest"), "no name node: none");
         crate::settings::testing::reset(false);
+    }
+
+    #[test]
+    fn name_tag_switches_only_affect_the_matching_prefix() {
+        let mut p = play();
+        p.session.mercs = Some(net::session::Mercs {
+            own: false, names: vec!["Carian".into()], owners: vec!["Owner".into()], classes: vec![(13, 0)],
+        });
+        p.session.surnames.insert("cora".into(), "Stoneheart".into());
+        let roles = [
+            (2, 0, "[OG] Cora", "[PC] [OG] Cora Stoneheart", "pc"),
+            (1, 0, "Banker", "[NPC] Banker", "npc"),
+            (3, 0, "Wolf", "[Pet] Wolf", "pet"),
+            (3, 0, "Carian", "[Merc] Carian", "merc"),
+            (2, 1, "Bert", "[PvP] Bert", "pvp"),
+        ];
+        let mut all = crate::accessibility::Vision::default();
+        all.change(crate::accessibility::MODE, 1);
+        for (_, _, _, _, key) in roles {
+            let mut v = all;
+            v.load(&format!("tag.{key}"), "off");
+            for (p256, p299, name, tagged, role) in roles {
+                let c = net::entity::Creature { p256, p299, name: name.into(), ..Default::default() };
+                let plain = p.plate_name(&c);
+                let (color, text) = p.displayed_plate(&c, &v);
+                assert_eq!(text, if key == role { plain.as_str() } else { tagged });
+                assert_eq!(color, p.displayed_plate(&c, &all).0);
+                assert_eq!(c.name, name);
+            }
+        }
     }
 
     /// A surname the server told (go-eqoa-server's `/surname`, Live petition
