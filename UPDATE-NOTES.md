@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Minor Healing in Auto Cast
+
+- Auto Cast: Minor Healing (and any heal named "Minor") is treated as a heal,
+  cast when health drops. It was read as a buff ("min" taken for minutes).
+
 ## 2026-12-20 · Mouseover casting from the bars
 
 - Mouseover Casting: a spell you click on a bar now goes to your target. Before,

@@ -379,7 +379,10 @@ pub fn guess(a: &Ability) -> Option<Kind> {
         return Some(Kind::Attack);
     }
     let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
-    let timed = has(&d, &["min", "buff", "30m", "hour"]);
+    // its words less "minor" (Heirloom 5007: Minor Healing, "Heals the
+    // target 20 HP per tick for 24 seconds", read "min" in its own name as
+    // minutes and was guessed a buff)
+    let timed = has(&w, &["min", "buff", "30m", "hour"]);
     // a heal the player wears, set off by a hit on it (a damage shield, a
     // defensive proc): a buff, kept up, not cast at half health (petition
     // 5183: the paladin's Fervor, "A damage shield that heals you over time
@@ -462,7 +465,7 @@ fn not_lasting_words(d: &str) -> String {
     // petition 5745, Warsloth: the warrior's shouts, "Target, Increase Hate by
     // 100 ; Increase 10% based on STR, AOE", were guessed buffs, cast at the
     // warrior and switched off)
-    let mut w = d.replace("debuff", " ").replace("mind", " ").replace("increase hate", " ").replace("increases hate", " ");
+    let mut w = d.replace("debuff", " ").replace("mind", " ").replace("minor", " ").replace("increase hate", " ").replace("increases hate", " ");
     // "% based" alone too: Baiting Shout's record has "Increase 10% based, AOE" (petition 5745)
     while let Some(at) = w.find("% based") {
         // back over the number to its word ("increase 30", "modified 15")
@@ -1568,6 +1571,16 @@ mod tests {
         }
         // a harm that says it cannot be cured is no cure
         assert!(!cures(&ab(1, 0, "Christmas Rabies", "Enraged Gertrude's foaming bite: 5,000 disease damage at once and every 6 seconds for a minute. It cannot be cured.", 1)));
+    }
+
+    /// Heirloom 5007: "Minor" in a heal's name is no minutes: Minor Healing,
+    /// a heal over seconds, is a heal; a heal kept up for minutes stays a buff.
+    #[test]
+    fn a_minor_heal_is_a_heal() {
+        let ab = |name: &str, desc: &str| Ability { scope: 1, name: name.into(), desc: desc.into(), ..Default::default() };
+        assert_eq!(guess(&ab("Minor Healing", "Heals the target 20 HP per tick for 24 seconds. Modified by CHA.")), Some(Kind::Heal));
+        assert_eq!(guess(&ab("Minor Healing", "Heals the target for 50 hit points")), Some(Kind::Heal));
+        assert_eq!(guess(&ab("Spirit Mending", "Heals the target 20 HP per tick for 10 min")), Some(Kind::Buff), "the control: minutes stay a buff");
     }
 
     /// Petition 3350: a friend's utility spell (the server's records, as
