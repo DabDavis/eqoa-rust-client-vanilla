@@ -9,10 +9,10 @@ pub const CONTRAST: i32 = 601;
 pub const FIRST_CUE: i32 = 602;
 pub const FIRST_COLOR: i32 = 610;
 const COUNT: usize = 36;
-const CUES: usize = 7;
+const CUES: usize = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cue { Con, Signs, Meters, Map, Names, Effects, Chat }
+pub enum Cue { Con, Signs, Meters, Map, Effects, Chat, Player, Npc, Pet, Merc, Pvp }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
@@ -23,7 +23,16 @@ pub enum Ink {
 const KEYS: [&str; COUNT] = [
     "redcon", "yellowcon", "whitecon", "bluecon", "lightcon", "greencon", "hit", "taken", "heal", "health", "power", "effect", "debuff", "npc", "player", "pet", "merc", "pvp", "spells", "smith", "merchant", "bank", "trainer", "coach", "quest", "say", "tell", "group", "guild", "shout", "combat", "loot", "roll", "xp", "system", "raid"
 ];
-const CUE_KEYS: [&str; CUES] = ["con", "signs", "meters", "map", "names", "effects", "chat"];
+// In Cue order. Keep the existing menu IDs and client.opt keys for the other
+// cues. The five name tags replace the old combined "names" setting (606).
+const CUE_KEYS: [(i32, &str); CUES] = [
+    (FIRST_CUE, "con"), (603, "signs"), (604, "meters"), (605, "map"), (607, "effects"), (608, "chat"),
+    (646, "tag.pc"), (647, "tag.npc"), (648, "tag.pet"), (649, "tag.merc"), (650, "tag.pvp"),
+];
+
+fn cue_index(item: i32) -> Option<usize> {
+    CUE_KEYS.iter().position(|&(id, _)| id == item)
+}
 
 pub fn con(index: u8) -> Option<Ink> {
     use Ink::*;
@@ -200,7 +209,7 @@ impl Vision {
     }
 
     pub fn item(item: i32) -> bool {
-        (MODE..FIRST_CUE+CUES as i32).contains(&item)
+        matches!(item, MODE | CONTRAST) || cue_index(item).is_some()
             || (FIRST_COLOR..FIRST_COLOR+COUNT as i32).contains(&item)
     }
 
@@ -214,26 +223,29 @@ impl Vision {
     }
 
     pub fn value(&self, item: i32) -> &'static str {
+        if let Some(i) = cue_index(item) {
+            return match self.cues[i] {
+                None => "Auto", Some(true) => "On", Some(false) => "Off",
+            };
+        }
         match item {
             MODE => self.mode.label(),
             CONTRAST => if self.contrast { "On" } else { "Off" },
-            FIRST_CUE..FIRST_COLOR => match self.cues[(item - FIRST_CUE) as usize] {
-                None => "Auto", Some(true) => "On", Some(false) => "Off",
-            },
             _ => SWATCHES[self.custom_preview()[(item-FIRST_COLOR) as usize] as usize].1,
         }
     }
 
     pub fn change(&mut self, item: i32, dir: i32) {
         let step = |n: usize, len: usize| (n as i32 + dir.signum()).rem_euclid(len as i32) as usize;
+        if let Some(i) = cue_index(item) {
+            let states = [None, Some(true), Some(false)];
+            let index = states.iter().position(|&v| v == self.cues[i]).unwrap();
+            self.cues[i] = states[step(index, states.len())];
+            return;
+        }
         match item {
             MODE => self.mode = Mode::ALL[step(self.mode as usize, Mode::ALL.len())],
             CONTRAST => self.contrast = !self.contrast,
-            FIRST_CUE..FIRST_COLOR => {
-                let v = &mut self.cues[(item-FIRST_CUE) as usize];
-                let states = [None,Some(true),Some(false)];
-                *v = states[step(states.iter().position(|x| x == v).unwrap(), states.len())];
-            }
             _ => {
                 let mut paints = *self.custom_preview();
                 let p = &mut paints[(item-FIRST_COLOR) as usize];
@@ -249,7 +261,7 @@ impl Vision {
             writeln!(out, "vision.mode={}", self.mode.label()).unwrap();
         }
         if self.contrast { out.push_str("vision.contrast=on\n"); }
-        for (k, v) in CUE_KEYS.iter().zip(self.cues) {
+        for ((_, k), v) in CUE_KEYS.iter().zip(self.cues) {
             if let Some(on) = v {
                 writeln!(out, "vision.{k}={}", if on { "on" } else { "off" }).unwrap();
             }
@@ -272,7 +284,14 @@ impl Vision {
             }
         } else if let Some(on) = match value { "on" => Some(true), "off" => Some(false), _ => None } {
             if key == "contrast" { self.contrast = on; }
-            else if let Some(i) = CUE_KEYS.iter().position(|s| *s == key) { self.cues[i] = Some(on); }
+            else if key == "names" {
+                // Older settings set all five. Explicit per-tag choices win in either order.
+                for tag in [Cue::Player, Cue::Npc, Cue::Pet, Cue::Merc, Cue::Pvp] {
+                    self.cues[tag as usize].get_or_insert(on);
+                }
+            } else if let Some(i) = CUE_KEYS.iter().position(|&(_, k)| k == key) {
+                self.cues[i] = Some(on);
+            }
         }
     }
 }
@@ -304,6 +323,31 @@ mod tests {
         assert_eq!(c.to_text(),original);
         let ignored = "vision.mode=bad\nvision.contrast=maybe\nvision.color.redcon=missing\nvision.nope=off";
         assert_eq!(ClientOptions::from_text(ignored).vision,Vision::default());
+    }
+
+    #[test]
+    fn name_tags_inherit_old_choices_and_save_independently() {
+        for (old, on) in [("off", false), ("on", true)] {
+            let c = ClientOptions::from_text(&format!("vision.names={old}\n"));
+            for cue in [Cue::Player, Cue::Npc, Cue::Pet, Cue::Merc, Cue::Pvp] {
+                assert_eq!(c.vision.cue(cue), on);
+            }
+            let saved = c.to_text();
+            assert!(!saved.contains("vision.names="));
+            assert_eq!(saved.matches("vision.tag.").count(), 5);
+            assert_eq!(ClientOptions::from_text(&saved).vision, c.vision);
+        }
+        let mut c = ClientOptions::from_text("vision.tag.pc=off\nvision.names=on\nvision.tag.pet=off\n");
+        assert!(!c.vision.cue(Cue::Player));
+        assert!(c.vision.cue(Cue::Npc));
+        assert!(!c.vision.cue(Cue::Pet));
+        c.vision.change(648, 1); // Pet back to Auto
+        assert!(!c.to_text().contains("vision.tag.pet="));
+        c.vision.change(MODE, 1);
+        let v = ClientOptions::from_text(&c.to_text()).vision;
+        assert_eq!(v, c.vision);
+        assert!(!v.cue(Cue::Player));
+        assert!(v.cue(Cue::Pet));
     }
 
     #[test]

@@ -36,6 +36,12 @@ fn offline_color_vision() {
     p.damage.add_row(-120, 1, None, 1.0);
     p.damage.add_row(120, 1, None, 1.0);
     capture(&mut p, size, "controller.png");
+    // Check the widest number against a bright fill and the empty gauge.
+    p.entities.slots[0].as_mut().unwrap().p19 = 255;
+    p.entities.slots[1].as_mut().unwrap().p19 = 0;
+    capture(&mut p, (1920, 1080), "health-bars.png");
+    p.entities.slots[0].as_mut().unwrap().p19 = 75;
+    p.entities.slots[1].as_mut().unwrap().p19 = 128;
     settings::set_ui_mode(true).unwrap();
     capture(&mut p, (640, 480), "pc.png");
     p.open_options();
@@ -50,6 +56,10 @@ fn offline_color_vision() {
     for k in [key::UP, key::CROSS, key::CROSS, key::RIGHT] { press(&mut p, k); }
     capture(&mut p, (640,480), "color-vision.png");
     assert_eq!(settings::client().vision.value(crate::accessibility::MODE), "Deuteranopia");
+    for k in [key::TRIANGLE, key::DOWN, key::CROSS, key::LEFT] { press(&mut p, k); }
+    capture(&mut p, (640,480), "name-tags.png");
+    assert!(!settings::client().vision.cue(crate::accessibility::Cue::Player));
+    assert!(settings::client().vision.cue(crate::accessibility::Cue::Pet));
     for k in [key::TRIANGLE, key::DOWN, key::CROSS, key::RIGHT] { press(&mut p, k); }
     capture(&mut p, size, "custom.png");
     assert_eq!(settings::client().vision.value(crate::accessibility::MODE), "Custom");

@@ -298,10 +298,8 @@ pub fn self_number(s: &HudState) -> Option<HealthNumber> {
 /// 59 in and 21 down.
 const PLAYER_GAUGE: [i32; 2] = [69, 36];
 
-/// A health number drawn: small (`NUMBER_H`), white with a black shadow a
-/// pixel down and right (as the raid list's names), centred on its gauge and
-/// inside it, so it never widens the HUD piece it is drawn in
-/// (`hudlayout::covered`).
+/// Center the percentage on the gauge. For bar markers and high contrast,
+/// outline the digits like buff timers so the fill edge stays visible.
 fn draw_health_number(ui: &mut UiRaster, n: &HealthNumber) {
     let Some(f) = ui.assets.font else { return };
     let s = wide(&n.text);
@@ -311,11 +309,12 @@ fn draw_health_number(ui: &mut UiRaster, n: &HealthNumber) {
     let (x, y) = (n.at[0] as f32 - w / 2.0, n.at[1] as f32 - NUMBER_H / 2.0);
     let vision = crate::accessibility::current();
     if vision.contrast || vision.cue(crate::accessibility::Cue::Meters) {
-        use crate::ui::Layout;
-        let (l,t,r,b) = (x-1.0,y,x+w+1.0,y+NUMBER_H);
-        ui.solid(3, [0.0,0.0,0.0,1.0], [[l,t],[r,t],[r,b],[l,b]]);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            ui.ui.text_scaled(f, x + dx, y + dy, scale, [0.0, 0.0, 0.0, 0.95], &s);
+        }
+    } else {
+        ui.ui.text_scaled(f, x + 1.0, y + 1.0, scale, [0.0, 0.0, 0.0, 0.85], &s);
     }
-    ui.ui.text_scaled(f, x + 1.0, y + 1.0, scale, [0.0, 0.0, 0.0, 0.85], &s);
     ui.ui.text_scaled(f, x, y, scale, [1.0; 4], &s);
 }
 

@@ -3044,7 +3044,6 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (603, "Combat signs"),
     (604, "Bar markers"),
     (605, "Map symbols"),
-    (606, "Name tags"),
     (607, "Effect marks"),
     (608, "Chat tags"),
     (610, "Red con"),
@@ -3083,6 +3082,11 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (643, "Experience"),
     (644, "System"),
     (645, "Raid"),
+    (646, "Show [PC]"),
+    (647, "Show [NPC]"),
+    (648, "Show [Pet]"),
+    (649, "Show [Merc]"),
+    (650, "Show [PvP]"),
     (12, "Level of Detail"),
     (13, "Brightness"),
     (14, "Frame Rate Limit"),
@@ -3801,7 +3805,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 46] = [
+const ALL_CATEGORIES: [Category; 47] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3887,7 +3891,8 @@ const ALL_CATEGORIES: [Category; 46] = [
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
-    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 606, 607, 608], note: Note::ColorVision, folder: F_ACCESS },
+    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608], note: Note::ColorVision, folder: F_ACCESS },
+    Category { name: "Name Tags", items: &[646, 647, 648, 649, 650], note: Note::ColorVision, folder: F_ACCESS },
     Category { name: "Custom Con Colors", items: &[610, 611, 612, 613, 614, 615], note: Note::CustomColors, folder: F_ACCESS },
     Category { name: "Custom Combat", items: &[616, 617, 618, 619, 620, 621, 622], note: Note::CustomColors, folder: F_ACCESS },
     Category { name: "Custom Names", items: &[623, 624, 625, 626, 627], note: Note::CustomColors, folder: F_ACCESS },
@@ -6864,6 +6869,7 @@ mod tests {
         w.sel = 3;
         let mut press = |w: &mut WndOptions, o: &mut GameOptions, k| {
             w.key(&vui, &mut r, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
         };
         press(&mut w, &mut o, key::CROSS);
         go(&mut w, &vui, &mut o, "Color Vision");
@@ -6882,6 +6888,20 @@ mod tests {
         press(&mut w, &mut o, key::LEFT);
         assert_eq!(w.item, FIRST_CUE);
         assert!(!settings::client().vision.cue(Cue::Con));
+        go(&mut w, &vui, &mut o, "Name Tags");
+        for (i, tag) in [Cue::Player, Cue::Npc, Cue::Pet, Cue::Merc, Cue::Pvp].into_iter().enumerate() {
+            if i != 0 { press(&mut w, &mut o, key::DOWN); }
+            assert_eq!(value_text(&vui, w.item), Some(wide("Auto")));
+            assert_eq!(value_paint(w.item), None);
+            assert!(settings::client().vision.cue(tag));
+            press(&mut w, &mut o, key::LEFT);
+            assert_eq!(value_text(&vui, w.item), Some(wide("Off")));
+            assert!(!settings::client().vision.cue(tag));
+            press(&mut w, &mut o, key::LEFT);
+            assert_eq!(value_text(&vui, w.item), Some(wide("On")));
+            assert!(settings::client().vision.cue(tag));
+        }
+        assert_eq!(value_text(&vui, MODE), Some(wide("Off")));
         go(&mut w, &vui, &mut o, "Custom Con Colors");
         let before = value_paint(FIRST_COLOR).unwrap();
         press(&mut w, &mut o, key::RIGHT);
@@ -7671,6 +7691,7 @@ mod tests {
         let by_name = |n: &str| CATEGORIES.iter().position(|c| c.name == n).unwrap();
         for (page, kind) in [
             ("Color Vision", Note::ColorVision),
+            ("Name Tags", Note::ColorVision),
             ("Custom Con Colors", Note::CustomColors),
             ("Custom Combat", Note::CustomColors),
             ("Custom Names", Note::CustomColors),
@@ -7704,7 +7725,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 26 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 27 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
