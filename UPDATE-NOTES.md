@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Darker custom colors
+- Choose Berry or Teal on any Custom page under **Options > Extended > Accessibility**.
+  Both follow Green in the color list.
+
 ## 2026-12-20 · Color vision and visual cues
 
 - Open **Options > Extended > Accessibility > Color Vision** to try Protanopia,
