@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · New versions wait for you
+
+- The web page no longer reloads into a new version while you play. A short
+  line says a new version is ready; Reload asks once more before it leaves
+  the game, What's new shows the notes, Later puts it away. Before you start
+  playing, the page still loads the new version by itself.
+
 ## 2026-12-20 · Deftness in Auto Cast
 
 - Auto Cast: a buff whose words say "Raises" (the shaman's Deftness) is no

@@ -274,7 +274,8 @@ function error(where, text) {
 
 // ---- the gate: the disc image, then the game from its boot
 
-let started = false; // the game or the viewer began: a reload would end it
+// the game or the viewer began: a reload would end it (`?ingame` for web/pagetest.py)
+let started = new URLSearchParams(location.search).has('ingame');
 
 // The game server when the game's Network Setup names none: given, or this
 // page's host. Kept a name, not resolved here: the client resolves it through
@@ -1339,7 +1340,8 @@ installWhat();
 // v/<build>/, kept as it is for good), and version.json beside the page names
 // the newest. A tab left open asks now and then: on an untouched gate
 // it reloads at once, nothing being lost; anywhere else it says so, and the
-// player reloads when it suits them: Later holds for half an hour (as the
+// player reloads when it suits them (in the game, never by itself and only
+// after a second press: updateInGame): Later holds for half an hour (as the
 // native game's question, update.rs's LATER), or until a newer build. The
 // notice says what is new in it: the sections of the new build's update
 // notes (build.sh's update-notes.md) this page's own lack, as the game's
@@ -1429,14 +1431,30 @@ async function checkUpdate(force) {
   }
   if (!later || later.build !== latest || Date.now() >= later.until) {
     const news = await whatsNew(latest);
-    notices.notice('update', '', (started
-      ? 'A new version of the client is out. Reloading leaves the game, and you sign in again.'
-      : 'A new version of the client is out.') + (news ? `\n\nWhat's new:\n${news}` : ''), [
-      ['Reload', () => { session.set('reloadedFor', latest); location.reload(); }, true],
-      ['Later', () => { later = { build: latest, until: Date.now() + LATER_MS }; notices.notice('update'); }],
-    ]);
+    if (started) updateInGame(latest, news);
+    else {
+      notices.notice('update', '', 'A new version of the client is out.' + (news ? `\n\nWhat's new:\n${news}` : ''), [
+        ['Reload', () => { session.set('reloadedFor', latest); location.reload(); }, true],
+        ['Later', () => { later = { build: latest, until: Date.now() + LATER_MS }; notices.notice('update'); }],
+      ]);
+    }
   }
   return latest;
+}
+// The game is running: a new build never takes the page by itself (the owner,
+// 2026-12-20: players dropped mid-game as each build came out, the notice's
+// Reload a tap away on a phone's screen). One short line says a new version
+// is ready, to load when the player is ready; Reload asks once more before it
+// leaves the game, What's new opens the notes, Later puts it away.
+function updateInGame(b, news, open) {
+  const ready = 'A new version is ready \u2014 reload when you are ready.';
+  const later_ = ['Later', () => { later = { build: b, until: Date.now() + LATER_MS }; notices.notice('update'); }];
+  const reload = ['Reload\u2026', () => notices.notice('update', '', 'Reload now? It leaves the game, and you sign in again.', [
+    ['Reload now', () => { session.set('reloadedFor', b); location.reload(); }],
+    ['Not yet', () => updateInGame(b, news)],
+  ])];
+  const acts = news && !open ? [reload, ['What\u2019s new', () => updateInGame(b, news, true)], later_] : [reload, later_];
+  notices.notice('update', '', ready + (open && news ? `\n\nWhat's new:\n${news}` : ''), acts);
 }
 // Update Notices, as the client keeps them (on until the client is loaded,
 // or if it cannot say).

@@ -492,6 +492,7 @@ async def tests(a, site, base, page):
     await page.js("[...document.querySelectorAll('#notices .notice button')].find(b => b.textContent === 'Reload').click()")
     check("Reload brings the newest", await page.reloaded() == "d" * 12)
 
+
     # version.json moves on and the page stays behind (a cache keeping it):
     # one reload, then a problem, not a reload every minute
     site.deploy("e" * 12, page=False)
@@ -503,6 +504,31 @@ async def tests(a, site, base, page):
     stale = await page.until(f"{notices}.includes('problem:stale-page')", 5)
     check("a reload that brings the old page is a problem, not a loop", still == "d" * 12 and bool(stale) and await page.stayed())
     site.deploy("e" * 12)
+
+    # in the game (`?ingame`): never reloaded by itself, untouched gate or not;
+    # one short line, Reload asks once more, What's new opens the notes
+    await page.open(base + q + "&ingame")
+    await page.stay()
+    site.deploy("7" * 12, notes="## 2099-01-02 · Another test section\n- Another bullet\n")
+    await page.js("eqoaCheckUpdate()")
+    shown = await page.until(f"{notices}.includes('update')", 5)
+    await asyncio.sleep(1.5)
+    text = await page.js(told)
+    check("in the game a new build is told, never loaded by itself", bool(shown) and await page.stayed() and await page.js("window.eqoaBuild") == "e" * 12)
+    check("in the game the notice is one short line", text == "A new version is ready \u2014 reload when you are ready.", repr(text))
+    btn = "(t) => [...document.querySelectorAll('#notices .notice button')].find(b => b.textContent === t)"
+    await page.js(f"({btn})('What\u2019s new').click()")
+    text = await page.js(told)
+    check("What's new opens the notes", "Another test section" in text, repr(text[-120:]))
+    await page.js(f"({btn})('Reload\u2026').click()")
+    text = await page.js(told)
+    check("Reload asks once more", "Reload now?" in text and await page.stayed(), repr(text))
+    await page.js(f"({btn})('Not yet').click()")
+    check("Not yet keeps the game", await page.stayed() and "ready" in await page.js(told))
+    await page.js(f"({btn})('Reload\u2026').click()")
+    await page.js(f"({btn})('Reload now').click()")
+    check("Reload now brings the newest", await page.reloaded() == "7" * 12)
+    await page.open(base + q)
 
     # ---- pointer: the mouse look's pointer lock refused (winit drops the
     # promise the browser answers with) is no problem of the page's (F3
