@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-21 · Tab and R1 take your own floor first
+
+- **Tab** (**R1** on the pad) now goes to creatures on your own level first,
+  in front of you and then nearest, before any on a floor above or below. It
+  used to take one through the floor when it was closer to the middle of the
+  view, most of all with the camera tilted down.
+- Those above or below you are still in the cycle, after the ones on your
+  level. This is so in both the PC and the Controller interface.
+
 ## 2026-12-21 · Dirge of Succor on Auto Cast
 
 - The bard's group song **Dirge of Succor** can now be set to Auto Cast as a
