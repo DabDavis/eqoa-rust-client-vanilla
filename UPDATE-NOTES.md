@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-20 · Four optional PC mouse cursors
+
+- In PC mode, open **Options → Extended → HUD → Mouse**. Select **Qeynos Crest**,
+  **Faydark Leaf**, **Neriak Fang** or **Menu Arrow** to try it immediately.
+  Menu Arrow points the blue menu marker up and left, with the click at its tip.
+- **Cursor Size** adjusts all four designs from 16 to 64 pixels and starts at 20.
+  Choose **Save Changes** to keep your settings. **System** keeps your usual
+  pointer and size and stays the default.
+
 ## 2026-12-20 · New versions wait for you
 
 - The web page no longer reloads into a new version while you play. A short

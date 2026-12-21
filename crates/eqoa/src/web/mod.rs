@@ -441,6 +441,24 @@ pub fn pointer_locked() -> bool {
     web_sys::window().and_then(|w| w.document()).and_then(|d| d.pointer_lock_element()).is_some()
 }
 
+/// Keep the art on the canvas rule, below the inline cursor: none that
+/// hides it during camera drags. Removing that override restores this image.
+pub fn set_pc_cursor(window: &winit::window::Window, frame: Option<(&[u8], [u16; 2])>) {
+    use winit::platform::web::WindowExtWebSys;
+    let Some(canvas) = window.canvas() else { return };
+    let style = canvas.style();
+    let url = frame.and_then(|(png, [x, y])| {
+        let binary: String = png.iter().copied().map(char::from).collect();
+        let data = web_sys::window()?.btoa(&binary).ok()?;
+        Some(format!("url(data:image/png;base64,{data}) {x} {y}, auto"))
+    });
+    if let Some(value) = url {
+        let _ = style.set_property("--eqoa-cursor", &value);
+    } else {
+        let _ = style.remove_property("--eqoa-cursor");
+    }
+}
+
 /// The cursor hidden over the window's canvas (`cursor: none`, as winit
 /// hides it) or shown again (`mouse::set_cursor_visible`): winit's own
 /// `set_cursor_visible` panics inside its callbacks that hold the canvas

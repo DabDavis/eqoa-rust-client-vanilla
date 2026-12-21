@@ -195,6 +195,7 @@ static ALLOCATOR: mem::Watched = mem::Watched;
 mod merchant;
 mod modules;
 mod mouse;
+mod pc_cursor;
 mod multibox;
 mod quantity;
 mod questguide;

@@ -1423,6 +1423,8 @@ pub struct ClientOptions {
     pub pc_mode: bool,
     /// Visible ten-slot shortcut rows in the PC layout, independent of spell memorization capacity.
     pub pc_action_rows: u8,
+    /// The pointer for this window's PC layout, independent of HUD scaling.
+    pub pc_cursor: crate::pc_cursor::Choice,
     /// Routed chat tabs 1–3 displayed in independent PC windows.
     pub chat_detached: [bool; crate::chat::TABS],
     /// Detached panes inherit the main chat size until individually resized.
@@ -2528,6 +2530,7 @@ impl Default for ClientOptions {
             vision: Default::default(),
             pc_mode: false,
             pc_action_rows: 4,
+            pc_cursor: Default::default(),
             chat_detached: [false; crate::chat::TABS],
             chat_pane_sizes: [None; crate::chat::TABS],
             lod: true,
@@ -2739,6 +2742,7 @@ impl ClientOptions {
         let mut s = format!("lod={}\nbrightness={}\ncamera_distance={}\n", if self.lod { "on" } else { "off" }, self.brightness, self.camera_distance);
         self.vision.save(&mut s);
         if self.pc_mode { s.push_str("ui_mode=pc\n"); }
+        self.pc_cursor.write(&mut s);
         if self.pc_action_rows != 4 { s.push_str(&format!("pc_action_rows={}\n", self.pc_action_rows)); }
         let detached = self.chat_detached.iter().enumerate().fold(0u8, |mask, (i, &on)| mask | (u8::from(on) << i));
         if detached != 0 { s.push_str(&format!("chat_detached={detached}\n")); }
@@ -3367,6 +3371,8 @@ impl ClientOptions {
             match (k.trim(), v.trim()) {
                 (key, value) if key.starts_with("vision.") => c.vision.load(&key[7..], value),
                 ("ui_mode", "pc") => c.pc_mode = true,
+                ("mouse_cursor", v) => c.pc_cursor.load_style(v),
+                ("cursor_size", v) => c.pc_cursor.load_size(v),
                 ("ui_mode", "controller") => c.pc_mode = false,
                 ("pc_action_rows", v) => {
                     if let Some(rows) = ranged(v, 1, 4) { c.pc_action_rows = rows; }
@@ -3942,7 +3948,8 @@ impl ClientOptions {
 
     pub(crate) fn with_interface(self, ui: Self) -> Self {
         Self {
-            pc_mode: ui.pc_mode, pc_action_rows: ui.pc_action_rows, ability_bars: ui.ability_bars, stacked_bars: ui.stacked_bars,
+            pc_mode: ui.pc_mode, pc_action_rows: ui.pc_action_rows, pc_cursor: ui.pc_cursor,
+            ability_bars: ui.ability_bars, stacked_bars: ui.stacked_bars,
             second_item_bar: ui.second_item_bar,
             spell_bar_opacity: ui.spell_bar_opacity, spell_bar_layout: ui.spell_bar_layout, utility_layout: ui.utility_layout,
             hud_scale: ui.hud_scale, nameplate_scale: ui.nameplate_scale,
@@ -6728,6 +6735,37 @@ mod tests {
         testing::reset(true);
         assert!(set_ui_mode(true).is_err());
         assert!(!pc_mode(), "the selector still represents the kept mode on a write failure");
+    }
+
+    #[test]
+    fn pc_cursor_survives_save_reload_and_profile_switches() {
+        testing::reset(false);
+        assert!(!client().to_text().contains("cursor"));
+        let bad = ClientOptions::from_text("ui_mode=pc\nmouse_cursor=unknown\ncursor_size=4000\n");
+        assert_eq!(bad.pc_cursor, Default::default());
+        set_account("a", "player");
+        set_ui_mode(true).unwrap();
+        let mut next = client();
+        next.pc_cursor.select(crate::pc_cursor::ARROW);
+        next.pc_cursor.step_size(-1);
+        set_client(next);
+        assert!(save(&GameOptions::default()));
+        CLIENT.with(|c| c.set(None));
+        assert_eq!((client().pc_cursor.name(), client().pc_cursor.pixels()), ("Menu Arrow", 16));
+        for key in ["qeynos-crest", "faydark-leaf", "neriak-fang", "menu-arrow"] {
+            let saved = ClientOptions::from_text(&format!("mouse_cursor={key}\n"));
+            assert!(!saved.pc_cursor.is_system());
+            assert_eq!(ClientOptions::from_text(&saved.to_text()).pc_cursor, saved.pc_cursor);
+        }
+        for size in [16, 20, 24, 28, 32, 40, 48, 64] {
+            let saved = ClientOptions::from_text(&format!("mouse_cursor=faydark-leaf\ncursor_size={size}\n"));
+            assert_eq!(ClientOptions::from_text(&saved.to_text()).pc_cursor.pixels(), size);
+        }
+        set_ui_mode(false).unwrap();
+        assert_eq!(client().pc_cursor, Default::default());
+        set_ui_mode(true).unwrap();
+        assert_eq!(client().pc_cursor, next.pc_cursor);
+        testing::reset(false);
     }
 
     #[test]

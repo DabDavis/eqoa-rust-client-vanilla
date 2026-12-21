@@ -8,6 +8,34 @@ type Size = (u32, u32);
 type Rect = [f32; 4];
 
 #[test]
+#[ignore = "manual real-disc offline GPU, PC mouse cursor menu"]
+fn offline_pc_cursor_menu() {
+    use crate::pointer::key;
+    use crate::settings;
+    let (lib, source, out) = offline_assets();
+    settings::testing::reset(false);
+    hudlayout::testing_reset();
+    settings::set_ui_mode(true).unwrap();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (640, 480);
+    for _ in 0..12 { world.frame(&mut p, size); }
+    p.open_options();
+    // Extended > HUD > Mouse. Choose Menu Arrow and the smallest size.
+    for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS, key::DOWN, key::CROSS,
+        key::DOWN, key::DOWN, key::DOWN, key::DOWN, key::DOWN, key::DOWN, key::DOWN, key::CROSS,
+        key::DOWN, key::DOWN, key::DOWN, key::DOWN, key::CROSS, key::DOWN, key::LEFT] {
+        p.panel_key(k, true);
+        p.panel_key(k, false);
+    }
+    for _ in 0..12 { world.frame(&mut p, size); }
+    crate::texpack::write_png(&out.join("cursor-menu.png"), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+    let c = settings::client().pc_cursor;
+    assert_eq!((c.name(), c.pixels()), ("Menu Arrow", 16));
+}
+
+#[test]
 #[ignore = "manual real-disc offline GPU, color vision menu and HUD"]
 fn offline_color_vision() {
     use crate::pointer::key;

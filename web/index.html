@@ -16,7 +16,7 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; overflow: hidden; }
   /* the visible area (dvh): a phone browser's 100vh is the height with its toolbars hidden, which put the
      bottom of the game (the touch pad's lowest buttons) under them; 100vh where dvh is unknown */
-  canvas#eqoa { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; outline: none; touch-action: none; }
+  canvas#eqoa { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; outline: none; touch-action: none; cursor: var(--eqoa-cursor, auto); }
   #panel { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; overflow: auto; }
   .card { width: min(460px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; box-sizing: border-box; }
   h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: .02em; }

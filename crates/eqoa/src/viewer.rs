@@ -2242,6 +2242,7 @@ pub struct PendingGfx {
 }
 
 struct Gfx {
+    pc_cursor: Option<(crate::pc_cursor::Choice, bool)>,
     window: Arc<Window>,
     /// None under `EQOA_OFFSCREEN`: frames go to `offscreen` and are never
     /// presented.
@@ -4509,7 +4510,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        self.gfx = Some(Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
+        self.gfx = Some(Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
         // before the world there is nothing to load: the pregame draws
         if self.host.is_some() {
             if let Some(g) = &self.gfx {
@@ -4724,7 +4725,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        let mut g = Gfx { window, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
+        let mut g = Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
         // the character and the sky in their places (`load`'s order)
         if self.walker.is_some() {
             self.body_at = usize::MAX;
@@ -7263,6 +7264,10 @@ impl App {
                 }
                 if let Some(g) = self.gfx.as_mut() {
                     g.apply_vsync();
+                    let ui_lib = self.host.as_ref().map_or(&self.lib, |h| &h.pre.res.lib);
+                    let vui = self.host.as_ref().and_then(|h| h.pre.res.vui())
+                        .or_else(|| self.play.as_ref()?.ui_parts().map(|(vui, _)| vui));
+                    crate::pc_cursor::sync(&mut g.pc_cursor, &g.window, el, ui_lib, vui);
                 }
                 // `EQOA_CS_TEXT` (a playshot's script steps it too): the CS
                 // request's text typed into its editor, while it is up (F3's
