@@ -80,6 +80,15 @@ or a browser (each described where it lives below):
   button, and Start on a controller opens Settings directly while PC is selected.
   In Controller mode, use Start → Options. The client starts in Controller mode
   and remembers the mode and each layout.
+- **PC mouse cursor**. Open **Options → Extended → HUD → Mouse** and select
+  **Qeynos Crest**, **Faydark Leaf**, **Neriak Fang** or **Menu Arrow**.
+  Click the name or **Select**, or highlight a row and press Enter.
+  Menu Arrow turns the blue menu marker toward the upper left, with the click
+  point at its tip. The in-game menu marker keeps its usual direction.
+  The **Cursor Size** slider applies to all four designs and starts at 20 pixels.
+  Choose 16, 20, 24, 28, 32, 40, 48 or 64 pixels.
+  Changes appear immediately. Choose **Save Changes** to keep them.
+  **System** is the default and uses your usual pointer and size.
 - **PC spell gems and equipment**. Keys **1–9** and **0** activate equipped gems
   1–10. Set **Extended → HUD → Action Bars → Spell Bar Rows** to show one to four
   ten-slot rows. In **Options → Controls**, choose a bar and gem, press its key
@@ -176,7 +185,8 @@ or a browser (each described where it lives below):
   page naming its folders): **Graphics** (Preset, Display, Image Quality, Lighting & Shadows with
   Glow beside HDR Lighting, Effects, World, Foliage, Characters, natively Texture Packs; ray
   tracing's rows a Ray Tracing page after Lighting & Shadows), **HUD** (HUD Layout,
-  Size & Sharpness, Action Bars, Status Windows, Group & Raid, Target, Name Plates),
+  Size & Sharpness, Action Bars, Status Windows, Group & Raid, Target, Name Plates,
+  Mouse in PC mode),
   **Chat** (Chat Window, Chat Tabs), **Map & Quests** (Map, Quests, Minimap Colors),
   **Combat** (Casting & Targeting, Attacks & Weapons, the folder Damage Numbers with
   Number Sizes and Number Colors, DPS Meter), **Gameplay** (Camera, Movement & Travel,

@@ -334,6 +334,7 @@
 
 use crate::bindpage::ControlsPage;
 use crate::macropage::MacrosPage;
+use crate::pc_cursor;
 use crate::pointer::{Hits, key, rows_rect};
 use crate::settings::{BRIGHTNESS_STEPS, CAMERA_MAX, CAMERA_MIN, CAMERA_STEP, ClientOptions, ENTITY_SLOTS_GAME, ENTITY_SLOTS_MAX, ENTITY_SLOTS_STEP, ENTITY_VIEW_GAME, ENTITY_VIEW_MAX, ENTITY_VIEW_STEP, Focus, FrameRate, HUD_SCALE_MAX, HUD_SCALE_MIN, NAME_DISTANCE_GAME, NAME_DISTANCE_MAX, NAMEPLATE_MIN, SHADOW_DISTANCE_GAME, SHADOW_DISTANCE_MAX, SHADOW_DISTANCE_STEP, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP, TOUCH_OPACITY_MAX, TOUCH_OPACITY_MIN, TOUCH_OPACITY_STEP, TOUCH_SIZE_MAX, TOUCH_SIZE_MIN, TOUCH_SIZE_STEP, TURN_MAX, TURN_MIN, TURN_STEP};
 use vi::fpu::{Ee, F};
@@ -803,6 +804,11 @@ impl WndOptions {
             return vec![key::CROSS];
         }
         let mut keys = crate::pointer::steps(self.row, k, key::UP, key::DOWN);
+        if self.cursor_row(k).is_some() {
+            // Both the label and the whole Select button activate this row.
+            keys.push(key::CROSS);
+            return keys;
+        }
         match h / HIT_ROWS {
             1 if keys.is_empty() => keys.push(key::RIGHT),
             2 => keys.push(key::LEFT),
@@ -1262,6 +1268,8 @@ impl WndOptions {
                     item if crate::accessibility::Vision::item(item) => {
                         c.vision.change(item, d);
                     }
+                    pc_cursor::SYSTEM..=pc_cursor::ARROW => c.pc_cursor.select(self.item),
+                    CURSOR_SIZE => cues.push(if c.pc_cursor.step_size(d) { 11 } else { 9 }),
                     12 => c.lod = !c.lod,
                     18 => c.screen_shake = !c.screen_shake,
                     // A/D Keys (petition 2909): Strafe or Turn, the keyboard's
@@ -1962,6 +1970,14 @@ impl WndOptions {
             }
             return false;
         }
+        // A click may move the highlight and confirm before the next draw.
+        if let Some(item) = self.cursor_row(self.row) {
+            let mut c = crate::settings::client();
+            c.pc_cursor.select(item);
+            crate::settings::set_client(c);
+            cues.push(11);
+            return false;
+        }
         // ✕ on Texture Folder shows it, as left and right do (`change`); on
         // any other row of a page it does nothing, as on the game's
         if self.page == 3 && self.cat.is_some() && self.item == 55 {
@@ -2438,6 +2454,12 @@ impl WndOptions {
         self.draw_rows_painted(vui, r, labels, values, &[]);
     }
 
+    fn cursor_row(&self, row: i32) -> Option<i32> {
+        if self.page != 3 { return None; }
+        let &item = category(self.cat?).items.get(row as usize)?;
+        matches!(item, pc_cursor::SYSTEM..=pc_cursor::ARROW).then_some(item)
+    }
+
     /// `draw_rows` with a value drawn in its own colour where `paints` gives
     /// one (a Number Colors row's, `numcolor::swatch`), shadowed so a light
     /// one reads on the window; every other as the game's pages draw them.
@@ -2455,7 +2477,8 @@ impl WndOptions {
         for (k, v) in values.iter().enumerate() {
             let Some(v) = v else { continue };
             let row = k as i32 + 1;
-            self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if self.row == k as i32 { 96 } else { 64 });
+            let arrows = self.row == k as i32 && self.cursor_row(self.row).is_none();
+            self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if arrows { 96 } else { 64 });
             let (c, shadow) = paints.get(k).copied().flatten().map_or((UI_COLORS[0], 0), |c| (c, 1));
             if shadow != 0 && crate::accessibility::Vision::item(self.item) {
                 // A pale sample needs a dark field on the parchment.
@@ -2765,6 +2788,9 @@ impl WndOptions {
                 HUD_SAVE => Some("Saves the HUD as it is now".to_string()),
                 HUD_PROFILE if crate::hudlayout::picked().is_some() => Some("Puts this layout on the HUD".to_string()),
                 76 if crate::hudlayout::unlocked() => Some(if crate::settings::pc_mode() { "Drag, pin or unpin each piece" } else { "Leave the menu and drag the pieces; the minimap's corner resizes it" }.to_string()),
+                pc_cursor::SYSTEM => Some("Uses your usual pointer and size".to_string()),
+                pc_cursor::ARROW => Some("The blue menu arrow, pointing up and left".to_string()),
+                CURSOR_SIZE if crate::settings::client().pc_cursor.is_system() => Some("Size applies to custom cursors".to_string()),
                 SPELL_BAR_SIZE => Some("Also adjustable by dragging in Move HUD".to_string()),
                 ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Shown with Stacked Spell Bars".to_string()),
                 _ => None,
@@ -3197,6 +3223,12 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (POINT_POPUPS, "Point Popups"),
     (GROUP_EFFECTS, "Group Buffs"),
     (HUD_SCALE, "HUD Size"),
+    (pc_cursor::SYSTEM, pc_cursor::label(pc_cursor::SYSTEM)),
+    (pc_cursor::CREST, pc_cursor::label(pc_cursor::CREST)),
+    (pc_cursor::LEAF, pc_cursor::label(pc_cursor::LEAF)),
+    (pc_cursor::FANG, pc_cursor::label(pc_cursor::FANG)),
+    (pc_cursor::ARROW, pc_cursor::label(pc_cursor::ARROW)),
+    (CURSOR_SIZE, "Cursor Size"),
     (NAMEPLATE_SCALE, "Name Plate Size"),
     (CHAT_WIDTH, "Chat Width"),
     (CHAT_ROWS, "Chat Rows"),
@@ -3654,6 +3686,7 @@ pub(crate) const DPS_MERC_ROWS: i32 = 279;
 /// shows, All (as many as fit, the default) or 5 to 25 (`dpsmeter::LINES`).
 pub(crate) const DPS_LINES: i32 = 281;
 
+const CURSOR_SIZE: i32 = 656;
 const HUD_SCALE: i32 = 240;
 const NAMEPLATE_SCALE: i32 = 241;
 const CHAT_WIDTH: i32 = 242;
@@ -3805,7 +3838,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 47] = [
+const ALL_CATEGORIES: [Category; 48] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3837,7 +3870,7 @@ const ALL_CATEGORIES: [Category; 47] = [
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
     // HUD: its layout, its size and sharpness, the spell and utility bars,
     // the windows of the player's own state, the group's and raid's bars, the
-    // target's box, the name plates
+    // target's box, the name plates and the PC mouse pointer
     Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
@@ -3849,6 +3882,7 @@ const ALL_CATEGORIES: [Category; 47] = [
     Category { name: "Target", items: &[TARGET_OF_TARGET, TARGET_LEVEL, NPC_DEBUFFS], note: Note::None, folder: F_HUD },
     // (Merc Names on Mercenaries > Visibility since 2026-12-09)
     Category { name: "Name Plates", items: &[27, NAMEPLATE_SCALE, 34, OWN_PLATE], note: Note::None, folder: F_HUD },
+    Category { name: "Mouse", items: &[pc_cursor::SYSTEM, pc_cursor::CREST, pc_cursor::LEAF, pc_cursor::FANG, pc_cursor::ARROW, CURSOR_SIZE], note: Note::Hud, folder: F_HUD },
     // Chat: the box and its typing, then where each kind of line goes
     Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
     Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
@@ -3927,6 +3961,7 @@ fn category(i: usize) -> Category {
     let mut cat = CATEGORIES[i];
     let pc = crate::settings::pc_mode();
     cat.items = match cat.name {
+        "Mouse" if !pc => &[],
         "Action Bars" if pc => ACTION_BARS_PC,
         "Action Bars" => ACTION_BARS_PAD,
         "Chat Window" if pc => CHAT_WINDOW_PC,
@@ -4239,6 +4274,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
     let on_off = |on: bool| wide(vui.words.get(if on { 551 } else { 552 }, vui.language));
     Some(match item {
         i if crate::accessibility::Vision::item(i) => wide(c.vision.value(i)),
+        pc_cursor::SYSTEM..=pc_cursor::ARROW => wide(if item == c.pc_cursor.row() { "Selected" } else { "Select" }),
+        CURSOR_SIZE => return None,
         12 => on_off(c.lod),
         14 => wide(match crate::settings::frame_rate() {
             FrameRate::Thirty => "30",
@@ -4503,6 +4540,7 @@ fn volume_step(v: F<Ee>, d: i32) -> F<Ee> {
 /// count or a distance.
 fn slider_unit(item: i32) -> &'static str {
     match item {
+        CURSOR_SIZE => " px",
         HUD_SCALE | NAMEPLATE_SCALE | CHAT_WIDTH | CHAT_OPACITY | SPELL_BAR_SIZE | SPELL_BAR_OPACITY | HOTKEY_LABEL | 370..=373 | 36 | 37 | WEATHER | MAX_BRIGHTNESS | SATURATION => "%",
         _ => "",
     }
@@ -4512,6 +4550,7 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
     let c = crate::settings::client();
     let at = |v: f32, lo: f32, hi: f32| (v - lo) / (hi - lo);
     Some(match item {
+        CURSOR_SIZE => c.pc_cursor.slider(),
         13 => (c.brightness as f32 / BRIGHTNESS_STEPS as f32, None),
         20 => (c.fog as f32 / crate::fog::STEPS as f32, None),
         15 => (at(c.camera_distance as f32, CAMERA_MIN as f32, CAMERA_MAX as f32), None),
@@ -6852,6 +6891,71 @@ mod tests {
         assert_eq!((w.search.open, cues.last()), (true, Some(&9)), "nothing to open");
     }
 
+    #[test]
+    fn pc_cursor_from_the_mouse_and_keys() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings;
+        settings::testing::reset(false);
+        let mouse = CATEGORIES.iter().position(|c| c.name == "Mouse").unwrap();
+        assert!(!page_shown(mouse));
+        assert!(search_rows("cursor").is_empty());
+        settings::set_ui_mode(true).unwrap();
+        assert!(page_shown(mouse));
+        for &item in category(mouse).items {
+            assert_eq!(path_of(item).as_deref(), Some("Extended > HUD > Mouse"));
+            assert!(search_rows(label_of(item)).contains(&(mouse, item)));
+        }
+        let vui = vui();
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        w.open(&vui, &NullRaster, &o);
+        w.sel = 3;
+        let press = |w: &mut WndOptions, o: &mut GameOptions, k| {
+            w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
+        };
+        let click = |w: &mut WndOptions, o: &mut GameOptions, hit| {
+            let point = w.hits.middle_of(hit).unwrap();
+            // All keys from a click may arrive in the same frame.
+            for k in w.point(point) {
+                w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            }
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
+        };
+        press(&mut w, &mut o, key::CROSS);
+        go(&mut w, &vui, &mut o, "Mouse");
+        assert_eq!(value_text(&vui, pc_cursor::SYSTEM), Some(wide("Selected")));
+        assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(20));
+        for (row, name) in [(1, "Qeynos Crest"), (2, "Faydark Leaf"), (3, "Neriak Fang"), (4, "Menu Arrow"), (0, "System")] {
+            click(&mut w, &mut o, LABEL + (row % 3) * HIT_ROWS + row);
+            assert_eq!(settings::client().pc_cursor.name(), name);
+            for item in pc_cursor::SYSTEM..=pc_cursor::ARROW {
+                let state = if label_of(item) == name { "Selected" } else { "Select" };
+                assert_eq!(value_text(&vui, item), Some(wide(state)));
+            }
+        }
+        click(&mut w, &mut o, LABEL + HIT_ROWS + 5);
+        assert_eq!(w.item, CURSOR_SIZE);
+        assert!(w.page_note(mouse).unwrap().contains("custom cursors"));
+        assert_eq!(slider_at(CURSOR_SIZE), Some((0.0, Some(16))));
+        press(&mut w, &mut o, key::LEFT);
+        assert_eq!(slider_at(CURSOR_SIZE), Some((0.0, Some(16))));
+        press(&mut w, &mut o, key::UP);
+        press(&mut w, &mut o, key::CROSS);
+        assert_eq!(settings::client().pc_cursor.name(), "Menu Arrow");
+        assert_eq!(settings::client().pc_cursor.pixels(), 16);
+        click(&mut w, &mut o, LABEL + 2 * HIT_ROWS + 5);
+        assert_eq!(w.page_note(mouse), None);
+        assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(20));
+        for n in [24, 28, 32, 40, 48, 64, 64] {
+            press(&mut w, &mut o, key::RIGHT);
+            assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(n));
+        }
+        assert_eq!(slider_at(CURSOR_SIZE), Some((1.0, Some(64))));
+        assert_eq!(slider_unit(CURSOR_SIZE), " px");
+        settings::testing::reset(false);
+    }
+
     /// Search's words: every one in the row's label, page or folders, case
     /// aside; the rows whose own label holds them first; a long list says
     /// how many more.
@@ -7101,19 +7205,19 @@ mod tests {
             } else {
                 vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns", "Hold to Scroll"]
             };
-            assert_eq!(
-                of(&["HUD"]),
-                vec![
-                    ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
-                    ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
-                    ("Action Bars", bars),
-                    ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
-                    ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
-                    ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
-                    ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
-                ],
-                "HUD: what is drawn over the world, pc={pc}"
-            );
+            let mut hud = vec![
+                ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
+                ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
+                ("Action Bars", bars),
+                ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
+                ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
+                ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
+                ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
+            ];
+            if pc {
+                hud.push(("Mouse", vec!["System", "Qeynos Crest", "Faydark Leaf", "Neriak Fang", "Menu Arrow", "Cursor Size"]));
+            }
+            assert_eq!(of(&["HUD"]), hud, "HUD: what is drawn over the world, pc={pc}");
             let chat = if pc {
                 vec!["Chat Always Shown", "Chat Text Size", "Chat Width", "Chat Rows", "Chat Opacity", "Chat Fade Delay", "Show on New Message", "Type in Chat Box", "Item Links"]
             } else {
@@ -7710,6 +7814,7 @@ mod tests {
             ("Chat Window", Note::Links),
             ("Chat Tabs", Note::ChatTabs),
             ("HUD Layout", Note::Hud),
+            ("Mouse", Note::Hud),
             ("Action Bars", Note::Hud),
             ("Status Windows", Note::Faction),
             ("Movement & Travel", Note::Movement),
@@ -7725,7 +7830,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 27 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 28 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
