@@ -135,6 +135,10 @@ pub trait SpellScene<M: Model> {
     fn restart_hsprite(&mut self, sprite: i32, mode: i32);
     /// A created sound actor's `EnablePan` and `SetAttenuationMode`
     fn sound_settings(&mut self, actor: i32, pan: bool, attenuation: i32);
+    /// Not the game's: the caster of the effect that made a sound actor, so
+    /// a client showing more than the console's 24 entities can leave the
+    /// sounds of casts the console would never have been sent unheard
+    fn sound_caster(&mut self, _actor: i32, _caster: i32) {}
     /// `NewFadeSprite`'s clone of the actor's sprite (or its HSprite's first
     /// attachment) and material palette: the material layer's alpha, `None`
     /// when there is nothing to fade
@@ -756,6 +760,7 @@ impl<M: Model> EventDriver<M> {
             0
         };
         cx.scene.sound_settings(e.actor0, ev.p0c & 0x40000 != 0, att);
+        cx.scene.sound_caster(e.actor0, cx.caster);
         self.active.push(e);
         let k = self.active.len() - 1;
         self.process_create_sound(k, true, cx);

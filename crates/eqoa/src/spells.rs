@@ -207,6 +207,8 @@ struct Made {
     scale: F<Ee>,
     pan: bool,
     attenuation: i32,
+    /// the caster of the effect that made it (-1 unknown: always heard)
+    caster: i32,
 }
 
 /// A cast to play: the effect's DictID, the cast time, the caster, the
@@ -258,6 +260,9 @@ pub struct Spells {
     /// its sprite, its own voice), and each sound sprite's wave on the device
     playing: BTreeMap<i32, i32>,
     waves: HashMap<i32, i32>,
+    /// The casters whose effects' sounds are heard ([`Spells::hear_only`]),
+    /// `None` for every one.
+    heard: Option<std::collections::HashSet<i32>>,
     /// this frame's drawing
     pub batches: Vec<Batch>,
     pub strips: Vec<Strips>,
@@ -300,6 +305,7 @@ impl Spells {
             lightning: vi::hash::hash_resource_id("lightning.tga") as i32,
             playing: BTreeMap::new(),
             waves: HashMap::new(),
+            heard: None,
             batches: Vec::new(),
             strips: Vec::new(),
             flying: Vec::new(),
@@ -406,6 +412,18 @@ impl Spells {
 
     pub fn index_of(&self, effect: u32) -> Option<usize> {
         self.by_dict.get(&effect).copied()
+    }
+
+    /// Only the effects of these casters make their sounds heard (`None`:
+    /// every one's). The console is sent the casts of its 24 entities alone
+    /// (the server sends a 0x00B1 only to those who see its caster), so with
+    /// more shown (NPC/PC Display) the sounds of casts it would never have
+    /// had, a crowd's combat arts at a training ground 140 away whose
+    /// target sounds carry 150 (250 for the arrows), are left unheard, as
+    /// a creature's own are past its 24 (`play::heard_slots`); their sights
+    /// still play (Heirloom petitions 5040, 5043).
+    pub fn hear_only(&mut self, casters: Option<std::collections::HashSet<i32>>) {
+        self.heard = casters;
     }
 
     /// The playbacks running (a cast is one until its effect ends).
@@ -565,7 +583,7 @@ impl Spells {
     /// of its side of the camera; one no longer heard is stopped, as the
     /// sound of an actor the effect released (`VISoundSprite::Release`).
     fn hear(&mut self, eye: &Eye<Ee>, v: &mut dyn Voices) {
-        let found = query_emitters(&self.made, &self.sprites, eye);
+        let found = query_emitters(&self.made, &self.sprites, eye, self.heard.as_ref());
         let cp = eye.position;
         for &actor in &found {
             let m = &self.made[&actor];
@@ -661,13 +679,18 @@ const EMITTERS: usize = 32;
 /// scale), keyed as `VISprite::QueryEmitters` keys it (that radius over its
 /// distance from the camera), in the multimap's order (ascending, an equal
 /// key after the ones before it) and at most 32, the smallest dropped.
-fn query_emitters(made: &BTreeMap<i32, Made>, sprites: &[Sprite], eye: &Eye<Ee>) -> Vec<i32> {
+/// With `heard`, an actor whose caster is not among them is not found
+/// ([`Spells::hear_only`]).
+fn query_emitters(made: &BTreeMap<i32, Made>, sprites: &[Sprite], eye: &Eye<Ee>, heard: Option<&std::collections::HashSet<i32>>) -> Vec<i32> {
     use std::cmp::Ordering::{Equal, Greater, Less};
     let cp = eye.position;
     let mut found: Vec<(F<Ee>, i32)> = Vec::new();
     for (&actor, m) in made {
         let Some(sp) = sprites.get(m.sprite as usize) else { continue };
         if sp.ty != 9 || sp.wave.is_none() {
+            continue;
+        }
+        if heard.is_some_and(|h| m.caster != -1 && !h.contains(&m.caster)) {
             continue;
         }
         let r = m.scale * sp.radius;
@@ -867,7 +890,7 @@ impl SpellScene<Ee> for Scene<'_, '_, '_> {
     fn create_actor(&mut self, at: Vect3<Ee>, hpr: Vect3<Ee>, scale: F<Ee>, sprite: i32) -> i32 {
         let id = *self.next;
         *self.next += 1;
-        self.made.insert(id, Made { sprite, at, hpr, scale, pan: true, attenuation: 0 });
+        self.made.insert(id, Made { sprite, at, hpr, scale, pan: true, attenuation: 0, caster: -1 });
         id
     }
 
@@ -921,6 +944,12 @@ impl SpellScene<Ee> for Scene<'_, '_, '_> {
         if let Some(m) = self.made.get_mut(&actor) {
             m.pan = pan;
             m.attenuation = attenuation;
+        }
+    }
+
+    fn sound_caster(&mut self, actor: i32, caster: i32) {
+        if let Some(m) = self.made.get_mut(&actor) {
+            m.caster = caster;
         }
     }
 
@@ -1368,7 +1397,7 @@ mod tests {
     }
 
     fn sound_actor(sprite: i32, x: f32, z: f32) -> Made {
-        Made { sprite, at: Vect3::of(x, 0.0, z), hpr: Vect3::default(), scale: F::ONE, pan: true, attenuation: 0 }
+        Made { sprite, at: Vect3::of(x, 0.0, z), hpr: Vect3::default(), scale: F::ONE, pan: true, attenuation: 0, caster: -1 }
     }
 
     /// The camera at the origin, looking down +z.
@@ -1511,6 +1540,42 @@ mod tests {
             s.hear(&eye(), &mut never);
         }
         assert!(never.plays.is_empty());
+    }
+
+    /// With more than the console's 24 shown, only the casts of the heard
+    /// make their sounds (`hear_only`): one of a caster past them is not
+    /// heard though the camera is in its sphere, nor does it take a place
+    /// among the 32; one of a heard caster, or of none known, is; with no
+    /// set every one is, as before; and one playing stops when its caster
+    /// is no longer heard.
+    #[test]
+    fn only_heard_casters_sounds_are_heard() {
+        let mut s = Spells::empty(0);
+        for (i, caster) in [(0, 5), (1, 9), (2, -1)] {
+            s.sprites.push(hit_sprite(100.0));
+            s.made.insert(MADE + i, Made { caster, ..sound_actor(i, 0.0, 1.0 + i as f32) });
+        }
+        let heard_of = |s: &mut Spells, rec: &mut Rec| {
+            s.hear(&eye(), rec);
+            let mut v: Vec<i32> = rec.plays.iter().map(|p| p.1).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(heard_of(&mut s, &mut Rec::default()), vec![0, 1, 2], "the control: no set, every one");
+        s.hear_only(Some([5].into_iter().collect()));
+        let mut rec = Rec::default();
+        s.hear(&eye(), &mut rec);
+        assert_eq!(rec.stops.len(), 1, "caster 9's sound, playing, stopped");
+        s.playing.clear();
+        assert_eq!(heard_of(&mut s, &mut Rec::default()), vec![0, 2], "caster 9 unheard; none known heard");
+        // an unheard caster's sounds take no place among the 32
+        let mut crowd = Spells::empty(0);
+        for i in 0..40 {
+            crowd.sprites.push(hit_sprite(100.0));
+            crowd.made.insert(MADE + i, Made { caster: if i < 20 { 9 } else { 5 }, ..sound_actor(i, 0.0, 1.0 + i as f32) });
+        }
+        crowd.hear_only(Some([5].into_iter().collect()));
+        assert_eq!(heard_of(&mut crowd, &mut Rec::default()), (20..40).collect::<Vec<_>>(), "all 20 of the heard caster's");
     }
 
     /// The query holds 32 at most (`Init(32, 9)`), the smallest keys dropped:

@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-21 · Far-off combat sounds in a crowd
+
+- With **NPC/PC Display** above 24, the sounds of other players' combat arts
+  (strikes, kicks, backstabs, arrows) are now heard only from the 24 nearest,
+  as a PS2 hears them. Some of these sounds carry 150 to 250 units, so in
+  a busy town you heard every fight at a training ground across the city.
+  Their visuals still show. At 24 or fewer, nothing changes.
+
 ## 2026-12-20 · Four optional PC mouse cursors
 
 - In PC mode, open **Options → Extended → HUD → Mouse**. Select **Qeynos Crest**,

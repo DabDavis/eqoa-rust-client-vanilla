@@ -6621,6 +6621,11 @@ impl Play {
             let me_at = self.self_at.map(|(p, _)| [p[0], p[1] + 1.2, p[2]]);
             self.petart.drawn = self.petart.flying(game_ms, |id| if Some(id) == me { me_at } else { chest(slots, id) });
         }
+        // the sounds of the casts of the 24 heard (`heard_slots`), the player's
+        // own among them; every one's at 24 or fewer shown (`Spells::hear_only`)
+        let heard = heard_slots(&self.entities.slots, me, &walker.eye.position);
+        let shown = self.entities.slots.iter().filter(|e| e.as_ref().is_some_and(|e| Some(e.id) != me)).count();
+        spells.hear_only((shown > RETAIL_SLOTS).then(|| heard.iter().enumerate().filter(|&(_, &h)| h).map(|(k, _)| k as i32).chain([SELF]).collect()));
         spells.frame(&mut bodies, &casts, if has_self { SELF } else { -1 }, Some(&mut walker.cam.effect), game_ms, &walker.eye, lib, sound);
         self.rumbles.append(&mut spells.rumbles);
     }
