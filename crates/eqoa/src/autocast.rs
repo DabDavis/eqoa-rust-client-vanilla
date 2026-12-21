@@ -309,8 +309,12 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // "Target, Pickpocket, Decrease HP via Backstab by 16", Lava Breath,
     // "Target, Decrease Hitpoints by 2000", Bind Wounds, "Target, Increase
     // Hitpoints by 250", Wild Growth's "Increase Hitpoints by 650")
+    // "succor" is the evacuation's word (Succor, Lesser Succor), save in a
+    // group spell that names a change: the bard's Dirge of Succor, "Group, Increase AGI by 50
+    // and Increase AC by 250, 2min", a group buff, read it and was no auto
+    // buff (Live petition 6314)
     let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
-    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d)) {
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a)))) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -1441,6 +1445,8 @@ mod tests {
         assert_eq!(g("Spirit Blast", "", 1), Some(Kind::Attack));
         assert_eq!(g("Shock of Spirits", "", 1), Some(Kind::Attack));
         assert_eq!(g("Group Deftness", "", 2), Some(Kind::Buff));
+        assert_eq!(g("Dirge of Succor", "Group, Increase AGI by 50 and Increase AC by 250, 2min", 2), Some(Kind::Buff), "Live 6314: succor in a buff's name");
+        assert_eq!(g("Succor", "Group, Evacuate to a safe point", 2), None, "the evacuation stays no kind");
         assert_eq!(g("Deftness", "", 1), None, "a target's spell of no telling words: the player says");
         assert_eq!(g("Clay Golem", "Tank: Summons a clay golem that taunts enemies and restores its own health during battle.", 0), Some(Kind::Pet));
         // never guessed: travel, forms, invisibility, an item, a pet's own

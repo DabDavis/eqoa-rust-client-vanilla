@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-21 · Dirge of Succor on Auto Cast
+
+- The bard's group song **Dirge of Succor** can now be set to Auto Cast as a
+  buff. Before this, any spell with "Succor" in its name was treated as an
+  evacuation spell, so the song could not be set to auto.
+
 ## 2026-12-21 · Far-off combat sounds in a crowd
 
 - With **NPC/PC Display** above 24, the sounds of other players' combat arts
