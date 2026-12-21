@@ -162,7 +162,7 @@ impl GameOptions {
 /// (Compact: a keyboard is at hand), which `EQOA_SOFT_KEYBOARD` turns off
 /// whatever was kept (a test's).
 pub fn game_options() -> GameOptions {
-    let mut o = account_read("game").or_else(game_card).and_then(|b| GameOptions::from_card(&b)).unwrap_or(GameOptions { compact: 1, ..Default::default() });
+    let mut o = settings_read("game").or_else(game_card).and_then(|b| GameOptions::from_card(&b)).unwrap_or(GameOptions { compact: 1, ..Default::default() });
     if std::env::var_os("EQOA_SOFT_KEYBOARD").is_some() {
         o.compact = 0;
     }
@@ -193,7 +193,7 @@ fn keep_game(o: &GameOptions) -> Result<(), String> {
     if let Some(b) = game_card() {
         card[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN].copy_from_slice(&b[HOME_SHARD..HOME_SHARD + HOME_SHARD_LEN]);
     }
-    write_game(&card).and(account_write("game", &o.to_card()))
+    write_game(&card).and(settings_write("game", &o.to_card()))
 }
 
 /// The Fx and Music Volume kept the moment the Options window changes them
@@ -210,9 +210,9 @@ pub fn keep_volumes(fx: F<Ee>, music: F<Ee>) -> bool {
     let mut card = game_card().unwrap_or_else(|| with_login(defaults()).to_vec());
     set(&mut card);
     let game = write_game(&card);
-    let mut acct = account_read("game").and_then(|b| GameOptions::from_card(&b)).or_else(|| GameOptions::from_card(&card)).map_or_else(defaults, |o| o.to_card());
+    let mut acct = settings_read("game").and_then(|b| GameOptions::from_card(&b)).or_else(|| GameOptions::from_card(&card)).map_or_else(defaults, |o| o.to_card());
     set(&mut acct);
-    let account = account_write("game", &acct);
+    let account = settings_write("game", &acct);
     for r in [&game, &account] {
         if let Err(e) = r {
             crate::say(&format!("the volumes were not kept: {e}"));
@@ -304,13 +304,13 @@ pub fn hud_layout() -> String {
     let file = if pc_mode() { "hud-pc" } else { "hud" };
     // the account's, else this window's own, as before the PC layout came (a
     // layout kept before the account had one of its own is not lost)
-    account_read(file).or_else(|| store::read(&own_file(file, place()))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    kept_layout(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
 /// Keeps this window's HUD layout (`hud_layout`): whether it was kept.
 pub fn save_hud_layout(text: &str) -> bool {
     let file = if pc_mode() { "hud-pc" } else { "hud" };
-    match store::write(&own_file(file, place()), text.as_bytes()).and_then(|_| account_write(file, text.as_bytes())) {
+    match store::write(&own_file(file, place()), text.as_bytes()).and_then(|_| settings_write(file, text.as_bytes())) {
         Ok(()) => true,
         Err(e) => {
             crate::say(&format!("the HUD's layout was not kept: {e}"));
@@ -374,7 +374,7 @@ pub(crate) fn window_layout(pc: bool) -> String {
 pub(crate) fn save_window_layout(pc: bool, text: &str) {
     let file = window_file(pc);
     let bytes = text.as_bytes();
-    if let Err(e) = store::write(&own_file(file, place()), bytes).and_then(|_| account_write(file, bytes)) {
+    if let Err(e) = store::write(&own_file(file, place()), bytes).and_then(|_| settings_write(file, bytes)) {
         crate::say(&format!("Could not save window positions: {e}"));
     }
 }
@@ -477,6 +477,11 @@ pub fn save_auto_cast_file(text: &str) -> bool {
 /// characters in at character select is the account's too (`charorder`,
 /// `acct_<server>+<login>.charorder.opt`, a line a shard).
 ///
+/// Since 2026-12-21 a character that has been in the world keeps its own of
+/// all of these (`set_character`, `acct_<server>+<login>+<id>-<name>.*.opt`);
+/// the account's are what it starts from, and stay the shared shortcuts'
+/// and the characters' order.
+///
 /// A window remembers the account it last logged into (`account.opt`,
 /// window n's `account-<n>.opt`), so the title shows and keeps that
 /// account's options too. The account's first login on a client of this
@@ -537,6 +542,80 @@ fn account_write(what: &str, b: &[u8]) -> Result<(), String> {
     }
 }
 
+/// What each character keeps of its own (`set_character`): the Options
+/// window's settings, the Extended rows with the interface played, both
+/// interfaces' HUD layouts, windows and profiles.
+const CHARACTER_FILES: [&str; 8] = ["game", "client", "hud", "hud-pc", "windows-pc", "windows-controller", "interface-pc", "interface-controller"];
+
+/// The character whose settings these are, of the account known: the one in
+/// the world, else the one this window played last (`character.opt`, window
+/// n's `character-<n>.opt`), so the title and character select look as that
+/// one left them. `<account>+<server id>-<name>`: `+` is in no account's or
+/// character's part (`account_name`), so one account's is never another's.
+fn character_key() -> Option<String> {
+    let account = format!("{}+", account_key()?);
+    character_now().or_else(|| store::read(&own_file("character", place())).map(|b| String::from_utf8_lossy(&b).trim().to_string())).filter(|k| k.starts_with(&account))
+}
+
+/// Whose files the settings are: the character's, else the account's (one
+/// that has played no character in this window), else none (the window's).
+fn settings_key() -> Option<String> {
+    character_key().or_else(account_key)
+}
+
+fn settings_read(what: &str) -> Option<Vec<u8>> {
+    store::read(&account_file(&settings_key()?, what))
+}
+
+fn settings_write(what: &str, b: &[u8]) -> Result<(), String> {
+    settings_key().map_or(Ok(()), |k| store::write(&account_file(&k, what), b))
+}
+
+/// A HUD layout as kept: a character's own or none; before a character is
+/// known the account's, else this window's own (which any character played in
+/// the window has written).
+fn kept_layout(what: &str) -> Option<Vec<u8>> {
+    settings_read(what).or_else(|| if character_key().is_some() { None } else { store::read(&own_file(what, place())) })
+}
+
+/// A character in the world: from now the settings are its own (the server
+/// owner, 2026-12-21, "give each character its own settings file": two
+/// windows on one account wrote one file, and the one still in the PC
+/// interface put it back over the Controller the other had chosen). One with
+/// none yet starts from what this window has now: the last character's
+/// played here, else the account's.
+pub fn set_character(id: i64, name: &str) {
+    let Some(account) = account_key().filter(|_| !name.trim().is_empty()) else { return };
+    let key = format!("{account}+{}-{}", id, account_name("", name).trim_start_matches('+'));
+    if character_now().as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let had = ["game", "client"].iter().any(|w| store::read(&account_file(&key, w)).is_some());
+    let start: Vec<(&str, Vec<u8>)> = if had {
+        Vec::new()
+    } else {
+        CHARACTER_FILES.into_iter().filter_map(|w| {
+            let b = match w {
+                "game" => settings_read(w).or_else(game_card).and_then(|b| GameOptions::from_card(&b)).map(|o| o.to_card().to_vec()),
+                "client" => Some(read_client().rows_text().into_bytes()),
+                "hud" | "hud-pc" => kept_layout(w),
+                _ => read_interface_file(w),
+            };
+            b.map(|b| (w, b))
+        }).collect()
+    };
+    for (w, b) in &start {
+        if let Err(e) = store::write(&account_file(&key, w), b) {
+            crate::say(&format!("the character's own options were not kept: {e}"));
+        }
+    }
+    let _ = store::write(&own_file("character", place()), format!("{key}\n").as_bytes());
+    set_character_now(Some(key));
+    bump_generation();
+    #[cfg(target_arch = "wasm32")]
+    crate::web::keyboard_profile(pc_mode());
+}
+
 /// A login (`server`, the login name): from now the options are this
 /// account's, the account's files made first if it has none (`migrate`);
 /// the options read again (`client`'s cache, the game's options at the
@@ -551,6 +630,7 @@ pub fn set_account(server: &str, user: &str) {
     }
     let had = ["game", "client", "hud"].iter().any(|w| store::read(&account_file(&key, w)).is_some());
     set_account_now(Some(key.clone()));
+    set_character_now(None);
     let _ = store::write(&own_file("account", place()), format!("{key}\n").as_bytes());
     if !had {
         migrate(&key);
@@ -585,11 +665,11 @@ fn migrate(key: &str) {
 /// The notice the Save Changes box carries (petition 1621: "warn them this
 /// will now save for all characters on the account") until the player has
 /// said Yes to it once (`account_notice_seen`), when an account is known.
-pub const ACCOUNT_NOTICE: &str = "Options now save for every character on this account.";
-const NOTICE_FILE: &str = "account-notice.opt";
+pub const ACCOUNT_NOTICE: &str = "Options now save for this character only.";
+const NOTICE_FILE: &str = "character-notice.opt";
 
 pub fn account_notice_due() -> bool {
-    account_key().is_some() && !noticed() && store::read(NOTICE_FILE).is_none()
+    character_key().is_some() && !noticed() && store::read(NOTICE_FILE).is_none()
 }
 
 /// The notice seen: kept, and not shown again this run even if keeping failed.
@@ -605,7 +685,7 @@ pub fn account_notice_seen() {
 /// an account's (a login in this run, before the adapter is made, as `eqoa
 /// play` logs in, names an account that has kept none yet).
 fn new_install() -> bool {
-    place() == 0 && [CLIENT_FILE, GAME_FILE].iter().all(|f| store::read(f).is_none()) && ["client", "game"].iter().all(|w| account_read(w).is_none())
+    place() == 0 && [CLIENT_FILE, GAME_FILE].iter().all(|f| store::read(f).is_none()) && ["client", "game"].iter().all(|w| settings_read(w).is_none())
 }
 
 /// The preset a new install takes: `EQOA_PRESET`'s when set (a key, `auto`
@@ -662,6 +742,15 @@ mod account_state {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     static ACCOUNT: Mutex<Option<String>> = Mutex::new(None);
+    static CHARACTER: Mutex<Option<String>> = Mutex::new(None);
+    pub fn character_now() -> Option<String> {
+        CHARACTER.lock().map(|a| a.clone()).unwrap_or(None)
+    }
+    pub fn set_character_now(k: Option<String>) {
+        if let Ok(mut a) = CHARACTER.lock() {
+            *a = k;
+        }
+    }
     static GENERATION: AtomicUsize = AtomicUsize::new(0);
     static NOTICED: AtomicBool = AtomicBool::new(false);
     pub fn account_now() -> Option<String> {
@@ -692,8 +781,15 @@ mod account_state {
     use std::cell::{Cell, RefCell};
     thread_local! {
         pub static ACCOUNT: RefCell<Option<String>> = const { RefCell::new(None) };
+        pub static CHARACTER: RefCell<Option<String>> = const { RefCell::new(None) };
         pub static GENERATION: Cell<usize> = const { Cell::new(0) };
         pub static NOTICED: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn character_now() -> Option<String> {
+        CHARACTER.with(|a| a.borrow().clone())
+    }
+    pub fn set_character_now(k: Option<String>) {
+        CHARACTER.with(|a| *a.borrow_mut() = k);
     }
     pub fn account_now() -> Option<String> {
         ACCOUNT.with(|a| a.borrow().clone())
@@ -714,7 +810,7 @@ mod account_state {
         NOTICED.with(|n| n.set(true));
     }
 }
-use account_state::{account_now, bump_generation, generation, noticed, set_account_now, set_noticed};
+use account_state::{account_now, bump_generation, character_now, generation, noticed, set_account_now, set_character_now, set_noticed};
 
 // ---- Settings Transfer's set (`acctsettings`) --------------------------------------
 
@@ -858,7 +954,7 @@ pub mod transfer {
         }
         let pc = super::pc_mode();
         for (name, played) in [("hud", !pc), ("hud-pc", pc)] {
-            let kept = super::account_read(name).or_else(|| store::read(&own_file(name, place())));
+            let kept = super::kept_layout(name);
             // the interface played: its layout as it is, once one is kept or moved
             let b = if played {
                 let now = crate::hudlayout::layout_text();
@@ -964,7 +1060,7 @@ pub mod transfer {
             let r = match k {
                 Keep::Game(o) => super::keep_game(&o),
                 Keep::Client(c) => super::write_client(c),
-                Keep::Both(name, text) => store::write(&own_file(name, place()), text.as_bytes()).and_then(|_| super::account_write(name, text.as_bytes())),
+                Keep::Both(name, text) => store::write(&own_file(name, place()), text.as_bytes()).and_then(|_| super::settings_write(name, text.as_bytes())),
                 Keep::Shared(file, text) => store::write(file, text.as_bytes()),
                 Keep::Keys(b) => store::write(super::KEYS_FILE, b.to_text().as_bytes()).map(|_| {
                     super::BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
@@ -3919,7 +4015,7 @@ fn read_shared() -> ClientOptions {
 fn read_client() -> ClientOptions {
     let shared = read_shared();
     let me = place();
-    match account_read("client").or_else(|| store::read(&own_file("client", me)).filter(|_| me > 0)) {
+    match settings_read("client").or_else(|| store::read(&own_file("client", me)).filter(|_| me > 0)) {
         Some(b) => ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, capture: shared.capture, background_sound: shared.background_sound, update_notices: shared.update_notices, ..ClientOptions::from_text(&String::from_utf8_lossy(&b)) },
         None => shared,
     }
@@ -3985,8 +4081,8 @@ pub fn pc_mode() -> bool { kept_client().pc_mode }
 pub fn pc_action_rows() -> u8 { client().pc_action_rows.clamp(1, 4) }
 
 fn read_interface_file(name: &str) -> Option<Vec<u8>> {
-    match account_key() {
-        Some(account) => store::read(&account_file(&account, name)),
+    match settings_key() {
+        Some(key) => store::read(&account_file(&key, name)),
         None => store::read(&own_file(name, place())),
     }
 }
@@ -3999,7 +4095,7 @@ pub fn set_ui_mode(pc: bool) -> Result<(), String> {
     let file = |pc| if pc { "interface-pc" } else { "interface-controller" };
     let outgoing = ClientOptions::default().with_interface(current).to_text();
     store::write(&own_file(file(current.pc_mode), place()), outgoing.as_bytes())?;
-    account_write(file(current.pc_mode), outgoing.as_bytes())?;
+    settings_write(file(current.pc_mode), outgoing.as_bytes())?;
     let incoming = read_interface_file(file(pc));
     let profile = match incoming {
         Some(b) => ClientOptions::from_text(&String::from_utf8_lossy(&b)),
@@ -4068,7 +4164,7 @@ fn write_client(mine: ClientOptions) -> Result<(), String> {
         store::write(CLIENT_FILE, shared.to_text().as_bytes())?;
     }
     FILE_SHARED.with(|f| f.set(Some((shared.capture, shared.background_sound, shared.update_notices))));
-    account_write("client", mine.rows_text().as_bytes())
+    settings_write("client", mine.rows_text().as_bytes())
 }
 
 thread_local! {
@@ -5576,6 +5672,7 @@ pub mod testing {
         super::store::REFUSE.with(|r| r.set(refuse));
         super::CLIENT.with(|c| c.set(None));
         super::account_state::ACCOUNT.with(|a| *a.borrow_mut() = None);
+        super::account_state::CHARACTER.with(|a| *a.borrow_mut() = None);
         super::account_state::GENERATION.with(|g| g.set(0));
         super::account_state::NOTICED.with(|n| n.set(false));
         super::store::CLOCK.with(|c| c.set(0));
@@ -6735,6 +6832,103 @@ mod tests {
         testing::reset(true);
         assert!(set_ui_mode(true).is_err());
         assert!(!pc_mode(), "the selector still represents the kept mode on a write failure");
+    }
+
+    /// A run of the client again in this window: nothing in memory.
+    fn restart() {
+        set_account_now(None);
+        set_character_now(None);
+        CLIENT.with(|c| c.set(None));
+        bump_generation();
+    }
+
+    /// Two windows on one account (Zarkis, 2026-12-21: the Controller chosen,
+    /// the PC interface back at the next start): each character keeps its own
+    /// interface, options and HUD, whatever the other saves, and each window's
+    /// title comes up as the character it last played.
+    #[test]
+    fn each_character_keeps_its_own_settings() {
+        use crate::multibox::testing::set_place;
+        testing::reset(false);
+        // the account as an earlier build kept it: the PC interface, a volume
+        set_place(Some(0));
+        set_account("live", "zark");
+        set_ui_mode(true).unwrap();
+        set_client(ClientOptions { camera_distance: 14, ..kept_client() });
+        assert!(save(&changed()));
+        assert!(save_hud_layout("chat r 5 b 5\n"));
+        restart();
+        // both windows in, each its own character, both as the account was
+        for (window, id, name) in [(0, 2359, "Zarkis"), (1, 2361, "Zarkisx")] {
+            set_place(Some(window));
+            restart();
+            set_account("live", "zark");
+            set_character(id, name);
+            assert!(pc_mode(), "{name} starts as the account was");
+            assert_eq!((client().camera_distance, game_options(), hud_layout().as_str()), (14, changed(), "chat r 5 b 5\n"), "{name}");
+        }
+        // window 1: the Controller, its own HUD and camera
+        set_place(Some(0));
+        restart();
+        set_account("live", "zark");
+        set_character(2359, "Zarkis");
+        set_ui_mode(false).unwrap();
+        assert!(save_hud_layout("chat r 9 b 9\n"));
+        // window 2, still in the PC interface, saves its options
+        set_place(Some(1));
+        restart();
+        set_account("live", "zark");
+        set_character(2361, "Zarkisx");
+        assert!(pc_mode(), "the other character's interface is its own");
+        set_client(ClientOptions { camera_distance: 30, ..kept_client() });
+        assert!(save(&GameOptions::default()));
+        // the clients started again: the title before any login, then the world
+        set_place(Some(0));
+        restart();
+        assert!(!pc_mode(), "window 1's title: as Zarkis left it");
+        set_account("live", "zark");
+        assert!(!pc_mode(), "and character select");
+        set_character(2359, "Zarkis");
+        assert_eq!((pc_mode(), client().camera_distance, game_options(), hud_layout().as_str()), (false, 14, changed(), "chat r 9 b 9\n"));
+        set_place(Some(1));
+        restart();
+        assert!(pc_mode(), "window 2's title: as Zarkisx left it");
+        // either character in the other's window: its own still
+        set_account("live", "zark");
+        set_character(2359, "Zarkis");
+        assert_eq!((pc_mode(), client().camera_distance), (false, 14));
+        set_character(2361, "Zarkisx");
+        assert_eq!((pc_mode(), client().camera_distance, game_options()), (true, 30, GameOptions::default()));
+        testing::reset(false);
+    }
+
+    /// A character with none of its own starts from the one last played in
+    /// the window, and a layout it has none of is not another's; another
+    /// account's character never lends it any (its login's name the longer).
+    /// With no account known nothing changes: the window's files, as before.
+    #[test]
+    fn a_new_character_starts_from_the_windows_last() {
+        testing::reset(false);
+        set_character(1, "Nobody");
+        assert!(character_key().is_none(), "no account: the window's own");
+        set_account("live", "zark");
+        set_character(1, "First");
+        assert_eq!(hud_layout(), "");
+        set_character(2, "Second");
+        assert!(save_hud_layout("chat r 5 b 5\n"));
+        set_client(ClientOptions { camera_distance: 30, ..kept_client() });
+        assert!(save(&changed()));
+        set_character(3, "Third");
+        assert_eq!((client().camera_distance, game_options(), hud_layout().as_str()), (30, changed(), "chat r 5 b 5\n"));
+        set_character(1, "First");
+        assert_eq!((client().camera_distance, hud_layout().as_str()), (ClientOptions::default().camera_distance, ""), "not the window's last");
+        // the shared shortcuts stay every character's
+        set_account_shortcuts(b"one").unwrap();
+        set_character(2, "Second");
+        assert_eq!(account_shortcuts().as_deref(), Some(&b"one"[..]));
+        set_account("live", "zark.2");
+        assert!(character_key().is_none(), "another account's character is not this one's");
+        testing::reset(false);
     }
 
     #[test]
@@ -8537,6 +8731,8 @@ mod tests {
         crate::multibox::testing::set_place(Some(0));
         assert!(!account_notice_due());
         set_account("s", "u");
+        assert!(!account_notice_due(), "no character yet");
+        set_character(7, "Someone");
         assert!(account_notice_due());
         account_notice_seen();
         assert!(!account_notice_due());

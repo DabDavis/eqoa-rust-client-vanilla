@@ -5,6 +5,18 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-21 · Each character keeps its own settings
+
+- Every character now has **its own settings**: the PC or Controller interface,
+  the Options and Extended pages, the HUD layout and the windows. Changing them
+  on one character no longer changes them on your others.
+- This fixes the **PC interface coming back** after you chose the Controller:
+  with two windows on one account, the other window's save put it back.
+- Nothing is lost: the first time you play each character, it starts with the
+  settings you have now. A new character starts with those of the one you last
+  played in that window.
+- Keys, buttons and macros are still shared by every character.
+
 ## 2026-12-21 · Tab and R1 take your own floor first
 
 - **Tab** (**R1** on the pad) now goes to creatures on your own level first,

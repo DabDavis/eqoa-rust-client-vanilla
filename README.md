@@ -1471,8 +1471,15 @@ or a browser (each described where it lives below):
   `eqoa.acct_...`), the window's own written beside them; the account's first login makes them from the window's
   set kept most recently (a page: this window's). The keys, buttons and macros stay the computer's; the saved login,
   home shard, Controller Focus, waypoints and the window's place stay the window's; quick bars, auto slots and the
-  quest guide's record a character's. Save Changes' question carries "Options now save for every character on this
-  account." until a Yes (`account-notice.opt`). Proof: `settings`' unit tests, each with its control.
+  quest guide's record a character's. **Since 2026-12-21 each character keeps its own of these** (the server owner:
+  "give each character its own settings file"; two windows on one account wrote one file, and the one still in the PC
+  interface put it back over the Controller the other had chosen; `settings::set_character`, called as the world is
+  entered): the options, the Extended rows with the interface played, both interfaces' HUD layouts, windows and
+  profiles, in `acct_<server>+<login>+<id>-<name>.*.opt`. A character with none starts from the one last played in
+  the window, else the account's; the title and character select look as that window's last character left them
+  (`character.opt`, window n's `character-<n>.opt`). The shared shortcuts and the characters' order stay the
+  account's. Save Changes' question carries "Options now save for this character only." until a Yes
+  (`character-notice.opt`). Proof: `settings`' unit tests, each with its control.
 - **Characters in the player's order** (Heirloom ticket 3622, approved by the server owner 2026-12-08: "move your
   characters up and down in the character selection list"; `charorder`, `pregame/client/select.rs`): the
   highlighted character moves a place up or down by Shift+Up/Down, L1/R1, the arrows at its bar's right end (the
