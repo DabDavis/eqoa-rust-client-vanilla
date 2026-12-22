@@ -314,7 +314,11 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // and Increase AC by 250, 2min", a group buff, read it and was no auto
     // buff (Live petition 6314)
     let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
-    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a)))) {
+    // breathing underwater is no kind, a spell merely named for a breath is
+    // what its words say (Heirloom petition 5103: the CM's Night Breath +,
+    // "Gives your attacks a chance to deal additional damage, and raises INT
+    // by 60.", a buff on oneself, could not be made auto)
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "track", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a)))) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -1450,6 +1454,14 @@ mod tests {
         assert_eq!(g("Deftness", "", 1), None, "a target's spell of no telling words: the player says");
         assert_eq!(g("Clay Golem", "Tank: Summons a clay golem that taunts enemies and restores its own health during battle.", 0), Some(Kind::Pet));
         // never guessed: travel, forms, invisibility, an item, a pet's own
+        // Heirloom petition 5103: named for a breath, a buff or a harm by its words
+        assert_eq!(g("Night Breath +", "CM: Gives your attacks a chance to deal additional damage, and raises INT by 60.", 0), Some(Kind::Buff));
+        assert_eq!(g("Enshrouding Breath", "Self, Add Offensive Proc: Decrease Hitpoints by 77 ; Increase 30% based on DEX when it hits, 3min", 0), Some(Kind::Buff));
+        assert_eq!(g("Frost Breath", "Self, aoe Decrease Hitpoints by 357, Radius 80", 1), Some(Kind::Attack));
+        assert_eq!(g("Stolen Breath", "Steals the target's power. Resisted by ARCANE.", 1), Some(Kind::Attack));
+        assert_eq!(g("Ballad of Breath", "Group, Underwater breath, 60sec", 2), None, "breathing underwater stays no kind");
+        assert_eq!(g("Hold Breath 1", "CM: Lets you breathe underwater.", 0), None);
+        assert_eq!(g("Teledic's Chilling Breath", "Level 60 Epic Stone path. Power cost: 601, Cast: 0, Recast: 1. Conjure's a stone that holds charges of Diamond shards. Lore, 4 charges", 0), None, "a stone made");
         assert_eq!(g("Gate", "Self, Gate to bind point", 0), None);
         assert_eq!(g("Lionesswere", "Assume the form of the lionesswere.", 0), None);
         assert_eq!(g("Fiery Pebble", "Summons an Item, 3 charges", 0), None);
