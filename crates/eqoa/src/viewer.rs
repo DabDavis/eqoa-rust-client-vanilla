@@ -3258,11 +3258,15 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        event_loop.run_app(&mut app)?;
-        // the dumps the writer still holds (`texpack`), written
-        crate::texpack::flush();
-        // and the pipelines made since the cache was last written
-        render::pipecache::flush();
+        let ran = event_loop.run_app(&mut app);
+        if ran.is_ok() {
+            // the dumps the writer still holds (`texpack`), written
+            crate::texpack::flush();
+            // and the pipelines made since the cache was last written
+            render::pipecache::flush();
+        }
+        app.let_go_at_exit();
+        ran?;
     }
     Ok(())
 }
@@ -6656,6 +6660,23 @@ impl App {
     /// (`m_p2EC28`), or the server ended the connection (`leave_play`).
     fn leaving(&self) -> bool {
         self.play.as_ref().is_some_and(|p| p.quit || p.disconnected.is_some())
+    }
+
+    /// The window's surface let go as the program ends, its teardown's panic
+    /// caught (`let_go_surface`): a swap chain a frame still holds inside wgpu
+    /// (a device in trouble) panicked there after the game had quit, reported
+    /// as a crash (reports of 2026-12-16 to 22, seconds after a quit). Held,
+    /// the rest of the graphics is left as it is: the process ends.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn let_go_at_exit(&mut self) {
+        if let Some(g) = self.gfx.as_mut()
+            && let Some(s) = g.surface.take()
+            && let_go_surface(s)
+        {
+            crate::say("graphics: the window's swap chain was still held by a frame at the end; left without its teardown");
+            g.window.set_visible(false);
+            std::mem::forget(self.gfx.take());
+        }
     }
 
     /// Play over (`leaving`): back to the game's own screens when it was

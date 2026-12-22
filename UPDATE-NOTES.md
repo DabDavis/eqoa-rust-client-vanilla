@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · Quitting no longer reports a crash
+
+- On some Windows graphics cards, closing the game could end in a crash report,
+  and the next start then switched to DirectX 12. Quitting now just quits.
+
 ## 2026-12-22 · Servers can limit automation
 
 - **A server can now limit what the game does for you by itself.** Heirloom does
