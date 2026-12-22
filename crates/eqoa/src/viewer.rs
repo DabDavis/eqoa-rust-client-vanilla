@@ -5768,9 +5768,9 @@ impl App {
             }
             // the options, buddy and ignore lists and the guild's
             // roster (modes 34, 17/18, 26, 20/21): arrows, Enter or
-            // E, Escape; C (the windows' ○) the roster's sort; Q (□),
-            // ` (L1) and Tab (R1) the Macros page's (a trigger off, a
-            // slider by ten)
+            // E, Escape; C (the windows' ○) the roster's sort; left and
+            // right the buddy list's; Q (□), ` (L1) and Tab (R1) the
+            // Macros page's (a trigger off, a slider by ten)
             // the options' Search edit box (`options::Search`) takes the
             // keyboard as an edit box does: typed characters, Backspace,
             // Enter, Escape and the arrows across its line

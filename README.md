@@ -1665,9 +1665,18 @@ or a browser (each described where it lives below):
   inventory's own popups have Give to Merc while the merc is out.
   Every move is asked of the server and shown when its state comes back; on
   any other server, and on a PS2, the merc's boxes.
-- **Sorted lists**: the Who list and the guild's roster by name, or by any
-  column with ○ (C on the keyboard) or a click on its heading (the game keeps
-  the server's order).
+- **Sorted lists**: the Who list and the guild's roster by name each time
+  they open, or by any column with ○ (C on the keyboard) or a click on its
+  heading (the game keeps the server's order). On a server whose patch sorts
+  the Who list, the guild's roster takes that sort's keys and marks too: L1 and
+  left a column back, R1 and right one on, the column sorted by between the
+  patch's marks, and a sort leaving the cursor at its place in the list as the
+  patch's Who list does. The buddy list by name each time it opens, or by the
+  column before with left or L1 and the one after with right or R1, or a click
+  on its heading, marked the same way, levels the lowest first (the game lists
+  buddies by id).
+- **The buddy list's rows in a scrolling frame**, as the Who list's and the
+  guild's roster's are (the game draws them on the window bare).
 - **The Board of Memories** (on a server that has one): its window lists who
   the players were on other servers, in the Who list's rows. ○ (C) or a
   heading sorts it, ties keeping the order before; □ (Q) looks for part of a
@@ -1676,12 +1685,6 @@ or a browser (each described where it lives below):
   with how many. Register a character and Add an alt, at the board, open a
   form for the server, the name and, if it had one, the guild
   (`memoryform.rs`). On any other server there is none.
-- **Sorted lists**: the Who list and the guild's roster by name each time
-  they open, or by any column with ○ (C on the keyboard) or a click on its heading (the game keeps
-  the server's order). On a server whose patch sorts the Who list (the reference server's),
-  the guild's roster takes that sort's keys and marks too: L1 and left a column
-  back, R1 and right one on, the column sorted by between the patch's marks, and
-  a sort leaving the cursor at its place in the list as the patch's Who list does.
 - **Network Setup** on the title: the address of the server to play on (on a
   PS2 it starts the console's network utility), and a "Use eqoaclassic.com"
   row always there under it that keeps eqoaclassic.com. On the web page it is
