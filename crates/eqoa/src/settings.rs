@@ -4231,6 +4231,7 @@ pub fn set_client(v: ClientOptions) {
 /// server") and do not change. A server that never sends the message turns
 /// nothing off.
 pub mod qol {
+    use super::automation;
     use super::ClientOptions;
     use std::cell::Cell;
 
@@ -4345,7 +4346,7 @@ pub mod qol {
         if off(LOCKED) && matches!(item, crate::options::INVENTORY_STYLE | crate::options::BAG_SORT | crate::options::COMPARE_GEAR) {
             return true;
         }
-        of_item(item).is_some_and(off)
+        of_item(item).is_some_and(off) || automation::item_off(item)
     }
 
     /// `c` as the server leaves it: each addition it turns off read as off.
@@ -4396,6 +4397,7 @@ pub mod qol {
             (c.item_icons, c.spell_cooldowns, c.second_item_bar) = (false, false, false);
             c.bar_counts = false;
         }
+        automation::mask(&mut c);
         c
     }
 
@@ -4451,7 +4453,69 @@ pub mod qol {
             (v.item_icons, v.spell_cooldowns, v.second_item_bar) = (kept.item_icons, kept.spell_cooldowns, kept.second_item_bar);
             v.bar_counts = kept.bar_counts;
         }
+        automation::unmask(&mut v, &kept);
         v
+    }
+}
+
+/// What the server lets this client do by itself (`net::session::
+/// OP_AUTOMATION`, go-eqoa-server's `world.automation_limits`; jibrish,
+/// 2026-12-22, for Vanilla: "Auto cast and the macro system is too crazy"):
+/// auto-cast only buffs on the player alone or its pet, and an Alchemist's
+/// recipes (`autocast::Limits`, by the server's word on each spell), and no
+/// macro toggle or repeat. Auto Target and Auto Loot stay. A GM may let a player keep
+/// any of them (one with a disability): its bit is then not set. The player's own settings
+/// stay as they stood, as `qol`'s do; a server that says nothing limits nothing.
+pub mod automation {
+    use super::ClientOptions;
+    use std::cell::Cell;
+
+    pub const ATTACKS: u32 = 1 << 0;
+    pub const HEALS: u32 = 1 << 1;
+    pub const GROUP_SPELLS: u32 = 1 << 2;
+    pub const PET_SUMMONS: u32 = 1 << 3;
+    pub const MACRO_TOGGLE: u32 = 1 << 4;
+    pub const MACRO_REPEAT: u32 = 1 << 5;
+
+    thread_local! {
+        static OFF: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// What is off now (the session's, `Play::server_ui`); 0 with no limits.
+    pub fn set_off(bits: u32) {
+        OFF.with(|o| o.set(bits));
+    }
+
+    pub fn off(bit: u32) -> bool {
+        OFF.with(|o| o.get()) & bit != 0
+    }
+
+    /// Whether Extended's row `item` is off by the limits.
+    pub(super) fn item_off(item: i32) -> bool {
+        match item {
+            crate::options::AUTO_HEAL_GROUP => off(HEALS),
+            crate::options::AUTO_TAKE_TURNS => off(ATTACKS),
+            _ => false,
+        }
+    }
+
+    pub(super) fn mask(c: &mut ClientOptions) {
+        if off(HEALS) {
+            c.auto_heal_group = false;
+        }
+        if off(ATTACKS) {
+            c.auto_take_turns = false;
+        }
+    }
+
+    /// Each setting `mask` read as off back as the player has it.
+    pub(super) fn unmask(v: &mut ClientOptions, kept: &ClientOptions) {
+        if off(HEALS) {
+            v.auto_heal_group = kept.auto_heal_group;
+        }
+        if off(ATTACKS) {
+            v.auto_take_turns = kept.auto_take_turns;
+        }
     }
 }
 
@@ -7668,6 +7732,23 @@ mod tests {
 
     /// Auto-Cast Group Heals (petition 3915): on by default, written only
     /// when off, read back, an unknown value left at the default.
+    #[test]
+    fn the_automation_limits_leave_the_rest_and_the_players_own() {
+        use super::automation;
+        let own = ClientOptions { auto_cast: true, auto_target: true, auto_target_swap: true, auto_loot: true, auto_heal_group: true, auto_take_turns: true, coach_talk: true, dps_meter: true, buff_window: true, ..Default::default() };
+        automation::set_off(0x3F);
+        let c = qol::masked(own);
+        assert!(!(c.auto_heal_group || c.auto_take_turns));
+        assert!(c.auto_cast && c.auto_target && c.auto_target_swap && c.auto_loot && c.coach_talk && c.dps_meter && c.buff_window, "the rest stays");
+        assert!(qol::item_off(crate::options::AUTO_HEAL_GROUP, 999) && !qol::item_off(79, 999) && !qol::item_off(crate::options::AUTO_LOOT, 999) && !qol::item_off(78, 999) && !qol::item_off(crate::options::COACH_TALK, 999));
+        let back = qol::unmasked(ClientOptions { coach_talk: false, ..c }, own);
+        assert!(back.auto_target && back.auto_target_swap && back.auto_loot && back.auto_heal_group && back.auto_take_turns && !back.coach_talk, "the player's own kept");
+        automation::set_off(0x3F & !automation::HEALS);
+        assert!(qol::masked(own).auto_heal_group && !qol::masked(own).auto_take_turns, "exempt from one");
+        automation::set_off(0);
+        assert_eq!(qol::masked(own), own, "no limits");
+    }
+
     #[test]
     fn auto_heal_group_is_kept_only_when_off() {
         let d = ClientOptions::default();

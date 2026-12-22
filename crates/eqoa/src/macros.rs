@@ -107,12 +107,45 @@ pub struct Run {
     connects: bool,
 }
 
+type Set<'a> = std::borrow::Cow<'a, [Macro; MACROS]>;
+
+/// The macros as they run here: on a server that limits what the client does
+/// by itself (`settings::automation`), none runs past its trigger (Press To
+/// Toggle) or repeats (Frequency); each still presses all it presses while it
+/// is held, and the player's own are kept as set.
+fn here(b: &Binds) -> Set<'_> {
+    if !b.macros.iter().any(|m| toggle_off() && m.toggle || repeat_off() && m.frequency > 0) {
+        return Set::Borrowed(&b.macros);
+    }
+    Set::Owned(b.macros.clone().map(one_here))
+}
+
+/// `here` of one macro (the page shows it so).
+pub fn one_here(mut m: Macro) -> Macro {
+    m.toggle &= !toggle_off();
+    if repeat_off() {
+        m.frequency = 0;
+    }
+    m
+}
+
+/// Whether the server turns Press To Toggle off.
+pub fn toggle_off() -> bool {
+    crate::settings::automation::off(crate::settings::automation::MACRO_TOGGLE)
+}
+
+/// Whether the server turns Frequency off.
+pub fn repeat_off() -> bool {
+    crate::settings::automation::off(crate::settings::automation::MACRO_REPEAT)
+}
+
 impl Run {
     /// A trigger's key pressed (`down`) or let go at `now` (ms, the frames'
     /// clock), by name (`binds::Sent::Macro`; its repeats are not keys): the
     /// macros it is in judged then, as PCSX2 judges at each event; what they
     /// do comes at the game's next frame.
     pub fn key(&mut self, name: &str, down: bool, now: f64, b: &Binds) {
+        let b = &here(b);
         self.sync(b);
         let at = self.keys.iter().position(|k| k == name);
         match (down, at) {
@@ -131,6 +164,7 @@ impl Run {
     /// game's (its edges and fields taken), `capturing` whether a page waits
     /// for an input (no macro runs). The pad the game reads.
     pub fn frame(&mut self, now: f64, game_frame: bool, capturing: bool, held: &Held, src: &Report, b: &Binds) -> Report {
+        let b = &here(b);
         self.sync(b);
         // each source's change sets the pad (`SetControllerState`)
         let changed = src.buttons ^ self.src_buttons;
@@ -153,9 +187,9 @@ impl Run {
             }
         }
         for (m, on) in std::mem::take(&mut self.queue) {
-            self.apply(m, on, &b.macros[m]);
+            self.apply(m, on, &b[m]);
         }
-        if b.macros.iter().any(Macro::set_up) {
+        if b.iter().any(Macro::set_up) {
             self.connects = true;
         }
         Report { buttons: self.pad_buttons, sticks: axes(self.pad_ways), triggers: src.triggers }
@@ -186,18 +220,18 @@ impl Run {
 
     /// The macros changed (the Macros page, a window reading another's
     /// keys.opt): every one let go first, as PCSX2 reloads them.
-    fn sync(&mut self, b: &Binds) {
-        if self.config != b.macros {
+    fn sync(&mut self, b: &Set) {
+        if self.config != **b {
             self.let_go();
-            self.config = b.macros.clone();
+            self.config = b.clone().into_owned();
         }
     }
 
     /// Each macro's triggers judged at `now`: one wholly held, or none,
     /// since the last judging is an edge, taken at the game's next frame.
-    fn judge(&mut self, now: f64, b: &Binds) {
+    fn judge(&mut self, now: f64, b: &Set) {
         for m in 0..MACROS {
-            let mac = &b.macros[m];
+            let mac = &b[m];
             let dz = f32::from(mac.deadzone) / 100.0;
             let held = mac.triggers.iter().any(|c| !c.is_empty() && c.iter().all(|i| self.value(i) > dz));
             if held != self.held[m] {
@@ -210,14 +244,14 @@ impl Run {
     /// One of the game's frames at `now`: the edges since its last frame
     /// and the two fields since (the one half way, `FRAME_MS` / 2 after the
     /// last frame, and its own) taken in their order.
-    fn game_frame(&mut self, now: f64, b: &Binds) {
+    fn game_frame(&mut self, now: f64, b: &Set) {
         let mut mid = self.last_frame.map(|t| t + FRAME_MS / 2.0);
         for (t, m, held) in std::mem::take(&mut self.edges) {
             if mid.is_some_and(|mid| t >= mid) {
                 self.fields(b);
                 mid = None;
             }
-            self.edge(m, held, &b.macros[m]);
+            self.edge(m, held, &b[m]);
         }
         if mid.is_some() {
             self.fields(b);
@@ -227,9 +261,9 @@ impl Run {
     }
 
     /// A field: each macro's frequency counted.
-    fn fields(&mut self, b: &Binds) {
+    fn fields(&mut self, b: &Set) {
         for m in 0..MACROS {
-            self.field(m, &b.macros[m]);
+            self.field(m, &b[m]);
         }
     }
 
@@ -322,6 +356,37 @@ impl Run {
 
 #[cfg(test)]
 mod tests {
+    /// On a server that limits them (`settings::automation`), a toggled,
+    /// repeating macro presses while its trigger is held and lets go with it,
+    /// the player's own kept as set. The control: without limits it repeats
+    /// and runs on past its trigger. An exemption from one leaves the other.
+    #[test]
+    fn a_limited_server_runs_no_macro_past_its_trigger() {
+        use crate::settings::automation;
+        let mut b = Binds::default();
+        b.macros[0] = Macro { triggers: vec![vec![Input::Key("k".into())]], buttons: bit::CROSS, toggle: true, frequency: 4, ..Default::default() };
+        // six frames held, then six after it is let go: ✕ in each
+        let run = |off: u32| {
+            automation::set_off(off);
+            let (mut r, mut t, mut out) = (Run::default(), 0.0, String::new());
+            for f in 0..12 {
+                if f == 0 || f == 6 {
+                    r.key("k", f == 0, t, &b);
+                }
+                t += FRAME_MS;
+                let pad = r.frame(t, true, false, &Held::default(), &Report::default(), &b);
+                out.push(if pad.buttons & bit::CROSS != 0 { 'x' } else { '.' });
+            }
+            automation::set_off(0);
+            out
+        };
+        assert_eq!(run(0x3F), "xxxxxx......", "held is held, let go is let go");
+        let free = run(0);
+        assert!(free[..6].contains('.') && free[6..].contains('x'), "the control: {free}");
+        assert_eq!(run(0x3F & !automation::MACRO_TOGGLE), "xxxxxxxxxxxx", "exempt from the toggle's alone");
+        assert!(b.macros[0].toggle && b.macros[0].frequency == 4, "the player's own");
+    }
+
     use super::*;
     use crate::binds::{BUTTONS, Binds, Input, Macro, bit_index};
     use crate::input::bit;

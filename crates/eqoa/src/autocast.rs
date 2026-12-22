@@ -760,6 +760,43 @@ pub struct AutoCast {
     /// Group Heals on for the character played (play sets it each frame),
     /// for what the chat box says of a heal
     pub group_heals: bool,
+    /// what the server lets the client cast by itself (play sets it each
+    /// frame); none, no limits
+    pub limits: Option<Limits>,
+}
+
+/// What the server lets this client cast by itself (`settings::automation`):
+/// what is off, and each spell's kind as the server reads what it does. The
+/// words a player sees do not say it (Roar's "increases your hit points" is a
+/// heal), nor does the kind `/autocast` gave it.
+#[derive(Clone, Debug, Default)]
+pub struct Limits {
+    pub off: u32,
+    pub kinds: std::sync::Arc<BTreeMap<i64, u8>>,
+}
+
+impl Limits {
+    /// The kind ability `id`, auto as `kind`, may be cast as, none where it may
+    /// not (go-eqoa-server's `entity.AutoKind`: 1 a buff on its caster alone, 2 on the
+    /// pet, 3 a recipe, 4 an attack, 5 a heal, 6 a group's, 7 a summoning).
+    fn allowed(&self, id: i64, kind: Kind) -> Option<Kind> {
+        use crate::settings::automation::{ATTACKS, GROUP_SPELLS, HEALS, PET_SUMMONS};
+        let on = |bit: u32| (self.off & bit == 0).then_some(kind);
+        match self.kinds.get(&id)? {
+            1 | 2 => Some(Kind::Buff),
+            3 => Some(Kind::Potion),
+            4 => on(ATTACKS),
+            5 => on(HEALS),
+            6 => on(GROUP_SPELLS),
+            7 => on(PET_SUMMONS),
+            _ => None,
+        }
+    }
+}
+
+/// What the chat box says of an ability the server keeps off auto-cast.
+pub fn not_here(name: &str) -> String {
+    format!("{name} can't be auto-cast on this server: only buffs on you alone or your pet, and Alchemist potions, can.")
 }
 
 /// The file the auto slots are kept in.
@@ -772,6 +809,23 @@ impl AutoCast {
             return;
         }
         *self = AutoCast { who: Some((server_id, name.to_string())), on: kept_of(&crate::settings::auto_cast_file(), server_id, name), ..Default::default() };
+    }
+
+    /// The wait between two auto casts over (the tests').
+    #[cfg(test)]
+    pub fn free_now(&mut self) {
+        self.last = None;
+    }
+
+    /// The kind an ability auto as `kind` is cast as here, none where the
+    /// server keeps it off (its mark is kept for a server that does not).
+    pub fn kind_here(&self, id: i64, kind: Kind) -> Option<Kind> {
+        self.limits.as_ref().map_or(Some(kind), |l| l.allowed(id, kind))
+    }
+
+    /// The auto slots that are cast here: the marks drawn on the bars.
+    pub fn on_here(&self) -> std::collections::BTreeSet<i64> {
+        self.on.iter().filter(|(id, k)| self.kind_here(**id, **k).is_some()).map(|(id, _)| *id).collect()
     }
 
     fn keep(&self) {
@@ -804,7 +858,11 @@ impl AutoCast {
         if pays_own_health(a) {
             return format!("Auto-cast can't use {}: you pay for it with your own health, and it could kill you.", a.name);
         }
-        match guess(a) {
+        let kind = guess(a);
+        if self.kind_here(a.id, kind.unwrap_or(Kind::Buff)).is_none() {
+            return not_here(&a.name);
+        }
+        match kind {
             Some(k) => {
                 self.set(a.id, Some(k));
                 format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(a, self.group_heals))
@@ -1009,7 +1067,7 @@ impl AutoCast {
         let mut ready: Vec<(&Ability, Kind)> = self
             .on
             .iter()
-            .filter_map(|(id, &k)| abilities.get(id).map(|a| (a, k)))
+            .filter_map(|(id, &k)| Some((abilities.get(id)?, self.kind_here(*id, k)?)))
             .filter(|(a, _)| Some(a.id) != now.carried && a.valid != 0 && shown(a.slot) && a.lockout <= 0 && (a.power_cost <= 0 || now.power >= a.power_cost as i32))
             .filter(|(a, _)| self.tries.get(&a.id).is_none_or(|t| now.ms >= t.next && t.watch.is_none()))
             .collect();
