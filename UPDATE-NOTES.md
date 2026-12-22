@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · We moved to a new server: please restart now
+
+- EQOA Classic runs on a **new, faster server**. If you were already playing
+  when we moved, you are still connected through the old one, which **shuts
+  down today**. Restart the game (or reload the page) and log back in, and you
+  are on the new one.
+- Your characters, items and settings are all there. Nothing was reset by the
+  move.
+- **PS2 and PCSX2 players who start with EQOABOOT.ELF**: download it again from
+  eqoaclassic.com/ps2. Old copies stop working when the old server shuts down.
+
 ## 2026-12-21 · Each character keeps its own settings
 
 - Every character now has **its own settings**: the PC or Controller interface,

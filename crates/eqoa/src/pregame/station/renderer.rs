@@ -2156,7 +2156,7 @@ mod tests {
     fn forgot_password_opens_our_page_on_our_server() {
         let Some(d) = disc() else { return };
         crate::settings::testing::reset(false);
-        for server in ["eqoaclassic.com", "104.238.144.159"] {
+        for server in ["eqoaclassic.com", "209.145.51.219", "104.238.144.159"] {
             crate::openurl::testing::take();
             let mut t = T::at(&d, ("", "", false), server);
             t.down(5);
