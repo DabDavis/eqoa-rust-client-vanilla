@@ -392,6 +392,13 @@ fn find_category(cats: &[Category], id: i32) -> Option<&Category> {
     cats.iter().find(|c| c.id == id).or(cats.last())
 }
 
+/// Down in a picker of `n` lines: a line on, no further than the last. Over a
+/// picker with none the game's cursor goes to line -1 and it draws whatever
+/// lies before its list (`m_subIds[-1]`); here it stays on the first line.
+fn line_down(sel: i32, n: i32) -> i32 {
+    (sel + 1).min(n - 1).max(0)
+}
+
 /// What the request form asks of its parent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RequestUp {
@@ -702,7 +709,7 @@ impl Request {
                     cues.push(11);
                 }
                 20 | 139 => {
-                    self.cat_sel = (self.cat_sel + 1).min(cat_count - 1);
+                    self.cat_sel = line_down(self.cat_sel, cat_count);
                     cues.push(11);
                 }
                 13 | 134 => self.pick_category(vui, cs, cues),
@@ -720,7 +727,7 @@ impl Request {
                     cues.push(11);
                 }
                 20 | 139 => {
-                    self.sub_sel = (self.sub_sel + 1).min(sub_count - 1);
+                    self.sub_sel = line_down(self.sub_sel, sub_count);
                     cues.push(11);
                 }
                 13 | 134 => self.pick_subcategory(cs, cues),
@@ -947,14 +954,19 @@ impl Request {
             let sel = self.cat_sel;
             self.draw_picker(vui, r, &names, sel);
         }
-        if self.picking_sub && self.draw_list(vui, r, cs) {
-            // the picked category's subcategories, less the hidden ones
+        if self.picking_sub {
+            // the picked category's subcategories, less the hidden ones: known
+            // as long as their picker is up, for it takes keys before the
+            // client is free and its lines are drawn (F3's opens as the form
+            // asks for the inbox). The game counts them only as it draws them
             let want = self.cat_ids.get(self.cat_sel.max(0) as usize).copied().unwrap_or(0);
             let cat = find_category(&cs.categories, want).cloned();
             self.sub_ids = cat.as_ref().map(|c| c.subs.iter().filter(|s| !s.hidden).map(|s| s.id).collect()).unwrap_or_default();
-            let names: Vec<Vec<u16>> = self.sub_ids.iter().map(|&id| cat.as_ref().and_then(|c| c.subs.iter().find(|s| s.id == id).or(c.subs.last())).map(|s| s.name.clone()).unwrap_or_default()).collect();
-            let sel = self.sub_sel;
-            self.draw_picker(vui, r, &names, sel);
+            if self.draw_list(vui, r, cs) {
+                let names: Vec<Vec<u16>> = self.sub_ids.iter().map(|&id| cat.as_ref().and_then(|c| c.subs.iter().find(|s| s.id == id).or(c.subs.last())).map(|s| s.name.clone()).unwrap_or_default()).collect();
+                let sel = self.sub_sel;
+                self.draw_picker(vui, r, &names, sel);
+            }
         }
         if cs.state == 0 {
             self.status.close(true);
@@ -1882,6 +1894,98 @@ mod tests {
         cs.categories.push(Category { id: 9, hidden: false, name: wide("Other"), subs: Vec::new() });
         q.draw(&vui, &mut r, &mut cs, 2016, &mut cues);
         assert!(q.category.is_empty(), "a new opening drops the preset");
+    }
+
+    /// A Down quicker than the server (a crash report of 2026-12-22): F3's
+    /// picker opens on its topics as the form asks for the inbox, takes keys
+    /// once open, and draws its lines only when the inbox is in. The Down
+    /// counts as it does over the drawn lines, and so does a ✕ after it. (The
+    /// topics were not counted before they were drawn: the Down took the cursor
+    /// to line -1, and drawing the lines from there stopped the client.) The
+    /// control: over the drawn lines Down stops at the last, the list scrolled
+    /// to it, and Up at the first.
+    #[test]
+    fn a_picker_takes_down_before_its_lines_are_drawn() {
+        let (vui, mut r) = (vui(), NullRaster);
+        let mut cues = Vec::new();
+        // eight topics offered, as go-eqoa-server's Bug Report has, one more
+        // than the picker shows, and a hidden one
+        let mut subs: Vec<Subcategory> = (12..20).map(|id| Subcategory { id, hidden: false, name: wide(&format!("topic {id}")) }).collect();
+        subs.push(Subcategory { id: 10, hidden: true, name: wide("Crash") });
+        let lists = vec![Category { id: BUG_REPORT, hidden: false, name: wide("Bug Report"), subs }];
+        // the form as F3 leaves it, its picker open and the inbox not in
+        let waiting = || {
+            let mut cs = CsClient::default();
+            let mut q = Request::new(false);
+            q.refresh(&mut cs);
+            q.visible = true;
+            q.focus(&vui, &NullRaster);
+            q.preset(BUG_REPORT);
+            q.draw(&vui, &mut NullRaster, &mut cs, 1000, &mut Vec::new());
+            cs.categories = lists.clone();
+            cs.state = 0;
+            for t in 0..8 {
+                q.draw(&vui, &mut NullRaster, &mut cs, 1016 + 16 * t, &mut Vec::new());
+            }
+            assert_eq!((cs.state, q.picking_sub, q.list.is_open()), (1, true, true));
+            (cs, q)
+        };
+
+        let (mut cs, mut q) = waiting();
+        q.key(&vui, &mut r, &mut cs, key::DOWN, true, 1200, &mut cues);
+        cs.recv(&inbox_reply(&[], 0));
+        q.draw(&vui, &mut r, &mut cs, 1216, &mut cues);
+        assert_eq!((cs.state, q.sub_sel, q.x4cc), (0, 1, 0), "the second topic");
+        // the control: over the lines drawn
+        for want in [2, 3, 4, 5, 6, 7, 7] {
+            q.key(&vui, &mut r, &mut cs, key::DOWN, true, 1300, &mut cues);
+            q.draw(&vui, &mut r, &mut cs, 1316, &mut cues);
+            assert_eq!((q.sub_sel, q.x4cc), (want, (want - 6).max(0)));
+        }
+        for want in [6, 5, 4, 3, 2, 1, 0, 0] {
+            q.key(&vui, &mut r, &mut cs, key::UP, true, 1400, &mut cues);
+            q.draw(&vui, &mut r, &mut cs, 1416, &mut cues);
+            assert_eq!(q.sub_sel, want);
+        }
+
+        // Down and ✕, both before the inbox is in
+        let (mut cs, mut q) = waiting();
+        q.key(&vui, &mut r, &mut cs, key::DOWN, true, 1200, &mut cues);
+        q.key(&vui, &mut r, &mut cs, key::CROSS, true, 1210, &mut cues);
+        cs.recv(&inbox_reply(&[], 0));
+        q.draw(&vui, &mut r, &mut cs, 1216, &mut cues);
+        assert_eq!((q.subcategory_id, q.subcategory.clone(), q.sel, q.picking_sub), (13, wide("topic 13"), 2, false));
+    }
+
+    /// Down over a picker with no line to draw (every topic of a category
+    /// hidden, or a server that lists no category): the cursor stays where the
+    /// first would be, the empty picker is drawn, and ✕ picks nothing.
+    #[test]
+    fn an_empty_picker_keeps_its_cursor() {
+        let (vui, mut r) = (vui(), NullRaster);
+        let mut cues = Vec::new();
+        let hidden = Subcategory { id: 10, hidden: true, name: wide("Crash") };
+        for categories in [vec![Category { id: 1, hidden: false, name: wide("Bugs"), subs: vec![hidden] }], Vec::new()] {
+            let listed = categories.len() as i32;
+            let mut cs = CsClient { categories, ..Default::default() };
+            let mut q = Request::new(false);
+            q.visible = true;
+            q.focus(&vui, &r);
+            // ✕ on Category, its picker; ✕ on the category, its topics'
+            for _ in 0..1 + listed {
+                q.key(&vui, &mut r, &mut cs, key::CROSS, true, 1000, &mut cues);
+                for t in 0..8 {
+                    q.draw(&vui, &mut r, &mut cs, 1016 + 16 * t, &mut cues);
+                }
+            }
+            assert_eq!((q.picking, q.picking_sub, q.list.is_open()), (listed == 0, listed == 1, true));
+            q.key(&vui, &mut r, &mut cs, key::DOWN, true, 1200, &mut cues);
+            q.draw(&vui, &mut r, &mut cs, 1216, &mut cues);
+            assert_eq!((q.cat_sel, q.sub_sel, q.x4cc), (0, 0, 0));
+            q.key(&vui, &mut r, &mut cs, key::CROSS, true, 1232, &mut cues);
+            assert!(q.subcategory.is_empty());
+            assert_eq!(q.category.is_empty(), listed == 0);
+        }
     }
 
     /// `/feature`'s preset (petition 1841): on lists as go-eqoa-server sends

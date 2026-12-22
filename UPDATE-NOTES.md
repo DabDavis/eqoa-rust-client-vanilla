@@ -21,6 +21,12 @@ is put on the page by `.github/workflows/notes.yml`.
 - The mermaid's **water pets** on Auto Cast are summoned when you have no pet,
   no longer when you are hurt.
 
+## 2026-12-22 · A crash in the bug report form fixed
+
+- Pressing **Down** right after **F3**, while the form was still reading your
+  inbox and its list of topics was not drawn yet, could stop the game. The press
+  now counts: the list appears with the next topic selected.
+
 ## 2026-12-22 · Night Breath on Auto Cast
 
 - **Night Breath and Enshrouding Breath** can now be set to Auto Cast as buffs.
