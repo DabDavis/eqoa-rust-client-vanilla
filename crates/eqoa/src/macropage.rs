@@ -352,6 +352,11 @@ impl MacrosPage {
             cues.push(9);
             return;
         };
+        if off_here(line) {
+            self.note = Some(format!("{} is off on this server.", if line == Line::Toggle { "Press To Toggle" } else { "Frequency" }));
+            cues.push(9);
+            return;
+        }
         let mac = &mut b.macros[m];
         let moved = match line {
             Line::Toggle if d.abs() == 1 => {
@@ -391,6 +396,11 @@ impl MacrosPage {
             cues.push(9);
             return;
         };
+        if off_here(line) {
+            self.note = Some(format!("{} is off on this server.", if line == Line::Toggle { "Press To Toggle" } else { "Frequency" }));
+            cues.push(9);
+            return;
+        }
         let n = b.macros[m].triggers.len();
         match line {
             Line::Trigger(k) => self.await_trigger((k < n).then_some(k), now, cues),
@@ -713,6 +723,9 @@ impl MacrosPage {
     fn slide_to(&mut self, t: f32) {
         let mut b = crate::settings::binds();
         let (Some(m), Some(line)) = (self.macro_at(), self.line(&b)) else { return };
+        if off_here(line) {
+            return;
+        }
         let mac = &mut b.macros[m];
         let at = |lo: i32, hi: i32| lo + ((hi - lo) as f32 * t).round() as i32;
         match line {
@@ -797,6 +810,7 @@ impl MacrosPage {
     /// A macro's rows on the right: each label, its value in its frame (a
     /// slider with its number before it), and the grid of what it presses.
     fn draw_macro(&mut self, vui: &Vui, r: &mut dyn Raster, w: &mut Window, mac: &Macro, now: i64) {
+        let mac = &crate::macros::one_here(mac.clone()); // as it runs on this server
         let ls = lines(mac);
         let dim = UI_COLORS[2];
         let arrow = vui.entry(128).uv1[0] + 3;
@@ -933,6 +947,7 @@ impl MacrosPage {
 
 /// The macro as the list's help says it: what it presses, and how.
 fn summary(mac: &Macro, m: usize) -> String {
+    let mac = &crate::macros::one_here(mac.clone());
     if *mac == Macro::default() {
         return format!("Macro {} is not set: |x to set it.", m + 1);
     }
@@ -945,6 +960,15 @@ fn summary(mac: &Macro, m: usize) -> String {
     };
     let every = if mac.frequency == 0 { String::new() } else { format!(", let go and pressed every {} frames", mac.frequency) };
     format!("Macro {} presses {presses} {when}{every}. |x to change it.", m + 1)
+}
+
+/// Whether the server turns the row off (`settings::automation`).
+fn off_here(line: Line) -> bool {
+    match line {
+        Line::Toggle => crate::macros::toggle_off(),
+        Line::Frequency => crate::macros::repeat_off(),
+        _ => false,
+    }
 }
 
 /// The window's row of the macro's row `k`: a row down, and the grid a row

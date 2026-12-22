@@ -140,6 +140,11 @@ impl Play {
         self.session.send(&w.data);
     }
 
+    /// What the server lets auto-cast use, as it last said.
+    fn auto_limits(&mut self) {
+        self.autocast.limits = self.session.automation.as_ref().map(|a| autocast::Limits { off: a.off, kinds: a.kinds.clone() });
+    }
+
     /// One of the game's frames, the player where `walker` has it
     /// (`auto_frame_at`).
     pub(super) fn auto_frame(&mut self, walker: &crate::walker::Walker) {
@@ -152,13 +157,14 @@ impl Play {
     fn auto_frame_at(&mut self, at: glam::Vec3) {
         self.autocast.character(self.player.server_id, &self.dump.player.name);
         self.autocast.group_heals = self.auto_group_heals();
+        self.auto_limits();
         let ms = self.session.now() as i64;
         let channel: Vec<String> = (0..self.effects.count.clamp(0, 8) as usize).map(|i| String::from_utf16_lossy(&self.effects.name[i])).collect();
         let set = self.session.buffs_on().then(|| self.session.buffs_left(self.session.now()));
         let names = effect_names(channel, set.as_deref());
         let left = effect_left(set.as_deref());
         self.autocast.effects(&names, ms);
-        self.hud_menus.auto = if crate::settings::auto_cast() { self.autocast.on.keys().copied().collect() } else { Vec::new() };
+        self.hud_menus.auto = if crate::settings::auto_cast() { self.autocast.on_here().into_iter().collect() } else { Vec::new() };
         if let Some(id) = self.autocast.held_long(ms)
             && let Some(a) = self.abilities.get(&id).cloned()
         {
@@ -274,13 +280,14 @@ impl Play {
         }
         self.autocast.character(self.player.server_id, &self.dump.player.name);
         self.autocast.group_heals = self.auto_group_heals();
+        self.auto_limits();
         let mut line = self.autocast.toggle(&a);
         if !crate::settings::auto_cast() {
             line.push_str(&format!(" (Auto-Cast is off: {}, or /autocast on.)", crate::options::path_of(78).unwrap_or_default()));
         }
         self.cues.push(crate::sound::Cue::Ui(11));
         self.add_chat(line, [1.0; 4]);
-        self.hud_menus.auto = self.autocast.on.keys().copied().collect();
+        self.hud_menus.auto = self.autocast.on_here().into_iter().collect();
         true
     }
 
@@ -304,6 +311,7 @@ impl Play {
         }
         self.autocast.character(self.player.server_id, &self.dump.player.name);
         self.autocast.group_heals = self.auto_group_heals();
+        self.auto_limits();
         let lines: Vec<String> = match crate::autocast::command(arg) {
             Command::Help => vec![crate::autocast::HELP.to_string()],
             Command::System(on) => {
@@ -321,7 +329,7 @@ impl Play {
                     .autocast
                     .on
                     .iter()
-                    .filter_map(|(id, k)| self.abilities.get(id).map(|a| (a.slot, format!("  {}{} ({}{})", if a.valid != 0 && (0..40).contains(&a.slot) { format!("{}: ", a.slot + 1) } else { String::new() }, a.name, k.word(), if a.valid == 0 { ", not on a bar" } else { "" }))))
+                    .filter_map(|(id, k)| self.abilities.get(id).map(|a| (a.slot, format!("  {}{} ({}{})", if a.valid != 0 && (0..40).contains(&a.slot) { format!("{}: ", a.slot + 1) } else { String::new() }, a.name, k.word(), if self.autocast.kind_here(*id, *k).is_none() { ", off on this server" } else if a.valid == 0 { ", not on a bar" } else { "" }))))
                     .collect();
                 v.sort();
                 let mut out = vec![format!("Auto-cast is {}; {} auto slot{}.{}", if crate::settings::auto_cast() { "on" } else { "off" }, v.len(), if v.len() == 1 { "" } else { "s" }, if crate::settings::auto_target() { " Auto target is on." } else { "" })];
@@ -339,6 +347,7 @@ impl Play {
                         self.autocast.set(a.id, None);
                         vec![format!("Auto-cast off: {}.", a.name)]
                     }
+                    Some(Some(k)) if self.autocast.kind_here(a.id, k).is_none() => vec![autocast::not_here(&a.name)],
                     Some(Some(k)) => {
                         self.autocast.set(a.id, Some(k));
                         vec![format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(&a, self.autocast.group_heals))]
@@ -356,6 +365,10 @@ impl Play {
     pub(super) fn autotarget_command(&mut self, arg: &str) {
         if crate::settings::qol::off(crate::settings::qol::AUTO_CAST) {
             self.add_chat(AUTO_OFF_HERE.to_string(), [1.0; 4]);
+            return;
+        }
+        if crate::settings::automation::off(crate::settings::automation::TARGET) {
+            self.add_chat("Auto target is off on this server.".to_string(), [1.0; 4]);
             return;
         }
         let on = match arg.trim().to_ascii_lowercase().as_str() {
@@ -429,6 +442,66 @@ mod tests {
 
     fn ability(id: i64, slot: i64, name: &str, scope: i64) -> net::dump::Ability {
         net::dump::Ability { id, slot, valid: 1, name: name.into(), scope, power_cost: 10, cast_time: 1, range: 30.0, ..Default::default() }
+    }
+
+    /// On a server that limits what the client does by itself (`net::session::
+    /// OP_AUTOMATION`), only what it calls the player's own buff goes, whatever kind
+    /// the player gave each: Roar, a heal by the server's word, named a buff,
+    /// never does. The controls: with no limits each goes, and with an
+    /// exemption from heals Roar goes too. The marks are kept.
+    #[test]
+    fn a_limited_server_casts_only_what_it_allows() {
+        let run = |automation: Option<net::session::Automation>| {
+            let (mut p, sent) = rig(&[ability(1, 0, "Roar", 0), ability(2, 1, "Strength", 0), ability(3, 2, "Mana Flow", 2), ability(4, 3, "New Spell", 0)]);
+            for id in 1..=4 {
+                p.autocast.set(id, Some(Kind::Buff));
+            }
+            p.session.automation = automation;
+            let mut slots = Vec::new();
+            for _ in 0..6 {
+                p.autocast.free_now();
+                p.auto_frame_at(glam::Vec3::ZERO);
+                slots.extend(uses(&mut p, &sent).into_iter().map(|u| u.0));
+            }
+            slots.sort();
+            slots.dedup();
+            let shown = p.hud_menus.auto.len();
+            assert_eq!(p.autocast.on.len(), 4, "the marks are kept");
+            assert_eq!(shown, slots.len(), "the marks drawn are those that go");
+            slots
+        };
+        let limits = |off| Some(net::session::Automation { off, splits: true, kinds: std::sync::Arc::new([(1, 5), (2, 1), (3, 6)].into()) });
+        assert_eq!(run(None), [0, 1, 2, 3], "the control: no limits");
+        assert_eq!(run(limits(0xFF)), [1], "the player's own buff alone; a spell not named is not cast");
+        assert_eq!(run(limits(0xFF & !crate::settings::automation::HEALS)), [0, 1], "exempt from heals");
+    }
+
+    /// `/autocast` on such a server turns no slot it keeps off, and says why.
+    #[test]
+    fn autocast_says_what_a_limited_server_keeps_off() {
+        let (mut p, _) = rig(&[ability(1, 0, "Roar", 0), ability(2, 1, "Strength", 0)]);
+        p.session.automation = Some(net::session::Automation { off: 0xFF, splits: true, kinds: std::sync::Arc::new([(1, 5), (2, 1)].into()) });
+        p.autocast_command("Roar buff");
+        p.autocast_command("Roar");
+        assert!(p.autocast.on.is_empty());
+        p.autocast_command("Strength buff");
+        assert_eq!(p.autocast.on.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    /// The auto-cast bit sent beside the limits, for a client that cannot read them,
+    /// turns nothing off here: Coach Talk and the rest it takes along stay. The control:
+    /// the bit alone (`world.vanilla_ui`) does.
+    #[test]
+    fn the_limits_leave_what_the_auto_cast_bit_takes() {
+        use crate::settings::qol;
+        let (mut p, _) = rig(&[]);
+        p.session.qol_off = qol::AUTO_CAST | qol::FOLLOW_GROUP_ONLY;
+        p.server_ui();
+        assert!(qol::off(qol::AUTO_CAST), "the control");
+        p.session.automation = Some(net::session::Automation { off: 0xFF, splits: true, ..Default::default() });
+        p.server_ui();
+        assert!(!qol::off(qol::AUTO_CAST) && qol::off(qol::FOLLOW_GROUP_ONLY));
+        assert!(crate::settings::automation::off(crate::settings::automation::LOOT));
     }
 
     /// The 0x0032s sent since the last look: (slot, target).

@@ -5,6 +5,19 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · Servers can limit automation
+
+- **A server can now limit what the game does for you by itself.** Heirloom does
+  not, and nothing changes there. Where it is limited, Auto Cast works for buffs
+  on yourself, buffs on your pet and Alchemist potions. Attacks, heals, group
+  spells and pet summons are cast by hand.
+- Auto Target, Auto Loot, and a macro's Press To Toggle and Frequency are off
+  there too. Macros still press several buttons at once, and Take All still works.
+- Your own settings are kept for servers without limits. The DPS meter, quest
+  helper, buff window and extra bars are not affected.
+- If a disability makes you need one of these, ask a GM: they can turn it back on
+  for your account.
+
 ## 2026-12-22 · Minor Shielding on Auto Cast
 
 - **Minor Shielding** and **Woodskin** on Auto Cast are cast again as they run

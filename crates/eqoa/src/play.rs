@@ -340,6 +340,7 @@ fn mark_size(w: f32) -> f32 {
 impl Drop for Play {
     fn drop(&mut self) {
         crate::settings::qol::set_off(0);
+        crate::settings::automation::set_off(0);
     }
 }
 
@@ -4952,7 +4953,13 @@ impl Play {
     /// (`settings::qol`, go-eqoa-server's `world.vanilla_ui`), each frame:
     /// none until it says, and none from a server that never does.
     fn server_ui(&self) {
-        crate::settings::qol::set_off(self.session.qol_off);
+        use crate::settings::{automation, qol};
+        // the auto-cast bit is sent beside the limits for a client that cannot
+        // read them: this one keeps what else it turns off (Mouseover Casting,
+        // Attack With Abilities, Coach Talk, Strafe Speed)
+        let limits = self.session.automation.as_ref();
+        qol::set_off(if limits.is_some_and(|a| a.splits) { self.session.qol_off & !qol::AUTO_CAST } else { self.session.qol_off });
+        automation::set_off(limits.map_or(0, |a| a.off));
     }
 
     pub fn frame(&mut self, walker: &mut Walker, lib: &Library, mut g: Gpu, game_ms: i64, game_frame: bool, mut sound: Option<&mut crate::sound::Sound>) -> (Option<u32>, FrameTimings) {

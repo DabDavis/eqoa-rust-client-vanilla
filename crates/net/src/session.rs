@@ -1377,6 +1377,27 @@ pub const OP_CON_LEVEL_OFFER: u16 = 0x7E70;
 /// locked, no mouse, no touch.
 pub const OP_VANILLA_UI: u16 = 0x7EA0;
 
+/// go-eqoa-server's own: what this client may not do by itself for its player, on a
+/// shard that limits it (`world.automation_limits`; jibrish, 2026-12-22, for
+/// Vanilla). Server to client after [`OP_VANILLA_UI`]: a u8 version (1), a u8 of
+/// flags, a u32 of what is off (`eqoa`'s `settings::automation`), a u16 count, then
+/// spells of the player's book, a u32 id and a u8 kind each
+/// ([`Automation::kinds`]). Flag 1 begins the list anew (a long one comes in
+/// parts, a spell learned comes alone); flag 2 says [`OP_VANILLA_UI`]'s
+/// auto-cast bit is there only for a client that cannot read this.
+pub const OP_AUTOMATION: u16 = 0x7EA4;
+
+/// What [`OP_AUTOMATION`] said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Automation {
+    pub off: u32,
+    /// `OP_VANILLA_UI`'s auto-cast bit is this message's own
+    pub splits: bool,
+    /// each spell's kind, as the server reads what it does; one not here may
+    /// not be cast by the client itself
+    pub kinds: std::sync::Arc<std::collections::BTreeMap<i64, u8>>,
+}
+
 /// go-eqoa-server's own: what it knows of its NPCs that a client cannot read off
 /// their names and flags, for the minimap's colours (Heirloom petition 3092:
 /// a spell merchant is a "Merchant" like any other, known only by what he
@@ -2216,6 +2237,9 @@ pub struct Session {
     /// ([`OP_VANILLA_UI`]) on this connection, a bit each; 0, everything on,
     /// until it says.
     pub qol_off: u32,
+    /// What the server lets this client do by itself ([`OP_AUTOMATION`]) on
+    /// this connection; none until it says, and from a server with no limits.
+    pub automation: Option<Automation>,
     /// The spell merchants the server named ([`OP_NPC_ROLES`]) on this
     /// connection, by name: the class whose scrolls each sells most (255
     /// none); empty until it says.
@@ -2466,6 +2490,7 @@ impl Session {
             con_level_offer: false,
             mob_details_offer: false,
             qol_off: 0,
+            automation: None,
             spell_merchants: Default::default(),
             hide_look: crate::hidelook::State::default(),
             user: user.to_string(),
@@ -3637,6 +3662,7 @@ impl Session {
                 self.con_level_offer = false;
                 self.mob_details_offer = false;
                 self.qol_off = 0;
+                self.automation = None;
                 self.spell_merchants.clear();
                 self.hide_look = crate::hidelook::State::default();
                 ev.push(Event::Promoted);
@@ -4072,6 +4098,17 @@ impl Session {
                 let off = r.u32();
                 if !r.error && version == 1 {
                     self.qol_off = off;
+                }
+            }
+            // what the client may do by itself: a part whole or not at all
+            OP_AUTOMATION => {
+                let (version, flags, off, n) = (r.u8(), r.u8(), r.u32(), r.u16());
+                let spells: Vec<(i64, u8)> = if r.error { Vec::new() } else { (0..n).map_while(|_| { let s = (i64::from(r.u32()), r.u8()); (!r.error).then_some(s) }).collect() };
+                if !r.error && version == 1 {
+                    let was = self.automation.take().unwrap_or_default();
+                    let mut kinds = if flags & 1 != 0 { Default::default() } else { was.kinds };
+                    std::sync::Arc::make_mut(&mut kinds).extend(spells);
+                    self.automation = Some(Automation { off, splits: flags & 2 != 0, kinds });
                 }
             }
             // the NPCs' roles (at the bug report answer): the spell merchants
@@ -5193,6 +5230,29 @@ mod tests {
         assert_eq!(s.record.as_ref().unwrap().len(), 0, "answered with nothing");
         deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
         assert_eq!(s.qol_off, 0, "a new connection forgets it");
+    }
+
+    /// What the client may do by itself (go-eqoa-server's 0x7EA4,
+    /// TestAutomationLimits' bytes): the list begun, added to, begun anew; one
+    /// cut short or of another version is not taken, a new connection forgets it.
+    #[test]
+    fn the_automation_limits_are_taken_as_the_server_says_them() {
+        let mut s = session();
+        let msg = [0xA4, 0x7E, 1, 3, 0xFF, 0, 0, 0, 3, 0, 0x8A, 2, 0, 0, 4, 0x8B, 2, 0, 0, 1, 0x8C, 2, 0, 0, 6];
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg[..msg.len() - 1].to_vec());
+        assert_eq!(s.automation, None, "cut short");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, [&msg[..2], &[2], &msg[3..]].concat());
+        assert_eq!(s.automation, None, "another version");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, msg.to_vec());
+        let a = s.automation.clone().unwrap();
+        assert_eq!((a.off, a.splits, a.kinds.iter().map(|(i, k)| (*i, *k)).collect::<Vec<_>>()), (0xFF, true, vec![(650, 4), (651, 1), (652, 6)]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 2, 0xFD, 0, 0, 0, 1, 0, 1, 0, 0, 0, 5]);
+        let a = s.automation.clone().unwrap();
+        assert_eq!((a.off, a.kinds.len(), a.kinds.get(&1)), (0xFD, 4, Some(&5)), "a spell learned");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 1, 0xFF, 0, 0, 0, 0, 0]);
+        assert!(s.automation.as_ref().is_some_and(|a| a.kinds.is_empty() && !a.splits), "begun anew");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert_eq!(s.automation, None, "a new connection forgets it");
     }
 
     /// The NPCs' roles (go-eqoa-server's 0x7EE0, TestNpcRolesNameTheSpellMerchants'
