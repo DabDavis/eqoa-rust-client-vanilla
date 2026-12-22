@@ -1676,6 +1676,12 @@ or a browser (each described where it lives below):
   with how many. Register a character and Add an alt, at the board, open a
   form for the server, the name and, if it had one, the guild
   (`memoryform.rs`). On any other server there is none.
+- **Sorted lists**: the Who list and the guild's roster by name each time
+  they open, or by any column with ○ (C on the keyboard) or a click on its heading (the game keeps
+  the server's order). On a server whose patch sorts the Who list (the reference server's),
+  the guild's roster takes that sort's keys and marks too: L1 and left a column
+  back, R1 and right one on, the column sorted by between the patch's marks, and
+  a sort leaving the cursor at its place in the list as the patch's Who list does.
 - **Network Setup** on the title: the address of the server to play on (on a
   PS2 it starts the console's network utility), and a "Use eqoaclassic.com"
   row always there under it that keeps eqoaclassic.com. On the web page it is
