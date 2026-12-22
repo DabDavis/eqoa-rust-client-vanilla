@@ -13,7 +13,7 @@
 //! heading sorts them by that column instead. The member menu and its box
 //! act on the member shown.
 //!
-//! On a server whose patch sorts the who list (Sandstorm's S2,
+//! On a server whose patch sorts the who list (the reference server's S2,
 //! `wholist::PatchSort`) the roster takes that sort's keys too, L1 and left a
 //! column back, R1 and right one on, its marks either side of the heading
 //! sorted by, and its legend, and a sort leaves the selection at its place

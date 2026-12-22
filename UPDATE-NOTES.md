@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · The guild and buddy lists sort
+
+- The Who list and the guild list now open sorted by name every time; Update in
+  the Who list keeps the column you chose.
+- The guild list sorts the way the Who list does on your server: left and right
+  (or L1 and R1) move the sort to the column before or after, with arrows marking
+  it, and a click on a heading sorts by it.
+- The buddy list opens sorted by name and sorts the same way, in a scrolling
+  frame like the Who list's.
+
 ## 2026-12-22 · A refused sign-in says why, and small fixes
 
 - When the login server refuses a sign-in you now see its reason, not "lost
