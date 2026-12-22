@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · A crash in the bug report form fixed
+
+- Pressing **Down** right after **F3**, while the form was still reading your
+  inbox and its list of topics was not drawn yet, could stop the game. The press
+  now counts: the list appears with the next topic selected.
+
 ## 2026-12-22 · Night Breath on Auto Cast
 
 - **Night Breath and Enshrouding Breath** can now be set to Auto Cast as buffs.
