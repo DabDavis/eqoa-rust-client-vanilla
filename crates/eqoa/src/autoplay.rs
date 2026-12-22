@@ -367,10 +367,6 @@ impl Play {
             self.add_chat(AUTO_OFF_HERE.to_string(), [1.0; 4]);
             return;
         }
-        if crate::settings::automation::off(crate::settings::automation::TARGET) {
-            self.add_chat("Auto target is off on this server.".to_string(), [1.0; 4]);
-            return;
-        }
         let on = match arg.trim().to_ascii_lowercase().as_str() {
             "on" => true,
             "off" => false,
@@ -472,15 +468,15 @@ mod tests {
         };
         let limits = |off| Some(net::session::Automation { off, splits: true, kinds: std::sync::Arc::new([(1, 5), (2, 1), (3, 6)].into()) });
         assert_eq!(run(None), [0, 1, 2, 3], "the control: no limits");
-        assert_eq!(run(limits(0xFF)), [1], "the player's own buff alone; a spell not named is not cast");
-        assert_eq!(run(limits(0xFF & !crate::settings::automation::HEALS)), [0, 1], "exempt from heals");
+        assert_eq!(run(limits(0x3F)), [1], "the player's own buff alone; a spell not named is not cast");
+        assert_eq!(run(limits(0x3F & !crate::settings::automation::HEALS)), [0, 1], "exempt from heals");
     }
 
     /// `/autocast` on such a server turns no slot it keeps off, and says why.
     #[test]
     fn autocast_says_what_a_limited_server_keeps_off() {
         let (mut p, _) = rig(&[ability(1, 0, "Roar", 0), ability(2, 1, "Strength", 0)]);
-        p.session.automation = Some(net::session::Automation { off: 0xFF, splits: true, kinds: std::sync::Arc::new([(1, 5), (2, 1)].into()) });
+        p.session.automation = Some(net::session::Automation { off: 0x3F, splits: true, kinds: std::sync::Arc::new([(1, 5), (2, 1)].into()) });
         p.autocast_command("Roar buff");
         p.autocast_command("Roar");
         assert!(p.autocast.on.is_empty());
@@ -498,10 +494,13 @@ mod tests {
         p.session.qol_off = qol::AUTO_CAST | qol::FOLLOW_GROUP_ONLY;
         p.server_ui();
         assert!(qol::off(qol::AUTO_CAST), "the control");
-        p.session.automation = Some(net::session::Automation { off: 0xFF, splits: true, ..Default::default() });
+        p.session.automation = Some(net::session::Automation { off: 0x3F, splits: true, ..Default::default() });
         p.server_ui();
         assert!(!qol::off(qol::AUTO_CAST) && qol::off(qol::FOLLOW_GROUP_ONLY));
-        assert!(crate::settings::automation::off(crate::settings::automation::LOOT));
+        assert!(crate::settings::automation::off(crate::settings::automation::MACRO_REPEAT));
+        p.autotarget_command("on");
+        assert!(crate::settings::auto_target(), "Auto Target still turns on");
+        crate::settings::set_client(Default::default());
     }
 
     /// The 0x0032s sent since the last look: (slot, target).

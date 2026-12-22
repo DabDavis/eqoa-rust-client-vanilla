@@ -896,8 +896,9 @@ or a browser (each described where it lives below):
 - **Automation limits** (go-eqoa-server's `world.automation_limits`, opcode 0x7EA4, `net::session::
   OP_AUTOMATION`; `settings::automation`): on a server that sets them, auto-cast uses only what the
   server calls a buff on the player alone, a buff on its pet or a recipe (`autocast::Limits`, by the spell's
-  data there, not its words or `/autocast`'s kind), and Auto Target, Auto Loot and a macro's Press To
-  Toggle and Frequency are off, but for what a GM exempts the account from. The player's settings are kept.
+  data there, not its words or `/autocast`'s kind), and a macro's Press To Toggle and
+  Frequency are off, but for what a GM exempts the account from. Auto Target, Auto Loot and the player's
+  settings are kept.
 - **Auto-cast and auto targeting** (the server owner's of 2026-11-11, "lets add auto-cast to
   abilities to fire off cooldown/timer/buff gone/pet's die similar to the mercs, also auto
   targeting"; `autocast.rs`, `autoplay.rs`): an ability on a quick bar the player marks

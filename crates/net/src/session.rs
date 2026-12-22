@@ -5238,18 +5238,18 @@ mod tests {
     #[test]
     fn the_automation_limits_are_taken_as_the_server_says_them() {
         let mut s = session();
-        let msg = [0xA4, 0x7E, 1, 3, 0xFF, 0, 0, 0, 3, 0, 0x8A, 2, 0, 0, 4, 0x8B, 2, 0, 0, 1, 0x8C, 2, 0, 0, 6];
+        let msg = [0xA4, 0x7E, 1, 3, 0x3F, 0, 0, 0, 3, 0, 0x8A, 2, 0, 0, 4, 0x8B, 2, 0, 0, 1, 0x8C, 2, 0, 0, 6];
         deliver(&mut s, drdp::TYPE_GUARANTEED, msg[..msg.len() - 1].to_vec());
         assert_eq!(s.automation, None, "cut short");
         deliver(&mut s, drdp::TYPE_GUARANTEED, [&msg[..2], &[2], &msg[3..]].concat());
         assert_eq!(s.automation, None, "another version");
         deliver(&mut s, drdp::TYPE_GUARANTEED, msg.to_vec());
         let a = s.automation.clone().unwrap();
-        assert_eq!((a.off, a.splits, a.kinds.iter().map(|(i, k)| (*i, *k)).collect::<Vec<_>>()), (0xFF, true, vec![(650, 4), (651, 1), (652, 6)]));
-        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 2, 0xFD, 0, 0, 0, 1, 0, 1, 0, 0, 0, 5]);
+        assert_eq!((a.off, a.splits, a.kinds.iter().map(|(i, k)| (*i, *k)).collect::<Vec<_>>()), (0x3F, true, vec![(650, 4), (651, 1), (652, 6)]));
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 2, 0x3D, 0, 0, 0, 1, 0, 1, 0, 0, 0, 5]);
         let a = s.automation.clone().unwrap();
-        assert_eq!((a.off, a.kinds.len(), a.kinds.get(&1)), (0xFD, 4, Some(&5)), "a spell learned");
-        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 1, 0xFF, 0, 0, 0, 0, 0]);
+        assert_eq!((a.off, a.kinds.len(), a.kinds.get(&1)), (0x3D, 4, Some(&5)), "a spell learned");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0xA4, 0x7E, 1, 1, 0x3F, 0, 0, 0, 0, 0]);
         assert!(s.automation.as_ref().is_some_and(|a| a.kinds.is_empty() && !a.splits), "begun anew");
         deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
         assert_eq!(s.automation, None, "a new connection forgets it");

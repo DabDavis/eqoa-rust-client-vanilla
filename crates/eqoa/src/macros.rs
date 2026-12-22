@@ -380,10 +380,10 @@ mod tests {
             automation::set_off(0);
             out
         };
-        assert_eq!(run(0xFF), "xxxxxx......", "held is held, let go is let go");
+        assert_eq!(run(0x3F), "xxxxxx......", "held is held, let go is let go");
         let free = run(0);
         assert!(free[..6].contains('.') && free[6..].contains('x'), "the control: {free}");
-        assert_eq!(run(0xFF & !automation::MACRO_TOGGLE), "xxxxxxxxxxxx", "exempt from the toggle's alone");
+        assert_eq!(run(0x3F & !automation::MACRO_TOGGLE), "xxxxxxxxxxxx", "exempt from the toggle's alone");
         assert!(b.macros[0].toggle && b.macros[0].frequency == 4, "the player's own");
     }
 

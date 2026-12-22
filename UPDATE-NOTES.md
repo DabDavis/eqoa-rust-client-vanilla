@@ -11,10 +11,10 @@ is put on the page by `.github/workflows/notes.yml`.
   not, and nothing changes there. Where it is limited, Auto Cast works for buffs
   on yourself, buffs on your pet and Alchemist potions. Attacks, heals, group
   spells and pet summons are cast by hand.
-- Auto Target, Auto Loot, and a macro's Press To Toggle and Frequency are off
-  there too. Macros still press several buttons at once, and Take All still works.
-- Your own settings are kept for servers without limits. The DPS meter, quest
-  helper, buff window and extra bars are not affected.
+- A macro's Press To Toggle and Frequency are off there too. Macros still press
+  several buttons at once while you hold them.
+- Auto Target, Auto Loot, the DPS meter, quest helper, buff window and extra bars
+  are not affected. Your own settings are kept for servers without limits.
 - If a disability makes you need one of these, ask a GM: they can turn it back on
   for your account.
 
