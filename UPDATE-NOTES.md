@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · Tab and R1 pass over every familiar
+
+- **Tab and R1 no longer pick your Thexian Bonewing, Mini Metal Moogie or
+  Champion's Wisp** while you look for a creature to fight, just as they already
+  passed over Healbot. You can still click a familiar to target it.
+
 ## 2026-12-22 · We moved to a new server: please restart now
 
 - EQOA Classic runs on a **new, faster server**. If you were already playing

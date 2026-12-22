@@ -3660,7 +3660,8 @@ enum CycleFrom<'a> {
 /// (no marker of its own on the wire):
 ///   - Healbot and any familiar an item calls (its `entity/familiar.go`): an
 ///     NPC with the NPC bit (`npc_flags` 0x80) and no owner, as a merchant,
-///     known by its name (table familiars: Healbot alone);
+///     known by its name (table familiars' rows: Healbot, and since Heirloom
+///     5100 the Thexian Bonewing, the Mini Metal Moogie and Champion's Wisp);
 ///   - a pet (`m_p256` 3, a player's or the player's own) of a summoning
 ///     whose pet takes no fight: the wizard's familiars (Minor Familiar to
 ///     Arch Familiar, Gargoyle Familiar: passive alone) and the workbook's
@@ -3680,7 +3681,7 @@ fn is_familiar(c: &net::entity::Creature) -> bool {
     let name = c.name.trim();
     let is = |w: &str| name.eq_ignore_ascii_case(w);
     if c.npc_flags & 0x80 != 0 && c.p256 != 3 {
-        return is("Healbot");
+        return is("Healbot") || is("Thexian Bonewing") || is("Mini Metal Moogie") || is("Champion's Wisp");
     }
     c.p256 == 3
         && (name.rsplit(' ').next().is_some_and(|w| w.eq_ignore_ascii_case("Familiar"))
@@ -17002,6 +17003,10 @@ mod commands {
             ("Healbot", 0x80, 0, true),
             ("healbot ", 0x80, 0, true),
             ("Healbot", 0, 0, false), // no NPC bit: a creature of that name
+            ("Thexian Bonewing", 0x80, 0, true), // Heirloom 5100: Tab kept taking it
+            ("Mini Metal Moogie", 0x80, 0, true),
+            ("Champion's Wisp", 0x80, 0, true),
+            ("Thexian Bonewing", 0, 0, false), // the creature it looks like is still Tab's
             ("Arch Familiar", 0, 3, true),
             ("Gargoyle Familiar", 0, 3, true),
             ("Crazy Contraption", 0, 3, true),
