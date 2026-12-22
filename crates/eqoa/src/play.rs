@@ -18593,7 +18593,9 @@ mod commands {
         assert_eq!(p.attack.due, due, "another's hit");
         let now = p.session.now();
         p.damage_indication(&hit(me), 0);
-        assert_eq!(p.attack.due, now.wrapping_sub(crate::attackclock::PRESS_TO_FIRST_HIT).wrapping_add(4000), "the player's own");
+        // the session's clock may tick between the two readings of it
+        let late = p.attack.due.wrapping_sub(now.wrapping_sub(crate::attackclock::PRESS_TO_FIRST_HIT).wrapping_add(4000));
+        assert!((0..100).contains(&(late as i64)), "the player's own: {late} ticks late");
     }
 
     /// A server's patch's Group menu (`s2`, the reference server's player search):
