@@ -5,6 +5,22 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · Minor Shielding on Auto Cast
+
+- **Minor Shielding** and **Woodskin** on Auto Cast are cast again as they run
+  out. The word "health" in their text made the game take them for heals, so
+  they waited until you were below half health. If you already have them on
+  Auto Cast, you do not need to change anything.
+- **Regenerative Aura**, **Celebration of Health**, **Marr's Blessing**,
+  **Hydrate** and **Zoomies** had the same problem. For these, turn Auto Cast
+  off and on again once.
+- **Pacts, covenants and Sacrifice** can no longer be set to Auto Cast. You pay
+  for them with your own health, and an auto cast on yourself could kill you.
+  Casting them yourself, by a press or with Mouseover Casting, works as before,
+  and Mouseover Casting now sends covenants to your friend too.
+- The mermaid's **water pets** on Auto Cast are summoned when you have no pet,
+  no longer when you are hurt.
+
 ## 2026-12-22 · Night Breath on Auto Cast
 
 - **Night Breath and Enshrouding Breath** can now be set to Auto Cast as buffs.
