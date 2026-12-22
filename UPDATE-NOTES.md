@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · A refused sign-in says why, and small fixes
+
+- When the login server refuses a sign-in you now see its reason, not "lost
+  connection".
+- Windows: a window behind others no longer acts as if a controller were plugged
+  in when none is.
+- A group member not yet placed, or left out of the group's update, no longer
+  shows on the map or compass at a wrong spot.
+
 ## 2026-12-22 · Our server has a new address
 
 - The eqoaclassic servers moved to a faster machine. Nothing to change if you

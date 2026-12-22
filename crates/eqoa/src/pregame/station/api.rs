@@ -201,8 +201,9 @@ impl Api {
         self.parse(events);
     }
 
-    /// The whole messages in `rx`: what the server said, `true` when one was
-    /// taken.
+    /// The whole messages in `rx`: what the server said, `true` when a reply
+    /// was among them (the handshake's session key is none: a close after it
+    /// alone is still a lost connection).
     fn parse(&mut self, events: &mut Vec<Event>) -> bool {
         let mut any = false;
         while self.rx.len() >= 4 {
@@ -217,13 +218,15 @@ impl Api {
             if msg.len() >= 4 {
                 self.busy = false;
             }
-            any = true;
             match auth::parse_reply(&msg) {
                 Some(Reply::SessionKey(k)) => {
                     self.key = k;
                     self.have_key = true;
                 }
-                Some(r) => events.push(Event::Reply(r)),
+                Some(r) => {
+                    events.push(Event::Reply(r));
+                    any = true;
+                }
                 None => {}
             }
         }
