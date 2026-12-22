@@ -9,8 +9,8 @@
 pub const PASSWORD_URL: &str = "https://eqoaclassic.com/eqoa/password";
 
 /// eqoaclassic's addresses, for a server named by one rather than its name:
-/// today's, and the one it had until 2026-12-21.
-const OUR_ADDRESSES: [&str; 2] = ["209.145.51.219", "104.238.144.159"];
+/// today's, and the ones it had until 2026-12-22 and 2026-12-21.
+const OUR_ADDRESSES: [&str; 3] = ["217.77.4.245", "209.145.51.219", "104.238.144.159"];
 
 /// The password page for `server` (the host Station logs in at, as Network
 /// Setup or the page names it: a name or an address, a port or a scheme
@@ -105,10 +105,10 @@ mod tests {
     /// scheme; none for the reference server, a private server, the local one, none.
     #[test]
     fn the_password_page_by_host() {
-        for s in ["eqoaclassic.com", "EQOAClassic.com", " eqoaclassic.com ", "eqoaclassic.com:9735", "www.eqoaclassic.com", "eqoaclassic.com.", "209.145.51.219", "209.145.51.219:10070", "104.238.144.159", "104.238.144.159:10070", "https://eqoaclassic.com/eqoa/play/", "wss://eqoaclassic.com/eqoa/relay"] {
+        for s in ["eqoaclassic.com", "EQOAClassic.com", " eqoaclassic.com ", "eqoaclassic.com:9735", "www.eqoaclassic.com", "eqoaclassic.com.", "217.77.4.245", "217.77.4.245:10070", "209.145.51.219", "209.145.51.219:10070", "104.238.144.159", "104.238.144.159:10070", "https://eqoaclassic.com/eqoa/play/", "wss://eqoaclassic.com/eqoa/relay"] {
             assert_eq!(password_url(s), Some(PASSWORD_URL), "{s}");
         }
-        for s in ["", "sandstorm.example", "127.0.0.1", "localhost", "198.51.100.20:9735", "noteqoaclassic.com", "eqoaclassic.com.evil.example", "209.145.51.21", "104.238.144.15", "1104.238.144.159"] {
+        for s in ["", "sandstorm.example", "127.0.0.1", "localhost", "198.51.100.20:9735", "noteqoaclassic.com", "eqoaclassic.com.evil.example", "217.77.4.24", "209.145.51.21", "104.238.144.15", "1104.238.144.159"] {
             assert_eq!(password_url(s), None, "{s}");
         }
     }

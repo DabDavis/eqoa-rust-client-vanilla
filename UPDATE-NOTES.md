@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-22 · Our server has a new address
+
+- The eqoaclassic servers moved to a faster machine. Nothing to change if you
+  connect to **eqoaclassic.com**. If your server is named by its number, it is
+  now 217.77.4.245, and **Forgot Password** opens our password page for it.
+
 ## 2026-12-22 · Quitting no longer reports a crash
 
 - On some Windows graphics cards, closing the game could end in a crash report,
