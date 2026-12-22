@@ -814,7 +814,9 @@ async def tests(a, site, base, page):
     went = await page.until("window.__submitted", 10)
     check("Start asks the browser for the kept disc in its click and starts with it", went == "remembered.iso", str(went))
     await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
-    # a picker that can't start in the kept image's folder opens without it
+    # the picker is given no start folder (entry 1323: a start in a kept image
+    # that had moved failed, and a second try had no activation left), so a
+    # picker that can't start in one still opens
     await page.open(base + q)
     await page.until(f"({picked}) === 'remembered.iso'", 10)
     await page.js(stub_js)
@@ -829,8 +831,8 @@ async def tests(a, site, base, page):
     await page.gesture("document.getElementById('iso').click()")
     name = await page.until(f"({picked}) === 'picked-again.iso' && ({picked})", 10)
     starts = await page.js("JSON.stringify(window.__picks.map((p) => p.startIn))")
-    check("a start where the kept image was that fails is tried once more without it",
-          name == "picked-again.iso" and starts == "[true,false]", f"{name} {starts}")
+    check("the picker is asked once, with no start folder, and the pick is taken",
+          name == "picked-again.iso" and starts == "[false]", f"{name} {starts}")
     await page.js("document.getElementById('remember').click()")
     await asyncio.sleep(0.3)
     check("unticked, it is forgotten (control)", await page.js(kept_js) is False)
