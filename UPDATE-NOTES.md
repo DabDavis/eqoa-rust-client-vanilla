@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-23 · Sign-in: another account's name clears the saved password
+
+- Typing a different account name on the login page now empties the password box.
+  The saved password belonged to the first account, and was sent with the new
+  name until the server answered "Too many failed logins". A password you typed
+  yourself stays, and typing the saved name again brings its password back.
+- Log In with an empty password box asks for the password instead of trying.
+
 ## 2026-12-23 · Very wide windows no longer crash
 
 - A window wider than 8192 pixels, spread over several monitors, stopped the

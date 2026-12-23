@@ -103,6 +103,9 @@ pub struct Renderer {
     saved_login: String,
     saved_password: String,
     pub save_account: bool,
+    /// a password was typed on the login page since it loaded: it is the
+    /// player's own, not the one filled in with the saved name
+    password_typed: bool,
     billing: Billing,
     account: Account,
     pub logged_in: bool,
@@ -137,6 +140,9 @@ pub struct Renderer {
     pub saving: Option<(String, String, bool)>,
 }
 
+/// Log In with an empty password box (the client's own words).
+const NO_PASSWORD: &str = "Enter this account's password.";
+
 impl Renderer {
     /// `VIWndGenericRenderer()` at `now`.
     pub fn new(now: i64, words: StringTable, language: i32) -> Renderer {
@@ -163,6 +169,7 @@ impl Renderer {
             saved_login: String::new(),
             saved_password: String::new(),
             save_account: false,
+            password_typed: false,
             billing: Billing::default(),
             account: Account::default(),
             logged_in: false,
@@ -356,6 +363,7 @@ impl Renderer {
         let a = self.account.clone();
         let creating = has("IDCreate") || has("IDCREATE");
         if has("login") {
+            self.password_typed = false;
             let p = self.page_mut().unwrap();
             if save {
                 p.set_text("StationName", &login);
@@ -462,6 +470,9 @@ impl Renderer {
                 self.open(1300, None);
                 self.say(758);
                 match (self.text_of("StationName"), self.text_of("StationPassword")) {
+                    // The client's own: no account has an empty password, and
+                    // each one sent counts toward the server's login limit.
+                    (Some(_), Some(p)) if p.is_empty() => self.dialog.set_text8(NO_PASSWORD),
                     (Some(n), Some(p)) => {
                         self.dialog.confirm = true;
                         self.api.validate_login(&n, &p, now, &mut self.queue);
@@ -1565,11 +1576,37 @@ impl Renderer {
         }
         let text: String = self.editor.text.iter().map(|&c| if c < 256 { c as u8 as char } else { '?' }).collect();
         let done = done && !(self.editor.password && text.is_empty());
+        let before = self.text_of("StationName");
         if let Some(p) = self.pages.last_mut() {
             p.message(if done { 259 } else { 260 }, Some(&text));
         }
+        if self.page_name().to_ascii_lowercase().contains("login") {
+            if done && self.editor.password {
+                self.password_typed = true;
+            } else if !self.password_typed {
+                self.name_changed(before);
+            }
+        }
         self.editor_visible = false;
         self.focus = Focus::Renderer;
+    }
+
+    /// The login page's name changed from `before` with no password typed:
+    /// the password in the box came with the saved name and is no other
+    /// account's, so it goes (the client's own: the game sends it with the new
+    /// name, a wrong password each try). The saved name typed again has its
+    /// password back. Names are compared as the server does, in any case.
+    fn name_changed(&mut self, before: Option<String>) {
+        let now = self.text_of("StationName");
+        let (Some(before), Some(now)) = (before, now) else { return };
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        if same(&before, &now) {
+            return;
+        }
+        let password = if self.save_account && same(&now, &self.login) { self.password.clone() } else { String::new() };
+        if let Some(p) = self.page_mut() {
+            p.set_text("StationPassword", &password);
+        }
     }
 }
 
@@ -1859,6 +1896,37 @@ mod tests {
         assert_eq!(edit(&mut t, "StationPassword", ""), "oldpass1", "nothing typed");
         assert_eq!(edit(&mut t, "StationPassword", "newpass2"), "newpass2");
         assert_eq!(edit(&mut t, "StationName", "2"), "bob2", "the control");
+    }
+
+    /// Another account's name takes the saved password out of the box, and Log
+    /// In then sends nothing until one is typed; the saved name typed again
+    /// brings it back. The controls: a name finished unchanged (or in another
+    /// case) keeps it, and a password typed before the name stays.
+    #[test]
+    fn another_name_does_not_keep_the_saved_password() {
+        let Some(d) = disc() else { return };
+        let mut t = T::new(&d, ("bob", "oldpass1", true));
+        t.type_in("StationName", "BOB");
+        assert_eq!(t.text("StationPassword").as_deref(), Some("oldpass1"), "the same name");
+        t.type_in("StationName", "bob2");
+        assert_eq!(t.text("StationPassword").as_deref(), Some(""), "another name");
+        let mut from = t.f.sent().len();
+        t.r.pages.last_mut().unwrap().select("LogInButton");
+        t.key(134);
+        assert_eq!(t.dialog(), NO_PASSWORD);
+        assert!(t.sent(&mut from).is_empty(), "an empty password is not sent");
+
+        let mut t = T::new(&d, ("bob", "oldpass1", true));
+        t.type_in("StationName", "bob2");
+        t.type_in("StationName", "bob");
+        assert_eq!(t.text("StationPassword").as_deref(), Some("oldpass1"), "the saved name again");
+        t.type_in("StationPassword", "newpass2");
+        t.type_in("StationName", "bob2");
+        assert_eq!(t.text("StationPassword").as_deref(), Some("newpass2"), "typed before the name");
+        let mut from = t.f.sent().len();
+        t.r.pages.last_mut().unwrap().select("LogInButton");
+        t.key(134);
+        assert!(!t.sent(&mut from).is_empty(), "a typed password is sent");
     }
 
     /// A refusal shows the server's reason; one with none, the game's word.
