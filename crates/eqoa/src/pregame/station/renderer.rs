@@ -966,7 +966,7 @@ impl Renderer {
 
     fn on_reply(&mut self, r: Reply, now: i64) {
         match r {
-            Reply::Login { result, uid, accstat, subtime, gamefeatures, .. } => self.on_validate_login(result, uid, accstat, subtime, gamefeatures),
+            Reply::Login { result, s12, uid, accstat, subtime, gamefeatures, .. } => self.on_validate_login(result, &s12, uid, accstat, subtime, gamefeatures),
             Reply::Created { success, text, .. } => {
                 if !self.dialog.is_open() {
                     return;
@@ -1180,8 +1180,10 @@ impl Renderer {
         }
     }
 
-    /// `OnValidateLogin`: the login's answer.
-    fn on_validate_login(&mut self, result: i32, uid: i32, accstat: i32, subtime: i32, gamefeatures: i32) {
+    /// `OnValidateLogin`: the login's answer. A refusal says the server's
+    /// reason when it sends one (`why`, the client's own: the game shows word
+    /// 1394 whatever the text).
+    fn on_validate_login(&mut self, result: i32, why: &str, uid: i32, accstat: i32, subtime: i32, gamefeatures: i32) {
         let status = self.xe64;
         let mut expansion = false;
         self.login_status = -1;
@@ -1194,7 +1196,11 @@ impl Renderer {
         }
         self.dialog.confirm = false;
         if result != 0 {
-            self.say(1394);
+            if why.is_empty() {
+                self.say(1394);
+            } else {
+                self.dialog.set_text8(why);
+            }
             return;
         }
         self.features = gamefeatures;
@@ -1518,7 +1524,12 @@ impl Renderer {
                     self.editor.password = password;
                     self.editor.set_max_length(max_len);
                     self.editor.title = wide(&title);
-                    self.editor.set_text(&wide(&text));
+                    // A password box opens empty (the client's own; the game
+                    // opens it on what it holds): under its stars a saved
+                    // password could not be seen, and typing added to it, so
+                    // the two went out as one (work #3585). `edit_done` keeps
+                    // the old one when nothing is typed.
+                    self.editor.set_text(&if password { Vec::new() } else { wide(&text) });
                     self.focus = Focus::Editor;
                     self.editor.focus(now);
                     self.editor_visible = true;
@@ -1553,6 +1564,7 @@ impl Renderer {
             return;
         }
         let text: String = self.editor.text.iter().map(|&c| if c < 256 { c as u8 as char } else { '?' }).collect();
+        let done = done && !(self.editor.password && text.is_empty());
         if let Some(p) = self.pages.last_mut() {
             p.message(if done { 259 } else { 260 }, Some(&text));
         }
@@ -1827,6 +1839,45 @@ mod tests {
     /// STATION's frames on (the "Saving" box meanwhile); the next run's login
     /// page is filled and its Log In selected. The control: unticked, the
     /// login keeps nothing and the next page is empty.
+    /// A saved password is typed over, not added to; a box finished with
+    /// nothing typed keeps it; the name's box still opens on the name.
+    #[test]
+    fn a_password_box_opens_empty() {
+        let Some(d) = disc() else { return };
+        let mut t = T::new(&d, ("bob", "oldpass1", true));
+        let edit = |t: &mut T, field: &str, typed: &str| {
+            t.r.pages.last_mut().unwrap().select(field);
+            t.key(134);
+            assert_eq!(t.r.focus, Focus::Editor, "{field} opens the editor");
+            for c in typed.chars() {
+                let now = t.now;
+                let _ = t.r.editor.key(&t.vui, &mut NullRaster, c as i32, now, &mut t.cues);
+            }
+            t.r.edit_done(true);
+            t.text(field).unwrap()
+        };
+        assert_eq!(edit(&mut t, "StationPassword", ""), "oldpass1", "nothing typed");
+        assert_eq!(edit(&mut t, "StationPassword", "newpass2"), "newpass2");
+        assert_eq!(edit(&mut t, "StationName", "2"), "bob2", "the control");
+    }
+
+    /// A refusal shows the server's reason; one with none, the game's word.
+    #[test]
+    fn a_refused_login_says_why() {
+        let Some(d) = disc() else { return };
+        for (why, shown) in [("The name or password was not accepted.", None), ("", Some(1394))] {
+            let mut t = T::new(&d, ("bob", "oldpass1", true));
+            t.r.pages.last_mut().unwrap().select("LogInButton");
+            t.key(134);
+            let mut reply = login_reply(1, 0, 0, 0);
+            // the reply's text, after its length, type, a word and the result
+            reply[16..16 + why.len()].copy_from_slice(why.as_bytes());
+            t.f.say(Got::Data(reply));
+            t.frames(1);
+            assert_eq!(t.dialog(), shown.map_or_else(|| why.to_string(), |w| t.word(w)));
+        }
+    }
+
     #[test]
     fn save_account_keeps_the_login_for_the_next_run() {
         let Some(d) = disc() else { return };

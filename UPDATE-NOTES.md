@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-23 · Sign-in: typing over a saved password, and why a login failed
+
+- The password box opens empty. A saved password could not be seen under its
+  stars, and typing added to it, so the login failed with the right password
+  typed. Finishing with nothing typed keeps the saved one. This mostly hit
+  second and later windows, which keep their own saved sign-in.
+- A refused sign-in shows the server's reason when it gives one.
+
 ## 2026-12-22 · The guild and buddy lists sort
 
 - The Who list and the guild list now open sorted by name every time; Update in
