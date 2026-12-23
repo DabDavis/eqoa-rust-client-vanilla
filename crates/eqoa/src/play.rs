@@ -2721,7 +2721,7 @@ impl PlateView {
 }
 
 /// `VINameSprite::Raster` and `RasterDeferred` for a frame seen through
-/// `view_proj`, kept as `view` says: plates within its distance of its eye
+/// `to_clip`, kept as `view` says: plates within its distance of its eye
 /// (the squared view-space length plus w² under the distance squared: the
 /// game's 22, from the game's camera), at most its `most`, nearest first,
 /// each dropped if its rect on the PS2's 640x448 screen (at the view's
@@ -2729,19 +2729,19 @@ impl PlateView {
 /// Overlapping Names Show (`overlap`) none is dropped, and they come
 /// farthest first, so the nearest is drawn over the rest (a plate tests the
 /// scene's depth but writes none: the order decides between plates).
-pub fn labels(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, text: &render::text::Text) -> Vec<render::text::Label> {
-    labels_by(plates, view, view_proj, |s| text.width(s), text.height())
+pub fn labels(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, text: &render::text::Text) -> Vec<render::text::Label> {
+    labels_by(plates, view, to_clip, |s| text.width(s), text.height())
 }
 
 /// `labels` with the font's measures: a string's `width` and the `height`,
 /// in the PS2's pixels.
-fn labels_by(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<render::text::Label> {
+fn labels_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<render::text::Label> {
     // a tag where the name would be and its name a line above it, the line
     // the font's height at the plates' size (`Text::vertices`: a pixel of the
     // PS2's 448 lines is 2 / 448 high)
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     let mut out = Vec::new();
-    for (w, ndc, p, fade) in kept_plates(plates, view, view_proj, width, height) {
+    for (w, ndc, p, fade) in kept_plates(plates, view, to_clip, width, height) {
         let up = if p.tag.is_some() { line } else { 0.0 };
         let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
         out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
@@ -2777,16 +2777,16 @@ pub struct DebuffMark {
 /// under its lowest line (the name, or a merc's tag under it): the same plates
 /// as the names drawn, so a creature whose name is dropped (past Name Distance,
 /// behind a nearer plate) has no icons either.
-pub fn debuff_marks(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, text: &render::text::Text) -> Vec<DebuffMark> {
-    debuff_marks_by(plates, view, view_proj, |s| text.width(s), text.height())
+pub fn debuff_marks(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, text: &render::text::Text) -> Vec<DebuffMark> {
+    debuff_marks_by(plates, view, to_clip, |s| text.width(s), text.height())
 }
 
-fn debuff_marks_by(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<DebuffMark> {
+fn debuff_marks_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<DebuffMark> {
     if plates.iter().all(|p| p.debuffs.is_empty()) {
         return Vec::new();
     }
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
-    kept_plates(plates, view, view_proj, width, height)
+    kept_plates(plates, view, to_clip, width, height)
         .into_iter()
         .filter(|(_, _, p, _)| !p.debuffs.is_empty())
         .map(|(_, ndc, p, fade)| {
@@ -2812,16 +2812,16 @@ pub struct HeadIcon {
 /// The plates `labels` keeps that carry an icon over the head, each its foot's
 /// place: a little over the name's top, or over its quest mark's when it has
 /// one (`labels_by`'s placing), the same plates as the names drawn.
-pub fn head_icons(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, text: &render::text::Text) -> Vec<HeadIcon> {
-    head_icons_by(plates, view, view_proj, |s| text.width(s), text.height())
+pub fn head_icons(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, text: &render::text::Text) -> Vec<HeadIcon> {
+    head_icons_by(plates, view, to_clip, |s| text.width(s), text.height())
 }
 
-fn head_icons_by(plates: &[Plate], view: &PlateView, view_proj: glam::Mat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<HeadIcon> {
+fn head_icons_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<HeadIcon> {
     if plates.iter().all(|p| p.over.is_none()) {
         return Vec::new();
     }
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
-    kept_plates(plates, view, view_proj, width, height)
+    kept_plates(plates, view, to_clip, width, height)
         .into_iter()
         .filter_map(|(w, ndc, p, fade)| {
             let (kind, icon) = p.over?;
@@ -2948,7 +2948,7 @@ pub fn debuff_quads(ui: &render::ui::Ui, assets: &crate::ui::UiAssets, marks: &[
 
 /// The plates `labels` keeps, in the order they are drawn: each one's clip
 /// depth, its point in normalised device coordinates, the plate and its fade.
-fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, view_proj: glam::Mat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<(f32, glam::Vec3, &'a Plate, f32)> {
+fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<(f32, glam::Vec3, &'a Plate, f32)> {
     let mut queued = Vec::new();
     let reach = view.distance * view.distance;
     for p in plates {
@@ -2961,13 +2961,12 @@ fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, view_proj: glam::Mat4,
         if fade < 0.01 {
             continue;
         }
-        // in doubles, as the models' view-projection is made eye-relative
-        // (`Renderer::draw_in`): at Freeport's x 25,300 a float steps 2 mm,
-        // and a plate's depth projected in floats came out up to that far
-        // from the models' it is tested against, by a different amount each
-        // frame, so where a head reached a name's depth its edge flickered
-        // (F3 20261025-025540)
-        let clip = (view_proj.as_dmat4() * at.as_dvec3().extend(1.0)).as_vec4();
+        // in doubles, through the matrix the models are drawn with
+        // (`View::world_to_clip`): a plate's depth worked any other way
+        // comes out off theirs, by a different amount each frame, and where
+        // a head reaches a name's depth its edge flickers (F3
+        // 20261025-025540)
+        let clip = (to_clip * at.as_dvec3().extend(1.0)).as_vec4();
         if clip.w <= 0.0 {
             continue;
         }
@@ -3791,7 +3790,7 @@ fn own_actor_shown(was: bool, mode: i32, dead: bool, head_to_camera: F<Ee>, npc_
 #[cfg(test)]
 mod name_plates {
     use super::*;
-    use glam::{Mat4, Vec3};
+    use glam::{DMat4, Mat4, Vec3};
 
     /// One-glyph-wide names, the font's 7 pixels a character, 12 tall.
     fn width(s: &str) -> u32 {
@@ -3805,7 +3804,7 @@ mod name_plates {
     }
 
     fn names(view: &PlateView, plates: &[Plate]) -> Vec<String> {
-        labels_by(plates, view, Mat4::IDENTITY, width, 12).into_iter().map(|l| l.text).collect()
+        labels_by(plates, view, DMat4::IDENTITY, width, 12).into_iter().map(|l| l.text).collect()
     }
 
     /// Debuff Icons (petition 2997): only a kept plate that carries some has a
@@ -3827,7 +3826,7 @@ mod name_plates {
         merc.tag = Some("<Lonewulf's Mercenary>".into());
         merc.debuffs = vec![(2, net::buffs::NO_END)];
         let plates = [gnoll, bare, far, merc];
-        let marks = debuff_marks_by(&plates, &view, Mat4::IDENTITY, width, 12);
+        let marks = debuff_marks_by(&plates, &view, DMat4::IDENTITY, width, 12);
         assert_eq!(marks.len(), 2, "the gnoll and the merc, not the bat (none) nor the far orc (no name): {marks:?}");
         let line = 2.0 * 12.0 / 448.0;
         let g = marks.iter().find(|m| m.icons.len() == 8).unwrap();
@@ -3847,7 +3846,7 @@ mod name_plates {
         assert!((rects[6][0] - (320.0 - (2.0 * side + gap) / 2.0)).abs() < 1e-3, "itself centred: {:?}", rects[6]);
         let [mut gnoll, bare, _, _] = plates;
         gnoll.debuffs.clear();
-        assert_eq!(debuff_marks_by(&[gnoll, bare], &view, Mat4::IDENTITY, width, 12), [], "the control: no debuffs, no marks");
+        assert_eq!(debuff_marks_by(&[gnoll, bare], &view, DMat4::IDENTITY, width, 12), [], "the control: no debuffs, no marks");
     }
 
     /// An icon over the head (a boss's rat) sits a little over the name's top,
@@ -3864,7 +3863,7 @@ mod name_plates {
         giver.mark = Some(net::headmarks::TAKE);
         let bare = plate([-0.5, 0.0, 0.5], "a bat");
         let plates = [boss, giver, bare];
-        let marks = head_icons_by(&plates, &view, Mat4::IDENTITY, width, 12);
+        let marks = head_icons_by(&plates, &view, DMat4::IDENTITY, width, 12);
         assert_eq!(marks.len(), 2, "the boss and the giver, not the bat: {marks:?}");
         let line = 2.0 * 12.0 / 448.0;
         let b = marks.iter().find(|m| m.icon == 0xA85A_E101).unwrap();
@@ -3877,7 +3876,7 @@ mod name_plates {
         assert!((r[0] + r[2] / 2.0 - 320.0).abs() < 1e-3 && (r[1] + r[3] - foot[1]).abs() < 1e-3, "centred on its foot: {r:?}");
         assert_eq!(head_icon_rect(g, (640, 448))[2], HEAD_ICON, "a spell's is square");
         let [_, _, bare] = plates;
-        assert_eq!(head_icons_by(&[bare], &view, Mat4::IDENTITY, width, 12), [], "the control: none");
+        assert_eq!(head_icons_by(&[bare], &view, DMat4::IDENTITY, width, 12), [], "the control: none");
     }
 
     /// A merc's tag (`mercplay`) sits where its name would, the name a line
@@ -3893,7 +3892,7 @@ mod name_plates {
         let mut merc = plate([0.0, 0.0, 0.5], "Ralthas");
         merc.tag = Some("<Lonewulf's Mercenary>".into());
         let above = plate([0.0, step, 0.5], "Kel");
-        let ls = labels_by(&[merc, above], &PlateView::game(eye), Mat4::IDENTITY, width, 12);
+        let ls = labels_by(&[merc, above], &PlateView::game(eye), DMat4::IDENTITY, width, 12);
         let texts: Vec<_> = ls.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["Ralthas", "<Lonewulf's Mercenary>"], "the plate where the name now is is dropped");
         assert!(ls[1].at[1].abs() < 1e-6 && ls[1].at[0] == ls[0].at[0], "the tag at the name's own place: {:?}", ls[1].at);
@@ -3921,7 +3920,7 @@ mod name_plates {
         let eye = Vec3::new(0.0, 0.0, -1.0);
         let mut nothard = plate([0.0, 0.0, 0.5], "Commander Nothard");
         nothard.mark = Some(net::headmarks::TAKE);
-        let ls = labels_by(&[nothard], &PlateView::game(eye), Mat4::IDENTITY, width, 12);
+        let ls = labels_by(&[nothard], &PlateView::game(eye), DMat4::IDENTITY, width, 12);
         let texts: Vec<_> = ls.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["Commander Nothard", "!"]);
         assert_eq!(ls[1].color, MARK_COLOR);
@@ -3930,7 +3929,7 @@ mod name_plates {
         let mut galosh = plate([0.0, 0.0, 0.5], "Merchant Galosh");
         galosh.mark = Some(net::headmarks::STEP);
         galosh.tag = Some("<a tag>".into());
-        let ls = labels_by(&[galosh], &PlateView::game(eye), Mat4::IDENTITY, width, 12);
+        let ls = labels_by(&[galosh], &PlateView::game(eye), DMat4::IDENTITY, width, 12);
         assert_eq!(ls.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Merchant Galosh", "<a tag>", "?"]);
         assert!(ls[2].at[1] > ls[0].at[1], "over the name a line up: {:?}", ls[2].at);
         // a plate just above a marked one, where the mark is, is dropped
@@ -3944,7 +3943,7 @@ mod name_plates {
         let size_at = |z: f32| {
             let mut p = plate([0.0, 0.0, z], "Ab");
             p.mark = Some(net::headmarks::TAKE);
-            labels_by(&[p], &PlateView::game(Vec3::ZERO), proj, width, 12).into_iter().find(|l| l.text == "!").unwrap().size
+            labels_by(&[p], &PlateView::game(Vec3::ZERO), proj.as_dmat4(), width, 12).into_iter().find(|l| l.text == "!").unwrap().size
         };
         assert!(size_at(4.0) > size_at(18.0), "near {} far {}", size_at(4.0), size_at(18.0));
         assert_eq!(mark_size(1.0), MARK_SIZE * MARK_SCALE.1);
@@ -3968,7 +3967,7 @@ mod name_plates {
             let aside = plate([6.0, 0.0, 10.0], "Keeper Saxos");
             [servant, giver, aside]
         };
-        let shown = |view: &PlateView, plates: &[Plate]| labels_by(plates, view, proj, width, 12).into_iter().map(|l| l.text).collect::<Vec<_>>();
+        let shown = |view: &PlateView, plates: &[Plate]| labels_by(plates, view, proj.as_dmat4(), width, 12).into_iter().map(|l| l.text).collect::<Vec<_>>();
         assert_eq!(shown(&view, &scene(true)), ["Grand Defiler J`Narus", "!", "Keeper Saxos"], "the giver and his mark kept");
         let show = PlateView { overlap: true, ..view };
         assert_eq!(shown(&show, &scene(true)), ["Keeper Saxos", "Grand Defiler J`Narus", "!", "Spectral Servant"], "Show: all, farthest first");
@@ -4058,15 +4057,13 @@ mod name_plates {
     }
 
     /// A plate's depth at Freeport's coordinates (x 25,300, where a float
-    /// steps 2 mm) is the depth the models are drawn at there: their
-    /// view-projection is made relative to the eye in doubles
-    /// (`Renderer::draw_in`) and their places taken from the eye, so the
-    /// reference is that, in doubles. Forty names 8 to 30 away in front of a
-    /// camera in the square, through the game's projection (near 0.3), each
-    /// projected alone: within a float step or two of a depth near 1. The
-    /// control, the projection in floats (as before), is off by thousands of
-    /// times that, up to 0.28 of depth along the view, a different amount as
-    /// the camera moves: the flicker where a head reached a name's depth (F3
+    /// steps 2 mm) is the depth the models are drawn at there: both go
+    /// through `View::from_eye`, the plate in doubles (`world_to_clip`). Forty
+    /// names 8 to 30 away in front of a camera in the square, through the
+    /// game's projection (near 0.3), each projected alone: within a float step
+    /// or two of a depth near 1. The control, the projection in floats (as
+    /// before), is off by thousands of times that, a different amount as the
+    /// camera moves: the flicker where a head reached a name's depth (F3
     /// 20261025-025540).
     #[test]
     fn a_plates_depth_is_the_models_far_from_the_origin() {
@@ -4074,16 +4071,19 @@ mod name_plates {
         // the walker's (`Walker::view`): the game's projection to a fog's far
         // plane, looking along the camera's direction
         let proj = crate::walker::projection_to(16.0 / 9.0, 300.0);
-        let view_proj = proj * glam::camera::rh::view::look_to_mat4(eye, Vec3::new(20.0, -1.5, 3.0).normalize(), Vec3::Y);
-        let rel = view_proj.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3());
+        let look = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(20.0, -1.5, 3.0).normalize(), Vec3::Y);
+        let view_proj = proj * look;
+        // the frame's view, as `viewer::lit` makes it
+        let frame = render::View { camera: Some((proj, look)), eye: look.inverse().w_axis.truncate(), ..render::View::daylight(view_proj) };
+        let models = frame.from_eye().as_dmat4();
         let view = PlateView { distance: 200.0, most: 64, overlap: true, ..PlateView::game(eye) };
         let (mut ours, mut floats, mut world) = (0f64, 0f64, 0f64);
         for k in 0..40 {
             let (d, a) = (8.0 + (k % 8) as f32 * 3.1, -0.5 + (k / 8) as f32 * 0.25);
             let at = eye + Vec3::new(d * a.cos(), -1.0 + (k % 3) as f32 * 0.7, d * a.sin());
-            let c = rel * (at.as_dvec3() - eye.as_dvec3()).extend(1.0);
+            let c = models * (at - frame.eye).as_dvec3().extend(1.0);
             let want = c.z / c.w;
-            let got = labels_by(&[plate(at.to_array(), "Ab")], &view, view_proj, width, 12);
+            let got = labels_by(&[plate(at.to_array(), "Ab")], &view, frame.world_to_clip(), width, 12);
             assert_eq!(got.len(), 1, "{at:?} in view");
             let f = view_proj * at.extend(1.0);
             ours = ours.max((got[0].at[2] as f64 - want).abs());
@@ -4110,7 +4110,7 @@ mod name_plates {
         // w = z: a perspective's depth, x and y over it
         let proj = Mat4::from_cols(glam::Vec4::X, glam::Vec4::Y, glam::Vec4::new(0.0, 0.0, 1.0, 1.0), glam::Vec4::ZERO);
         let p = [plate([0.0, 0.0, 12.0], "Cd"), plate([0.0, 0.0, 10.0], "Ab"), plate([0.0, 0.0, 14.0], "Ef")];
-        let shown = |view: &PlateView| -> Vec<String> { labels_by(&p, view, proj, width, 12).into_iter().map(|l| l.text).collect() };
+        let shown = |view: &PlateView| -> Vec<String> { labels_by(&p, view, proj.as_dmat4(), width, 12).into_iter().map(|l| l.text).collect() };
         assert_eq!(shown(&PlateView { overlap: true, ..PlateView::game(eye) }), ["Ef", "Cd", "Ab"]);
         assert_eq!(shown(&PlateView::game(eye)), ["Ab"], "the control: the game's keeps the nearest alone");
     }

@@ -1622,6 +1622,11 @@ pub struct Renderer {
 /// the direction the sun's light TRAVELS, its colour, and ambient.
 pub struct View {
     pub view_proj: Mat4,
+    /// The projection and the view apart, where `view_proj` is their
+    /// product (`None`: there is none apart). At a world's coordinates the
+    /// product cannot be held in single precision, and `from_eye` works from
+    /// these.
+    pub camera: Option<(Mat4, Mat4)>,
     /// Where the camera is, in the world: what the models are drawn relative
     /// to (`draw`). The origin is right for a view near it.
     pub eye: Vec3,
@@ -1695,11 +1700,39 @@ pub fn sky_fog_span(s: f32) -> [f32; 4] {
     [far - SPAN, far, 0.0, 0.0]
 }
 
+/// `proj * view`, for positions taken from `eye`: what the passes that draw
+/// the world's frame draw through. Worked in doubles, the view's translation
+/// and the eye cancelling before anything is rounded. `proj * view` in single
+/// precision has a translation of some 46,000 at Freeport, where a float
+/// steps 4 mm, so the whole picture trembled and its depth moved by tens of
+/// centimetres at 40 m from one step of the camera to the next: the
+/// billboards, worked another way, landed that far off the models, and a
+/// tree's ribbon, lights and balls fought its boughs (the owner, 2026-12-23).
+pub fn from_eye(proj: Mat4, view: Mat4, eye: Vec3) -> Mat4 {
+    (proj.as_dmat4() * view.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3())).as_mat4()
+}
+
 impl View {
+    /// `from_eye` for this view; from `view_proj` where the two apart are
+    /// not given, or `view_proj` is no longer their product.
+    pub fn from_eye(&self) -> Mat4 {
+        match self.camera {
+            Some((proj, view)) if proj * view == self.view_proj => from_eye(proj, view, self.eye),
+            _ => (self.view_proj.as_dmat4() * glam::DMat4::from_translation(self.eye.as_dvec3())).as_mat4(),
+        }
+    }
+
+    /// World to clip, in doubles, as the models are drawn (`from_eye`): for
+    /// what is projected on the CPU and tested against their depth.
+    pub fn world_to_clip(&self) -> glam::DMat4 {
+        self.from_eye().as_dmat4() * glam::DMat4::from_translation(-self.eye.as_dvec3())
+    }
+
     /// Fixed daylight, no fog: for looking at models on their own.
     pub fn daylight(view_proj: Mat4) -> Self {
         View {
             view_proj,
+            camera: None,
             eye: Vec3::ZERO,
             sun_dir: Vec3::new(0.35, -0.8, 0.45),
             sun: Vec3::splat(0.6),
@@ -2972,10 +3005,10 @@ impl Renderer {
                 h.store(frame, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        // The view-projection relative to the eye, in doubles: `view_proj`'s
-        // translation is the projection of the eye's world position, which
-        // the eye's own translation here cancels (shader.wgsl, vs_main).
-        let rel = view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3());
+        // The view-projection for positions taken from the eye (shader.wgsl,
+        // vs_main), as every pass that draws the world's frame has it
+        // (`View::from_eye`).
+        let rel = view.from_eye().as_dmat4();
         // Improved Sky (`skyglow`): the world's frame only, under a sky
         let sky_look = skyglow::look().filter(|_| view.sky_view_proj.is_some() && rect.is_none());
         let time = self.scroll_time.unwrap_or_else(|| self.start.elapsed().as_secs_f32());

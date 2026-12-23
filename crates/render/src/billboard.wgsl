@@ -13,7 +13,9 @@
 // 64 is what keeps a texel of 255 from blending twice over, not a half.
 
 struct Frame {
-    view: mat4x4<f32>,
+    // the frame's from its eye, as the models' (`eye_relative`), and its
+    // projection alone, for the corners
+    view_proj: mat4x4<f32>,
     proj: mat4x4<f32>,
     // x: 1 to alpha-test at 128 (an unblended layer's TEST), y: 1 for the
     // sky's (at the far plane), z: the GS's K (levels: `effects_lod_k`)
@@ -42,8 +44,9 @@ struct VsOut {
 @vertex
 fn vs_main(i: VsIn) -> VsOut {
     var o: VsOut;
-    let c = frame.view * vec4<f32>(i.center, 1.0);
-    o.pos = frame.proj * vec4<f32>(c.xy + i.corner, c.z, 1.0);
+    // the corner is an offset in view space at the centre's own depth, which
+    // the projection carries into x and y alone
+    o.pos = frame.view_proj * vec4<f32>(i.center, 1.0) + frame.proj * vec4<f32>(i.corner, 0.0, 0.0);
     if (frame.flags.y > 0.5) {
         o.pos.z = o.pos.w;
     }

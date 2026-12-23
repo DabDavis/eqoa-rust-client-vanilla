@@ -177,6 +177,7 @@ pub fn slice_view(rect: [f32; 4], cut: f32, y: f32) -> render::View {
     let proj = glam::camera::rh::proj::directx::orthographic(-hw, hw, -hh, hh, 0.01, deep);
     render::View {
         view_proj: proj * view,
+        camera: Some((proj, view)),
         eye: c,
         // the art nearly unlit (FrontiersForge's `world_lighting` off): a
         // dungeon's baked light is dark, by night most of all; slopes still

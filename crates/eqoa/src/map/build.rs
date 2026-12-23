@@ -65,6 +65,7 @@ pub fn tile_view(rect: [f32; 4]) -> render::View {
     let proj = glam::camera::rh::proj::directx::orthographic(-hw, hw, -hh, hh, 1.0, 20000.0);
     render::View {
         view_proj: proj * view,
+        camera: Some((proj, view)),
         eye,
         sun_dir: Vec3::from(SUN_DIR),
         sun: Vec3::splat(SUN),

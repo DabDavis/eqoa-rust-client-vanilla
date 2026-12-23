@@ -150,26 +150,15 @@ impl Decorations {
     }
 }
 
-/// `view` taken to its own eye, and `verts` moved there with it: what the
-/// billboard program draws, from the eye, as `shader.wgsl` draws the models.
-/// A world position is tens of thousands (Freeport is at x 25,300, where a
-/// float steps 2 mm), and `view * center` on the GPU cancelled nearly all of
-/// it, a few millimetres wrong and differently wrong for every place of the
-/// eye: a String of Lights' cord (14 mm across) and glass beads shimmered
-/// as the camera zoomed (the owner, 2026-12-01: "the christmas lights on
-/// the christmas light cape glitch visually when zooming in and out"). The
-/// eye (`o`, a float) taken off each centre is exact (two floats within a
-/// factor of two of each other), and the view's translation back to it is
-/// worked in doubles, so the GPU's sums are of small numbers. A view with no
-/// translation (the sky's) has its eye at 0: nothing moves.
-fn eye_relative(view: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
-    let d = view.as_dmat4();
-    let o = d.inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
-    if !o.is_finite() || o == Vec3::ZERO {
-        return (view, verts.to_vec());
-    }
-    let rel = (d * glam::DMat4::from_translation(o.as_dvec3())).as_mat4();
-    (rel, verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect())
+/// The frame's matrix from the eye, and `verts` moved to that eye: what the
+/// billboard program draws. The matrix is worked as the models' is
+/// (`from_eye`), so a ribbon or a ball keeps its place on what it hangs on. A
+/// view with no translation (the sky's) has its eye at 0: nothing moves.
+fn eye_relative(view: Mat4, proj: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
+    let o = view.as_dmat4().inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
+    let o = if o.is_finite() { o } else { Vec3::ZERO };
+    let verts = verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect();
+    (crate::from_eye(proj, view, o), verts)
 }
 
 fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>) {
@@ -191,36 +180,54 @@ fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>)
 mod decor_tests {
     use super::*;
 
-    /// A point at Freeport's x (25,300) seen from a camera zooming in toward
-    /// it: the billboard program's `view * center` in floats, against the
-    /// same matrix applied in doubles. From the eye (`eye_relative`) it is
-    /// within a hundredth of a millimetre at every step; the control, the
-    /// world position as it was drawn, is out by a millimetre or more, a
-    /// different way at each step (a String of Lights' cord, 14 mm across,
-    /// shimmered as the camera zoomed).
+    /// The billboard program puts a point where the models' program puts it,
+    /// seen from a camera stepping 2 mm at a time by Freeport's Christmas
+    /// tree: the same place on the screen and the same depth, at every step.
+    /// The controls are how it was: the models through `proj * view` in
+    /// floats and the billboards through the view and the projection apart,
+    /// tens of centimetres apart in depth, a different way at each step (the
+    /// tree's ribbon, cords and balls fought the boughs as the camera moved;
+    /// the owner, 2026-12-23), and the whole picture that far off where it
+    /// should have been.
     #[test]
-    fn billboards_are_drawn_from_the_eye() {
-        let pivot = glam::DVec3::new(25300.37, 52.1, 1312.6);
-        let p = (pivot + glam::DVec3::new(0.1, -0.3, -0.25)).as_vec3();
-        let dir = glam::DVec3::new(0.2, 0.35, -1.0).normalize();
-        let vert = Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
-        let (mut worst, mut worst_world) = (0.0f64, 0.0f64);
-        for k in 0..=40 {
-            let eye = pivot + dir * (3.0 + 0.2 * k as f64);
-            let view = glam::camera::rh::view::look_at_mat4(eye.as_vec3(), pivot.as_vec3(), Vec3::Y);
-            let truth = view.as_dmat4().transform_point3(p.as_dvec3());
-            let (rel, verts) = eye_relative(view, &[vert]);
-            let drawn = rel * Vec3::from(verts[0].center).extend(1.0);
-            worst = worst.max((drawn.truncate().as_dvec3() - truth).length());
-            let world = view * p.extend(1.0);
-            worst_world = worst_world.max((world.truncate().as_dvec3() - truth).length());
+    fn billboards_are_drawn_where_the_models_are() {
+        let tree = glam::DVec3::new(25270.0, 68.0, 15755.0);
+        let proj = glam::camera::rh::proj::directx::perspective(40f32.to_radians(), 16.0 / 9.0, 0.3, 800.0);
+        let vert = |p: Vec3| Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
+        // how far along the view a depth of this projection is
+        let distance = |c: glam::Vec4| f64::from(proj.w_axis.z) / (f64::from(c.z / c.w) + f64::from(proj.z_axis.z));
+        let (mut screen, mut depth, mut apart, mut wobble) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for k in 0..200 {
+            let eye = (tree + glam::DVec3::new(-30.0, 10.0, -30.0 - 0.002 * k as f64)).as_vec3();
+            let view = glam::camera::rh::view::look_at_mat4(eye, tree.as_vec3(), Vec3::Y);
+            let p = (tree + glam::DVec3::new(-5.0, 3.0, -6.0)).as_vec3();
+            // the models': the frame's `View`, as `viewer::lit` makes it
+            let frame = crate::View { camera: Some((proj, view)), eye: view.inverse().w_axis.truncate(), ..crate::View::daylight(proj * view) };
+            let want = frame.from_eye() * (p - frame.eye).extend(1.0);
+            let (rel, verts) = eye_relative(view, proj, &[vert(p)]);
+            let got = rel * Vec3::from(verts[0].center).extend(1.0);
+            screen = screen.max(f64::from((got.truncate() / got.w - want.truncate() / want.w).truncate().length()));
+            depth = depth.max((distance(got) - distance(want)).abs());
+            // as it was
+            let old = crate::View { camera: None, ..frame };
+            let old_models = old.from_eye() * (p - old.eye).extend(1.0);
+            let o = view.as_dmat4().inverse().transform_point3(glam::DVec3::ZERO);
+            let own = (view.as_dmat4() * glam::DMat4::from_translation(o)).as_mat4();
+            let old_billboard = proj * (own * (p - o.as_vec3()).extend(1.0));
+            apart = apart.max((distance(old_billboard) - distance(old_models)).abs());
+            wobble = wobble.max((distance(old_models) - distance(want)).abs());
         }
-        assert!(worst < 1e-5, "from the eye: {worst} off");
-        assert!(worst_world > 1e-3, "the control, from the world's origin: {worst_world} off");
+        eprintln!("billboards off the models by at most {screen:e} of the screen, {depth:.5} m of depth; as it was {apart:.3} m apart, the picture {wobble:.3} m off");
+        assert!(screen < 1e-5, "on the screen: {screen} off the models'");
+        assert!(depth < 0.01, "in depth: {depth} m off the models'");
+        assert!(apart > 0.1, "the control, as it was: {apart} m apart");
+        assert!(wobble > 0.1, "the control, `proj * view` in floats: {wobble} m off");
         // the sky's view (no translation): nothing moves
         let sky = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
-        let (rel, verts) = eye_relative(sky, &[vert]);
-        assert_eq!((rel, verts[0].center), (sky, vert.center));
+        let p = vert(Vec3::new(1.0, 2.0, -3.0));
+        let (rel, verts) = eye_relative(sky, proj, &[p]);
+        assert!(rel.abs_diff_eq(proj * sky, 1e-6), "{rel} {}", proj * sky);
+        assert_eq!(verts[0].center, p.center);
     }
 
     #[test]
@@ -253,7 +260,7 @@ mod decor_tests {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameU {
-    view: [[f32; 4]; 4],
+    view_proj: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
     flags: [f32; 4],
 }
@@ -727,8 +734,8 @@ impl Renderer {
         // the renderer's one copy and sums (the fans' too, `draw_fans`)
         let fog16 = &mut self.fog16;
         let bb = self.billboards.get_or_insert_with(|| Billboards::new(device));
-        // the vertices from the eye, as the models' (`eye_relative`)
-        let (view, verts) = eye_relative(view, verts);
+        // the vertices from the eye, through the models' matrix (`eye_relative`)
+        let (rel, verts) = eye_relative(view, proj, verts);
         let bytes: &[u8] = bytemuck::cast_slice(&verts);
         let size = bytes.len() as u64;
         let kept = &mut bb.slots[slot as usize];
@@ -750,7 +757,7 @@ impl Renderer {
         // an opaque run alpha-tests at 128 (the TEST of an unblended layer)
         for (i, opaque) in [true, false].into_iter().enumerate() {
             if draws.iter().any(|d| (d.0.0 == 0) == opaque) {
-                let u = FrameU { view: view.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
+                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
                 queue.write_buffer(&kept.frames[i].0, 0, bytemuck::bytes_of(&u));
             }
         }

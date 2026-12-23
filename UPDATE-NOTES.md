@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-23 · No more flickering decorations
+
+- The Christmas tree's ribbon, lights and ornaments, and other decorations, no
+  longer flicker in and out of what they hang on as the camera moves.
+- Around Freeport, and other places far out on the map, the whole picture also
+  trembled slightly with every movement of the camera. It moves smoothly now,
+  textures and name plates included.
+
 ## 2026-12-23 · Sign-in: another account's name clears the saved password
 
 - Typing a different account name on the login page now empties the password box.

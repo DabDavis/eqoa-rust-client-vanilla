@@ -367,7 +367,7 @@ impl Shadows {
             return;
         }
         let (Some((buf, _)), Some((_, group))) = (&s.verts, &s.group) else { return };
-        let rel = (view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3())).as_mat4();
+        let rel = view.from_eye();
         let k = match s.lod_k {
             Some(k) => k,
             None if crate::mipmaps() => crate::gs_lod_k(LOD_BIAS),

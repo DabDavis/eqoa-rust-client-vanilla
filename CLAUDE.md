@@ -95,6 +95,11 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   with a test at 30 and 165 Hz. What moves by the clock runs every frame drawn, but the walk: its integrator's
   speed grows as its step shrinks, so it keeps the console's own frames (33.37 ms) and is drawn on its way to the
   next (`walker.rs`, `Kept`); never step it a frame drawn.
+- The world's frame is drawn through one matrix, `View::from_eye` (positions taken from the eye), worked from the
+  projection and the view apart, in doubles: at Freeport `proj * view` in floats is off by tens of centimetres of
+  depth, and a pass that works it another way fights the rest (2026-12-23, a tree's ribbon). A new world pass uses
+  `from_eye`; a CPU projection that is depth-tested uses `View::world_to_clip`; `view_proj` is for culling and
+  placing on the screen.
 
 ## Game data read at run time
 

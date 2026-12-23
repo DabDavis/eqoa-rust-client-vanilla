@@ -84,6 +84,7 @@ pub fn lit(
     let rgb = |c: [F<Ee>; 3]| Vec3::new(c[0].0, c[1].0, c[2].0);
     let mut v = View {
         view_proj,
+        camera: Some((proj, view)),
         // the camera, which the models are drawn relative to
         eye: view.inverse().w_axis.truncate(),
         sun_dir: Vec3::from(dir.to_array()),
@@ -1477,11 +1478,13 @@ pub fn shot_with(
         crate::spells::light_bolts(&mut shot_bolts, &view, fx.as_ref().map_or(Vec3::ZERO, |f| f.raster_normal()));
         // a server's decorations' cords (`decorlights`), lit as matte wire
         if let Some(p) = play.as_ref() {
-            let mut cords = p.decor_cords(walker.eye_position().to_array());
+            // toward the camera the frame is taken from (`EQOA_SHOT_EYE` may
+            // have moved it off the walker's)
+            let eye = shot_eye.to_array();
+            let mut cords = p.decor_cords(eye);
             let (pose, _) = walker.pose();
-            let eye = walker.eye_position().to_array();
             cords.extend(p.worn_light_cords(&walker, pose, eye));
-            cords.extend(p.decor_presents(walker.eye_position().to_array()));
+            cords.extend(p.decor_presents(eye));
             crate::decorlights::light_cords(&mut cords, &view);
             // the model bulbs, unlit: a bulb is its own light
             renderer.set_decor(render::billboard::Decorations {
@@ -1566,7 +1569,7 @@ pub fn shot_with(
                 if shot_override {
                     (pv.eye, pv.scale) = (shot_eye, crate::settings::client().display_ui().nameplate_scale as f32 / 100.0);
                 }
-                t.plates = crate::play::labels(&plates, &pv, view.view_proj, t);
+                t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
                 t.plate_scale = pv.scale;
                 t.labels = crate::play::chat_labels(p, t, (w, h));
                 if hide {
@@ -1574,10 +1577,10 @@ pub fn shot_with(
                     t.labels.clear();
                 } else if let Some(u) = renderer.ui.as_mut() {
                     // Debuff Icons under the plates kept (petition 2997)
-                    let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
+                    let marks = crate::play::debuff_marks(&plates, &pv, view.world_to_clip(), t);
                     p.draw_debuffs(u, &marks, (w, h));
                     // icons over creatures' heads (a boss's rat)
-                    let heads = crate::play::head_icons(&plates, &pv, view.view_proj, t);
+                    let heads = crate::play::head_icons(&plates, &pv, view.world_to_clip(), t);
                     p.draw_head_icons(u, &heads, (w, h));
                 }
             }
@@ -8259,7 +8262,7 @@ impl App {
                     if let Some(t) = g.renderer.text.as_mut() {
                         let mut pv = crate::play::PlateView::of(&w.cam, &w.eye.position, (g.config.width, g.config.height));
                         pv.fog = p.weather_fog;
-                        t.plates = crate::play::labels(&plates, &pv, view.view_proj, t);
+                        t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
                         t.plate_scale = pv.scale;
                         t.labels = crate::play::chat_labels(p, t, (g.config.width, g.config.height));
                         // Hide UI: no names over heads, no line typed
@@ -8268,10 +8271,10 @@ impl App {
                             t.labels.clear();
                         } else if let Some(u) = g.renderer.ui.as_mut() {
                             // Debuff Icons under the plates kept (petition 2997)
-                            let marks = crate::play::debuff_marks(&plates, &pv, view.view_proj, t);
+                            let marks = crate::play::debuff_marks(&plates, &pv, view.world_to_clip(), t);
                             p.draw_debuffs(u, &marks, (g.config.width, g.config.height));
                             // icons over creatures' heads (a boss's rat)
-                            let heads = crate::play::head_icons(&plates, &pv, view.view_proj, t);
+                            let heads = crate::play::head_icons(&plates, &pv, view.world_to_clip(), t);
                             p.draw_head_icons(u, &heads, (g.config.width, g.config.height));
                         }
                     }

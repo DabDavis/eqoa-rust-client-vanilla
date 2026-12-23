@@ -149,6 +149,7 @@ impl Stage {
         let rgb = |c: [F<Ee>; 3]| glam::Vec3::new(c[0].0, c[1].0, c[2].0);
         let mut v = render::View {
             view_proj: proj * view,
+            camera: Some((proj, view)),
             eye,
             sun_dir: glam::Vec3::from(dir.to_array()),
             sun: rgb(sun),

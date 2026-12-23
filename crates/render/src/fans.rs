@@ -404,7 +404,7 @@ impl Renderer {
         if f.instances.is_none() {
             return;
         }
-        let rel = (view.view_proj.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3())).as_mat4();
+        let rel = view.from_eye();
         let u = FrameU {
             view_proj: rel.to_cols_array_2d(),
             sun_dir: view.sun_dir.normalize().extend(0.0).to_array(),
