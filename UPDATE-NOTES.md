@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-23 · Very wide windows no longer crash
+
+- A window wider than 8192 pixels, spread over several monitors, stopped the
+  game. It now draws at the window's size where the graphics card can.
+
 ## 2026-12-23 · Sign-in: typing over a saved password, and why a login failed
 
 - The password box opens empty. A saved password could not be seen under its
