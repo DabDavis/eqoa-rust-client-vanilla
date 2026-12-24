@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-24 · A warning for a cut-short disc image
+
+- In a browser, picking a disc image that was cut short (a dump or a copy that
+  stopped early) now says so, with its size and the full one. It plays on, but
+  parts of the game will not load: dump or copy the disc again.
+
 ## 2026-12-23 · No more flickering decorations
 
 - The Christmas tree's ribbon, lights and ornaments, and other decorations, no

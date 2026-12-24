@@ -599,6 +599,18 @@ async def tests(a, site, base, page):
     await page.pick(a.iso)
     line = await page.until("document.getElementById('iso-what').className.includes('ok') && document.getElementById('iso-what').textContent", 10)
     check("the Frontiers disc is named", bool(line) and "SLUS-20744" in line, str(line))
+    # the same disc cut short, as a copy that stopped early leaves it: its
+    # first 32 MB (the directory, SYSTEM.CNF) and a length short of its end
+    cut = site.root / "cut.iso"
+    with open(a.iso, "rb") as whole, open(cut, "wb") as f:
+        f.write(whole.read(32 << 20))
+        f.truncate(2_500_000_000)
+    await page.pick(cut)
+    line = await page.until("document.getElementById('iso-what').className.includes('warn') && document.getElementById('iso-what').textContent", 10)
+    check("a disc image cut short is warned of, still named", bool(line) and "SLUS-20744" in line and "cut short" in line and "2,500,000,000 of its 3,056,369,664 bytes" in line, str(line))
+    await page.pick(a.iso)
+    line = await page.until("document.getElementById('iso-what').className.includes('ok') && document.getElementById('iso-what').textContent", 10)
+    check("the whole disc picked after it is named with no warning", bool(line) and "cut short" not in line, str(line))
     if a.other_iso:
         await page.pick(a.other_iso)
         line = await page.until("document.getElementById('iso-what').className.includes('warn') && document.getElementById('iso-what').textContent", 10)

@@ -585,12 +585,18 @@ pub fn disconnected(text: &str) {
 }
 
 /// What the disc image `file` is (`discs::describe`): `[ok, line]`, ok when
-/// it is the Frontiers disc the client is made for. The page's login card
-/// shows the line when the image is picked.
+/// it is the Frontiers disc the client is made for, all of it
+/// (`discs::cut_short`). The page's login card shows the line when the image
+/// is picked.
 #[wasm_bindgen]
 pub async fn disc_id(file: web_sys::File) -> Result<JsValue, JsValue> {
     let disc = WebDisc::open(file).await.map_err(|e| JsValue::from_str(&e))?;
-    let (ok, line) = crate::discs::describe(disc.boot().await.as_deref());
+    let (mut ok, mut line) = crate::discs::describe(disc.boot().await.as_deref());
+    // a copy cut short names itself right, so its bytes are judged apart
+    if let Some(warning) = disc.cut_short().await {
+        ok = false;
+        line = format!("{line} {warning}");
+    }
     Ok(js_sys::Array::of2(&ok.into(), &line.into()).into())
 }
 

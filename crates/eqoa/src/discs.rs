@@ -61,6 +61,41 @@ pub fn describe(boot: Option<&str>) -> (bool, String) {
     }
 }
 
+/// What to tell a player whose image is cut short, by a dump or a copy that
+/// stopped early: `len` its bytes, `entries` the disc's files, `volume` the
+/// size its descriptor gives. A read past the end gets nothing, so the game
+/// fails only later ("the world could not be read", no music). None while
+/// every file is all there: an image short only of padding plays.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn cut_short(len: u64, entries: &[iso::Entry], volume: u64) -> Option<String> {
+    let ends = || entries.iter().map(|e| e.lba as u64 * iso::SECTOR + e.size as u64);
+    let short = ends().filter(|&end| end > len).count();
+    if short == 0 {
+        return None;
+    }
+    let full = ends().fold(volume, u64::max);
+    let files = if short == 1 { "files is" } else { "files are" };
+    Some(format!(
+        "This image is cut short (a dump or a copy that stopped early): it has {} of its {} bytes, and {short} of the disc's {files} incomplete, so parts of the game will not load. Dump or copy it again.",
+        grouped(len),
+        grouped(full)
+    ))
+}
+
+/// 3056369664 as "3,056,369,664".
+#[cfg(any(target_arch = "wasm32", test))]
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The image a boot took (`boot_disc`, `settle`): `disc_path` answers it
 /// from then on.
 static TAKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -536,6 +571,24 @@ mod tests {
         assert_eq!(boot_program(b"  BOOT2 = cdrom0:\\DATA\\SLUS_204.70;1").as_deref(), Some("SLUS_204.70"));
         assert_eq!(boot_program(b"VMODE = NTSC\n"), None, "no BOOT2 line");
         assert_eq!(boot_program(b"BOOT2 = cdrom0:\\;1\n"), None, "a BOOT2 naming nothing");
+    }
+
+    #[test]
+    fn an_image_cut_short_is_warned_of() {
+        let file = |lba, size| iso::Entry { path: "A".into(), lba, size };
+        // Frontiers' volume, its last file ending 4,096 bytes before it
+        let files = [file(100, 4096), file(1_492_365, 2048)];
+        let (volume, end) = (3_056_369_664, 1_492_366 * 2048);
+        assert_eq!(cut_short(volume, &files, volume), None);
+        // short of the padding alone: every file is all there
+        assert_eq!(cut_short(end, &files, volume), None);
+        let l = cut_short(end - 1, &files, volume).unwrap();
+        assert!(l.contains("3,056,365,567 of its 3,056,369,664 bytes") && l.contains("1 of the disc's files is incomplete"), "{l}");
+        let l = cut_short(2_000_000, &files, 0).unwrap();
+        assert!(l.contains("2,000,000 of its 3,056,365,568 bytes") && l.contains("1 of the disc's files is incomplete"), "{l}");
+        let l = cut_short(200_000, &files, volume).unwrap();
+        assert!(l.contains("200,000 of its") && l.contains("2 of the disc's files are incomplete"), "{l}");
+        assert_eq!((grouped(7), grouped(1000), grouped(123_456)), ("7".into(), "1,000".into(), "123,456".into()));
     }
 
     /// Frontiers is taken, another PlayStation 2 disc asked about (as the

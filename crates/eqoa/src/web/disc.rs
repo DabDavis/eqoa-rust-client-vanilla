@@ -380,6 +380,14 @@ impl WebDisc {
         crate::discs::boot_program(&self.read("SYSTEM.CNF").await.ok()?)
     }
 
+    /// The warning for an image cut short (`discs::cut_short`), against the
+    /// size its volume descriptor gives (byte 80 of sector 16).
+    pub async fn cut_short(&self) -> Option<String> {
+        let v = self.read_at(16 * iso::SECTOR + 80, 4).await.unwrap_or_default();
+        let volume = <[u8; 4]>::try_from(v).map_or(0, |b| u32::from_le_bytes(b) as u64 * iso::SECTOR);
+        crate::discs::cut_short(self.len, &self.entries, volume)
+    }
+
     /// Runs a synchronous walk against the cache, fetching what it lacks,
     /// until it stops asking.
     pub async fn drive<T>(&mut self, mut f: impl FnMut(&mut Sparse) -> Result<T, iso::Error>) -> Result<T, iso::Error> {

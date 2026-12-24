@@ -2232,7 +2232,10 @@ browser's steps, in a notice once, and on the status line in the world
 (`web/main.js` `noteSoftware`, `web/pagetest.py` "software"); natively the log
 says so (`gpustart::software`). The
 player picks their own disc image in the page; it is read there a slice at a
-time (`File.slice`), never uploaded, and nothing from it is served. With
+time (`File.slice`), never uploaded, and nothing from it is served. An image
+cut short (a dump or copy that stopped early: a file of the disc runs past its
+end) is warned of as it is picked, with its size and the full one
+(`discs::cut_short`, `web/pagetest.py`); Start still takes it. With
 "Remember my disc images in this browser" ticked (Chromium-based browsers,
 which have the File System Access picker), a pick goes through
 `showOpenFilePicker` and its handle, never the image, is kept in the origin's
