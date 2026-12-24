@@ -27,7 +27,8 @@ const LIVE_GROUP: [(i32, u32); 3] = [(1673, 0x0209_0000), (1851, 0x020A_0000), (
 /// of 1 is one item), else 0 (a count of 1 is the whole bank record, as from
 /// a disc client); again whenever a later 0x07F5 turns the bit on or off. An
 /// offer of 0 is answered by nothing; a server that offers nothing (the reference server)
-/// is sent nothing.
+/// is sent nothing. The offer's bit 2 says the server's search has the CRAFTING
+/// equip type (`live::auction_crafting`); it changes no answer.
 pub const OP_AUCTION_FORM: u16 = 0x7E0B;
 
 /// `VIClientPart2EFC8`'s group search and `VIWndGroupSearch` (`Play::live`).
@@ -97,6 +98,7 @@ impl Play {
             OP_AUCTION_FORM => {
                 if let Some(v) = data.first_chunk::<4>().map(|b| u32::from_le_bytes(*b)) {
                     self.live.form_offered = v != 0;
+                    crate::live::set_auction_crafting(v & 2 != 0);
                     self.live.form_answered = None;
                     self.answer_auction_form();
                 }
@@ -358,6 +360,24 @@ pub(super) mod tests {
         let mut p = play();
         p.live_opcode(0x07F5, &0x1Bu32.to_le_bytes());
         assert!(sent(&mut p).is_empty(), "no offer, nothing sent");
+    }
+
+    /// The offer's bit 2 (3: the forms and CRAFTING) lists CRAFTING and is
+    /// answered as 1 is; an offer of 1 has none, and a new session none until
+    /// its own server's offer.
+    #[test]
+    fn the_auction_forms_offer_says_whether_crafting_is_searched() {
+        let mut p = play();
+        p.live_opcode(0x07F5, &0x1Bu32.to_le_bytes());
+        assert!(!crate::live::auction_crafting());
+        p.live_opcode(OP_AUCTION_FORM, &3u32.to_le_bytes());
+        assert!(crate::live::auction_crafting());
+        assert_eq!(sent(&mut p), vec![vec![0x0B, 0x7E, 1, 0, 0, 0]]);
+        p.live_opcode(OP_AUCTION_FORM, &1u32.to_le_bytes());
+        assert!(!crate::live::auction_crafting());
+        p.live_opcode(OP_AUCTION_FORM, &3u32.to_le_bytes());
+        let _next = play();
+        assert!(!crate::live::auction_crafting(), "a new session");
     }
 
     /// What the session was handed, in order (the guaranteed channel's).

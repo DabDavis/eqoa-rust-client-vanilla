@@ -1035,7 +1035,9 @@ or a browser (each described where it lives below):
   the disc's): the Group menu's Search, Register and Unregister and `/lfg`,
   the window that lists the players looking for a group by race, class and
   level; a stack put up at the auction by the item, a bid for some of a lot or
-  all of it, as the live game had them at its end.
+  all of it, as the live game had them at its end. The auction search's equip
+  types also have CRAFTING, the tradeskill gems (this client's own, on a server
+  whose offer, 0x7E0B, has bit 2).
 - **Duels as the live game had them**, on a server that has them (its
   feature word, 0x07F5, with the duel bit: go-eqoa-server's; the reference server and
   eqoa.live have none): Community > Duel > Invite and Surrender, the live
