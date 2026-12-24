@@ -74,10 +74,14 @@ impl Features {
 #[cfg(not(test))]
 static WORD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(not(test))]
+static CRAFTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(test)]
 thread_local! {
     /// A test's own word, so tests running at once never see each other's.
     static WORD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CRAFTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Bit 32 marks a word as sent, the low 32 bits are the word.
@@ -99,8 +103,29 @@ pub fn features() -> Features {
     decode(v)
 }
 
-/// The word a server sent (`Msg07F5`), or none at a new session.
+/// The server's auction search knows the CRAFTING equip type (not the live
+/// client's: the auction form offer's bit 2, `liveplay::OP_AUCTION_FORM`).
+pub fn auction_crafting() -> bool {
+    #[cfg(not(test))]
+    let v = CRAFTING.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let v = CRAFTING.with(|c| c.get());
+    v
+}
+
+pub fn set_auction_crafting(on: bool) {
+    #[cfg(not(test))]
+    CRAFTING.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    CRAFTING.with(|c| c.set(on));
+}
+
+/// The word a server sent (`Msg07F5`), or none at a new session (which has no
+/// CRAFTING either until its server says so).
 pub fn set_features(f: Features) {
+    if f.0.is_none() {
+        set_auction_crafting(false);
+    }
     #[cfg(not(test))]
     WORD.store(encode(f), std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]

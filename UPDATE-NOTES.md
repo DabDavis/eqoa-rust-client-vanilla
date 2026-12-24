@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-24 · Crafting in the auction search
+
+- The auction search's Equip Type list has CRAFTING, just under NONE: it finds
+  the tradeskill gems up for auction, whichever class is picked. It is there on
+  servers that support it.
+
 ## 2026-12-24 · A warning for a cut-short disc image
 
 - In a browser, picking a disc image that was cut short (a dump or a copy that
