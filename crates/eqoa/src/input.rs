@@ -1153,7 +1153,8 @@ impl Gamepads {
                 out.push(Controller { name, report, between: 0, rumbles: true, label: format!("Xbox controller {}", i + 1), how: "XInput".into(), source: Source::XInput(i), order: (0, i as u64) });
             }
         }
-        // the PlayStation controllers read over HID, each with its USB ids:
+        // the PlayStation controllers, and Switch Pro ones, read over HID,
+        // each with its USB ids:
         // gilrs's reading of the same one is passed over; their motors are
         // set over HID too (`hidpad::Hid::rumble`)
         #[cfg(windows)]
@@ -1168,7 +1169,7 @@ impl Gamepads {
                     self.seen.push(f.name.clone());
                 }
                 let how = format!("read over HID{}", if f.bluetooth { " on Bluetooth" } else { "" });
-                let c = Controller { name: f.name, report, between: f.between, rumbles: true, label: f.model.label().to_string(), how, source: Source::Hid(k as u32, None), order: (1, k as u64) };
+                let c = Controller { name: f.name, report, between: f.between, rumbles: f.model.rumbles(), label: f.model.label().to_string(), how, source: Source::Hid(k as u32, None), order: (1, k as u64) };
                 hid.push((c, f.ids));
             }
         }
@@ -1277,7 +1278,7 @@ impl Gamepads {
                 // a Mac's PlayStation controller rumbles through IOKit
                 // (`hidpad::mac`), gilrs having no force feedback there
                 #[cfg(target_os = "macos")]
-                let rumbles = pad.is_ff_supported() || pad.vendor_id().zip(pad.product_id()).is_some_and(|(v, p)| crate::hidpad::Model::of(v, p).is_some());
+                let rumbles = pad.is_ff_supported() || pad.vendor_id().zip(pad.product_id()).is_some_and(|(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()));
                 #[cfg(not(target_os = "macos"))]
                 let rumbles = GILRS_FF && pad.is_ff_supported();
                 out.push(Controller { name, report, between, rumbles, label, how, source: Source::Gilrs(id), order });
@@ -1411,7 +1412,7 @@ impl Gamepads {
                     .filter_map(|s| match s {
                         Source::Gilrs(id) => g.connected_gamepad(*id).and_then(|p| p.vendor_id().zip(p.product_id())),
                     })
-                    .filter(|&(v, p)| crate::hidpad::Model::of(v, p).is_some())
+                    .filter(|&(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()))
                     .collect();
                 if !ps.is_empty() && self.mac.is_none() && act != [0, 0] {
                     self.mac = crate::hidpad::mac::Mac::start();
