@@ -27,6 +27,13 @@ is put on the page by `.github/workflows/notes.yml`.
 - On an iPhone or Mac in Lockdown Mode, the page now says that it turns off
   something the game needs (turn it off for this site), not a code error.
 
+## 2026-12-25 · The map shows one plane at a time
+
+- In the Secret Zones, the map and the minimap now show only the plane you are
+  on: the Plane of Disease (Last Home) or the Zaoran Plateau, with its own names,
+  marks and group members. A world looked at from the list of places still shows
+  whole.
+
 ## 2026-12-24 · Crafting in the auction search
 
 - The auction search's Equip Type list has CRAFTING, just under NONE: it finds

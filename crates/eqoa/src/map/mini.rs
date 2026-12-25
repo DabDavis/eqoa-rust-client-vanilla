@@ -634,13 +634,17 @@ impl Map {
         {
             quads.push(MapQuad::rect(tex, r, uv, [1.0; 4]));
         }
-        // the cells it shows that hold a zone: (zone, its rectangle)
+        // the cells it shows that hold a zone: (zone, its rectangle), of the
+        // plane the player is on alone (`planes`)
+        let plane = cx.player.and_then(|(p, _)| super::planes::at(cx.world, [p[0], p[2]]));
+        let shows = |at: [f32; 2]| super::planes::shows(plane, at);
         let cells = &w.builder.cells;
         let extent = cells.extent();
         let showing: Vec<(usize, [f32; 4])> = (0..cells.len())
             .filter_map(|cell| {
                 let r = cells.rect(cell);
-                let on = !hide && picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1];
+                let on = !hide && picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1]
+                    && shows([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
                 Some((cells.zone_at[cell].filter(|_| on)?, r))
             })
             .collect();
@@ -649,7 +653,13 @@ impl Map {
                 quads.push(MapQuad::rect(l.white, r, full, NOT_DRAWN));
             }
         }
-        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none() && !hide).and_then(|_| clip(extent, shown, to_px)) {
+        // the overview, cut to the plane: the part of it over `held`
+        let held = plane.unwrap_or(extent);
+        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none() && !hide).and_then(|_| clip(held, shown, to_px)) {
+            let (ew, eh) = (extent[2] - extent[0], extent[3] - extent[1]);
+            let (u0, v0) = ((held[0] - extent[0]) / ew, (held[1] - extent[1]) / eh);
+            let (du, dv) = ((held[2] - held[0]) / ew, (held[3] - held[1]) / eh);
+            let uv = [u0 + uv[0] * du, v0 + uv[1] * dv, u0 + uv[2] * du, v0 + uv[3] * dv];
             quads.push(MapQuad::rect(w.overview.unwrap_or_default(), r, uv, [1.0; 4]));
         }
         let mut wanted = Vec::new();
@@ -692,7 +702,7 @@ impl Map {
         let half = font.map_or(8.0, |fo| ui.fonts[fo].height as f32 / 2.0) * px_line;
         let edge = [inside[0] + half * 0.6, inside[1] + half, inside[2] - half * 0.6, inside[3] - half];
         let own = own_marks(&self.mini.map_marks, cx.world, crate::settings::map_markers());
-        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).collect() };
+        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).filter(|m| shows(m.at)).collect() };
         let placed = place_marks(&all, cx.world, &to_px, inside, MARK_REACH * px_line, mid, edge);
         let on = |q: [f32; 2], m: f32| q[0] >= inside[0] - m && q[0] <= inside[2] + m && q[1] >= inside[1] - m && q[1] <= inside[3] + m;
         // the coaches (the stable's horseshoe, the map's: off the disc), then
@@ -729,7 +739,7 @@ impl Map {
             }
         }
         // the target: a white ring round its dot
-        if let Some(t) = mv.target.filter(|_| !hide) {
+        if let Some(t) = mv.target.filter(|&t| !hide && shows(t)) {
             let q = to_px(t);
             let (r, o) = (dot * 2.4, dot_o.max(0.75));
             if on(q, r + o) {
@@ -742,7 +752,7 @@ impl Map {
             }
         }
         // the group's members, their compass colours, as the map has them
-        for (pos, index) in cx.group.iter().filter(|_| !hide) {
+        for (pos, index) in cx.group.iter().filter(|(p, _)| !hide && shows([p[0], p[2]])) {
             let q = to_px([pos[0], pos[2]]);
             let (r, o) = view::member_radius(size);
             if on(q, r + o) {
@@ -752,7 +762,7 @@ impl Map {
         // the waypoints, on the rim while farther than the minimap shows: the
         // group's (`group_waypoint`) under the player's own
         for (at, color) in [(group_waypoint, super::group_waypoint::COLOR), (waypoint, WAYPOINT)] {
-            let Some(at) = at.filter(|_| !hide) else { continue };
+            let Some(at) = at.filter(|&at| !hide && shows(at)) else { continue };
             let (r, o) = view::waypoint_radius(size);
             let (r, o) = (r * 0.8, o);
             let edge = [inside[0] + r + o, inside[1] + r + o, inside[2] - r - o, inside[3] - r - o];
