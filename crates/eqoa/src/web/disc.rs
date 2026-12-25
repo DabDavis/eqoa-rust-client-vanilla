@@ -170,9 +170,13 @@ impl WebDisc {
     /// `stream::open_file` opens one natively), anything else whole.
     pub async fn container(&mut self, name: &str) -> Result<esf::Container, String> {
         let e = self.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
-        crate::discs::whole(self.len, &e)?;
+        let len = self.len;
+        self.container_at(name, &e).await.map_err(|why| crate::discs::cut_why(len, &e, why))
+    }
+
+    async fn container_at(&mut self, name: &str, e: &Entry) -> Result<esf::Container, String> {
         let world = self
-            .drive_window(&e, |w| {
+            .drive_window(e, |w| {
                 let mut h = [0u8; 24];
                 if w.len() < 36 {
                     return Ok(false);
@@ -193,7 +197,7 @@ impl WebDisc {
         if !world {
             return esf::Container::open(self.read(name).await?).map_err(|x| format!("{name}: {x}"));
         }
-        let c = self.drive_window(&e, |w| esf::Container::open_deferred(w)).await?;
+        let c = self.drive_window(e, |w| esf::Container::open_deferred(w)).await?;
         // what the walk over the headers fetched is not needed again
         self.sparse = Sparse::new(self.len);
         Ok(c)
@@ -312,7 +316,7 @@ impl WebDisc {
         let want = crate::stream::fill_set(lib, file, x, z);
         for &(zi, off, len) in &want {
             let b = self.read_at(e.lba as u64 * iso::SECTOR + off, len).await?;
-            crate::stream::install(lib, file, zi, b)?;
+            crate::stream::install(lib, file, zi, b).map_err(|why| crate::discs::cut_why(self.len, &e, why))?;
         }
         Ok(want.len())
     }
@@ -372,7 +376,6 @@ impl WebDisc {
     /// a file anywhere when exactly one has it, as `iso::Iso::find`).
     pub async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         let e = self.find(path).ok_or_else(|| format!("{path}: not on the disc"))?.clone();
-        crate::discs::whole(self.len, &e)?;
         self.read_at(e.lba as u64 * iso::SECTOR, e.size as usize).await
     }
 

@@ -73,16 +73,17 @@ pub fn read_error(why: String) -> String {
     why
 }
 
-/// A file the image (`len` bytes) ends before the end of, as a copy cut
-/// short leaves it: said as such, not failed on later as a file that ends too
-/// soon (crash reports of 2026-12, a player who started past `cut_short`'s
-/// warning).
+/// `why` a file would not read, said as the image (`len` bytes) cut short
+/// where the image ends before the file does, as a copy that stopped early
+/// leaves it: a player who started past `cut_short`'s warning saw only "the
+/// world could not be read: ... unexpected end of file" (crash reports of
+/// 2026-12). A file that reads anyway is never failed for it.
 #[cfg(any(target_arch = "wasm32", test))]
-pub fn whole(len: u64, e: &iso::Entry) -> Result<(), String> {
+pub fn cut_why(len: u64, e: &iso::Entry, why: String) -> String {
     if e.lba as u64 * iso::SECTOR + e.size as u64 <= len {
-        return Ok(());
+        return why;
     }
-    Err(format!("{}: your disc image is cut short (a dump or a copy that stopped early) and this file is incomplete in it. Dump or copy the disc again.", e.path))
+    format!("{why}: your disc image is cut short (a dump or a copy that stopped early) and this file is incomplete in it. Dump or copy the disc again.")
 }
 
 /// What to tell a player whose image is cut short, by a dump or a copy that
@@ -582,15 +583,16 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    /// A file past the image's end says the image is cut short; one ending on
-    /// its last byte does not.
+    /// Why a file past the image's end would not read says the image is cut
+    /// short; one ending on its last byte says only its own error.
     #[test]
     fn a_file_past_the_images_end_says_so() {
         let e = iso::Entry { path: "DATA/TUNARIA.ESF".into(), lba: 10, size: 4096 };
         let end = 10 * iso::SECTOR + 4096;
-        assert_eq!(super::whole(end, &e), Ok(()), "the control: all there");
-        let said = super::whole(end - 1, &e).unwrap_err();
-        assert!(said.starts_with("DATA/TUNARIA.ESF: your disc image is cut short"), "{said}");
+        let why = "DATA/TUNARIA.ESF: reading the container: unexpected end of file".to_string();
+        assert_eq!(super::cut_why(end, &e, why.clone()), why, "the control: all there");
+        let said = super::cut_why(end - 1, &e, why.clone());
+        assert!(said.starts_with(&why) && said.contains("your disc image is cut short"), "{said}");
     }
 
     /// A file the browser lost says so; any other failure is left as it was.
