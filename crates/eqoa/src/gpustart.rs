@@ -5,13 +5,15 @@
 //! there, the driver takes the program down. So a start writes a marker
 //! (`gpu-start.txt` in the config directory, `gpu-start-<n>.txt` for window
 //! n beside it) naming the graphics APIs it tries before it makes the
-//! instance, and takes it away once the surface is configured; a marker
-//! found at a start is a start that never got that far, and this one tries
-//! the platform's other API (Windows: DirectX 12 after Vulkan; Linux:
-//! OpenGL). An API that started where the first died is kept (`gpu.opt`), so
-//! the player is not left with every other start dying. `WGPU_BACKEND` set by
-//! hand wins over all of it. Each step goes in the log, which says where a
-//! start stopped.
+//! instance, and takes it away once the window's pipelines are made
+//! (`viewer`'s `attach`); a marker found at a start is a start that never got
+//! that far, and this one tries the platform's other API (Windows: DirectX 12
+//! after Vulkan; Linux: OpenGL). An API that started where the first died is
+//! kept (`gpu.opt`), so the player is not left with every other start dying.
+//! One that gives no adapter for the window is passed over for the usual
+//! ones (`candidates`). Under Wine (Steam's Proton) DirectX 12 is never
+//! asked for (`under_wine`). `WGPU_BACKEND` set by hand wins over all of it.
+//! Each step goes in the log, which says where a start stopped.
 //!
 //! A DirectX 12 kept so never traces rays here (wgpu's DirectX 12 compiles
 //! with FXC: no ray queries), so Ray Tracing turned on looks at the
@@ -106,11 +108,33 @@ fn parse(s: &str) -> Backends {
     b
 }
 
+/// Whether the program runs under Wine (Steam's Proton): Wine's ntdll exports
+/// `wine_get_version`, Windows' does not. Its DirectX 12 compiles a shader
+/// with Wine's own D3DCompile, which cannot compile the sampler arrays wgpu's
+/// DirectX 12 shaders declare ("Shader model 5.1+ resource array"), so no
+/// pipeline with a texture can be made there: a Steam Deck kept on DirectX 12
+/// after one stopped start then crashed at every start (2026-12-25).
+pub fn under_wine() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        // SAFETY: a module every process has loaded, asked for one export
+        unsafe {
+            let m = GetModuleHandleW(name.as_ptr());
+            !m.is_null() && GetProcAddress(m, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// The platform's other API after `died`: the one to try next, if any.
-fn fallback(died: Backends) -> Option<Backends> {
-    if cfg!(windows) && died.contains(Backends::VULKAN) {
+/// Under Wine (`wine`) never DirectX 12: OpenGL, as on Linux.
+fn fallback(died: Backends, wine: bool) -> Option<Backends> {
+    if cfg!(windows) && !wine && died.contains(Backends::VULKAN) {
         Some(Backends::DX12)
-    } else if cfg!(target_os = "linux") && died.contains(Backends::VULKAN) {
+    } else if (cfg!(target_os = "linux") || wine) && died.contains(Backends::VULKAN) {
         Some(Backends::GL)
     } else {
         None
@@ -119,14 +143,16 @@ fn fallback(died: Backends) -> Option<Backends> {
 
 /// What to try, given the marker a start before left (`died`) and the API a
 /// start like this kept (`kept`): a death falls back once, a fallback that
-/// died too goes back to wgpu's own choice.
-fn choose(died: Option<Backends>, kept: Option<Backends>) -> (Option<Backends>, bool) {
+/// died too goes back to wgpu's own choice. Under Wine a kept DirectX 12 is
+/// passed over.
+fn choose(died: Option<Backends>, kept: Option<Backends>, wine: bool) -> (Option<Backends>, bool) {
+    let usable = |k: Backends| if wine { k - Backends::DX12 } else { k };
     match died {
-        Some(d) => match fallback(d) {
+        Some(d) => match fallback(d, wine) {
             Some(f) => (Some(f), true),
             None => (None, false),
         },
-        None => (kept.filter(|k| !k.is_empty()), false),
+        None => (kept.map(usable).filter(|k| !k.is_empty()), false),
     }
 }
 
@@ -138,12 +164,31 @@ fn choose(died: Option<Backends>, kept: Option<Backends>) -> (Option<Backends>, 
 /// petition 3308 and F3 20261126-014252: an AMD Radeon Vega 8 on Vulkan,
 /// "wgpu-hal-30.0.1/src/gles/wgl.rs:173:46: called `Result::unwrap()` on an
 /// `Err` value ... The operation completed successfully", twice in a day).
+/// Under Wine, the primary ones without DirectX 12 (`under_wine`).
 /// Elsewhere, and whenever something chose, the choice as it was.
-fn instance_backends(chosen: Option<Backends>, windows: bool) -> Option<Backends> {
+fn instance_backends(chosen: Option<Backends>, windows: bool, wine: bool) -> Option<Backends> {
     match chosen {
+        None if wine => Some(Backends::PRIMARY - Backends::DX12),
         None if windows => Some(Backends::PRIMARY),
         other => other,
     }
+}
+
+/// The APIs a start asks for an adapter, in order, until one gives one: what
+/// it chose (None: wgpu's own choice); then, where it chose, the usual ones
+/// again (a fallback's OpenGL can have no adapter for the window: a Linux
+/// crash of 2026-12-24, "NotFound ... incompatible surface"); then OpenGL,
+/// which the usual ones leave out on Windows.
+pub fn candidates(chosen: Option<Backends>, windows: bool, wine: bool) -> Vec<Option<Backends>> {
+    let usual = instance_backends(None, windows, wine);
+    let mut v = vec![chosen];
+    if chosen.is_some() && chosen != usual {
+        v.push(usual);
+    }
+    if usual.is_some_and(|u| !u.contains(Backends::GL)) && !chosen.is_some_and(|c| c.contains(Backends::GL)) {
+        v.push(Some(Backends::GL));
+    }
+    v
 }
 
 impl Start {
@@ -172,7 +217,11 @@ impl Start {
         if died_tracing {
             eprintln!("graphics: the last try of Vulkan for Ray Tracing stopped the game: Ray Tracing tries it again only when turned on again");
         }
-        let (backends, keep) = choose(died, kept);
+        let wine = under_wine();
+        if wine && kept.is_some_and(|k| k.contains(Backends::DX12)) {
+            eprintln!("graphics: DirectX 12 is not used under Wine (Proton)");
+        }
+        let (backends, keep) = choose(died, kept, wine);
         match (died, backends) {
             (Some(d), Some(b)) => eprintln!("graphics: the last start stopped while starting {}: trying {}", names(d), names(b)),
             (Some(d), None) => eprintln!("graphics: the last start stopped while starting {}: trying the usual way again", names(d)),
@@ -186,7 +235,7 @@ impl Start {
                 let _ = std::fs::remove_file(k);
             }
         }
-        let backends = instance_backends(backends, cfg!(windows));
+        let backends = instance_backends(backends, cfg!(windows), wine);
         let trying = backends.unwrap_or(Backends::PRIMARY);
         if let Some(m) = &marker {
             let _ = std::fs::write(m, names(trying));
@@ -194,8 +243,24 @@ impl Start {
         Start { marker, kept_path, backends, keep, died_tracing }
     }
 
-    /// The surface is configured: the marker gone, and an API that started
-    /// where another died kept.
+    /// What the start chose gave the window no adapter, and `now` is tried
+    /// (`candidates`): what was kept is forgotten (but for Ray Tracing's
+    /// word), and the marker names what is tried now.
+    pub fn no_adapter(&mut self, now: Option<Backends>) {
+        if let Some(k) = &self.kept_path
+            && let Ok(text) = std::fs::read_to_string(k)
+        {
+            let _ = if has(&text, DIED_TRACING) { std::fs::write(k, DIED_TRACING) } else { std::fs::remove_file(k) };
+        }
+        self.keep = false;
+        self.backends = now;
+        if let Some(m) = &self.marker {
+            let _ = std::fs::write(m, names(now.unwrap_or(Backends::PRIMARY)));
+        }
+    }
+
+    /// The window's pipelines are made: the marker gone, and an API that
+    /// started where another died kept.
     pub fn done(&self) {
         if let Some(m) = &self.marker {
             let _ = std::fs::remove_file(m);
@@ -379,7 +444,7 @@ fn swapchain_crash_text(windows: bool) -> Option<String> {
 /// does (`fallback`), so the player is not crashed again and again.
 /// `WGPU_BACKEND` set by hand still wins.
 pub fn after_swapchain_crash() {
-    if let (Some(text), (_, Some(k))) = (swapchain_crash_text(cfg!(windows)), files()) {
+    if let (Some(text), (_, Some(k))) = (swapchain_crash_text(cfg!(windows) && !under_wine()), files()) {
         let _ = std::fs::write(k, text);
     }
 }
@@ -407,19 +472,19 @@ mod tests {
     fn a_start_that_died_on_vulkan_tries_the_other_api() {
         let both = Backends::VULKAN | Backends::DX12;
         if cfg!(windows) {
-            assert_eq!(choose(Some(both), None), (Some(Backends::DX12), true));
+            assert_eq!(choose(Some(both), None, false), (Some(Backends::DX12), true));
             // DirectX 12 died too: wgpu's own choice again
-            assert_eq!(choose(Some(Backends::DX12), Some(Backends::DX12)), (None, false));
+            assert_eq!(choose(Some(Backends::DX12), Some(Backends::DX12), false), (None, false));
         } else if cfg!(target_os = "linux") {
-            assert_eq!(choose(Some(Backends::VULKAN), None), (Some(Backends::GL), true));
-            assert_eq!(choose(Some(Backends::GL), Some(Backends::GL)), (None, false));
+            assert_eq!(choose(Some(Backends::VULKAN), None, false), (Some(Backends::GL), true));
+            assert_eq!(choose(Some(Backends::GL), Some(Backends::GL), false), (None, false));
         }
         // kept from a start before: used, not kept again
-        assert_eq!(choose(None, Some(Backends::DX12)), (Some(Backends::DX12), false));
+        assert_eq!(choose(None, Some(Backends::DX12), false), (Some(Backends::DX12), false));
         // the control: nothing died and nothing kept, wgpu chooses
-        assert_eq!(choose(None, None), (None, false));
+        assert_eq!(choose(None, None, false), (None, false));
         // a Mac has no other API
-        assert_eq!(fallback(Backends::METAL), None);
+        assert_eq!(fallback(Backends::METAL, false), None);
     }
 
     /// The software renderers are told by name or by the driver's device
@@ -429,7 +494,7 @@ mod tests {
         let t = swapchain_crash_text(true).unwrap();
         assert_eq!(parse(&t), Backends::DX12, "{t}");
         assert!(has(&t, DIED_TRACING), "Ray Tracing does not try Vulkan by itself again: {t}");
-        assert_eq!(choose(None, Some(parse(&t))), (Some(Backends::DX12), false), "the next start takes it");
+        assert_eq!(choose(None, Some(parse(&t)), false), (Some(Backends::DX12), false), "the next start takes it");
         assert_eq!(swapchain_crash_text(false), None, "the control: elsewhere nothing changes");
     }
 
@@ -450,12 +515,69 @@ mod tests {
     /// stands as it was, and elsewhere nothing chosen is still wgpu's own.
     #[test]
     fn windows_asks_no_opengl_unless_chosen() {
-        let b = instance_backends(None, true).expect("a choice on Windows");
+        let b = instance_backends(None, true, false).expect("a choice on Windows");
         assert!(!b.contains(Backends::GL), "no OpenGL: {b:?}");
         assert!(b.contains(Backends::VULKAN) && b.contains(Backends::DX12), "Vulkan and DirectX 12: {b:?}");
-        assert_eq!(instance_backends(Some(Backends::DX12), true), Some(Backends::DX12), "the control: a fallback stands");
-        assert_eq!(instance_backends(Some(Backends::GL), true), Some(Backends::GL), "the control: a kept OpenGL stands");
-        assert_eq!(instance_backends(None, false), None, "the control: elsewhere wgpu chooses");
+        assert_eq!(instance_backends(Some(Backends::DX12), true, false), Some(Backends::DX12), "the control: a fallback stands");
+        assert_eq!(instance_backends(Some(Backends::GL), true, false), Some(Backends::GL), "the control: a kept OpenGL stands");
+        assert_eq!(instance_backends(None, false, false), None, "the control: elsewhere wgpu chooses");
+    }
+
+    /// Under Wine DirectX 12 is never asked for: not by the usual choice, not
+    /// after Vulkan died, not from `gpu.opt` (a Steam Deck's, 2026-12-25,
+    /// crashed at every start on it). The controls: Windows itself as before.
+    #[test]
+    fn wine_asks_no_directx_12() {
+        let b = instance_backends(None, true, true).expect("a choice under Wine");
+        assert!(b.contains(Backends::VULKAN) && !b.contains(Backends::DX12), "{b:?}");
+        assert_eq!(fallback(Backends::VULKAN, true), Some(Backends::GL));
+        assert_eq!(choose(None, Some(Backends::DX12), true), (None, false), "a kept DirectX 12 passed over");
+        assert_eq!(choose(None, Some(Backends::GL), true), (Some(Backends::GL), false), "the control: a kept OpenGL stands");
+        assert_eq!(choose(Some(Backends::DX12), None, true), (None, false));
+        assert_eq!(choose(None, Some(Backends::DX12), false), (Some(Backends::DX12), false), "the control: on Windows it stands");
+    }
+
+    /// An adapter asked of the choice first, then the usual APIs, then OpenGL.
+    #[test]
+    fn a_start_with_no_adapter_asks_the_others() {
+        let primary = Some(Backends::PRIMARY);
+        let gl = Some(Backends::GL);
+        // Windows: nothing chosen is the primary ones, then OpenGL
+        assert_eq!(candidates(primary, true, false), vec![primary, gl]);
+        assert_eq!(candidates(Some(Backends::DX12), true, false), vec![Some(Backends::DX12), primary, gl]);
+        // Linux: a fallback's OpenGL, then wgpu's own choice; nothing chosen
+        // is wgpu's own, every API, asked once
+        assert_eq!(candidates(gl, false, false), vec![gl, None]);
+        assert_eq!(candidates(None, false, false), vec![None], "the control");
+        // Wine: Vulkan, then OpenGL, never DirectX 12
+        let wine = instance_backends(None, true, true);
+        assert_eq!(candidates(wine, true, true), vec![wine, gl]);
+        assert!(candidates(gl, true, true).iter().flatten().all(|b| !b.contains(Backends::DX12)));
+    }
+
+    /// A fallback kept that gives no adapter is forgotten (Ray Tracing's word
+    /// kept), and the marker names what is tried instead. The control: a
+    /// start that got through keeps it.
+    #[test]
+    fn a_fallback_with_no_adapter_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("eqoa-gpustart-noadapter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
+        for (before, after) in [("gl", None), ("gl vulkan-died-tracing", Some(DIED_TRACING))] {
+            std::fs::write(&kept, before).unwrap();
+            let mut s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false };
+            s.no_adapter(None);
+            assert_eq!((s.backends, s.keep), (None, false));
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), names(Backends::PRIMARY));
+            s.done();
+            assert_eq!(std::fs::read_to_string(&kept).ok().as_deref(), after, "from {before}");
+            assert!(!marker.exists(), "got through");
+        }
+        let s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false };
+        s.done();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "gl", "the control: kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Ray Tracing tries Vulkan where the game's adapter cannot trace and is
@@ -536,7 +658,7 @@ mod tests {
         Retry::at(Some(marker.clone()), Some(kept.clone())).failed();
         assert_eq!(read(&kept).as_deref(), Some(DIED_TRACING), "nothing kept: the word alone");
         let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
-        assert_eq!(s.backends, instance_backends(None, cfg!(windows)), "the word alone chooses no API");
+        assert_eq!(s.backends, instance_backends(None, cfg!(windows), false), "the word alone chooses no API");
         s.done();
         // abandoned (Vulkan's adapter cannot trace): gpu.opt as it was
         std::fs::write(&kept, "dx12").unwrap();

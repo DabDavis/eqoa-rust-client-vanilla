@@ -882,6 +882,9 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
         .await
         .map_err(|e| format!("no graphics adapter: {e}"))?;
     let info = adapter.get_info();
+    // WebGPU frees nothing on a drop: what models and zones let go is
+    // destroyed (`render::dropped`, swept every frame)
+    render::dropped::enable(info.backend == wgpu::Backend::BrowserWebGpu);
     status(&format!("graphics: {} ({:?}){}", info.name, info.backend, if again.is_some() { ", a new device in place of the lost one" } else { "" }));
     BACKEND.with(|b| b.set(Some(info.backend)));
     // what the renderer asks the device (`render::device_info`): Edge and
@@ -933,6 +936,11 @@ thread_local! {
     static WEBGL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the page draws with WebGL2 (`gpulost::again_soon`).
+pub fn on_webgl() -> bool {
+    BACKEND.with(std::cell::Cell::get) == Some(wgpu::Backend::Gl)
+}
+
 /// Whether the graphics device is lost (the spell-visual preview's, which
 /// is not made again: it stops, `fxview`).
 pub fn graphics_lost() -> bool {
@@ -975,6 +983,29 @@ fn watch_webgl(canvas: &web_sys::HtmlCanvasElement) {
 /// How long a WebGL2 page waits for its context back.
 const WEBGL_BACK_MS: i32 = 10_000;
 
+/// Before WebGL2 is asked for again on `canvas`, the page's own: a context the
+/// browser took away is waited for (`webglcontextrestored`), up to
+/// `WEBGL_BACK_MS`; one it never took (a refused call on a WebGL2 page, or
+/// memory run out) is there already, and its "restored" never comes. Whether
+/// it can be asked for.
+async fn webgl_ready(canvas: &web_sys::HtmlCanvasElement) -> bool {
+    // the event of a loss that first raised an error comes as a task of its own
+    sleep(500).await;
+    let taken = || {
+        let gl = canvas.get_context("webgl2").ok().flatten().and_then(|c| c.dyn_into::<web_sys::WebGl2RenderingContext>().ok());
+        gl.is_some_and(|c| c.is_context_lost()) || (WEBGL_LOST.with(std::cell::Cell::get) && !WEBGL_BACK.with(std::cell::Cell::get))
+    };
+    let mut waited = 500;
+    while taken() {
+        if waited >= WEBGL_BACK_MS {
+            return false;
+        }
+        sleep(100).await;
+        waited += 100;
+    }
+    true
+}
+
 thread_local! {
     /// The page fell back from WebGPU to WebGL2 (`remake`), for
     /// `recovered`'s notice and `give_up`'s.
@@ -1011,7 +1042,7 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
         let _ = new.focus();
     }
     call_page("eqoaCanvasNew", &new);
-    log("graphics: a fresh canvas in place of WebGPU's, for WebGL2");
+    log("graphics: a fresh canvas in place of the old one, for WebGL2");
     Ok(new)
 }
 
@@ -1022,8 +1053,24 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
 /// (each try a new instance and a fresh adapter: `navigator.gpu.
 /// requestAdapter()` again, never the lost device's), then WebGL2 on a fresh
 /// canvas (`fresh_canvas`), kept for the rest of the page's life; on WebGL2,
-/// WebGL2 again once the browser gives its context back.
-pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
+/// WebGL2 again (once the browser gives its context back, if it took it),
+/// then on a fresh canvas.
+///
+/// `old`, the lost device, destroyed at the first ask: the game goes on
+/// writing to it while it waits for the new one, and what is written to a
+/// destroyed device is refused and dropped.
+///
+/// - On WebGL2 wgpu kept every write made to a lost context, for a
+///   submission that never finishes (its fence never signals): a page's
+///   memory grew by several MB a second until the new device came, to the
+///   end of it after a long wait (crash reports of 2026-12: hundreds of MB
+///   between "asking the browser for a new one" and the stop).
+/// - On WebGPU a page keeps a device dropped, and all made on it, until its
+///   garbage collector comes by (wgpu's WebGPU backend destroys nothing on a
+///   drop), and a new one made beside it ran out of graphics memory at once
+///   (Firefox's and Chrome's crash reports of 2026-12: "out of graphics
+///   memory", "E_OUTOFMEMORY" within seconds of a recovery).
+pub fn remake(old: Option<&wgpu::Device>) -> Option<Result<viewer::PendingGfx, String>> {
     let asked = REMAKE.with(|r| {
         let mut r = r.borrow_mut();
         match std::mem::replace(&mut *r, Remake::Asking) {
@@ -1041,6 +1088,11 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
         Ok(false) => {}
     }
     let backend = BACKEND.with(std::cell::Cell::get).unwrap_or(wgpu::Backend::BrowserWebGpu);
+    // a page on WebGPU that goes on to WebGL2 says so
+    let webgpu = backend != wgpu::Backend::Gl;
+    if let Some(d) = old {
+        d.destroy();
+    }
     status(&format!("graphics: the device was lost ({}): asking the browser for a new one", crate::gpulost::why()));
     wasm_bindgen_futures::spawn_local(async move {
         let r = async {
@@ -1053,17 +1105,22 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                     match &fresh {
                         Some(c) => {
                             status(&format!(
-                                "graphics: the browser refuses both WebGPU and WebGL2 for now ({last}): trying WebGL2 for {} s more",
+                                "graphics: the browser refuses {} for now ({last}): trying WebGL2 for {} s more",
+                                if webgpu { "both WebGPU and WebGL2" } else { "WebGL2" },
                                 crate::gpulost::page::total_ms(leg.pauses_ms) / 1000
                             ));
                             c.clone()
                         }
                         None => {
-                            TRIED_FALLBACK.with(|t| t.set(true));
-                            status(&format!(
-                                "graphics: no new WebGPU device within {} s ({last}): trying WebGL2",
-                                crate::gpulost::page::total_ms(&crate::gpulost::page::WEBGPU_PAUSES_MS) / 1000
-                            ));
+                            if webgpu {
+                                TRIED_FALLBACK.with(|t| t.set(true));
+                                status(&format!(
+                                    "graphics: no new WebGPU device within {} s ({last}): trying WebGL2",
+                                    crate::gpulost::page::total_ms(&crate::gpulost::page::WEBGPU_PAUSES_MS) / 1000
+                                ));
+                            } else {
+                                status(&format!("graphics: no new WebGL2 device on the page's canvas ({last}): trying a fresh one"));
+                            }
                             // WebGL2's own losses on the old canvas are not this one's
                             WEBGL_LOST.with(|l| l.set(false));
                             let c = fresh_canvas()?;
@@ -1072,18 +1129,17 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                         }
                     }
                 } else {
+                    let canvas = canvas()?;
                     if leg.backends == [wgpu::Backend::Gl] {
-                        let mut waited = 0;
-                        while !WEBGL_BACK.with(std::cell::Cell::get) {
-                            if waited >= WEBGL_BACK_MS {
-                                return Err(format!("the browser did not give the WebGL2 context back within {} s", WEBGL_BACK_MS / 1000));
-                            }
-                            sleep(100).await;
-                            waited += 100;
+                        if !webgl_ready(&canvas).await {
+                            // on to a fresh canvas's legs
+                            last = format!("the browser did not give the WebGL2 context back within {} s", WEBGL_BACK_MS / 1000);
+                            log(&format!("graphics: {last}"));
+                            continue;
                         }
                         WEBGL_LOST.with(|l| l.set(false));
                     }
-                    canvas()?
+                    canvas
                 };
                 for (k, pause) in leg.pauses_ms.iter().enumerate() {
                     sleep(*pause).await;
@@ -1093,7 +1149,7 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                     for &b in leg.backends {
                         match gfx_on(canvas.clone(), Some(b), leg.fresh_canvas).await {
                             Ok(p) => {
-                                if leg.fresh_canvas && b == wgpu::Backend::Gl {
+                                if webgpu && leg.fresh_canvas && b == wgpu::Backend::Gl {
                                     FELL_BACK.with(|f| f.set(true));
                                 }
                                 WEBGL_REFUSED.with(|r| r.set(false));
@@ -1144,11 +1200,17 @@ fn short_why() -> String {
 pub fn give_up(why: &str) {
     let backend = BACKEND.with(std::cell::Cell::get);
     if WEBGL_REFUSED.with(std::cell::Cell::get) {
-        // the browser refused the page WebGL2 as well as WebGPU: nothing is
-        // kept for the next load, which may well have both again
+        // the browser refused the page WebGL2 (as well as WebGPU, where it
+        // had it): nothing is kept for the next load, which may well have
+        // them again
+        let refused = if backend != Some(wgpu::Backend::Gl) || TRIED_FALLBACK.with(std::cell::Cell::get) {
+            "both WebGPU and WebGL2 for over 3 minutes"
+        } else {
+            "WebGL2 for over 2 minutes"
+        };
         crash(
             "The graphics stopped",
-            &format!("{why}. The browser refused this page both WebGPU and WebGL2 for over 3 minutes after the graphics card stopped (browsers block a page from the graphics card for a while after it hangs). Reload the page to play again; if it happens again, restart the browser."),
+            &format!("{why}. The browser refused this page {refused} after the graphics card stopped (browsers block a page from the graphics card for a while after it hangs). Reload the page to play again; if it happens again, restart the browser."),
         );
         return;
     }

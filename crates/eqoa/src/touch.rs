@@ -1287,6 +1287,15 @@ thread_local! {
     /// The window the pad was last drawn over (`draw_pad`), whose room the
     /// options' page names the sizes drawn by (`drawn_here`).
     static WINDOW: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    /// The square of each control the pad last drew, none while it is hidden
+    /// (`covered`).
+    static COVERED: std::cell::RefCell<Vec<[f32; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the pad covers as last drawn (`draw_pad`): each button's and stick's
+/// square, in frame pixels. The HUD's mail icon keeps off them (`mailicon`).
+pub fn covered() -> Vec<[f32; 4]> {
+    COVERED.with(|c| c.borrow().clone())
 }
 
 /// The sizes, the sticks' and the buttons', the pad is drawn at as `o` asks
@@ -1303,6 +1312,17 @@ pub fn drawn_here(o: &Opts) -> Option<[f32; 2]> {
 /// put on the layer first (`TouchPad::textures`).
 pub fn draw_pad(ui: &mut Ui, device: &render::wgpu::Device, queue: &render::wgpu::Queue, touch: &mut TouchPad, size: (u32, u32), dim: bool, parts: Option<(&vi::ui::Vui, &crate::ui::UiAssets)>) {
     WINDOW.with(|w| w.set(size));
+    COVERED.with(|c| {
+        let mut c = c.borrow_mut();
+        c.clear();
+        if touch.shown {
+            for (_, at, r) in layout(size, &touch.drawn_opts()).controls() {
+                let a = render::ui::frame_from_window(size, [at[0] - r, at[1] - r]);
+                let z = render::ui::frame_from_window(size, [at[0] + r, at[1] + r]);
+                c.push([a[0], a[1], z[0], z[1]]);
+            }
+        }
+    });
     touch.textures(ui, device, queue);
     let mut glyphs: Vec<(i32, Glyph)> = Vec::new();
     if let Some((vui, assets)) = parts {

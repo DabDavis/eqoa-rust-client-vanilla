@@ -544,6 +544,21 @@ async def tests(a, site, base, page):
     await page.js("Promise.reject(new Error('a test rejection')); 0")
     check("an unhandled rejection is one (control)", bool(await page.until(f"{notices}.includes('problem:page')", 5)))
 
+    # ---- another origin's script (an extension's): the browser says only
+    # "Script error.", and that is no problem of the page's; one of the page's
+    # own is (the control)
+    await page.open(base + q)
+    await page.js("dispatchEvent(new ErrorEvent('error', { message: 'Script error.' })); 0")
+    await asyncio.sleep(0.5)
+    shown = await page.js(notices) or ""
+    check("another origin's script error is no problem", "problem:page" not in shown, shown)
+    await page.js("Promise.reject(new Error('a test rejection: Could not establish connection. Receiving end does not exist.')); 0")
+    await asyncio.sleep(0.5)
+    shown = await page.js(notices) or ""
+    check("an extension's messaging error is no problem", "problem:page" not in shown, shown)
+    await page.js("dispatchEvent(new ErrorEvent('error', { message: 'a test', error: new Error('a test'), filename: location.href })); 0")
+    check("an error of the page's own is one (control)", bool(await page.until(f"{notices}.includes('problem:page')", 5)))
+
     # ---- crash: the client stopping (web::crash, window.eqoaCrash) is a
     # notice with a Reload button; a second (a panic's trap after it) says
     # nothing more
@@ -555,6 +570,14 @@ async def tests(a, site, base, page):
     buttons = await page.js("JSON.stringify([...document.querySelectorAll('#notices .notice[data-key=crash] button')].map(b => b.textContent))")
     check("the client stopping is a notice to reload by, one only", shown.count("crash") == 1 and said.startswith("The client stopped: a test panic\n")
           and "its trap" not in said and "reload the page" in said and buttons == '["Reload"]', f"{shown} {said!r} {buttons}")
+    check("a stop with memory to spare says nothing of memory (control)", "more memory" not in said, said)
+
+    # one that memory refused: said
+    await page.open(base + q)
+    await page.js("window.eqoaMemoryFacts = () => 'wasm heap 1136 MB; out of memory: an allocation of 6500727 bytes refused with the wasm heap at 1136 MB'; "
+                  "eqoaCrash(['The client stopped', 'RuntimeError: unreachable']); true")
+    said = await page.js("document.querySelector('#notices .notice[data-key=crash] .text').textContent") or ""
+    check("a stop for want of memory says so", "would not give the game more memory" in said and "reload the page" in said, said)
 
     await gpuguard(page, check, base + q)
 
@@ -611,6 +634,14 @@ async def tests(a, site, base, page):
     await page.pick(a.iso)
     line = await page.until("document.getElementById('iso-what').className.includes('ok') && document.getElementById('iso-what').textContent", 10)
     check("the whole disc picked after it is named with no warning", bool(line) and "cut short" not in line, str(line))
+    # a file that is no disc image at all (a zip still packed)
+    zipped = site.root / "packed.zip"
+    zipped.write_bytes(b"PK\x03\x04" + bytes(64 << 10))
+    await page.pick(zipped)
+    line = await page.until("document.getElementById('iso-what').textContent.includes('unpacked first') && document.getElementById('iso-what').textContent", 10)
+    check("a file that is no disc image says what to choose", bool(line) and ".iso" in line and "volume descriptor" not in line, str(line))
+    await page.pick(a.iso)
+    await page.until("document.getElementById('iso-what').className.includes('ok')", 10)
     if a.other_iso:
         await page.pick(a.other_iso)
         line = await page.until("document.getElementById('iso-what').className.includes('warn') && document.getElementById('iso-what').textContent", 10)
@@ -1216,6 +1247,17 @@ async def tests(a, site, base, page):
         check("and the client is not fetched", fetched is False, str(fetched))
     finally:
         await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=nosimd["identifier"])
+    # one with WebAssembly turned off altogether (Safari's Lockdown Mode)
+    wasm_told = "(document.querySelector('#notices .notice[data-key=\"problem:wasm\"] .text') || {}).textContent || ''"
+    nowasm = await page.call("Page.addScriptToEvaluateOnNewDocument", source="delete globalThis.WebAssembly;")
+    try:
+        await page.call("Page.navigate", url=base + q)
+        text = await page.until(wasm_told, 15) or ""
+        check("a browser with WebAssembly turned off is told so", "WebAssembly turned off" in text and "Lockdown Mode" in text, text)
+        shown = await page.js(notices) or ""
+        check("and shown no page error for it", "problem:page" not in shown, shown)
+    finally:
+        await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=nowasm["identifier"])
     opened = await page.open(base + q)
     keys = await page.js(notices) or ""
     fetched = await page.js("performance.getEntriesByType('resource').some((e) => e.name.endsWith('eqoa_bg.wasm'))")
@@ -1244,7 +1286,9 @@ async def main(a):
     tmp.mkdir(exist_ok=True)
     flags = [shutil.which("chromium") or "chromium", "--headless=new", f"--user-data-dir={prof}", f"--remote-debugging-port={a.port}",
              "--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "--use-angle=vulkan", "--enable-features=Vulkan",
-             "--ignore-gpu-blocklist", "--enable-gpu", "about:blank"]
+             "--ignore-gpu-blocklist", "--enable-gpu",
+             # the stops played here are tests': none of their reports goes to the live report server
+             "--host-resolver-rules=MAP eqoaclassic.com ~NOTFOUND", "about:blank"]
     env = dict(os.environ, TMPDIR=str(tmp), DBUS_SESSION_BUS_ADDRESS="disabled:")
     proc = subprocess.Popen(flags, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

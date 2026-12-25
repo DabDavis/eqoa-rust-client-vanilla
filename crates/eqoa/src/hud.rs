@@ -89,6 +89,9 @@ pub struct HudState {
     /// The faction tracker (`factiontrack`), while it is up: drawn above the
     /// DPS meter (or the chat box), under the quest tracker.
     pub faction: Option<crate::factiontrack::Shown>,
+    /// The player has mail, or the HUD is being moved: the mail icon at the
+    /// bottom right (`mailicon`).
+    pub mail: bool,
     /// `m_selfId` and `m_target`.
     pub self_id: Option<u32>,
     pub target: u32,
@@ -997,6 +1000,9 @@ impl Hud {
             vui.blit_bar(ui, &wide("Settings"), [1.0; 4], at, 25, 26, 94, 3, 1.0, 0, true);
             self.note(ui, [at[0], at[1], at[0] + 94, at[1] + 25], Pick::Settings);
             crate::hudlayout::end(ui.ui, mark);
+        }
+        if s.mail {
+            crate::mailicon::draw(vui, ui);
         }
         // the member's icon under the mouse named, over the rest of the HUD,
         // at the group's place (or the target box's) but not counted in it

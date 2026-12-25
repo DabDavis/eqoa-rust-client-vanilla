@@ -129,6 +129,13 @@ or a browser (each described where it lives below):
   left stick and hold **X** (the bottom face button) to drag. Press **L3** again
   to resume ordinary button actions. Mouse and touch also work.
   **Extended → HUD → Action Bars → Spell Bar Size** also scales the spell stack.
+- **The mail icon** (the owner's of 2026-12-25, "lets add a mail icon to hud
+  bottom right if player has mail"; `mailicon.rs`): on a server that says what
+  is in the player's box (go-eqoa-server's 0x7E89: the unread grams and those
+  still carrying something to take), the game's own red envelope at the bottom
+  right while either is above 0, over the chat box and the PC interface's
+  Settings and bars and clear of the touch pad (`hudlayout::stack_mail`).
+  `/hud` moves and sizes it as any piece; a click on it is the world's.
 - **Target of Target**. Turn it on under **Extended → HUD → Target** to
   see the name and health of whoever your selected target is targeting.
   Use **Move HUD** to position the bar and drag a corner to scale it from
@@ -1476,7 +1483,7 @@ or a browser (each described where it lives below):
   Move HUD, or `/hud`, outlines every HUD piece drawn (the frame with the
   compass and gauges, the group or raid, the pet, the target, the minimap, the
   quest tracker, the DPS meter, the faction tracker, the effects, the chat box, the breath gauge,
-  the quick bars) once the menu is left, with a bar at the top (Lock, Reset);
+  the quick bars, the mail icon) once the menu is left, with a bar at the top (Lock, Reset);
   the mouse's left button or a finger drags a piece. Locked, every click on
   the HUD is the game's as ever. A piece is kept per window (`hud.opt`) and per account (see Options per account) as a
   distance from the screen's side nearest it (left, middle, right; top,

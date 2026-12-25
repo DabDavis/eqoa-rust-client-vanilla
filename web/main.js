@@ -167,12 +167,17 @@ window.eqoaRumble = (strong, weak, ms, pads) => {
 // could not compile it: it is told which browsers run the game, not shown a
 // compile error, and the client is not fetched. The probe is
 // wasm-feature-detect's, a function returning an i8x16.popcnt of a splat.
-const SIMD = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+// A browser with WebAssembly turned off altogether (Lockdown Mode, a strict
+// security setting) has no `WebAssembly`: told so, not shown the
+// ReferenceError (crash reports of 2026-12).
+const WASM = typeof WebAssembly === 'object';
+const SIMD = WASM && WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
 const NO_SIMD = 'This browser cannot run the game: its WebAssembly has no SIMD. The game runs in Safari 16.4 or later (on an iPhone or iPad, iOS 16.4 or later) and in a current Chrome, Edge or Firefox.';
+const NO_WASM = 'This browser has WebAssembly turned off, which the game needs. Lockdown Mode on an iPhone, iPad or Mac does this (turn it off for this site), and so can a browser\'s strict security setting. The downloaded game works too.';
 
 // The client's wasm, compiled once: the page runs it, and so does the worker
 // that unpacks CLIENT off the disc (unpack.js), from the same compiled module.
-const wasmModule = !SIMD ? Promise.reject(new Error(NO_SIMD)) : fetch(new URL('eqoa_bg.wasm', import.meta.url)).then((r) => {
+const wasmModule = !SIMD ? Promise.reject(new Error(WASM ? NO_SIMD : NO_WASM)) : fetch(new URL('eqoa_bg.wasm', import.meta.url)).then((r) => {
   if (!r.ok) throw new Error(`the client did not load (${r.status})`);
   return (r.headers.get('Content-Type') || '').startsWith('application/wasm')
     ? WebAssembly.compileStreaming(r)
@@ -1502,8 +1507,8 @@ ready.then((wasm) => {
   status('ready');
 }).catch((e) => {
   if (!SIMD) {
-    status('this browser cannot run the game: no WebAssembly SIMD');
-    problem('simd', NO_SIMD);
+    status(`this browser cannot run the game: no WebAssembly${WASM ? ' SIMD' : ''}`);
+    problem(WASM ? 'simd' : 'wasm', WASM ? NO_SIMD : NO_WASM);
     return;
   }
   status('could not load the client: ' + e);

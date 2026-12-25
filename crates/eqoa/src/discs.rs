@@ -61,6 +61,45 @@ pub fn describe(boot: Option<&str>) -> (bool, String) {
     }
 }
 
+/// A page's read of the disc image refused (`why`, the browser's words), in
+/// a player's words where the browser can no longer read the file it was
+/// given: moved or changed since it was picked, or on a drive or a synced
+/// folder that went away (NotReadableError, NotFoundError).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn read_error(why: String) -> String {
+    if why.contains("NotReadableError") || why.contains("NotFoundError") {
+        return format!("The browser can no longer read your disc image: it was moved, renamed or changed, or is on a drive or cloud folder that went away. Reload the page and choose it again, best from a folder on this computer. ({why})");
+    }
+    why
+}
+
+/// Why a page could not open a picked file as a disc image, in a player's
+/// words. A file with no ISO 9660 descriptor is most often an archive still
+/// packed, or no disc image at all (a report of 2026-12-25: four tries of
+/// one file, each answered "no ISO 9660 primary volume descriptor"). A read
+/// the browser refused is in a player's words already (`read_error`).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn open_error(e: &iso::Error) -> String {
+    match e {
+        iso::Error::NotIso => "This file is not a disc image the game can read. Choose your EverQuest Online Adventures: Frontiers .iso; a .zip, .7z or .rar has to be unpacked first.".into(),
+        iso::Error::Io(x) if x.kind() == std::io::ErrorKind::Other => x.to_string(),
+        e => format!("not an EQOA disc image: {e}"),
+    }
+}
+
+/// `why` a file would not read, said as the image (`len` bytes) cut short
+/// where the image ends before the file does, as a copy that stopped early
+/// leaves it: a player who started past `cut_short`'s warning saw only "the
+/// world could not be read: ... unexpected end of file" (crash reports of
+/// 2026-12). A file that reads anyway is never failed for it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn cut_why(len: u64, e: &iso::Entry, why: String) -> String {
+    if e.lba as u64 * iso::SECTOR + e.size as u64 <= len {
+        return why;
+    }
+    format!("{why}: your disc image is cut short (a dump or a copy that stopped early) and this file is incomplete in it. Dump or copy the disc again.")
+}
+
 /// What to tell a player whose image is cut short, by a dump or a copy that
 /// stopped early: `len` its bytes, `entries` the disc's files, `volume` the
 /// size its descriptor gives. A read past the end gets nothing, so the game
@@ -558,6 +597,57 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    /// Why a file past the image's end would not read says the image is cut
+    /// short; one ending on its last byte says only its own error.
+    #[test]
+    fn a_file_past_the_images_end_says_so() {
+        let e = iso::Entry { path: "DATA/TUNARIA.ESF".into(), lba: 10, size: 4096 };
+        let end = 10 * iso::SECTOR + 4096;
+        let why = "DATA/TUNARIA.ESF: reading the container: unexpected end of file".to_string();
+        assert_eq!(super::cut_why(end, &e, why.clone()), why, "the control: all there");
+        let said = super::cut_why(end - 1, &e, why.clone());
+        assert!(said.starts_with(&why) && said.contains("your disc image is cut short"), "{said}");
+    }
+
+    /// A file the browser lost says so; any other failure is left as it was.
+    #[test]
+    fn a_disc_the_browser_lost_says_to_choose_it_again() {
+        let lost = "JsValue(NotReadableError: The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.)";
+        let said = super::read_error(lost.to_string());
+        assert!(said.starts_with("The browser can no longer read your disc image") && said.ends_with(&format!("({lost})")), "{said}");
+        assert_eq!(super::read_error("JsValue(RangeError: Array buffer allocation failed)".into()), "JsValue(RangeError: Array buffer allocation failed)", "the control");
+    }
+
+    /// A picked file that is no disc image says what to choose; a read the
+    /// browser refused keeps its own words.
+    #[test]
+    fn a_file_that_is_no_image_says_what_to_choose() {
+        let mut zip = vec![0u8; 40 * 2048];
+        zip[..4].copy_from_slice(b"PK\x03\x04");
+        let e = iso::list(&mut Bytes(zip)).unwrap_err();
+        let said = super::open_error(&e);
+        assert!(said.contains(".iso") && said.contains("unpacked first") && !said.contains("volume descriptor"), "{said}");
+        let lost = iso::Error::Io(std::io::Error::other("The browser can no longer read your disc image"));
+        assert_eq!(super::open_error(&lost), "The browser can no longer read your disc image");
+        assert_eq!(super::open_error(&iso::Error::BlockSize(2352)), "not an EQOA disc image: unsupported logical block size 2352", "the control");
+    }
+
+    /// An image's bytes in memory.
+    struct Bytes(Vec<u8>);
+
+    impl iso::Source for Bytes {
+        fn size(&mut self) -> std::io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let at = off as usize;
+            let part = self.0.get(at..at + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            buf.copy_from_slice(part);
+            Ok(())
+        }
+    }
+
     use super::*;
 
     const CNF: &[u8] = b"BOOT2 = cdrom0:\\SLUS_207.44;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n";
