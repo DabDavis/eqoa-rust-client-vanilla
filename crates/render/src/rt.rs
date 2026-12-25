@@ -653,10 +653,15 @@ pub(crate) struct Uniform {
     /// Light Shadows traced (`sunrt.wgsl`'s `rt_lamp`, `Sun::draw` sets
     /// it): x 1 while they are, y the lights (a bit each, in the order the
     /// receivers take them: `lit::listed`) inside a model's box, whose rays
-    /// only the zones' groups stop ([`STILL`]); z Traced Reflections' debug
+    /// only the zones' groups stop ([`STILL`]; a fixed light's, all but the
+    /// models [`ROUND`] one), and bit 16 [`near_personal`];
+    /// z Traced Reflections' debug
     /// view; w 1 where Traced Light made the fixed lamps' shadows last frame
     /// (`rtgi`, `gi.wgsl`'s `gi_lamps_at`)
     pub lamps: [u32; 4],
+    /// The player's own body under the personal light (`own`)
+    pub own: [f32; 4],
+    pub own_box: [f32; 4],
 }
 
 /// The instances' masks: the zones' groups (still and moving members), and
@@ -664,6 +669,66 @@ pub(crate) struct Uniform {
 /// (`sunrt.wgsl`'s `rt_lamp`).
 pub(crate) const STILL: u8 = 1;
 pub(crate) const MODELS: u8 = 2;
+/// A model's instead of [`MODELS`]: the body under the personal light
+/// (`lightshadow::under_personal`), and any other model whose own box holds
+/// that light, which casts nothing for it. Every other ray meets them all.
+pub(crate) const OWN: u8 = 4;
+pub(crate) const HOLDS: u8 = 8;
+/// Any of the three moved up by this many bits: a model whose own box holds
+/// a fixed light too, left out of such a light's rays.
+pub(crate) const ROUND: u8 = 3;
+
+/// In `Uniform::lamps`' y, over the lights' bits (`lit::MAX_LIGHTS`) and
+/// [`near_personal`]'s: no ray may ask for a near face turned to the light.
+pub(crate) const NO_FACES: u32 = 1 << 17;
+
+/// Whether rays on `backend` heed `RAY_FLAG_CULL_FRONT_FACING`. naga 30 writes
+/// no culling of faces for Metal: there a thin thing's own underside would
+/// answer that ray and shadow its top, so none is sent and a near hit counts
+/// for nothing alone.
+fn culls_faces(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::Metal
+}
+
+/// The personal light where the frame has one (`lit::listed`'s first).
+fn personal(view: &View) -> Option<glam::Vec3> {
+    view.point.filter(|p| p.1 > 0.0).map(|p| p.0)
+}
+
+/// `m`'s instances' mask, the personal light at `at`, the frame's fixed
+/// lights at `fixed`.
+fn model_mask(m: &GpuModel, at: Option<glam::Vec3>, fixed: &[glam::Vec3]) -> u8 {
+    let mask = match at {
+        Some(at) if crate::lightshadow::under_personal(m, at) => OWN,
+        Some(at) if m.holds(at) => HOLDS,
+        _ => MODELS,
+    };
+    if fixed.iter().any(|&f| m.holds(f)) { mask << ROUND } else { mask }
+}
+
+/// Whether a model that casts for the personal light comes within 0.5 of it
+/// (`sunrt.wgsl`'s `RT_LAMP_NEAR`, where every other ray to a light ends).
+pub(crate) fn near_personal(view: &View, items: &[Draw]) -> bool {
+    let Some(at) = personal(view) else { return false };
+    items.iter().any(|i| {
+        let Draw::Model(m) = i else { return false };
+        // (a body's box as its pose has it, else the widest it may take)
+        m.casts && m.visible && m.posed_box().or(m.world.get()).is_none_or(|(lo, hi)| (at.clamp(lo, hi) - at).length() < 0.55) && model_mask(m, Some(at), &[]) == MODELS
+    })
+}
+
+/// How the player's own body casts for the personal light (`sunrt.wgsl`'s
+/// `rt_own`): x 0 no body under it, 1 as it stands, 2 as one standing round
+/// it (`lightshadow::own_cast`: its feet less the eye, the height it casts
+/// from, its own); and its footprint less the eye, as its pose has it.
+pub(crate) fn own(view: &View, items: &[Draw]) -> ([f32; 4], [f32; 4]) {
+    let Some(at) = personal(view) else { return Default::default() };
+    let bodies: Vec<&GpuModel> = items.iter().filter_map(|i| if let Draw::Model(m) = i { Some(*m) } else { None }).filter(|m| m.casts && m.visible && crate::lightshadow::under_personal(m, at)).collect();
+    let Some((lo, hi)) = bodies.iter().filter_map(|m| m.posed_box().or(m.core.get())).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return Default::default() };
+    let cast = crate::lightshadow::own_cast(at, bodies.iter().filter_map(|m| m.core.get()));
+    let (lo, hi) = (lo - view.eye, hi - view.eye);
+    (cast.map_or([1.0, 0.0, 0.0, 0.0], |(feet, over, height)| [2.0, feet - view.eye.y, over, height]), [lo.x, lo.z, hi.x, hi.z])
+}
 
 /// An entry of the cutouts' table (`sunrt.wgsl`'s `RtGeo`): in the look
 /// test every geometry has one, for its colour at a bounce.
@@ -938,9 +1003,9 @@ struct Movers {
     /// the buffer, its bind group (the pass's group 1) and the vertices it
     /// has room for
     buf: Option<(wgpu::Buffer, wgpu::BindGroup, u32)>,
-    /// the bottom level and its geometries' (vertices, indices), made again
-    /// when they change
-    blas: Option<(wgpu::Blas, Vec<(u32, u32, bool)>)>,
+    /// the bottom levels, one a mask (`MASKED`), and their geometries'
+    /// (vertices, indices), made again when they change
+    blas: [Option<(wgpu::Blas, Vec<(u32, u32, bool)>)>; 6],
     /// the cutouts' table entries of its geometries, and where they are
     entries: Vec<Geo>,
     table: Option<(u32, u32)>,
@@ -950,6 +1015,10 @@ struct Movers {
     /// pass's group 2) and its size
     places: Option<(wgpu::Buffer, wgpu::BindGroup, u64)>,
 }
+
+/// The posed models' masks, in the order their geometries lie: a mask is an
+/// instance's, so each has its own bottom level.
+const MASKED: [u8; 6] = [MODELS, OWN, HOLDS, MODELS << ROUND, OWN << ROUND, HOLDS << ROUND];
 
 /// What the last frame traced through: the top level's instances, the
 /// bottom levels built (or updated) and the models posed.
@@ -985,6 +1054,9 @@ struct Kept {
 /// Ray Tracing is on).
 pub(crate) struct Rt {
     device: wgpu::Device,
+    /// whether a ray can leave out the faces turned to the light
+    /// ([`culls_faces`]); else `Uniform::lamps`' y has [`NO_FACES`]
+    pub(crate) faces: bool,
     pub(crate) tlas: RefCell<wgpu::Tlas>,
     pub(crate) geo: wgpu::Buffer,
     pub(crate) uv: wgpu::Buffer,
@@ -1072,6 +1144,7 @@ impl Rt {
         let pools = Pools { geo: Spans::new(geometries()), uv: Spans::new(UV_TRIANGLES), masks: Spans::new(MASKS), held: Default::default(), writes: Vec::new(), said_full: false };
         Some(Rt {
             device: device.clone(),
+            faces: culls_faces(crate::device_info(device).backend),
             tlas: RefCell::new(tlas),
             geo,
             uv,
@@ -1316,7 +1389,12 @@ impl Rt {
         }
         // the skinned ones posed, every instance placed, into the movers'
         // buffer: each one's first vertex there, and its instances
-        let posing: Vec<&GpuModel> = models.iter().copied().filter(|m| m.rt.borrow().as_ref().is_some_and(|x| x.posed.is_some())).collect();
+        // (those of a mask together, `MASKED`)
+        let lamp = personal(view);
+        let fixed: Vec<glam::Vec3> = view.lights.iter().flat_map(|l| l.as_slice()).filter(|l| l.fixed).map(|l| l.at).collect();
+        let mut posing: Vec<(usize, &GpuModel)> = models.iter().copied().filter(|m| m.rt.borrow().as_ref().is_some_and(|x| x.posed.is_some())).map(|m| (MASKED.iter().position(|&k| k == model_mask(m, lamp, &fixed)).unwrap_or(0), m)).collect();
+        posing.sort_by_key(|&(k, _)| k);
+        let (parts, posing): (Vec<usize>, Vec<&GpuModel>) = posing.into_iter().unzip();
         let mut firsts: Vec<(u32, u32)> = Vec::with_capacity(posing.len());
         let mut total = 0u32;
         for m in &posing {
@@ -1384,16 +1462,16 @@ impl Rt {
                 traced.posed += 1;
             }
         }
-        // the movers' bottom level: a geometry an instance and batch, made
+        // the movers' bottom levels: a geometry an instance and batch, made
         // again where they are not the last frame's
-        let mut shapes: Vec<(u32, u32, bool)> = Vec::new();
+        let mut shapes: [Vec<(u32, u32, bool)>; 6] = Default::default();
         let mut entries: Vec<Geo> = Vec::new();
-        for (m, &(_, n)) in posing.iter().zip(&firsts) {
+        for ((m, &(_, n)), &part) in posing.iter().zip(&firsts).zip(&parts) {
             let rt = m.rt.borrow();
             let x = rt.as_ref().expect("filtered");
             let p = x.posed.as_ref().expect("filtered");
             for _ in 0..n {
-                shapes.extend(x.batches.iter().zip(&x.geos).map(|(&b, g)| (p.vertices, m.batches[b].1, g.mask == !0)));
+                shapes[part].extend(x.batches.iter().zip(&x.geos).map(|(&b, g)| (p.vertices, m.batches[b].1, g.mask == !0)));
                 entries.extend_from_slice(&x.geos);
             }
         }
@@ -1422,13 +1500,19 @@ impl Rt {
             }
             movers.entries = entries;
         }
-        if shapes.is_empty() {
-            movers.blas = None;
-        } else if movers.blas.as_ref().is_none_or(|(_, s)| *s != shapes) {
-            let sizes: Vec<_> = shapes.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect();
-            movers.blas = Some((r.rt_device_blas(&self.device, &sizes, true), shapes.clone()));
+        let mover_sizes = shapes.each_ref().map(|s| s.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect::<Vec<_>>());
+        // where each one's table entries start
+        let mut starts = [0u32; 6];
+        for k in 1..6 {
+            starts[k] = starts[k - 1] + shapes[k - 1].len() as u32;
         }
-        let mover_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = shapes.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect();
+        for ((blas, shapes), sizes) in movers.blas.iter_mut().zip(shapes).zip(&mover_sizes) {
+            if shapes.is_empty() {
+                *blas = None;
+            } else if blas.as_ref().is_none_or(|(_, s)| *s != shapes) {
+                *blas = Some((r.rt_device_blas(&self.device, sizes, true), shapes));
+            }
+        }
         // the bottom levels to build: the new groups' members, the models
         // not yet built and every posed one
         {
@@ -1495,10 +1579,11 @@ impl Rt {
                 entries.push(wgpu::BlasBuildEntry { blas, geometry: wgpu::BlasGeometries::TriangleGeometries(geometry) });
             }
             // the movers', every frame
-            if let (Some((blas, _)), Some((buf, _, _))) = (movers.blas.as_ref(), movers.buf.as_ref()) {
-                let mut geometry = Vec::with_capacity(mover_sizes.len());
-                let mut sizes = mover_sizes.iter();
-                for ((m, &(first, n)), rt) in posing.iter().zip(&firsts).zip(&posed_rts) {
+            for (part, blas) in movers.blas.iter().enumerate() {
+                let (Some((blas, _)), Some((buf, _, _))) = (blas, movers.buf.as_ref()) else { continue };
+                let mut geometry = Vec::with_capacity(mover_sizes[part].len());
+                let mut sizes = mover_sizes[part].iter();
+                for (((m, &(first, n)), rt), _) in posing.iter().zip(&firsts).zip(&posed_rts).zip(&parts).filter(|(_, k)| **k == part) {
                     let x = rt.as_ref().expect("filtered");
                     let vertices = x.posed.as_ref().expect("filtered").vertices;
                     for k in 0..n {
@@ -1559,13 +1644,16 @@ impl Rt {
             for (m, rt) in models.iter().zip(&model_rts) {
                 let Some(blas) = rt.as_ref().and_then(|x| x.blas.as_ref()) else { continue };
                 let custom = rt.as_ref().map_or(NONE, |x| x.custom);
+                let mask = model_mask(m, lamp, &fixed);
                 for mat in m.mats.borrow().iter().take(m.instance_count as usize) {
-                    put(&mut *tlas, &mut n, blas, place(mat), custom, MODELS);
+                    put(&mut *tlas, &mut n, blas, place(mat), custom, mask);
                 }
             }
             // the movers, placed already
-            if let Some((blas, _)) = movers.blas.as_ref() {
-                put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0), MODELS);
+            for ((blas, start), mask) in movers.blas.iter().zip(starts).zip(MASKED) {
+                if let Some((blas, _)) = blas {
+                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask);
+                }
             }
             for k in n..kept.used {
                 tlas[k as usize] = None;
@@ -1786,6 +1874,16 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ray that asks for a face turned to the light goes only where the
+    /// shader's culling of faces is written, and its bit is no light's.
+    #[test]
+    fn metal_sends_no_ray_for_near_faces() {
+        use wgpu::Backend::*;
+        assert!(!culls_faces(Metal) && culls_faces(Vulkan) && culls_faces(Dx12));
+        assert!(NO_FACES >= 1 << (crate::lit::MAX_LIGHTS + 1), "over the lights' bits and near_personal's");
+        assert!(include_str!("sunrt.wgsl").contains(&format!("RT_NO_FACES: u32 = {NO_FACES:#x}u")));
+    }
 
     /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's
     /// lamps, exposure ceiling and key and nothing else, the knobs alone

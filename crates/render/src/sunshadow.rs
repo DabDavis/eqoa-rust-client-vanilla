@@ -978,7 +978,11 @@ impl Sun {
             if lamps {
                 // the fixed lamps' shadows Traced Light made last frame (`rtgi`)
                 let made = rt.gi.as_ref().is_some_and(|g| g.lamps_made());
-                u.lamps = [1, inside, 0, made as u32];
+                u.lamps = [1, inside | (rt::near_personal(view, items) as u32) << 16, 0, made as u32];
+                (u.own, u.own_box) = rt::own(view, items);
+            }
+            if !rt.faces {
+                u.lamps[1] |= rt::NO_FACES;
             }
             // Traced Reflections' debug view (`rt::reflect_debug`)
             u.lamps[2] = rt::reflect_debug();
@@ -1130,22 +1134,26 @@ impl Sun {
 }
 
 /// The frame's lights (a bit each, in the order the receivers take them:
-/// `lit::listed`) inside a drawn model's box, whose traced shadows the
-/// zones' groups alone cast (`rt::Uniform::lamps`): a spell's light in its
-/// target, a big body's lantern, a lamp model's flame; as Light Shadows'
-/// maps leave out a body that holds its light.
+/// `lit::listed`) inside a drawn model's box (`rt::Uniform::lamps`). A
+/// light of the moment's (a spell's in its target, a held weapon's glow),
+/// in the box a body may move in: the zones' groups alone shadow it, as in
+/// Light Shadows' maps. A fixed light's (a lamp model's flame), in the
+/// model's own box: only such models (`rt::ROUND`) cast nothing for it, as
+/// the maps leave out a body that holds its light; in the box a body may
+/// move in, a fire near anyone lost every model's shadow. Never the personal light,
+/// which every body but the one under it shadows (`rt::own`).
 fn lamps_inside(view: &View, items: &[Draw]) -> u32 {
     let Some(l) = view.lights.as_ref() else { return 0 };
-    let boxes: Vec<(Vec3, Vec3)> = items
+    let boxes: Vec<(&crate::GpuModel, (Vec3, Vec3))> = items
         .iter()
         .filter_map(|i| match i {
-            Draw::Model(m) if m.casts && m.visible => m.world.get(),
+            Draw::Model(m) if m.casts && m.visible => m.world.get().map(|b| (*m, b)),
             _ => None,
         })
         .collect();
     let mut inside = 0u32;
     for (j, p) in lit::listed(view.point, l).as_slice().iter().enumerate().take(32) {
-        if boxes.iter().any(|&(lo, hi)| p.at.cmpge(lo).all() && p.at.cmple(hi).all()) {
+        if p.key != lit::PERSONAL_KEY && boxes.iter().any(|&(m, (lo, hi))| if p.fixed { m.holds(p.at) } else { p.at.cmpge(lo).all() && p.at.cmple(hi).all() }) {
             inside |= 1 << j;
         }
     }

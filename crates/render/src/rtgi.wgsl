@@ -632,7 +632,8 @@ fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         let phi = 2.0 * PI * rand();
         let v = to + b[0] * (r * cos(phi)) + b[1] * (r * sin(phi));
         let dist = length(v);
-        let mask = select(0xFFu, 1u, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
+        // (a fixed lamp in a model's box: all but such models, `rt::ROUND`)
+        let mask = select(0xFFu, 0x0Fu, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
         var seen = 1.0;
         let reach = dist - LAMP_NEAR;
         if (reach > 0.02 && lamp_blocked(x, v / dist, reach, mask)) {

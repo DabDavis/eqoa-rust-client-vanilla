@@ -311,11 +311,7 @@ fn gi_sun(i: LitOut, x: vec3<f32>, n: vec3<f32>) -> f32 {
     if (d >= sun.params.z) {
         return 1.0;
     }
-    var t = rt_trace(x, l, 0.01, sun.params.w);
-    if (t >= 0.0 && t < RT_NEAR) {
-        t = rt_trace(x, l, RT_NEAR, sun.params.w);
-    }
-    if (t < 0.0) {
+    if (!rt_sun_stopped(i, x, l)) {
         return 1.0;
     }
     return smoothstep(sun.params.y, sun.params.z, d);
