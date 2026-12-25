@@ -4574,7 +4574,7 @@ impl App {
             return false;
         }
         #[cfg(target_arch = "wasm32")]
-        match crate::web::remake() {
+        match crate::web::remake(self.gfx.as_ref().map(|g| &g.device)) {
             // the browser's answer to come: the game goes on, drawing nothing
             None => true,
             Some(Ok(p)) => {

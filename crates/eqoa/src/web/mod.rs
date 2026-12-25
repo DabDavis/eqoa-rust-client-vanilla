@@ -1052,7 +1052,14 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
 /// canvas (`fresh_canvas`), kept for the rest of the page's life; on WebGL2,
 /// WebGL2 again (once the browser gives its context back, if it took it),
 /// then on a fresh canvas.
-pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
+///
+/// `old`, the lost device: on WebGPU it is destroyed at the first ask. A page
+/// keeps a device dropped, and all made on it, until its garbage collector
+/// comes by (wgpu's WebGPU backend destroys nothing on a drop), and a new one
+/// made beside it ran out of graphics memory at once (Firefox's and Chrome's
+/// crash reports of 2026-12: "out of graphics memory", "E_OUTOFMEMORY" within
+/// seconds of a recovery). WebGL2's objects go with the old context's.
+pub fn remake(old: Option<&wgpu::Device>) -> Option<Result<viewer::PendingGfx, String>> {
     let asked = REMAKE.with(|r| {
         let mut r = r.borrow_mut();
         match std::mem::replace(&mut *r, Remake::Asking) {
@@ -1072,6 +1079,9 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
     let backend = BACKEND.with(std::cell::Cell::get).unwrap_or(wgpu::Backend::BrowserWebGpu);
     // a page on WebGPU that goes on to WebGL2 says so
     let webgpu = backend != wgpu::Backend::Gl;
+    if webgpu && let Some(d) = old {
+        d.destroy();
+    }
     status(&format!("graphics: the device was lost ({}): asking the browser for a new one", crate::gpulost::why()));
     wasm_bindgen_futures::spawn_local(async move {
         let r = async {
