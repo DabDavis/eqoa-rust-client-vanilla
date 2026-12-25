@@ -94,15 +94,18 @@ pub enum Piece {
     HitRow,
     /// Combat Text's right row, what lands on the player.
     TakenRow,
+    /// The mail icon (`mailicon`), at the lowest free spot of the right edge
+    /// until placed (`stack_mail`); a click there in play goes through.
+    Mail,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 27] = [
+pub const PIECES: [Piece; 28] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
     Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
-    Piece::HitRow, Piece::TakenRow,
+    Piece::HitRow, Piece::TakenRow, Piece::Mail,
 ];
 const N: usize = PIECES.len();
 
@@ -159,9 +162,9 @@ impl Piece {
     }
 
     /// A piece that is only drawn over the world, never clicked: a click on
-    /// it in play is the world's (Combat Text's rows).
+    /// it in play is the world's (Combat Text's rows, the mail icon).
     pub fn clicks_through(self) -> bool {
-        matches!(self, Piece::HitRow | Piece::TakenRow)
+        matches!(self, Piece::HitRow | Piece::TakenRow | Piece::Mail)
     }
 
     fn index(self) -> usize {
@@ -198,6 +201,7 @@ impl Piece {
             Piece::MapTooltip => "maptip",
             Piece::HitRow => "combat-out",
             Piece::TakenRow => "combat-in",
+            Piece::Mail => "mail",
         }
     }
 
@@ -231,6 +235,7 @@ impl Piece {
             Piece::MapTooltip => "Map Tooltip",
             Piece::HitRow => "Your Hits",
             Piece::TakenRow => "Hits on You",
+            Piece::Mail => "Mail",
         }
     }
 
@@ -243,7 +248,7 @@ impl Piece {
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
             Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
-            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar => (Edge::End, Edge::End),
+            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
             Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
@@ -512,6 +517,9 @@ struct State {
     /// How far the Controller's unplaced pet bar is down for the group over it
     /// (`stack_pet`), screen pixels.
     pet_stack: f32,
+    /// How far the unplaced mail icon goes from the corner (`stack_mail`),
+    /// screen pixels.
+    mail_stack: [f32; 2],
 }
 
 thread_local! {
@@ -619,6 +627,54 @@ pub fn stack_pet(down: i32, pet: [i32; 4], group: [f32; 4], b: Beyond) {
     });
 }
 
+/// What the mail icon keeps off: the pieces that stand in play. Not the ones
+/// that come and go over them (a window, a tooltip, Combat Text's numbers).
+const MAIL_KEEPS_OFF: [Piece; 21] = [
+    Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+    Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
+    Piece::EquipmentBar, Piece::Stats,
+];
+
+/// Where the mail icon goes while the player has not placed it: from
+/// `natural`, its corner (drawing coordinates), to the lowest spot clear of
+/// the pieces as the last frame drew them and of `pads` (the touch screen's
+/// controls, frame pixels), on screen `b`.
+pub fn stack_mail(natural: [i32; 4], b: Beyond, pads: &[[f32; 4]]) {
+    let (_, offset) = anchor(Piece::Mail, b);
+    let k = scale(Piece::Mail, b);
+    let at = |x: i32, y: i32| k.point([x as f32 + offset[0], y as f32 + offset[1]]);
+    let (a, z) = (at(natural[0], natural[1]), at(natural[2], natural[3]));
+    with(|s| {
+        let taken: Vec<[f32; 4]> = MAIL_KEEPS_OFF.iter().filter_map(|p| s.drawn[p.index()]).chain(pads.iter().copied()).collect();
+        s.mail_stack = free_spot([a[0], a[1], z[0], z[1]], &taken, b.screen());
+    });
+}
+
+/// How far `r` moves to be clear of `taken`: up its column past what covers
+/// it, and a column further left where that column is taken up to the
+/// screen's middle. Nowhere free, it stays.
+fn free_spot(r: [f32; 4], taken: &[[f32; 4]], screen: [f32; 4]) -> [f32; 2] {
+    const GAP: f32 = 4.0;
+    let (w, h) = (r[2] - r[0], r[3] - r[1]);
+    let middle = (screen[1] + screen[3]) * 0.5;
+    let mut x = r[0];
+    while w > 0.0 && x >= screen[0] {
+        let mut y = r[1];
+        while y >= middle {
+            // the highest top of what meets it here
+            let over = taken.iter().filter(|o| o[0] < x + w + GAP && o[2] > x - GAP && o[1] < y + h + GAP && o[3] > y - GAP).map(|o| o[1]).reduce(f32::min);
+            match over {
+                None => return [(x - r[0]).round(), (y - r[1]).round()],
+                // always up: a sum rounded back onto the top would not end
+                Some(top) => y = (top - GAP - h).min(y - 1.0),
+            }
+        }
+        x -= w + GAP;
+    }
+    [0.0; 2]
+}
+
 /// How far `piece` is drawn from where the game puts it now, on screen `b`:
 /// its place's, kept on the screen by where it was last drawn.
 pub fn shift(piece: Piece, b: Beyond) -> [f32; 2] {
@@ -628,6 +684,8 @@ pub fn shift(piece: Piece, b: Beyond) -> [f32; 2] {
 fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
     let raw = match s.layout.get(piece) {
         Some(at) => at.shift(piece, b),
+        // Over what is at the bottom right, on either interface (`stack_mail`).
+        None if piece == Piece::Mail => return s.mail_stack,
         None if s.read_for.is_some_and(|(_, pc)| pc) => match pc_offset(piece, b, &s.layout) {
             Some(offset) => offset,
             None if s.layout.percent[piece.index()] != 100 => [0.0; 2],
@@ -1056,8 +1114,10 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
         // The tooltip's zero is the screen corner. None follows the minimap.
-        // Nor the pet's while it is under the group: none goes back there.
-        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0);
+        // Nor the pet's while it is under the group: none goes back there. Nor
+        // the mail icon's while it is up off the corner, the same way.
+        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0)
+            || (d.piece == Piece::Mail && s.mail_stack != [0.0; 2]);
         let place = (to != [0.0; 2] || kept).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
     });
@@ -1438,7 +1498,10 @@ pub fn draw_moving(r: &mut crate::ui::UiRaster) {
         let label = if pins[piece.index()] { "Unpin" } else { "Pin" };
         let w = width(ui, label) + 8.0;
         let left = (at[2] - w).max(x + width(ui, piece.label()) + 3.0).clamp(-b.side, SCREEN_W + b.side - w);
-        let top = at[1].clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
+        // the mail icon is smaller than its Pin, which would cover it: its own
+        // goes over it
+        let over = if piece == Piece::Mail { TEXT_H + 5.0 } else { 0.0 };
+        let top = (at[1] - over).clamp(-b.top, SCREEN_H + b.top - TEXT_H - 5.0);
         let rect = [left, top, left + w, top + TEXT_H + 5.0];
         fill(ui, rect, BUTTON);
         words(ui, left + 4.0, top + 2.0, label, [1.0; 4]);
@@ -1574,6 +1637,56 @@ mod tests {
             reset();
         }
         crate::settings::testing::reset(false);
+        testing_reset();
+    }
+
+    /// The mail icon unplaced (`stack_mail`): in the corner with nothing
+    /// there, up past the chat box and a touch pad's control, a column left
+    /// where its own is taken to the screen's middle; placed, it stays put.
+    #[test]
+    fn the_unplaced_mail_icon_keeps_off_what_is_under_it() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let natural = crate::mailicon::natural();
+        let at = |b: Beyond| {
+            let [dx, dy] = shift(Piece::Mail, b);
+            let n = natural.map(|v| v as f32);
+            [n[0] + b.side + dx, n[1] + b.top + dy, n[2] + b.side + dx, n[3] + b.top + dy]
+        };
+        let drawn = |piece, r| {
+            frame_begin();
+            note(piece, r, [0.0; 2]);
+            frame_end();
+        };
+        for b in [FOUR, WIDE, TALL] {
+            stack_mail(natural, b, &[]);
+            assert_eq!(shift(Piece::Mail, b), [0.0; 2], "{b:?}: the corner");
+        }
+        let chat = [201.0, 331.0, 643.0, 449.0];
+        drawn(Piece::Chat, chat);
+        stack_mail(natural, FOUR, &[]);
+        let r = at(FOUR);
+        assert!(r[0] == natural[0] as f32 && r[3] <= chat[1] && r[3] > chat[1] - 8.0, "over the chat box: {r:?}");
+        let pad = [590.0, 270.0, 640.0, 330.0];
+        stack_mail(natural, FOUR, &[pad]);
+        let r = at(FOUR);
+        assert!(r[3] <= pad[1] && r[3] > pad[1] - 8.0, "and over the pad: {r:?}");
+        drawn(Piece::Chat, [600.0, 200.0, 640.0, 448.0]);
+        stack_mail(natural, FOUR, &[]);
+        let r = at(FOUR);
+        assert!(r[1] == natural[1] as f32 && r[2] <= 600.0 && r[2] > 560.0, "a column left: {r:?}");
+        // a window over it and Combat Text's numbers do not move it
+        for p in [Piece::TargetInfo, Piece::HitRow, Piece::MapTooltip] {
+            drawn(p, [0.0, 0.0, 640.0, 448.0]);
+            stack_mail(natural, FOUR, &[]);
+            assert_eq!(shift(Piece::Mail, FOUR), [0.0; 2], "{p:?}");
+        }
+        with(|s| s.layout.set(Piece::Mail, Some(Place { h: Edge::Middle, v: Edge::Middle, dx: 0.0, dy: 0.0 })));
+        let before = shift(Piece::Mail, FOUR);
+        drawn(Piece::Chat, chat);
+        stack_mail(natural, FOUR, &[pad]);
+        assert_eq!(shift(Piece::Mail, FOUR), before, "placed by the player");
         testing_reset();
     }
 

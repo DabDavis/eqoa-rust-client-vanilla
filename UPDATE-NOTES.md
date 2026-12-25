@@ -29,6 +29,14 @@ is put on the page by `.github/workflows/notes.yml`.
 - On an iPhone or Mac in Lockdown Mode, the page now says that it turns off
   something the game needs (turn it off for this site), not a code error.
 
+## 2026-12-25 · A mail icon
+
+- While you have mail, a red envelope shows at the bottom right of the screen:
+  a gram you have not read, or one with items or tunar still on it for you to
+  take. It goes away once you have read and taken them. It keeps clear of the
+  chat box, the bars and a phone's touch buttons, and /hud moves and resizes it.
+  It is there on servers that support it.
+
 ## 2026-12-25 · The map shows one plane at a time
 
 - In the Secret Zones, the map and the minimap now show only the plane you are

@@ -112,6 +112,7 @@ mod acctsettings;
 mod gear;
 mod gram;
 mod mailattach;
+mod mailicon;
 mod hideui;
 mod freecam;
 #[cfg(not(target_arch = "wasm32"))]

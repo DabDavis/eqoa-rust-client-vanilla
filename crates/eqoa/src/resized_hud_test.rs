@@ -648,3 +648,86 @@ fn offline_resized_hud_inputs_and_timed_chat() {
     world.frame(&mut p, wide);
     fade(&mut world, &mut p, wide, &out);
 }
+
+/// The mail icon (`mailicon`) on both interfaces, a touch screen's pad over
+/// it, a tall chat box and Move HUD: up at the right, clear of the pieces in
+/// play and of the pad, and gone with no mail.
+#[test]
+#[ignore = "manual real-disc offline GPU, the mail icon"]
+fn offline_mail_icon() {
+    use crate::settings;
+    let (lib, source, out) = offline_assets();
+    settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    let mut world = World::new(lib, &source, &mut p);
+    let mut pad = crate::touch::TouchPad::new(true);
+    let overlaps = |a: Rect, b: Rect| a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+    for (name, pc, touch, size) in [
+        ("mail-controller", false, false, (960, 540)),
+        ("mail-pc", true, false, (960, 540)),
+        ("mail-controller-4x3", false, false, (640, 480)),
+        ("mail-pc-4x3", true, false, (640, 480)),
+        ("mail-touch-landscape", false, true, (844, 390)),
+        ("mail-touch-portrait", false, true, (390, 844)),
+        ("mail-tall-chat", false, false, (960, 540)),
+    ] {
+        settings::set_ui_mode(pc).unwrap();
+        hudlayout::testing_reset();
+        if name == "mail-tall-chat" {
+            settings::set_client(settings::ClientOptions { chat_rows: 12, ..settings::client() });
+        }
+        pad.shown = touch;
+        let mut draw = |p: &mut Play| {
+            for _ in 0..4 {
+                world.frame(p, size);
+                p.draw_touch(world.renderer.ui.as_mut().unwrap(), &world.device, &world.queue, &mut pad, size);
+            }
+            world.pixels(p, size)
+        };
+        p.mail_status(&[1, 0, 0, 0, 0]);
+        draw(&mut p);
+        assert_eq!(hudlayout::drawn(Piece::Mail), None, "{name}: no mail, no icon");
+        p.mail_status(&[1, 1, 0, 0, 0]);
+        let image = draw(&mut p);
+        crate::texpack::write_png(&out.join(format!("{name}.png")), size.0, size.1, &image).unwrap();
+        let icon = rect(Piece::Mail);
+        let screen = Beyond::of(size).screen();
+        assert!(icon[0] >= screen[0] && icon[1] >= screen[1] && icon[2] <= screen[2] && icon[3] <= screen[3], "{name}: on the screen, {icon:?}");
+        assert!(icon[0] > (screen[0] + screen[2]) * 0.5, "{name}: at the right, {icon:?}");
+        assert!(icon[1] > (screen[1] + screen[3]) * 0.5, "{name}: low, {icon:?}");
+        for (piece, r) in hudlayout::drawn_all() {
+            let transient = piece.clicks_through() || matches!(piece, Piece::MapTooltip | Piece::TargetInfo | Piece::RaidPrompts | Piece::Focus);
+            assert!(transient || !overlaps(icon, r), "{name}: {piece:?} {r:?} under {icon:?}");
+        }
+        for r in crate::touch::covered() {
+            assert!(!overlaps(icon, r), "{name}: the pad {r:?} over {icon:?}");
+        }
+        assert_eq!(crate::touch::covered().is_empty(), !touch, "{name}");
+        eprintln!("{name}: icon {icon:?} on screen {screen:?}, pieces {:?}", hudlayout::drawn_all());
+    }
+    // Move HUD shows it with no mail, to be placed; a drag keeps it there
+    settings::set_ui_mode(true).unwrap();
+    hudlayout::testing_reset();
+    p.mail_status(&[1, 0, 0, 0, 0]);
+    let size = (960, 540);
+    hudlayout::set_unlocked(true);
+    for _ in 0..4 { world.frame(&mut p, size); }
+    let at = rect(Piece::Mail);
+    crate::texpack::write_png(&out.join("mail-move-hud.png"), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+    let from = in_rect(at, 0.5, 0.5);
+    assert!(p.hud_press(pixel(size, from), size), "its middle is its own, not its Pin's");
+    assert_eq!(hudlayout::dragged(), Some(Piece::Mail));
+    assert!(p.hud_drag(pixel(size, [from[0] - 150.0, from[1] - 100.0]), size));
+    assert!(p.hud_release());
+    for _ in 0..4 { world.frame(&mut p, size); }
+    let moved = rect(Piece::Mail);
+    assert!((moved[0] - (at[0] - 150.0)).abs() <= 1.0 && (moved[1] - (at[1] - 100.0)).abs() <= 1.0, "{at:?} -> {moved:?}");
+    hudlayout::set_unlocked(false);
+    p.mail_status(&[1, 1, 0, 0, 0]);
+    for _ in 0..4 { world.frame(&mut p, size); }
+    assert_eq!(rect(Piece::Mail), moved, "placed, it stays there with mail");
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+}
