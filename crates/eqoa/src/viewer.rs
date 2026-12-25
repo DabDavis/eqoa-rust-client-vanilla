@@ -7319,6 +7319,8 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // what was let go before the last frame (`render::dropped`)
+                render::dropped::sweep();
                 crate::clipboard::poll();
                 crate::bugnote::frame_drawn(self.clock.elapsed().as_secs_f64() * 1000.0);
                 if !self.unfocus_script.is_empty() {

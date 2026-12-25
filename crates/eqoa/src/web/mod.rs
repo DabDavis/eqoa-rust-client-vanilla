@@ -882,6 +882,9 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
         .await
         .map_err(|e| format!("no graphics adapter: {e}"))?;
     let info = adapter.get_info();
+    // WebGPU frees nothing on a drop: what models and zones let go is
+    // destroyed (`render::dropped`, swept every frame)
+    render::dropped::enable(info.backend == wgpu::Backend::BrowserWebGpu);
     status(&format!("graphics: {} ({:?}){}", info.name, info.backend, if again.is_some() { ", a new device in place of the lost one" } else { "" }));
     BACKEND.with(|b| b.set(Some(info.backend)));
     // what the renderer asks the device (`render::device_info`): Edge and

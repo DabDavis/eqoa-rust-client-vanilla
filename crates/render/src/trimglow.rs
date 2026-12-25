@@ -84,6 +84,14 @@ pub struct Trim {
     pub(crate) normals: wgpu::Buffer,
 }
 
+/// Its buffers destroyed with it on a page's WebGPU (`dropped`).
+impl Drop for Trim {
+    fn drop(&mut self) {
+        let parts = self.parts.iter().flat_map(|p| std::iter::once(&p.uniform).chain(p.runs.iter().map(|r| &r.1)));
+        crate::dropped::keep(std::iter::once(&self.normals).chain(parts));
+    }
+}
+
 impl Trim {
     /// How many draws it makes.
     pub fn parts(&self) -> usize {
