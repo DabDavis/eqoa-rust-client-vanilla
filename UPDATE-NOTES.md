@@ -19,8 +19,10 @@ is put on the page by `.github/workflows/notes.yml`.
 - In a browser, long sessions use much less graphics memory, so "out of
   graphics memory" stops should be rarer.
 - In a browser, if the disc image can no longer be read (moved, changed, or on
-  a drive that went away), or the browser will not give the game more memory,
-  the message now says so and what to do.
+  a drive that went away), a file on it is cut short, or the browser will not
+  give the game more memory, the message now says so and what to do.
+- In a browser, an add-on's own error no longer shows up as a problem with the
+  game.
 
 ## 2026-12-24 · Crafting in the auction search
 
