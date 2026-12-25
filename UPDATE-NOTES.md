@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Ray Tracing: missing shadows are back
+
+- **With Ray Tracing and Light Shadows on, your lantern casts everyone's shadow again.** You, the people next to
+  you and the things around you lost their shadows from it whenever somebody stood close by.
+- **Someone standing by a torch or a lamp no longer removes the shadows it casts.** Now only the lamp itself
+  casts none for its own flame.
+- **Low and close things cast their shadows with Ray Tracing**: a bench on the floor beside it, a wall right up
+  under its coping in the sun. (Not on a Mac yet.)
+- Nothing changes with Ray Tracing off.
+
 ## 2026-12-25 · Hide the stat maximums
 
 - **Extended > HUD > Status Windows > Stat Maximums**: turn it Off to see your stats alone on the character

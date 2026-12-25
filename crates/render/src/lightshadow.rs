@@ -282,8 +282,16 @@ const DOWN: usize = 3;
 /// model (and what its palette carries: a cape) whose own box's footprint
 /// holds the light. A held sword's box straddles the lantern's line in an
 /// idle stance and is not a body: weapons cast every way (petition 1389).
-fn under_personal(m: &GpuModel, at: Vec3) -> bool {
+pub(crate) fn under_personal(m: &GpuModel, at: Vec3) -> bool {
     m.skinned && m.core.get().is_some_and(|(lo, hi)| lo.x <= at.x && at.x <= hi.x && lo.z <= at.z && at.z <= hi.z)
+}
+
+impl GpuModel {
+    /// Whether its own box (not the room a skinned one has to move) holds a
+    /// light at `at`, for which it then casts nothing.
+    pub(crate) fn holds(&self, at: Vec3) -> bool {
+        self.core.get().is_some_and(|(lo, hi)| lo.cmple(at).all() && at.cmple(hi).all())
+    }
 }
 
 /// How far under the personal light the player's own body casts from
@@ -315,7 +323,7 @@ pub const OWN_OVER: f32 = 1.65;
 /// shadows nothing more than before. `bodies`: the skinned models' boxes
 /// (`under_personal`'s, the body's own bounds where it stands); the tallest
 /// whose footprint holds the light.
-fn own_cast(at: Vec3, bodies: impl IntoIterator<Item = (Vec3, Vec3)>) -> Option<(f32, f32, f32)> {
+pub(crate) fn own_cast(at: Vec3, bodies: impl IntoIterator<Item = (Vec3, Vec3)>) -> Option<(f32, f32, f32)> {
     let (lo, hi) = bodies.into_iter().filter(|(lo, hi)| lo.x <= at.x && at.x <= hi.x && lo.z <= at.z && at.z <= hi.z).max_by(|a, b| (a.1.y - a.0.y).total_cmp(&(b.1.y - b.0.y)))?;
     let (height, over) = (hi.y - lo.y, at.y - lo.y);
     // (a lantern within a little of OWN_CLEAR over the feet leaves no room
@@ -1117,14 +1125,10 @@ impl Points {
                 if m.world.get().is_some_and(|b| !meets(b, at, range)) {
                     return false;
                 }
-                match m.core.get() {
-                    // the personal light's own body casts, but only down
-                    // (`under_personal`: the owner, 2026-11-12, "it shows it
-                    // for other chars but not the player themselves")
-                    Some(_) if personal && under_personal(m, at) => true,
-                    Some((lo, hi)) => !(lo.cmple(at).all() && at.cmple(hi).all()),
-                    None => true,
-                }
+                // the personal light's own body casts, but only down
+                // (`under_personal`: the owner, 2026-11-12, "it shows it for
+                // other chars but not the player themselves")
+                (personal && under_personal(m, at)) || !m.holds(at)
             }
             Mover::Prop(_, p) => p.posed.get().is_some_and(|b| meets(b, at, range)) && p.batches.iter().any(|(_, ps)| opaque(ps)),
         }

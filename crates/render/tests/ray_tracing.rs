@@ -491,3 +491,215 @@ fn light_shadows_traced() {
     assert!(green(&model, behind) > 0.3, "a model holding the light casts nothing for it: {}", green(&model, behind));
     assert!(close(green(&group, behind), 0.1), "a group's box round it shadows the floor: {}", green(&group, behind));
 }
+
+/// The personal light 3 over the origin, seen from `high` over it, `draws`
+/// with Light Shadows off, through their maps and traced: red at each of
+/// `at` (x and z on the floor).
+fn personal(g: &Gpu, high: f32, make: impl Fn(&mut Renderer) -> (Vec<render::GpuModel>, Vec<render::GpuGroup>), at: &[(f32, f32)]) -> [Vec<f32>; 3] {
+    [(false, false), (true, false), (true, true)].map(|(lamps, traced)| {
+        let mut r = renderer(g, true, traced);
+        r.set_light_shadows(&g.device, lamps);
+        assert_eq!(r.lamps_traced(), lamps && traced);
+        let f = r.upload(&g.device, &g.queue, &floor(HALF, 1.0), &[render::IDENTITY], &|_| None);
+        let (models, groups) = make(&mut r);
+        let draws: Vec<Draw> = std::iter::once(Draw::Model(&f)).chain(models.iter().map(Draw::Model)).chain(groups.iter().map(Draw::Group)).collect();
+        let eye = Vec3::new(0.0, high, 0.0);
+        let look = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0) * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::NEG_Z);
+        let v = View { view_proj: look, eye, point: Some((Vec3::new(0.0, 3.0, 0.0), 20.0, Vec3::X)), ..view(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)) };
+        let px = shot(g, &mut r, &v, &draws);
+        at.iter().map(|&(x, z)| red(&px, pixel(x * HALF / high, z * HALF / high))).collect()
+    })
+}
+
+fn skinned(m: esf::Model) -> esf::Model {
+    esf::Model { skinned: true, ..m }
+}
+
+/// A box from `lo` to `hi`.
+fn cuboid(lo: Vec3, hi: Vec3) -> esf::Model {
+    let mut m = cube(Vec3::ZERO, 1.0, layer(0, 0));
+    for p in &mut m.pos {
+        *p = ((lo + hi) * 0.5 + Vec3::from(*p) * (hi - lo) * 0.5).to_array();
+    }
+    m
+}
+
+/// Two models as one.
+fn joined(mut a: esf::Model, b: esf::Model) -> esf::Model {
+    let base = a.pos.len() as u32;
+    a.batches[0].indices.extend(b.batches[0].indices.iter().map(|i| i + base));
+    a.pos.extend(b.pos);
+    a.uv.extend(b.uv);
+    a.normal.extend(b.normal);
+    a.color.extend(b.color);
+    a
+}
+
+fn dark(v: f32) -> bool {
+    close(v, 0.1)
+}
+
+/// The personal light, over the player's body (its feet at the origin), is
+/// stopped by every other body, however near (the box a skinned model may
+/// move in held the light, and no model cast for it), by a sword held across
+/// the light's line, and by a helm floating up to it; the player's own body
+/// casts on the ground under it alone and nothing on itself. The maps, asked
+/// the same, answer the same but for the last (they shadow a body's own
+/// ledge); the controls: Light Shadows off light every one of the places.
+#[test]
+fn the_personal_light_traced_as_the_maps_cast_it() {
+    let Some(g) = gpu() else { return };
+    let up = |r: &mut Renderer, m: &esf::Model| r.upload(&g.device, &g.queue, m, &[render::IDENTITY], &|_| None);
+    let body = skinned(cuboid(Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.8, 0.5)));
+    // the ground under the body; past a body beside it; the open ground
+    let places = [(0.8, 0.0), (0.0, -4.5), (4.5, 0.0), (0.0, 3.0)];
+    let near = skinned(cuboid(Vec3::new(-0.4, 0.0, -3.0), Vec3::new(0.4, 1.8, -2.0)));
+    let [off, maps, traced] = personal(&g, HALF, |r| (vec![up(r, &body), up(r, &near)], Vec::new()), &places);
+    assert!(off.iter().all(|&v| v > 0.3), "the control: all lit with Light Shadows off: {off:?}");
+    for (how, on) in [("maps", &maps), ("traced", &traced)] {
+        assert!(dark(on[0]) && dark(on[1]), "{how}: the body's shadow under it, and the one beside it's: {on:?}");
+        assert!(close(on[2], off[2]) && close(on[3], off[3]), "{how}: the open ground lit: {on:?}, off {off:?}");
+    }
+    // a sword across the front of an idle body, in the light's own line
+    let blade = cuboid(Vec3::new(-0.9, 0.9, -0.2), Vec3::new(0.9, 1.1, 0.2));
+    let [off, maps, traced] = personal(&g, 8.0, |r| (vec![up(r, &body), up(r, &blade)], Vec::new()), &[(1.3, 0.0)]);
+    assert!(off[0] > 0.3 && dark(maps[0]) && dark(traced[0]), "the sword's shadow: {off:?} {maps:?} {traced:?}");
+    // a helm 0.3 under the light, within what a lamp's housing is spared
+    let helm = cuboid(Vec3::new(-0.2, 2.68, -0.25), Vec3::new(0.3, 2.7, 0.25));
+    let [off, maps, traced] = personal(&g, 8.0, |r| (vec![up(r, &helm)], Vec::new()), &[(1.6, 0.0), (0.0, 1.6)]);
+    assert!(off.iter().all(|&v| v > 0.3) && maps.iter().chain(&traced).all(|&v| dark(v)), "the helm's: {off:?} {maps:?} {traced:?}");
+    // a body round its light, 0.6 under it to 1.5 over: nothing of it casts
+    let round = skinned(cuboid(Vec3::new(-0.8, 2.4, -0.8), Vec3::new(0.8, 4.5, 0.8)));
+    let [off, maps, traced] = personal(&g, HALF, |r| (vec![up(r, &round)], Vec::new()), &[(2.2, 0.0), (-2.2, 0.0), (4.0, 0.0), (0.0, 7.0)]);
+    for (how, on) in [("maps", &maps), ("traced", &traced)] {
+        assert!(on.iter().zip(&off).all(|(&a, &b)| close(a, b)), "{how}: a body round its light: {on:?}, off {off:?}");
+    }
+    // a post on a wide foot: its own foot's top, 0.5 up, not blotched by it;
+    // the control, the same as another's body for a fire there, is
+    let ledge = joined(cuboid(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.5, 1.0)), cuboid(Vec3::new(-0.3, 0.5, -0.3), Vec3::new(0.3, 2.0, 0.3)));
+    let weighted = esf::Model { bones: vec![[0, 255, 255, 255]; ledge.pos.len()], weights: vec![[255, 0, 0, 0]; ledge.pos.len()], ..skinned(ledge.clone()) };
+    let on_foot = [(0.55 * 8.0 / 7.5, 0.0)];
+    let own = |m: &esf::Model| {
+        personal(
+            &g,
+            8.0,
+            |r| {
+                let b = up(r, m);
+                r.set_palette(&g.queue, &b, &[render::IDENTITY]);
+                (vec![b], Vec::new())
+            },
+            &on_foot,
+        )
+    };
+    let [off, _, traced] = own(&weighted);
+    assert!(off[0] > 0.3 && close(traced[0], off[0]), "nothing of the body on itself: {traced:?}, off {off:?}");
+    let [_, _, traced] = own(&skinned(ledge));
+    assert!(dark(traced[0]), "the control: a thing no bone poses there is shadowed: {traced:?}");
+}
+
+/// A body standing round its light (4.8 tall, a post with a bar across its
+/// top) casts its form onto the ground, traced as through the maps
+/// (`light_shadows.rs`'s `a_body_taller_than_its_lantern_casts_its_form`):
+/// the bar's shadow 2.3 out along x, and none beside the post, between the
+/// two or past them.
+#[test]
+fn a_body_taller_than_its_light_casts_its_form_traced() {
+    let Some(g) = gpu() else { return };
+    let giant = skinned(joined(cuboid(Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 4.4, 0.2)), cuboid(Vec3::new(-1.0, 4.4, -0.2), Vec3::new(1.0, 4.8, 0.2))));
+    let places = [(2.3, 0.0), (-2.3, 0.0), (0.0, 2.0), (0.0, -2.0), (1.6, 1.6), (-1.6, -1.6), (4.0, 0.0), (0.0, 4.0)];
+    let [off, maps, traced] = personal(&g, HALF, |r| (vec![r.upload(&g.device, &g.queue, &giant, &[render::IDENTITY], &|_| None)], Vec::new()), &places);
+    for (how, on) in [("maps", &maps), ("traced", &traced)] {
+        assert!(on[..2].iter().zip(&off).all(|(&v, &o)| v < 0.15 && o > 0.4), "{how}: the bar's shadow: {on:?}, off {off:?}");
+        assert!(on[2..].iter().zip(&off[2..]).all(|(&v, &o)| close(v, o)), "{how}: lit about it: {on:?}, off {off:?}");
+    }
+}
+
+/// A low bench's top (0.35 up, nothing underneath) shadows the floor at its
+/// foot though all of it is within `RT_NEAR` of that floor: it faces the
+/// light. The control: the same face turned from the light (an awning's
+/// underside over its top) still shadows nothing.
+#[test]
+fn a_low_bench_shadows_the_floor_beside_it() {
+    let Some(g) = gpu() else { return };
+    let places = [(2.15, 0.0), (3.5, 0.0)];
+    let top = |n: Vec3| {
+        let m = quad([Vec3::new(1.0, 0.35, -2.0), Vec3::new(1.0, 0.35, 2.0), Vec3::new(2.0, 0.35, 2.0), Vec3::new(2.0, 0.35, -2.0)], n, 1.0, layer(0, 0));
+        personal(&g, 8.0, |r| (Vec::new(), vec![r.upload_group(&g.device, &g.queue, &[GroupPart { model: &m, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }], &|_| None)]), &places)
+    };
+    let [off, maps, traced] = top(Vec3::Y);
+    for (how, on) in [("maps", &maps), ("traced", &traced)] {
+        assert!(on[0] < off[0] - 0.15 && close(on[1], off[1]), "{how}: the bench's shadow, and the floor past it lit: {on:?}, off {off:?}");
+    }
+    let [off, _, traced] = top(Vec3::NEG_Y);
+    assert!(off[0] > 0.3 && close(traced[0], off[0]), "the control: an underside: {traced:?}, off {off:?}");
+}
+
+/// `make`'s models and groups over a floor in `v`, with what `sun` and
+/// `lamps` say on, through the maps or `traced`: red at each of `at` (x and
+/// z on the floor), seen from 8 over it.
+fn low(g: &Gpu, v: &View, sun: bool, lamps: bool, traced: bool, make: impl Fn(&mut Renderer) -> (Vec<render::GpuModel>, Vec<render::GpuGroup>), at: &[(f32, f32)]) -> Vec<f32> {
+    let mut r = renderer(g, sun, traced);
+    r.set_light_shadows(&g.device, lamps);
+    let f = r.upload(&g.device, &g.queue, &floor(HALF, 1.0), &[render::IDENTITY], &|_| None);
+    let (models, groups) = make(&mut r);
+    let draws: Vec<Draw> = std::iter::once(Draw::Model(&f)).chain(models.iter().map(Draw::Model)).chain(groups.iter().map(Draw::Group)).collect();
+    let eye = Vec3::new(0.0, 8.0, 0.0);
+    let look = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0) * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::NEG_Z);
+    let px = shot(g, &mut r, &View { view_proj: look, eye, ..*v }, &draws);
+    at.iter().map(|&(x, z)| red(&px, pixel(x * HALF / 8.0, z * HALF / 8.0))).collect()
+}
+
+/// A fire beside a person, in the room their body may move in but not in the
+/// body: they and everyone else shadow it, traced as through the maps. A
+/// thing whose own box holds the fire (its bowl) casts nothing for it, and
+/// takes no one else's shadow with it. The controls: Light Shadows off light
+/// every place; the same light as one of the moment's is shadowed by no
+/// model, traced as before, as through the maps.
+#[test]
+fn a_fire_beside_a_person_keeps_every_shadow() {
+    let Some(g) = gpu() else { return };
+    let up = |r: &mut Renderer, m: &esf::Model| r.upload(&g.device, &g.queue, m, &[render::IDENTITY], &|_| None);
+    let near = skinned(cuboid(Vec3::new(1.0, 0.0, -0.4), Vec3::new(1.6, 1.8, 0.4)));
+    let other = cuboid(Vec3::new(-0.4, 0.0, 2.0), Vec3::new(0.4, 1.0, 2.6));
+    let bowl = cuboid(Vec3::new(-0.3, 1.8, -0.3), Vec3::new(0.3, 2.3, 0.3));
+    let places = [(3.0, 0.0), (0.0, 3.2), (-3.0, 0.0)];
+    let fire = |fixed: bool| {
+        let l = render::PointLight { at: Vec3::new(0.0, 2.0, 0.0), range: 16.0, color: Vec3::X, fixed, over_bake: false, key: 7 };
+        View { lights: Some(Lights::new(&[l])), ..view(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)) }
+    };
+    let run = |fixed: bool, lamps: bool, traced: bool, held: bool| low(&g, &fire(fixed), true, lamps, traced, |r| ([&near, &other, &bowl][..2 + held as usize].iter().map(|m| up(r, m)).collect(), Vec::new()), &places);
+    let off = run(true, false, false, false);
+    assert!(off.iter().all(|&v| v > 0.3), "the control, Light Shadows off: {off:?}");
+    for held in [false, true] {
+        for traced in [false, true] {
+            let on = run(true, true, traced, held);
+            assert!(dark(on[0]) && dark(on[1]) && close(on[2], off[2]), "both shadows (traced {traced}, a bowl round the fire {held}): {on:?}, off {off:?}");
+        }
+    }
+    for traced in [false, true] {
+        let on = run(false, true, traced, false);
+        assert!(on.iter().zip(&off).all(|(&a, &b)| close(a, b)), "the control, a light of the moment's (traced {traced}): {on:?}, off {off:?}");
+    }
+}
+
+/// A thing low over the floor (a wall's coping over the wall, a mat) shadows
+/// it from the sun though all of it is within `RT_NEAR`, traced as through
+/// the map. The controls: Sun Shadows off light the place; the same face
+/// turned from the sun (an awning's underside over its top) shadows nothing.
+#[test]
+fn a_low_thing_shadows_the_floor_from_the_sun() {
+    let Some(g) = gpu() else { return };
+    let places = [(0.2, 0.0), (1.5, 0.0)];
+    let v = view(Vec3::ZERO, SUN45);
+    let run = |n: Vec3, sun: bool, traced: bool| {
+        let m = quad([Vec3::new(-1.0, 0.35, -2.0), Vec3::new(-1.0, 0.35, 2.0), Vec3::new(0.0, 0.35, 2.0), Vec3::new(0.0, 0.35, -2.0)], n, 1.0, layer(0, 0));
+        low(&g, &v, sun, false, traced, |r| (Vec::new(), vec![r.upload_group(&g.device, &g.queue, &[GroupPart { model: &m, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }], &|_| None)]), &places)
+    };
+    let off = run(Vec3::Y, false, true);
+    for traced in [false, true] {
+        let on = run(Vec3::Y, true, traced);
+        assert!(close(off[0], LIT) && dark(on[0]) && close(on[1], LIT), "its shadow (traced {traced}): {on:?}, off {off:?}");
+        let under = run(Vec3::NEG_Y, true, traced);
+        assert!(close(under[0], LIT), "the control, an underside (traced {traced}): {under:?}");
+    }
+}

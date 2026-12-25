@@ -890,3 +890,40 @@ fn the_eye_holds_two_seconds_at_most_while_the_camera_is_cut_off() {
     assert!(back > settled * 1.1, "after the hold the eye took the other side: {back:.1} against settled {settled:.1}");
     assert!((back - back_before).abs() < back_before * 0.1, "as without the focus, within a little: {back:.1} against {back_before:.1}");
 }
+
+/// Bounce Light keeps the shadows Ray Tracing alone casts: a fire's by
+/// someone it burns beside (in the room their body may move in, not in the
+/// body), the sun's by a thing low over the floor, and the personal light's
+/// on the ground under the body it rides over. Each place against its like
+/// across the light, where nothing stands.
+#[test]
+fn bounce_light_keeps_the_shadows_of_things_near_their_light_or_their_floor() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((d, q, mut r)) = setup(Some(Gi::with(GiMode::Bounce))) else { return };
+    r.set_light_shadows(&d, true);
+    assert!(r.lamps_traced());
+    let mut lit = |v: View, m: &esf::Model, shade: f32, open: f32| {
+        let f = r.upload(&d, &q, &floor(), &[render::IDENTITY], &|_| None);
+        let m = r.upload(&d, &q, m, &[render::IDENTITY], &|_| None);
+        let px = frames(&d, &q, &mut r, &v, &[Draw::Model(&f), Draw::Model(&m)], 60);
+        let at = |x: f32| px[pixel(x, 0.0)] as f32;
+        eprintln!("shade {} open {}", at(shade), at(open));
+        at(shade) / at(open).max(1.0)
+    };
+    let body = |x: f32| {
+        let mut m = cube(Vec3::new(x, 1.0, 0.0), 1.0);
+        m.skinned = true;
+        m
+    };
+    let night = |lights: Lights, point| View { sun_dir: Vec3::Y, lights: Some(lights), point, ..view(Vec3::ZERO, 0.02) };
+    let fire = render::PointLight { at: Vec3::new(0.0, 3.0, 0.0), range: 20.0, color: Vec3::ONE, fixed: true, over_bake: false, key: 7 };
+    let by_fire = lit(night(Lights::new(&[fire]), None), &body(3.0), 6.0, -6.0);
+    assert!(by_fire < 0.6, "a fire beside a body: {by_fire}");
+    let own = lit(night(Lights::default(), Some((Vec3::new(0.0, 3.2, 0.0), 20.0, Vec3::ONE))), &body(0.0), 1.8, 5.0);
+    assert!(own < 0.6, "the ground under the personal light's own body: {own}");
+    let s = 6.0;
+    let mat = quad([Vec3::new(-s, 0.45, -s), Vec3::new(-s, 0.45, s), Vec3::new(0.0, 0.45, s), Vec3::new(0.0, 0.45, -s)], Vec3::Y, layer([255; 4]));
+    let v = View { sun_dir: Vec3::new(1.0, -0.6, 0.0).normalize(), ..view(Vec3::splat(0.6), 0.05) };
+    let sun = lit(v, &mat, 0.3, 6.0);
+    assert!(sun < 0.7, "a thing low over the floor by day: {sun}");
+}
