@@ -1042,7 +1042,7 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
         let _ = new.focus();
     }
     call_page("eqoaCanvasNew", &new);
-    log("graphics: a fresh canvas in place of WebGPU's, for WebGL2");
+    log("graphics: a fresh canvas in place of the old one, for WebGL2");
     Ok(new)
 }
 
