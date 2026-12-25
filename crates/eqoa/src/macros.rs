@@ -71,6 +71,10 @@ struct Applied {
     value: f32,
 }
 
+/// How long after a button macro stops a press may still be its own, ms: a
+/// quick-chat choice runs as its button comes up.
+const AFTER: f64 = 500.0;
+
 /// The macros of one window (a multibox window runs its own).
 #[derive(Clone, Debug, Default)]
 pub struct Run {
@@ -103,6 +107,8 @@ pub struct Run {
     src_ways: [f32; 8],
     /// the macros as they were set last frame: a change lets them all go
     config: [Macro; MACROS],
+    /// when a macro that presses buttons last ran (`pressing`)
+    pressed_at: Option<f64>,
     /// a macro was set up since the window opened (`connects`)
     connects: bool,
 }
@@ -186,6 +192,9 @@ impl Run {
                 self.game_frame(now, b);
             }
         }
+        if (0..MACROS).any(|m| b[m].buttons != 0 && (self.on[m] || self.applied[m].is_some() || self.queue.iter().any(|q| q.0 == m))) {
+            self.pressed_at = Some(now);
+        }
         for (m, on) in std::mem::take(&mut self.queue) {
             self.apply(m, on, &b[m]);
         }
@@ -202,6 +211,15 @@ impl Run {
     /// there), and the game never sees its pad come and go.
     pub fn connects(&self) -> bool {
         self.connects
+    }
+
+    /// A macro that presses buttons runs at `now`, or did within `AFTER`: a
+    /// press then may be its own, so it starts no line macro (`macrolines`;
+    /// jibrish, 2026-12-25: "make sure the other macro system cant fire off
+    /// these macros, and vice versa, so there's not infinite looping"). One
+    /// that only pushes a stick (a run kept going) presses nothing.
+    pub fn pressing(&self, now: f64) -> bool {
+        self.pressed_at.is_some_and(|t| now - t < AFTER)
     }
 
     /// Every macro off and every trigger let go (the window lost the keys, a
@@ -385,6 +403,41 @@ mod tests {
         assert!(free[..6].contains('.') && free[6..].contains('x'), "the control: {free}");
         assert_eq!(run(0x3F & !automation::MACRO_TOGGLE), "xxxxxxxxxxxx", "exempt from the toggle's alone");
         assert!(b.macros[0].toggle && b.macros[0].frequency == 4, "the player's own");
+    }
+
+    /// A macro is known to be pressing while it runs, however slowly it
+    /// repeats and in its gaps too, and a moment after (its button's release
+    /// runs a quick-chat choice); then not. One that pushes a stick alone
+    /// never is, nor is a player's own press.
+    #[test]
+    fn a_macros_presses_are_known_as_its_own() {
+        for (toggle, frequency) in [(false, 0), (true, 0), (false, 1), (true, 600)] {
+            let b = macros(Macro { triggers: vec![vec![key("k")]], buttons: bit::CIRCLE, toggle, frequency, ..Default::default() });
+            let (mut r, mut t) = (Run::default(), 0.0);
+            let mut frames = |r: &mut Run, n: usize, src: u16| -> Vec<bool> {
+                (0..n).map(|_| {
+                    t += FRAME_MS;
+                    r.frame(t, true, false, &Held::default(), &Report { buttons: src, ..Default::default() }, &b);
+                    r.pressing(t)
+                }).collect()
+            };
+            assert!(frames(&mut r, 20, bit::CIRCLE).iter().all(|p| !p), "the player's own");
+            r.key("k", true, 0.0, &b);
+            assert!(frames(&mut r, 1000, 0).iter().all(|&p| p), "toggle {toggle}, frequency {frequency}");
+            r.key("k", false, 0.0, &b);
+            if toggle {
+                assert!(frames(&mut r, 100, 0).iter().all(|&p| p), "it runs on");
+                r.key("k", true, 0.0, &b);
+                r.key("k", false, 0.0, &b);
+            }
+            let after = frames(&mut r, 60, 0);
+            assert!(after[..10].iter().all(|&p| p) && !after[59], "toggle {toggle}, frequency {frequency}");
+        }
+        let b = macros(Macro { triggers: vec![vec![key("k")]], ways: 1, ..Default::default() });
+        let mut r = Run::default();
+        r.key("k", true, 0.0, &b);
+        r.frame(FRAME_MS, true, false, &Held::default(), &Report::default(), &b);
+        assert!(!r.pressing(FRAME_MS), "a stick alone");
     }
 
     use super::*;

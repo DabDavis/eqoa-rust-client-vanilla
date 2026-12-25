@@ -43,6 +43,19 @@ or a browser (each described where it lives below):
   creature's window, nor with a window up), where a bound wheel no longer zooms; the left and right
   buttons stay the game's pointer, no row's. A page keeps bound side buttons from the browser's back and
   forward (`web::mouse_sides`).
+- **Line macros, as FFXI's** (their icons `macroicon`'s, kept as an `/icon <n>` line before the five; jibrish, 2026-12-25: "You can make a macro, its a few lines, it will do the
+  lines then end", "5 lines maximum", "use the controller / Z macro menu"; `macrolines`, `macroplay`, the
+  window in `quickchat`): a quick-chat choice whose text is up to five lines with line ends between them
+  (127 characters in all, kept by the server as any choice's), done in order once. `/macro` opens the menus
+  to pick a choice (`QuickChat::open_pick`), and the window on the one tapped. `/cast a1` to `d10` (the
+  bars as drawn, ten wide on a computer's rows and five on the game's; `u1` to `u8` the item quick slots, `w1` to `w5` the weapon sets), two
+  casts at most with a `/wait` (1 to 30 seconds) between them (the same day), one message to other players on any channel, and `macrolines::ALLOWED` alone (no `/` or `#` command inside
+  the chat, which the server would run); a button macro
+  starts none and none starts one (`macros::Run::pressing`); no macro starts another. Against turbo buttons ("if they use a turbo button is
+  kinda busted"): one at a time, a press meanwhile dropped, and none starts until the presses have stopped
+  for a second (three after one that targets and casts), each dropped press starting that over. A targeting
+  line waits for its 0x007B, and with no target the macro ends before its cast. These are the client's own
+  rules: the server sees casts and chat, and `world.automation_limits` does not turn line macros off.
 - **Macros, as PCSX2's** (the user's of 2026-11-06, "pcsx2 has a nice macro system", and of
   2026-11-10, "it is not the same yet. lets also add it as its own menu entry": `macros`, `macropage`,
   `binds::Macro`, read off PCSX2's `pcsx2/SIO/Pad/Pad.cpp` and its editors): the options' own **Macros**

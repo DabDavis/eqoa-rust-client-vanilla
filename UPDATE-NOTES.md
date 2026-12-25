@@ -5,6 +5,40 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Macros of up to five lines
+
+- **New: write a macro of up to five lines.** It does its lines in order, once,
+  then ends. Type **/macro** and tap a direction to write one there. Or open the
+  quick chat (Z, or L2 on a controller), hold a direction, and choose Edit
+  Action, then Macro. Tap that direction to use it, or choose Put on Spell Bar
+  in the macro window to give it an empty gem, in either interface. A controller
+  gets the on-screen keyboard, even if you typed something before. The server
+  saves it with your character.
+- **Name it** in the macro window. Rename or change it there later, and its gem on
+  your bars changes too.
+- **Pick its icon** in the macro window: ten spell and ability pictures, or a red,
+  green or blue square. With none picked, the gem shows the macro's name.
+- **/cast a1** casts the first gem on your first spell bar. The bars are a, b, c
+  and d: ten gems each in the PC interface (a is the bottom row), five each on
+  the Controller's. **/cast u1** uses utility slot 1 (u5 to u8 are the second
+  item bar) and **/cast w1** takes up weapon set 1 (w5 is bare hands). /cast 7
+  and /cast Minor Healing work too, and so does typing /cast in chat.
+- **/wait 2** waits two seconds (1 to 30).
+- A macro can use /cast twice, with a /wait between the two. /target, /assist and
+  /follow need no wait.
+- A macro can send one chat message, whichever channel it goes to.
+- Macros can also use /target, /assist, /raidassist, /follow, chat (/g, /t, /rsay
+  and the rest), group and raid invites, ready checks and /roll. **/assist Bob**
+  targets Bob, then takes Bob's target.
+- A macro that targets waits for the target. If there is none, it stops, so it
+  never casts on the one you had before.
+- One press is one run. Only one macro runs at a time, and holding or mashing the
+  button does not repeat it: let go for a second first, or three seconds for a
+  macro that both targets and casts. A button macro from the Macros page
+  cannot start one, and these cannot start a button macro.
+- **/macro stop** ends one that is running. The Macros page in Options, which
+  presses buttons for you, is unchanged.
+
 ## 2026-12-25 · Fewer stops, and clearer words when one happens
 
 - On a Steam Deck, or anywhere the Windows version runs through Proton or
