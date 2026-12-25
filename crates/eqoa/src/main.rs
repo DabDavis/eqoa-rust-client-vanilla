@@ -113,6 +113,7 @@ mod gear;
 mod gram;
 mod mailattach;
 mod hideui;
+mod hooks;
 mod freecam;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
