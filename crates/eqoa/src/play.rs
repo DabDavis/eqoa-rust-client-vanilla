@@ -8839,6 +8839,8 @@ impl Play {
             // the chat tabs' (`chat`, ticket 1951), the client's own
             "/tab" => self.tab_command(&rest),
             "/tabname" => self.tabname_command(&rest),
+            // old rolls out of the chat box (`chat`, petition 6833), the client's own
+            "/clearrolls" => self.clearrolls_command(&rest),
             // auto-cast and auto targeting (`autocast`), the client's own
             "/autocast" | "/ac" => self.autocast_command(&rest),
             "/at" => self.autotarget_command(&rest),
@@ -14553,6 +14555,23 @@ impl Play {
                 match kept {
                     Ok(()) => what,
                     Err(e) => format!("{what} (not kept: {e})"),
+                }
+            }
+        };
+        self.add_chat(line, [1.0; 4]);
+    }
+
+    /// `/clearrolls [minutes]` (Slagbreath petition 6833): the rolls taken out
+    /// of this player's chat box, all of them or those older than that.
+    fn clearrolls_command(&mut self, arg: &str) {
+        let line = match crate::chat::rolls_older(arg) {
+            None => "Type /clearrolls to clear every roll from chat, or /clearrolls 5 for those over 5 minutes old.".to_string(),
+            Some(older) => {
+                let now = self.session.now();
+                match self.wnd_chat.as_mut().map_or(0, |c| c.clear_rolls(older, now)) {
+                    0 => "There was nothing to clear.".to_string(),
+                    1 => "Cleared 1 roll.".to_string(),
+                    n => format!("Cleared {n} rolls."),
                 }
             }
         };
