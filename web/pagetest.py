@@ -1252,7 +1252,9 @@ async def main(a):
     tmp.mkdir(exist_ok=True)
     flags = [shutil.which("chromium") or "chromium", "--headless=new", f"--user-data-dir={prof}", f"--remote-debugging-port={a.port}",
              "--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "--use-angle=vulkan", "--enable-features=Vulkan",
-             "--ignore-gpu-blocklist", "--enable-gpu", "about:blank"]
+             "--ignore-gpu-blocklist", "--enable-gpu",
+             # the stops played here are tests': none of their reports goes to the live report server
+             "--host-resolver-rules=MAP eqoaclassic.com ~NOTFOUND", "about:blank"]
     env = dict(os.environ, TMPDIR=str(tmp), DBUS_SESSION_BUS_ADDRESS="disabled:")
     proc = subprocess.Popen(flags, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
