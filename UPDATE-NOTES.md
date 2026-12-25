@@ -15,7 +15,8 @@ is put on the page by `.github/workflows/notes.yml`.
 - In a browser, a page whose graphics stop for a moment recovers more often
   instead of ending: with WebGL2 it no longer waits for graphics the browser
   never took away, moves to a fresh canvas when the browser does not give them
-  back, and gets over a single repeat right after.
+  back, gets over a single repeat right after, and no longer piles up memory
+  while it waits.
 - In a browser, long sessions use much less graphics memory, so "out of
   graphics memory" stops should be rarer.
 - In a browser, if the disc image can no longer be read (moved, changed, or on
