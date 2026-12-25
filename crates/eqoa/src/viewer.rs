@@ -2895,6 +2895,10 @@ struct App {
     /// The instance the window's device was made on, for a new device in
     /// place of a lost one (`recover`); none in a page (`web::remake`).
     instance: Option<wgpu::Instance>,
+    /// The window's start on its graphics API (`gpustart`), done once its
+    /// pipelines are made (`attach`).
+    #[cfg(not(target_arch = "wasm32"))]
+    gpu_start: Option<crate::gpustart::Start>,
     /// Ray Tracing's try of Vulkan (`look_at_vulkan`): Vulkan's instance,
     /// whose adapter traces, for the planned remake to make the device on
     /// (`recover`), and the try's marker (`gpustart::Retry`).
@@ -3148,6 +3152,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         body_at: 0,
         body_model: None,
         instance: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        gpu_start: None,
         #[cfg(not(target_arch = "wasm32"))]
         vulkan_try: None,
         sky_at: None,
@@ -4514,6 +4520,12 @@ impl App {
         }
         if let Some(p) = self.play.as_mut() {
             p.attach_ui(&mut renderer, &device, &queue, config.format, &self.lib);
+        }
+        // the window's pipelines are made: this API draws here (`gpustart`);
+        // a start that dies making them tries the other the next time
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(s) = self.gpu_start.take() {
+            s.done();
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
@@ -6311,26 +6323,11 @@ impl ApplicationHandler for App {
         // each step in the log, and a start that dies in the driver tries
         // the platform's other API next time (`gpustart`)
         #[cfg(not(target_arch = "wasm32"))]
-        let start = crate::gpustart::Start::begin();
-        #[allow(unused_mut)]
-        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(self.display.clone()));
+        let mut start = crate::gpustart::Start::begin();
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(b) = start.backends {
-            desc.backends = b;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::gpustart::step(&format!("making the instance ({:?})", desc.backends));
-        let instance = wgpu::Instance::new(desc);
-        self.instance = Some(instance.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::gpustart::step("making the window's surface");
-        let surface = instance.create_surface(window.clone()).expect("surface");
-        #[cfg(target_os = "android")]
-        {
-            self.android.instance = Some(instance.clone());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::gpustart::step("asking for an adapter");
+        let tries = crate::gpustart::candidates(start.backends, cfg!(windows), crate::gpustart::under_wine());
+        #[cfg(target_arch = "wasm32")]
+        let tries: [Option<wgpu::Backends>; 1] = [None];
         // with two cards (a laptop's built-in graphics and its gaming card)
         // the faster one: asked for neither, wgpu took the built-in one on
         // such a laptop, on Vulkan and on DirectX 12 alike. `WGPU_POWER_PREF`
@@ -6341,12 +6338,56 @@ impl ApplicationHandler for App {
         } else {
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance)
         };
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .expect("adapter");
+        let mut got = None;
+        let mut why = String::new();
+        for (k, &backends) in tries.iter().enumerate() {
+            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(self.display.clone()));
+            if let Some(b) = backends {
+                desc.backends = b;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::gpustart::step(&format!("making the instance ({:?})", desc.backends));
+            let instance = wgpu::Instance::new(desc);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::gpustart::step("making the window's surface");
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    why = format!("surface: {e}");
+                    crate::say(&format!("graphics: no surface on the window ({e})"));
+                    continue;
+                }
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::gpustart::step("asking for an adapter");
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })) {
+                Ok(adapter) => {
+                    // not the one chosen: that one gave none here
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if k > 0 {
+                        start.no_adapter(backends);
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = k;
+                    got = Some((instance, surface, adapter));
+                    break;
+                }
+                Err(e) => {
+                    why = format!("adapter: {e}");
+                    crate::say(&format!("graphics: no adapter for the window ({e})"));
+                }
+            }
+        }
+        let (instance, surface, adapter) = got.unwrap_or_else(|| panic!("{why}"));
+        self.instance = Some(instance.clone());
+        #[cfg(target_os = "android")]
+        {
+            self.android.instance = Some(instance.clone());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let info = adapter.get_info();
@@ -6409,8 +6450,11 @@ impl ApplicationHandler for App {
         let refused = pollster::block_on(scope.pop());
         #[cfg(target_arch = "wasm32")]
         let refused: Option<wgpu::Error> = None;
+        // done once `attach` has made the pipelines
         #[cfg(not(target_arch = "wasm32"))]
-        start.done();
+        {
+            self.gpu_start = Some(start);
+        }
         let ps2_sums = render::fog16::supported(&adapter);
         self.attach(window, Some(surface), config, device, queue, ps2_sums);
         if let Some(g) = self.gfx.as_mut() {
