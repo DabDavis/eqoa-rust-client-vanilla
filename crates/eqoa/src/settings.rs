@@ -1667,6 +1667,13 @@ pub struct ClientOptions {
     /// HUD Extras, kept. Off by default. A server that turns Character >
     /// Summary's stat caps off (`qol::STAT_CAPS`) turns it off with them.
     pub stat_window: bool,
+    /// Stat Maximums (Live petition 6972: "the ability to toggle on/off the
+    /// viewing of the stat maxes in the character stat screen"; the owner's
+    /// yes of 2026-12-25): Character > Summary's stats with their caps after
+    /// them ("346/435"), or the value alone with the game's column widths
+    /// (`trainer`). On by default. A server that turns the caps off
+    /// (`qol::STAT_CAPS`) keeps them off.
+    pub stat_maxes: bool,
     /// Item Slot Icons (petitions 2926, 2928: "can we have the icon change to
     /// whatever item is mounted"): Item (true), each item quick slot holding
     /// an item shows that item's own icon (`hudmenu::Entry::art`), on the
@@ -2657,6 +2664,7 @@ impl Default for ClientOptions {
             buff_timers: true,
             blood_count: true,
             stat_window: false,
+            stat_maxes: true,
             item_icons: true,
             bar_counts: true,
             spell_cooldowns: true,
@@ -2924,6 +2932,9 @@ impl ClientOptions {
         }
         if !self.blood_count {
             s.push_str("blood_count=off\n");
+        }
+        if !self.stat_maxes {
+            s.push_str("stat_maxes=off\n");
         }
         if self.stat_window {
             s.push_str("stat_window=on\n");
@@ -3553,6 +3564,8 @@ impl ClientOptions {
                 ("blood_count", "off") => c.blood_count = false,
                 ("stat_window", "on") => c.stat_window = true,
                 ("stat_window", "off") => c.stat_window = false,
+                ("stat_maxes", "on") => c.stat_maxes = true,
+                ("stat_maxes", "off") => c.stat_maxes = false,
                 ("spell_cooldowns", "on") => c.spell_cooldowns = true,
                 ("spell_cooldowns", "off") => c.spell_cooldowns = false,
                 ("item_icons", "item") => c.item_icons = true,
@@ -4319,7 +4332,7 @@ pub mod qol {
             64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM | crate::options::COMBAT_TEXT => NUMBER_COLORS,
             86 | crate::options::HEALTH_NUMBERS => POWER_BARS,
             83 | crate::options::BUFF_TIMERS | crate::options::BLOOD_COUNT => BUFF_WINDOW,
-            crate::options::STAT_WINDOW => STAT_CAPS,
+            crate::options::STAT_WINDOW | crate::options::STAT_MAXES => STAT_CAPS,
             58 | crate::options::GROUP_EFFECTS | crate::options::NPC_DEBUFFS => PET_EFFECTS,
             78 | 79 | crate::options::AUTO_HEAL_GROUP | crate::options::AUTO_TARGET_SWAP | crate::options::AUTO_TAKE_TURNS | crate::options::MOUSEOVER_CAST | crate::options::AUTO_LOOT | crate::options::ATTACK_ABILITIES | crate::options::COACH_TALK | crate::options::STRAFE_SPEED => AUTO_CAST,
             22 | 90 | crate::options::SPELL_BAR_LAYOUT | crate::options::UTILITY_LAYOUT | crate::options::SPELL_BAR_SIZE | crate::options::ITEM_ICONS | crate::options::BAR_COUNTS | crate::options::ITEM_QUICKBARS | crate::options::SPELL_COOLDOWNS => SPELL_BARS,
@@ -4362,7 +4375,7 @@ pub mod qol {
             c.target_of_target_bar = false;
         }
         if off(STAT_CAPS) {
-            c.stat_window = false;
+            (c.stat_window, c.stat_maxes) = (false, false);
         }
         if off(DPS_METER) {
             c.dps_meter = false;
@@ -4418,7 +4431,7 @@ pub mod qol {
             v.target_of_target_bar = kept.target_of_target_bar;
         }
         if off(STAT_CAPS) {
-            v.stat_window = kept.stat_window;
+            (v.stat_window, v.stat_maxes) = (kept.stat_window, kept.stat_maxes);
         }
         if off(DPS_METER) {
             v.dps_meter = kept.dps_meter;
@@ -4723,6 +4736,11 @@ pub fn buff_window() -> bool {
 /// Buff Timers: the Buff Window's icons carry their time left (`buffwnd`).
 pub fn buff_timers() -> bool {
     client().buff_timers
+}
+
+/// Stat Maximums on (`ClientOptions::stat_maxes`).
+pub fn stat_maxes() -> bool {
+    client().stat_maxes
 }
 
 /// Blood Count on (`ClientOptions::blood_count`).
@@ -7264,6 +7282,13 @@ mod tests {
     /// Changes in a later window puts it in client.opt (never in its own
     /// file), and window 1 reads it back. The control: this window's own
     /// brightness stays as it read it.
+    #[test]
+    fn stat_maximums_are_kept_only_when_off() {
+        assert!(ClientOptions::default().stat_maxes && !ClientOptions::default().to_text().contains("stat_maxes"), "shown by default");
+        let t = ClientOptions { stat_maxes: false, ..Default::default() }.to_text();
+        assert!(t.contains("stat_maxes=off\n") && !ClientOptions::from_text(&t).stat_maxes, "{t}");
+    }
+
     #[test]
     fn blood_count_is_kept_only_when_off() {
         assert!(ClientOptions::default().blood_count && !ClientOptions::default().to_text().contains("blood_count"), "on by default");

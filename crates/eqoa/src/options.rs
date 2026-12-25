@@ -1331,6 +1331,9 @@ impl WndOptions {
                     // Stat Window (petition 2925): the panel drawn or not
                     // from the next frame (`statwnd`)
                     STAT_WINDOW => c.stat_window = !c.stat_window,
+                    // Stat Maximums (petition 6972): Summary's caps drawn or
+                    // not from the next frame (`trainer::stat_text`)
+                    STAT_MAXES => c.stat_maxes = !c.stat_maxes,
                     // Item Slot Icons (petitions 2926, 2928): Item or Slot,
                     // the quick slots drawn so from the next frame (`hudmenu`)
                     ITEM_ICONS => c.item_icons = !c.item_icons,
@@ -3242,6 +3245,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (BUFF_TIMERS, "Buff Timers"),
     (BLOOD_COUNT, "Blood Count"),
     (STAT_WINDOW, "Stat Window"),
+    (STAT_MAXES, "Stat Maximums"),
     (ITEM_ICONS, "Item Slot Icons"),
     (BAR_COUNTS, "Bar Counts"),
     (HOTKEY_LABEL, "Hotkey Label Size"),
@@ -3721,6 +3725,9 @@ pub(crate) const BUFF_TIMERS: i32 = 251;
 /// an icon of the Buff Window's own.
 pub(crate) const BLOOD_COUNT: i32 = 493;
 pub(crate) const STAT_WINDOW: i32 = 252;
+/// Stat Maximums' item (Live petition 6972, the owner's yes 2026-12-25):
+/// Character > Summary's stat caps shown or not.
+pub(crate) const STAT_MAXES: i32 = 494;
 pub(crate) const ITEM_ICONS: i32 = 253;
 /// Bar Counts' item (Heirloom petition 4928, the owner's yes 2026-12-19):
 /// counts on the item quick slots and a ranged weapon set's ammunition, after
@@ -3874,7 +3881,7 @@ const ALL_CATEGORIES: [Category; 48] = [
     Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
-    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
+    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
     // the pet's buff icons beside the group's: the server turns both off at
     // once (Mercs in Raid List on Mercenaries > Visibility since 2026-12-09)
     Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49], note: Note::None, folder: F_HUD },
@@ -3944,7 +3951,7 @@ const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS,
 const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS, HOLD_SCROLL];
 /// Status Windows' rows with a controller: Bar Counts at their end, the
 /// controller's Action Bars page holding its nine already.
-const STATUS_WINDOWS_PAD: &[i32] = &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE, BAR_COUNTS];
+const STATUS_WINDOWS_PAD: &[i32] = &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE, BAR_COUNTS];
 /// Chat Window's: the PC's sizes, fade, wake and typing in the box, the
 /// Controller's R2 Changes Channel.
 const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, R2_CHANNELS, 73];
@@ -4325,6 +4332,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         BUFF_TIMERS => on_off(c.buff_timers),
         BLOOD_COUNT => on_off(c.blood_count),
         STAT_WINDOW => on_off(c.stat_window),
+        STAT_MAXES => on_off(c.stat_maxes),
         ITEM_ICONS => wide(if c.item_icons { "Item" } else { "Slot" }),
         BAR_COUNTS => on_off(c.bar_counts),
         ITEM_QUICKBARS if crate::settings::qol::off(crate::settings::qol::SPELL_BARS) => on_off(false),
@@ -7209,7 +7217,7 @@ mod tests {
                 ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
                 ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
                 ("Action Bars", bars),
-                ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
+                ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
                 ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
                 ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
                 ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
@@ -7931,13 +7939,13 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, BAR_COUNTS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, BAR_COUNTS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");
         }
         let off_text = Some(wide(vui.words.get(552, vui.language)));
-        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_QUICKBARS] {
+        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_QUICKBARS] {
             for k in path_to(&w, item) {
                 w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
                 w.draw(&vui, &mut NullRaster, &o, &mut ups);

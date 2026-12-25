@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Hide the stat maximums
+
+- **Extended > HUD > Status Windows > Stat Maximums**: turn it Off to see your stats alone on the character
+  screen's Summary, without the caps after them. It is On to start with.
+
 ## 2026-12-25 · Spell sounds when zoomed out; a lighter web map
 
 - With **Camera Distance** turned up, your own spells, buffs and footsteps, and creatures' sounds, are heard again:

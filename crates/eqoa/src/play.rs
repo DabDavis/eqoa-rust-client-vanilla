@@ -17934,6 +17934,9 @@ mod commands {
         assert!(!qol::off(qol::MAP) && crate::settings::map(), "out of the world: back");
         assert_eq!(crate::settings::ability_bars(), 4, "the four bars chosen");
         assert_eq!(crate::trainer::stat_text(343, 435), "343/435");
+        crate::settings::set_client(crate::settings::ClientOptions { stat_maxes: false, ..crate::settings::client() });
+        assert_eq!(crate::trainer::stat_text(343, 435), "343", "Stat Maximums off: the value alone");
+        crate::settings::set_client(crate::settings::ClientOptions { stat_maxes: true, ..crate::settings::client() });
     }
 
     /// The choice made the target: a change stops the attack and drops the
