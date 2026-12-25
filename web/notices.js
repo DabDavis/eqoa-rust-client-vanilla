@@ -327,8 +327,14 @@ addEventListener('error', (e) => {
     }
     return;
   }
-  // an extension's errors are not the page's
+  // an extension's errors are not the page's: a script of another origin
+  // (the browser hides what it said, "Script error." with no file), ours all
+  // of this one
   if (e.filename && !e.filename.startsWith(location.origin)) return;
+  if (!e.filename && !e.error && e.message === 'Script error.') {
+    console.log('an error in a script of another origin (an extension\'s), not the page\'s');
+    return;
+  }
   caught(e.error || e.message, 'an event');
 }, true);
 

@@ -544,6 +544,17 @@ async def tests(a, site, base, page):
     await page.js("Promise.reject(new Error('a test rejection')); 0")
     check("an unhandled rejection is one (control)", bool(await page.until(f"{notices}.includes('problem:page')", 5)))
 
+    # ---- another origin's script (an extension's): the browser says only
+    # "Script error.", and that is no problem of the page's; one of the page's
+    # own is (the control)
+    await page.open(base + q)
+    await page.js("dispatchEvent(new ErrorEvent('error', { message: 'Script error.' })); 0")
+    await asyncio.sleep(0.5)
+    shown = await page.js(notices) or ""
+    check("another origin's script error is no problem", "problem:page" not in shown, shown)
+    await page.js("dispatchEvent(new ErrorEvent('error', { message: 'a test', error: new Error('a test'), filename: location.href })); 0")
+    check("an error of the page's own is one (control)", bool(await page.until(f"{notices}.includes('problem:page')", 5)))
+
     # ---- crash: the client stopping (web::crash, window.eqoaCrash) is a
     # notice with a Reload button; a second (a panic's trap after it) says
     # nothing more
