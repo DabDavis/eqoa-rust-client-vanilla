@@ -750,9 +750,12 @@ mod tests {
         let route = |a: &str, b: &str| ROUTES.iter().find(|r| (r.from, r.to) == (a.min(b), a.max(b)));
         let ronks = COACHES.iter().find(|c| c.coachman == "Coachman Ronks").unwrap();
         assert_eq!(route("Freeport", "Neriak").map(|r| r.a), Some(ronks.at));
-        assert_eq!(route("Grobb", "Kerplunk Outpost").map(|r| r.b), Some(town("Kerplunk Outpost").at));
+        let saca = COACHES.iter().find(|c| c.coachman == "Coachman Saca").unwrap();
+        assert_eq!(saca.town, "Kerplunk Outpost", "the outpost has its coach");
+        assert_eq!(route("Grobb", "Kerplunk Outpost").map(|r| r.b), Some(saca.at));
         for c in COACHES.iter().filter(|c| c.world == 0) {
-            for t in c.to {
+            // Oggok is in the Rathe: Saca runs there, but no line is drawn across worlds
+            for t in c.to.iter().filter(|t| **t != "Oggok") {
                 assert!(route(c.town, t).is_some(), "{} to {t}: its card's route drawn", c.town);
             }
         }
@@ -831,12 +834,12 @@ mod tests {
                 w => panic!("{} in world {w}", c.coachman),
             }
             for t in c.to {
-                assert!(towns.contains(t) || ["Kerplunk Outpost", "Oggok"].contains(t), "{} runs to {t}, a town with no coachman here", c.coachman);
+                assert!(towns.contains(t), "{} runs to {t}, a town with no coachman here", c.coachman);
             }
         }
         let odus = CAMPS.iter().find(|c| c.world == 2).unwrap().at;
         assert!(!grid([odus[0] - 20000.0, odus[1] + 40000.0]), "the control: off the grid");
-        assert_eq!(of_world(0).filter(|m| matches!(m, Marker::Coach(_))).count(), 30);
+        assert_eq!(of_world(0).filter(|m| matches!(m, Marker::Coach(_))).count(), 31);
         // the Rathe: Dilga, the Cyclops' Fortress hobgoblins and the server's census camps there (its gen_camp_teles.py CENSUS_CAMPS)
         assert_eq!(of_world(1).filter(|m| matches!(m, Marker::Coach(_))).count(), 1, "Dilga, the Rathe's one coach");
         assert!(of_world(1).filter(|m| matches!(m, Marker::Camp(_))).count() > 10, "the Rathe's camps");

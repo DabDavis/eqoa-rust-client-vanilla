@@ -211,7 +211,12 @@ function crash(title, detail) {
     const lines = String(detail).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ');
     localStorage.setItem('eqoa.lastCrash', `${new Date().toISOString().slice(0, 19)}Z, page ${window.eqoaBuild || 'unbuilt'}: ${title}: ${lines}`.slice(0, 600));
   } catch { /* a private window: nothing kept */ }
-  const head = `${title}: ${String(detail).split('\n')[0]}\n\nThe client cannot go on: reload the page to play again.`;
+  // memory the browser refused the client, where that is what stopped it (a
+  // trap's "unreachable" says nothing of it to a player)
+  const oom = /out of memory/.test(memoryFacts())
+    ? '\nThe browser would not give the game more memory: closing other tabs and game windows before reloading helps, and the downloaded game has more room.'
+    : '';
+  const head = `${title}: ${String(detail).split('\n')[0]}${oom}\n\nThe client cannot go on: reload the page to play again.`;
   const say = (more) => notice('crash', 'bad', head + more, [['Reload', () => location.reload(), true]]);
   say('\nSending a crash report...');
   sendCrash('crash', title, detail, (id, why) => say(id ? `\nA crash report was sent (${id}): thank you.` : `\nThe crash report could not be sent (${why}).`));
@@ -236,11 +241,25 @@ function gpuRefused(err) {
   return !!err && err.name === 'InvalidStateError' && /^GPU[A-Za-z]+\./.test(String(err.message || ''));
 }
 
+// an error of a script that is not the page's: an extension's (its stack, or
+// the errors of an extension's messages, which nothing of ours sends), or
+// Firefox for iOS's reader script
+function notOurs(err) {
+  const stack = String((err && err.stack) || '');
+  const text = String((err && err.message) || err);
+  return (/(chrome|moz|safari-web)-extension:\/\//.test(stack) && !stack.includes(location.origin))
+    || /runtime\.sendMessage|Receiving end does not exist|Extension context invalidated|window\.__firefox__/.test(text);
+}
+
 function caught(err, where) {
   // the page going: winit's unload on a loop left dead traps after its
   // panic, which the client lets go (main.js's pagehide); no crash
   if (window.eqoaUnloading) {
     console.log(`as the page leaves (${where}): ${errorText(err)}`);
+    return;
+  }
+  if (notOurs(err)) {
+    console.log(`an error of another script, not the page's (${where}): ${errorText(err)}`);
     return;
   }
   // a trap is the client stopping where no panic was raised (out of memory,
@@ -322,8 +341,14 @@ addEventListener('error', (e) => {
     }
     return;
   }
-  // an extension's errors are not the page's
+  // an extension's errors are not the page's: a script of another origin
+  // (the browser hides what it said, "Script error." with no file), ours all
+  // of this one
   if (e.filename && !e.filename.startsWith(location.origin)) return;
+  if (!e.filename && !e.error && e.message === 'Script error.') {
+    console.log('an error in a script of another origin (an extension\'s), not the page\'s');
+    return;
+  }
   caught(e.error || e.message, 'an event');
 }, true);
 

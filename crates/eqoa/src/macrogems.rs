@@ -47,7 +47,8 @@ pub enum Run {
     /// `|n`: the command's message and argument (`quickchat::COMMANDS`), for
     /// `VIWndGame::DoAction`
     Command(u32, i32),
-    /// a text, said (`VIClientText::Expand`, then `ChatLine`)
+    /// a text, said (`VIClientText::Expand`, then `ChatLine`), or a macro's
+    /// lines run (`macrolines`)
     Say(Vec<u16>),
     /// a `|` line that names no command: nothing, as its choice does nothing
     Nothing,
@@ -56,6 +57,9 @@ pub enum Run {
 impl Gem {
     /// What using it does.
     pub fn run(&self) -> Run {
+        if crate::macrolines::is_macro(&self.line) {
+            return Run::Say(self.line.clone());
+        }
         if self.line.first() == Some(&(b'|' as u16)) {
             return crate::quickchat::command(&self.line).map_or(Run::Nothing, |(msg, arg)| Run::Command(msg, arg));
         }
@@ -95,6 +99,9 @@ pub struct MacroGems {
     who: Option<(i64, String)>,
     pub on: BTreeMap<i64, Gem>,
     pub held: Option<Held>,
+    /// the held macro was just edited, and its gems with it: put on one of
+    /// them it stays (`put`)
+    pub keep_on: bool,
 }
 
 impl MacroGems {
@@ -105,7 +112,7 @@ impl MacroGems {
             return;
         }
         let text = crate::settings::store_read(FILE).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        *self = MacroGems { who: Some((server_id, name.to_string())), on: kept_of(&text, server_id, name), held: None };
+        *self = MacroGems { who: Some((server_id, name.to_string())), on: kept_of(&text, server_id, name), held: None, keep_on: false };
     }
 
     fn keep(&self) {
@@ -139,6 +146,20 @@ impl MacroGems {
         n
     }
 
+    /// A macro edited in its menu: each gem of it (the name and lines it had)
+    /// is what it is now, kept. How many there were.
+    pub fn edited(&mut self, was: &Gem, is: &Gem) -> usize {
+        let mut n = 0;
+        for g in self.on.values_mut().filter(|g| *g == was) {
+            *g = is.clone();
+            n += 1;
+        }
+        if n > 0 {
+            self.keep();
+        }
+        n
+    }
+
     /// Picks the gem on `slot` up: off the slot and held.
     pub fn pick_up(&mut self, slot: i64) -> bool {
         let Some(gem) = self.take(slot) else { return false };
@@ -152,9 +173,10 @@ impl MacroGems {
     /// off.
     pub fn put(&mut self, slot: i64) -> Option<Put> {
         let held = self.held.take()?;
+        let keep_on = std::mem::take(&mut self.keep_on);
         let there = self.on.remove(&slot);
         let put = match (there, held.from) {
-            (Some(g), None) if g.line == held.gem.line => Put::Off,
+            (Some(g), None) if g.line == held.gem.line && !keep_on => Put::Off,
             (Some(g), from) => {
                 self.on.insert(slot, held.gem);
                 match from {

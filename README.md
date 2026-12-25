@@ -43,6 +43,19 @@ or a browser (each described where it lives below):
   creature's window, nor with a window up), where a bound wheel no longer zooms; the left and right
   buttons stay the game's pointer, no row's. A page keeps bound side buttons from the browser's back and
   forward (`web::mouse_sides`).
+- **Line macros, as FFXI's** (their icons `macroicon`'s, kept as an `/icon <n>` line before the five; jibrish, 2026-12-25: "You can make a macro, its a few lines, it will do the
+  lines then end", "5 lines maximum", "use the controller / Z macro menu"; `macrolines`, `macroplay`, the
+  window in `quickchat`): a quick-chat choice whose text is up to five lines with line ends between them
+  (127 characters in all, kept by the server as any choice's), done in order once. `/macro` opens the menus
+  to pick a choice (`QuickChat::open_pick`), and the window on the one tapped. `/cast a1` to `d10` (the
+  bars as drawn, ten wide on a computer's rows and five on the game's; `u1` to `u8` the item quick slots, `w1` to `w5` the weapon sets), two
+  casts at most with a `/wait` (1 to 30 seconds) between them (the same day), one message to other players on any channel, and `macrolines::ALLOWED` alone (no `/` or `#` command inside
+  the chat, which the server would run); a button macro
+  starts none and none starts one (`macros::Run::pressing`); no macro starts another. Against turbo buttons ("if they use a turbo button is
+  kinda busted"): one at a time, a press meanwhile dropped, and none starts until the presses have stopped
+  for a second (three after one that targets and casts), each dropped press starting that over. A targeting
+  line waits for its 0x007B, and with no target the macro ends before its cast. These are the client's own
+  rules: the server sees casts and chat, and `world.automation_limits` does not turn line macros off.
 - **Macros, as PCSX2's** (the user's of 2026-11-06, "pcsx2 has a nice macro system", and of
   2026-11-10, "it is not the same yet. lets also add it as its own menu entry": `macros`, `macropage`,
   `binds::Macro`, read off PCSX2's `pcsx2/SIO/Pad/Pad.cpp` and its editors): the options' own **Macros**
@@ -116,6 +129,13 @@ or a browser (each described where it lives below):
   left stick and hold **X** (the bottom face button) to drag. Press **L3** again
   to resume ordinary button actions. Mouse and touch also work.
   **Extended → HUD → Action Bars → Spell Bar Size** also scales the spell stack.
+- **The mail icon** (the owner's of 2026-12-25, "lets add a mail icon to hud
+  bottom right if player has mail"; `mailicon.rs`): on a server that says what
+  is in the player's box (go-eqoa-server's 0x7E89: the unread grams and those
+  still carrying something to take), the game's own red envelope at the bottom
+  right while either is above 0, over the chat box and the PC interface's
+  Settings and bars and clear of the touch pad (`hudlayout::stack_mail`).
+  `/hud` moves and sizes it as any piece; a click on it is the world's.
 - **Target of Target**. Turn it on under **Extended → HUD → Target** to
   see the name and health of whoever your selected target is targeting.
   Use **Move HUD** to position the bar and drag a corner to scale it from
@@ -1463,7 +1483,7 @@ or a browser (each described where it lives below):
   Move HUD, or `/hud`, outlines every HUD piece drawn (the frame with the
   compass and gauges, the group or raid, the pet, the target, the minimap, the
   quest tracker, the DPS meter, the faction tracker, the effects, the chat box, the breath gauge,
-  the quick bars) once the menu is left, with a bar at the top (Lock, Reset);
+  the quick bars, the mail icon) once the menu is left, with a bar at the top (Lock, Reset);
   the mouse's left button or a finger drags a piece. Locked, every click on
   the HUD is the game's as ever. A piece is kept per window (`hud.opt`) and per account (see Options per account) as a
   distance from the screen's side nearest it (left, middle, right; top,

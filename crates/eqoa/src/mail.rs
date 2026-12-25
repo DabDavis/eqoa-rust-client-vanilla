@@ -42,11 +42,13 @@ pub struct MailWindows {
     /// `EQOA_MAIL_TEXT`: the playshot's fields, typed one a field as each
     /// editor opens: (field, character)
     script: (usize, usize, bool),
+    /// what the server said of the box, for the HUD's icon (`mailicon`)
+    pub status: crate::mailicon::Status,
 }
 
 impl Default for MailWindows {
     fn default() -> Self {
-        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, form: FormWnd::default(), form_open: false, keys: Vec::new(), script: (0, 0, false) }
+        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, form: FormWnd::default(), form_open: false, keys: Vec::new(), script: (0, 0, false), status: Default::default() }
     }
 }
 
@@ -198,6 +200,13 @@ impl Play {
             self.session.send(&crate::mailattach::answer());
             eprintln!("mail: the server's mail carries items and tunar ({:?})", self.mail.grams.attach.offer);
         }
+    }
+
+    /// go-eqoa-server's mail status (`mailicon::OP_MAIL_STATUS`): whether
+    /// the HUD shows its icon. Kept over a world change, which is told
+    /// nothing again.
+    pub(super) fn mail_status(&mut self, data: &[u8]) {
+        self.mail.status.recv(data);
     }
 
     /// The pump's 0xFF: a new connection (`OnConnect`).

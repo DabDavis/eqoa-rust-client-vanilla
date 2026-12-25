@@ -74,6 +74,7 @@
 //! each slot can be given a key on the Controls page (`ITEMS_BAR`,
 //! `SETS_BAR`, `key_menu`), stacked or not.
 
+use crate::macroicon::Plate;
 use crate::gear::Gear;
 use crate::ui::Vui;
 use net::dump::{Ability, ItemList};
@@ -234,7 +235,7 @@ fn draw_stacked_icon(vui: &Vui, r: &mut dyn Raster, e: Entry, [x, y]: [i32; 2], 
     let mut icon = [x + s(7), y + s(2)];
     let mut icon_size = [s(22), s(22)];
     // Fit the spell book's gem background and pictogram into a PC cell.
-    if pc && e.msg == 0x8060000 && e.icon2 != -1 && e.icon_back != -1 && e.icon_back != 0 && r.has(e.icon_back as u32) {
+    if pc && matches!(e.msg, 0x8060000 | crate::macrogems::MSG) && e.icon2 != -1 && e.icon_back != -1 && e.icon_back != 0 && r.has(e.icon_back as u32) {
         let at = [x + 1, y + 2];
         let size = [s(CELL[0]) - 2, s(CELL[1]) - 4];
         r.stretch_blit(e.icon_back as u32, 0, at, size, [0, 0], [46, 34], 3, 1.0);
@@ -263,14 +264,22 @@ pub(crate) fn draw_cursor_gem(vui: &Vui, r: &mut dyn Raster, a: &Ability, p: [f3
 
 /// A macro gem held on a computer (`macrogems`): drawn by the pointer as a
 /// carried spell gem is (`draw_cursor_gem`).
-pub(crate) fn draw_cursor_macro(r: &mut dyn Raster, name: &[u16], p: [f32; 2], screen: [f32; 4]) {
+pub(crate) fn draw_cursor_macro(vui: &Vui, r: &mut dyn Raster, plate: &Plate, p: [f32; 2], screen: [f32; 4]) {
     let size = [stacked_px(CELL[0]), stacked_px(CELL[1])];
     let origin = |axis: usize| {
         let length = size[axis] as f32;
         let after = p[axis] + 8.0;
         (if after + length <= screen[axis + 2] { after } else { p[axis] - 8.0 - length }) as i32
     };
-    draw_macro_gem(r, [origin(0) + 2, origin(1) + 2, size[0] - 4, size[1] - 4], name, 1.0, false);
+    draw_stacked_icon(vui, r, macro_entry(0, plate.icon), [origin(0), origin(1)], true);
+    draw_macro_gem(r, [origin(0) + 2, origin(1) + 2, size[0] - 4, size[1] - 4], plate, 1.0, false);
+}
+
+/// A macro gem's entry on `slot`: its picture's, if it has one, drawn as an
+/// ability's is.
+fn macro_entry(slot: i64, icon: usize) -> Entry {
+    let (icon2, icon_back) = crate::macroicon::picture(icon).unwrap_or((-1, -1));
+    Entry { msg: crate::macrogems::MSG, id: slot, icon2, icon_back: icon_back.into(), ..Entry::default() }
 }
 
 /// A slot's cell in the carousel's list, frame pixels (`row_at`'s: 36 across
@@ -506,7 +515,7 @@ impl HudMenu {
     /// the stack (2, its slot icons the live client's with `live`) or the
     /// sets (3).
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
+    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Plate>) {
         if self.time < now {
             self.lit = -1;
         }
@@ -528,7 +537,7 @@ impl HudMenu {
     /// with a gold "A" in its icon's corner; a macro gem (`macrogems`, the
     /// client's own) its plate and name in the icon's place.
     #[allow(clippy::too_many_arguments)]
-    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
+    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Plate>) {
         let a = self.alpha;
         let at = self.pos;
         let sel = menu.entries.get(self.sel.max(0) as usize).copied().unwrap_or_default();
@@ -689,8 +698,19 @@ fn draw_count(r: &mut dyn Raster, e: &Entry, cell: [i32; 4], a: f32) {
 /// across it (at most `most` of the font; one too long even at the least is
 /// cut), shadowed, at its foot (`low`: a computer's cell keeps its top half
 /// for the key's label) or its middle.
-pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], name: &[u16], a: f32, low: bool) {
+/// One with a picture is drawn already, as an ability is (`macro_entry`; the
+/// plate where the disc's art lacks it); a square is its colour alone.
+pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], plate: &Plate, a: f32, low: bool) {
+    let name = &plate.name;
+    if crate::macroicon::picture(plate.icon).is_some_and(|(front, _)| r.has(front as u32)) {
+        return;
+    }
     let [x, y, w, h] = rect;
+    if let Some([red, green, blue]) = crate::macroicon::square(plate.icon) {
+        r.fill_fan([red, green, blue, a], [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
+        outline(r, [x, y, x + w, y + h], [1.0, 1.0, 1.0, 0.6 * a]);
+        return;
+    }
     r.fill_fan([0.08, 0.20, 0.42, 0.92 * a], [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
     outline(r, [x, y, x + w, y + h], [0.55, 0.78, 1.0, 0.9 * a]);
     let font = r.point_size() as f32;
@@ -771,7 +791,7 @@ pub struct HudMenus {
     /// on their icons with Spell Cooldowns on (petition 2946, `Cooldowns`).
     pub cooldowns: Cooldowns,
     /// The macro gems on the bars (`place_macros`): their names by slot.
-    macro_names: BTreeMap<i64, Vec<u16>>,
+    macro_names: BTreeMap<i64, Plate>,
 }
 
 /// Spell Cooldowns (Heirloom petition 2946: "a raw number on each spell icon
@@ -987,8 +1007,9 @@ impl HudMenus {
             if let Some(e) = e
                 && e.msg == 0
             {
-                *e = Entry { msg: crate::macrogems::MSG, id: slot, ..Entry::default() };
-                self.macro_names.insert(slot, g.name.clone());
+                let plate = Plate::of(g);
+                *e = macro_entry(slot, plate.icon);
+                self.macro_names.insert(slot, plate);
             }
         }
     }

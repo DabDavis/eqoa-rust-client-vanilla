@@ -15,6 +15,7 @@
 pub mod ao;
 pub mod billboard;
 pub mod curve;
+pub mod dropped;
 pub mod fans;
 pub mod finish;
 pub mod fog16;
@@ -1039,20 +1040,28 @@ impl GpuModel {
     /// submission is a validation error.
     pub fn destroy(&self) {
         self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
-        for b in [&self.vertices, &self.palette, &self.instances, &self.statics] {
+        for b in self.buffers() {
             b.destroy();
-        }
-        for (indices, _, passes, _) in &self.batches {
-            indices.destroy();
-            for p in passes {
-                p.uniform.destroy();
-            }
         }
     }
 
     /// How many batches (each with its layer passes) the model has.
     pub fn batch_count(&self) -> usize {
         self.batches.len()
+    }
+
+    /// Its own buffers (`destroy`'s).
+    fn buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        [&self.vertices, &self.palette, &self.instances, &self.statics]
+            .into_iter()
+            .chain(self.batches.iter().flat_map(|(indices, _, passes, _)| std::iter::once(indices).chain(passes.iter().map(|p| &p.uniform))))
+    }
+}
+
+/// A page's WebGPU frees nothing on a drop (`dropped`).
+impl Drop for GpuModel {
+    fn drop(&mut self) {
+        dropped::keep(self.buffers());
     }
 }
 
@@ -1091,6 +1100,14 @@ pub struct GpuGroup {
     /// Which of the sun's pipelines its runs' sun bundles and `sun` were
     /// made for (`Renderer::sun_gen`).
     sun_gen: u32,
+}
+
+/// Its buffers are its own (its materials are shared, and left): a zone let
+/// go (`dropped`).
+impl Drop for GpuGroup {
+    fn drop(&mut self) {
+        dropped::keep([&self.vertices, &self.indices, &self.instances, &self.statics]);
+    }
 }
 
 /// The next group's id (`GpuGroup::id`).

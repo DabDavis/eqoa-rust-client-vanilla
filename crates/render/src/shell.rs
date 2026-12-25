@@ -97,6 +97,14 @@ pub struct Shell {
     pub(crate) normals: wgpu::Buffer,
 }
 
+/// Its buffers destroyed with it on a page's WebGPU (`dropped`).
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let parts = self.parts.iter().flat_map(|p| std::iter::once(&p._uniform).chain(p.runs.iter().map(|r| &r.1)));
+        crate::dropped::keep(std::iter::once(&self.normals).chain(parts));
+    }
+}
+
 impl Shell {
     /// Each part's colour, in order.
     pub fn colors(&self) -> Vec<[u8; 3]> {

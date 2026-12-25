@@ -145,6 +145,8 @@ web-sys = { version = "0.3.106", features = [
     "RequestInit",
     "Response",
     "Storage",
+    # whether the browser took the page's WebGL2 context (`web::remake`)
+    "WebGl2RenderingContext",
     "WebSocket",
     "Window",
 ] }

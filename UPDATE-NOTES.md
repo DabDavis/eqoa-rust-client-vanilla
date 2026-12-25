@@ -12,6 +12,77 @@ is put on the page by `.github/workflows/notes.yml`.
   reach the game as they are pressed, also in a window behind another. It does
   not vibrate yet.
 
+## 2026-12-25 · The Kerplunk Outpost coach is on the map
+
+- The map now shows the coach marker at Kerplunk Outpost, with the routes to
+  Grobb and Dark Solace ending at the coachman.
+
+## 2026-12-25 · Macros of up to five lines
+
+- **New: write a macro of up to five lines.** It does its lines in order, once,
+  then ends. Type **/macro** and tap a direction to write one there. Or open the
+  quick chat (Z, or L2 on a controller), hold a direction, and choose Edit
+  Action, then Macro. Tap that direction to use it, or choose Put on Spell Bar
+  in the macro window to give it an empty gem, in either interface. A controller
+  gets the on-screen keyboard, even if you typed something before. The server
+  saves it with your character.
+- **Name it** in the macro window. Rename or change it there later, and its gem on
+  your bars changes too.
+- **Pick its icon** in the macro window: ten spell and ability pictures, or a red,
+  green or blue square. With none picked, the gem shows the macro's name.
+- **/cast a1** casts the first gem on your first spell bar. The bars are a, b, c
+  and d: ten gems each in the PC interface (a is the bottom row), five each on
+  the Controller's. **/cast u1** uses utility slot 1 (u5 to u8 are the second
+  item bar) and **/cast w1** takes up weapon set 1 (w5 is bare hands). /cast 7
+  and /cast Minor Healing work too, and so does typing /cast in chat.
+- **/wait 2** waits two seconds (1 to 30).
+- A macro can use /cast twice, with a /wait between the two. /target, /assist and
+  /follow need no wait.
+- A macro can send one chat message, whichever channel it goes to.
+- Macros can also use /target, /assist, /raidassist, /follow, chat (/g, /t, /rsay
+  and the rest), group and raid invites, ready checks and /roll. **/assist Bob**
+  targets Bob, then takes Bob's target.
+- A macro that targets waits for the target. If there is none, it stops, so it
+  never casts on the one you had before.
+- One press is one run. Only one macro runs at a time, and holding or mashing the
+  button does not repeat it: let go for a second first, or three seconds for a
+  macro that both targets and casts. A button macro from the Macros page
+  cannot start one, and these cannot start a button macro.
+- **/macro stop** ends one that is running. The Macros page in Options, which
+  presses buttons for you, is unchanged.
+
+## 2026-12-25 · Fewer stops, and clearer words when one happens
+
+- On a Steam Deck, or anywhere the Windows version runs through Proton or
+  Wine, the game no longer switches to DirectX 12, which stopped it at every
+  start with a graphics error. If yours stopped that way, just start it again.
+- A graphics start that fails no longer sticks: the next start tries another
+  graphics system.
+- In a browser, a page whose graphics stop for a moment recovers more often
+  instead of ending: with WebGL2 it no longer waits for graphics the browser
+  never took away, moves to a fresh canvas when the browser does not give them
+  back, gets over a single repeat right after, and no longer piles up memory
+  while it waits.
+- In a browser, long sessions use much less graphics memory, so "out of
+  graphics memory" stops should be rarer.
+- In a browser, if the disc image can no longer be read (moved, changed, or on
+  a drive that went away), a file on it is cut short, or the browser will not
+  give the game more memory, the message now says so and what to do.
+- In a browser, picking a file that is not a disc image (a zip not yet
+  unpacked, say) now says what to choose instead of a technical error.
+- In a browser, an add-on's own error no longer shows up as a problem with the
+  game.
+- On an iPhone or Mac in Lockdown Mode, the page now says that it turns off
+  something the game needs (turn it off for this site), not a code error.
+
+## 2026-12-25 · A mail icon
+
+- While you have mail, a red envelope shows at the bottom right of the screen:
+  a gram you have not read, or one with items or tunar still on it for you to
+  take. It goes away once you have read and taken them. It keeps clear of the
+  chat box, the bars and a phone's touch buttons, and /hud moves and resizes it.
+  It is there on servers that support it.
+
 ## 2026-12-25 · The map shows one plane at a time
 
 - In the Secret Zones, the map and the minimap now show only the plane you are

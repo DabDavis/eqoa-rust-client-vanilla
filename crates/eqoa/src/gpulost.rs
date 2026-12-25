@@ -15,7 +15,7 @@
 //!
 //! When that cannot be done (no new device, or the new one lost again within
 //! `REPEAT` of the last recovery, or the new one refusing what the client
-//! made on it), natively the window closes and the game starts again in its
+//! made on it: a page's, while it is new, `refusal`), natively the window closes and the game starts again in its
 //! place, at its boot, as the update's restart does
 //! (`update::relaunch_if_requested`), but only once a run has lasted
 //! `SETTLED`, or the run ends with its log saying why; a page remembers
@@ -44,6 +44,11 @@ static DEVICE: AtomicU64 = AtomicU64::new(0);
 static DEVICE_KEY: AtomicU64 = AtomicU64::new(0);
 /// When the last recovery made its device, for `again_soon`.
 static RECOVERED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Whether the loss last recovered from came within `REPEAT` of the recovery
+/// before it (`again_soon`'s one free try on WebGL2).
+static QUICK_BEFORE: AtomicBool = AtomicBool::new(false);
+/// When the loss now being recovered from was taken (`mark`).
+static LOST_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// How many recoveries this run.
 static RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// What a recovered device refused (the first), if it refused anything: an
@@ -64,7 +69,8 @@ pub fn device() -> u64 {
 
 /// A device lost again this soon after a recovery is not recovered from
 /// again: the graphics card (or the browser's graphics process) would only
-/// lose it again.
+/// lose it again. On a page drawing with WebGL2 one such loss is recovered
+/// from, a second in a row not (`again_soon`).
 pub const REPEAT: Duration = Duration::from_secs(60);
 
 /// The window's device, watched for a loss (`Destroyed` is the program's own
@@ -73,6 +79,7 @@ pub const REPEAT: Duration = Duration::from_secs(60);
 /// recovery failed (`refused`) instead of the panic wgpu raises by default.
 pub fn watch(device: &wgpu::Device, recovered: bool) {
     let me = DEVICE.fetch_add(1, Ordering::SeqCst) + 1;
+    let since = Instant::now();
     DEVICE_KEY.store(render::device_key(device), Ordering::SeqCst);
     // a page's new device, on an instance of its own, can carry the lost
     // one's number: it was taken for the lost one until `recovered`, so every
@@ -128,37 +135,74 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             surface_failed(description);
             return;
         }
-        if recovered {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            if let Ok(mut r) = REFUSED.lock()
-                && r.is_none()
-            {
-                crate::say(&format!("graphics: the new device refused something: {line}"));
-                *r = Some(line);
+        match refusal(recovered, since.elapsed(), cfg!(target_arch = "wasm32")) {
+            Refusal::Recovery => {
+                let text = e.to_string();
+                if let Ok(mut r) = REFUSED.lock()
+                    && r.is_none()
+                {
+                    crate::say(&format!("graphics: the new device refused something: {}", one_line(&text, LOG_CHARS)));
+                    *r = Some(one_line(&text, WHY_CHARS));
+                }
             }
-            return;
-        }
-        // in a browser, anything else taken as the device lost and made
-        // again, never a panic that stops the page: the browser's WebGPU
-        // names no cause, and a refusal there comes as the device goes
-        // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
-        // window 2 of 2: "wgpu error: Validation failure." in the same
-        // moment as "the device was lost (Unknown)"); a loss again within
-        // `REPEAT` of a recovery is not recovered from, as any loss
-        #[cfg(target_arch = "wasm32")]
-        {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            mark(&format!("the browser refused a call ({line}): taken as the device lost"));
-            return;
-        }
-        // anything else as wgpu's default handler takes it
-        #[allow(unreachable_code)]
-        {
-            panic!("wgpu error: {e}\n");
+            // in a browser, anything else taken as the device lost and made
+            // again, never a panic that stops the page: the browser's WebGPU
+            // names no cause, and a refusal there comes as the device goes
+            // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
+            // window 2 of 2: "wgpu error: Validation failure." in the same
+            // moment as "the device was lost (Unknown)"); a loss again within
+            // `REPEAT` of a recovery is not recovered from, as any loss
+            Refusal::Lost => {
+                let text = e.to_string();
+                crate::say(&format!("graphics: the browser refused a call: {}", one_line(&text, LOG_CHARS)));
+                mark(&format!("the browser refused a call ({}): taken as the device lost", one_line(&text, WHY_CHARS)));
+            }
+            // as wgpu's default handler takes it
+            Refusal::Panic => panic!("wgpu error: {e}\n"),
         }
     }));
+}
+
+/// What a refused call nothing else takes is (`watch`'s handler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// the recovery failed (`refused`)
+    Recovery,
+    /// a page's: the device taken as lost, made again
+    Lost,
+    /// wgpu's default: a panic
+    Panic,
+}
+
+/// `recovered`: the device is a recovery's, watched `since`; `page`: the
+/// browser's. Natively whatever a recovery's device refuses fails the
+/// recovery (the game starts again). A page's fails it only within `REPEAT`
+/// of it, while what was made again is first drawn: later it is an ordinary
+/// refusal, as on the first device (crash reports of 2026-12: a page stopped
+/// for good 43 minutes after a recovery it had gone on from).
+pub fn refusal(recovered: bool, since: Duration, page: bool) -> Refusal {
+    match (recovered, page) {
+        (true, false) => Refusal::Recovery,
+        (true, true) if since < REPEAT => Refusal::Recovery,
+        (_, true) => Refusal::Lost,
+        (false, false) => Refusal::Panic,
+    }
+}
+
+/// The characters of an error kept as why the device was lost, which a
+/// notice says, and those written in the log.
+const WHY_CHARS: usize = 300;
+const LOG_CHARS: usize = 2000;
+
+/// An error's words on one line, cut at `most` characters. wgpu's words are
+/// "Validation Error", a blank line, "Caused by:" and the cause under it:
+/// its first three lines, all the log once kept, never reach the cause.
+pub fn one_line(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(most) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
 }
 
 /// Whether an error's words say the device is lost: wgpu-core's
@@ -254,6 +298,9 @@ pub fn mark(why: &str) {
     // lost callback runs inside the call that found the loss
     render::set_lost_device(DEVICE_KEY.load(Ordering::SeqCst));
     if !LOST.swap(true, Ordering::SeqCst) {
+        if let Ok(mut t) = LOST_AT.lock() {
+            *t = Some(Instant::now());
+        }
         crate::say(&format!("graphics: the device was lost ({why}): a new one is made, the game going on"));
     }
 }
@@ -319,9 +366,14 @@ pub fn why() -> String {
 }
 
 /// Whether a loss now comes too soon after the last recovery to recover
-/// from again (`REPEAT`).
-pub fn again_soon() -> bool {
-    !PLANNED.load(Ordering::SeqCst) && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+/// from again (`REPEAT`). `webgl`: a page drawing with WebGL2, whose Intel
+/// drivers on Windows lose the context now and then twice in a row and draw
+/// on for hours after (reports of 2026-12: up to 14 recoveries in a run,
+/// stopped by the first quick one): the first such is recovered from too.
+pub fn again_soon(webgl: bool) -> bool {
+    !PLANNED.load(Ordering::SeqCst)
+        && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+        && (!webgl || QUICK_BEFORE.load(Ordering::SeqCst))
 }
 
 /// A new device is in place of the lost one: the loss is over, its time kept
@@ -332,6 +384,8 @@ pub fn recovered() {
     if !PLANNED.swap(false, Ordering::SeqCst)
         && let Ok(mut r) = RECOVERED.lock()
     {
+        let lost = LOST_AT.lock().ok().and_then(|t| *t).unwrap_or_else(Instant::now);
+        QUICK_BEFORE.store(r.is_some_and(|t| lost.saturating_duration_since(t) < REPEAT), Ordering::SeqCst);
         *r = Some(Instant::now());
     }
     if let Ok(mut r) = REFUSED.lock() {
@@ -516,7 +570,10 @@ pub fn test(device: &wgpu::Device, now: i64) {
 /// Chrome whose GPU process keeps failing still draws on (in software if it
 /// must); refused, WebGL2 on that canvas for 2 minutes more. On WebGL2
 /// (chosen, or fallen back to: never back to WebGPU in that
-/// page) WebGL2 again on its canvas once the browser gives the context back.
+/// page) WebGL2 again on its canvas, once the browser gives the context back
+/// where it took it; not given back, or refused on it, on a fresh canvas as
+/// after WebGPU (Intel's and Android's WebGL2 pages stopped there before,
+/// 2026-12).
 pub mod page {
     use render::wgpu::Backend;
 
@@ -551,7 +608,11 @@ pub mod page {
     /// The legs, in order, for a device lost on `drawn`.
     pub fn plan(drawn: Backend) -> Vec<Leg> {
         if drawn == Backend::Gl {
-            return vec![Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false }];
+            return vec![
+                Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false },
+                Leg { backends: &[Backend::Gl], pauses_ms: &FALLBACK_PAUSES_MS, fresh_canvas: true },
+                Leg { backends: &[Backend::Gl], pauses_ms: &BLOCKED_PAUSES_MS, fresh_canvas: true },
+            ];
         }
         vec![
             Leg { backends: &[Backend::BrowserWebGpu], pauses_ms: &WEBGPU_PAUSES_MS, fresh_canvas: false },
@@ -613,9 +674,9 @@ mod tests {
     /// its surface would take the canvas from WebGL2). Only the first leg
     /// is on the lost device's canvas, and it asks for WebGPU alone (that
     /// canvas gives no "webgl2" context). On WebGL2 only WebGL2, on its own
-    /// canvas: a page fallen back never goes back to WebGPU (the backend it
-    /// draws on is WebGL2's from then). The control: the old schedule's 16 s,
-    /// too short for Roach's driver reset.
+    /// canvas, then on a fresh one: a page fallen back never goes back to
+    /// WebGPU (the backend it draws on is WebGL2's from then). The control:
+    /// the old schedule's 16 s, too short for Roach's driver reset.
     #[test]
     fn page_remake_plan() {
         let p = page::plan(Backend::BrowserWebGpu);
@@ -632,9 +693,13 @@ mod tests {
         assert!(w.windows(2).all(|d| d[0] <= d[1]), "the pauses never shorten");
         assert!(w[0] <= 250, "the first try comes at once, as a lone GPU-process restart wants");
         let g = page::plan(Backend::Gl);
-        assert_eq!(g.len(), 1);
-        assert_eq!((g[0].backends, g[0].fresh_canvas), (&[Backend::Gl][..], false), "no flip back to WebGPU");
+        assert_eq!(
+            g.iter().map(|l| (l.backends, l.fresh_canvas)).collect::<Vec<_>>(),
+            [(&[Backend::Gl][..], false), (&[Backend::Gl][..], true), (&[Backend::Gl][..], true)],
+            "no flip back to WebGPU; a fresh canvas where its own gives nothing"
+        );
         assert!(g[0].pauses_ms.iter().all(|&ms| ms <= 5000));
+        assert_eq!(&g[1..], &p[1..], "the fresh canvas's legs as after WebGPU");
         assert!(p[1].pauses_ms.iter().all(|&ms| ms <= 5000) && page::total_ms(p[1].pauses_ms) < 15_000, "the fallback is quick once WebGPU had its 50 s");
         assert!(page::total_ms(&page::WEBGL_PAUSES_MS) < 45_000, "the control: the old 16 s schedule is short of a TDR");
     }
@@ -644,18 +709,42 @@ mod tests {
     /// control). The only test that touches the statics.
     #[test]
     fn a_loss_soon_after_a_recovery_falls_back() {
-        assert!(!lost() && !again_soon(), "nothing lost, nothing recovered yet");
+        assert!(!lost() && !again_soon(false), "nothing lost, nothing recovered yet");
         mark("one");
         assert!(lost() && why() == "one");
         mark("two");
         assert_eq!(why(), "one", "the first reason is kept");
-        assert!(!again_soon(), "the control: the first loss is recovered from");
+        assert!(!again_soon(false), "the control: the first loss is recovered from");
         recovered();
         assert!(!lost() && why().is_empty() && recoveries() == 1);
         mark("three");
-        assert!(lost() && again_soon(), "lost again within REPEAT: no second recovery");
+        assert!(lost() && again_soon(false), "lost again within REPEAT: no second recovery");
+        assert!(!again_soon(true), "but one on WebGL2");
+        recovered();
+        mark("four");
+        assert!(again_soon(true), "a second quick one in a row on WebGL2: no");
         *RECOVERED.lock().unwrap() = Instant::now().checked_sub(REPEAT + Duration::from_secs(1));
-        assert!(!again_soon(), "past REPEAT, recovered from again");
+        assert!(!again_soon(false) && !again_soon(true), "past REPEAT, recovered from again");
+        recovered();
+        mark("five");
+        assert!(!again_soon(true), "the run of quick ones ended: one free again");
+    }
+
+    /// wgpu's words reach the cause in one line (crash reports' "(Validation
+    /// Error Caused by:)" said nothing), and a page's recovered device fails
+    /// the recovery by a refusal only while it is new; natively as before.
+    #[test]
+    fn a_refusal_says_its_cause() {
+        let e = "Validation Error\n\nCaused by:\n  In Device::create_bind_group, label = 'layer'\n    Buffer with 'vertices' label is invalid\n";
+        assert_eq!(one_line(e, 300), "Validation Error Caused by: In Device::create_bind_group, label = 'layer' Buffer with 'vertices' label is invalid");
+        assert_eq!(one_line("abc\ndef", 3), "abc...");
+        assert_eq!(one_line("abc", 3), "abc", "the control: not cut");
+        let soon = Duration::from_secs(1);
+        assert_eq!(refusal(true, soon, true), Refusal::Recovery);
+        assert_eq!(refusal(true, REPEAT, true), Refusal::Lost, "a page's, later: an ordinary refusal");
+        assert_eq!(refusal(false, soon, true), Refusal::Lost);
+        assert_eq!(refusal(true, Duration::from_secs(3600), false), Refusal::Recovery, "natively as before");
+        assert_eq!(refusal(false, soon, false), Refusal::Panic);
     }
 
     /// The crash reports' panics (petitions 5076 and 5105, Safari's words)
