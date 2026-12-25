@@ -15,7 +15,7 @@
 //!
 //! When that cannot be done (no new device, or the new one lost again within
 //! `REPEAT` of the last recovery, or the new one refusing what the client
-//! made on it), natively the window closes and the game starts again in its
+//! made on it: a page's, while it is new, `refusal`), natively the window closes and the game starts again in its
 //! place, at its boot, as the update's restart does
 //! (`update::relaunch_if_requested`), but only once a run has lasted
 //! `SETTLED`, or the run ends with its log saying why; a page remembers
@@ -73,6 +73,7 @@ pub const REPEAT: Duration = Duration::from_secs(60);
 /// recovery failed (`refused`) instead of the panic wgpu raises by default.
 pub fn watch(device: &wgpu::Device, recovered: bool) {
     let me = DEVICE.fetch_add(1, Ordering::SeqCst) + 1;
+    let since = Instant::now();
     DEVICE_KEY.store(render::device_key(device), Ordering::SeqCst);
     // a page's new device, on an instance of its own, can carry the lost
     // one's number: it was taken for the lost one until `recovered`, so every
@@ -128,37 +129,74 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             surface_failed(description);
             return;
         }
-        if recovered {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            if let Ok(mut r) = REFUSED.lock()
-                && r.is_none()
-            {
-                crate::say(&format!("graphics: the new device refused something: {line}"));
-                *r = Some(line);
+        match refusal(recovered, since.elapsed(), cfg!(target_arch = "wasm32")) {
+            Refusal::Recovery => {
+                let text = e.to_string();
+                if let Ok(mut r) = REFUSED.lock()
+                    && r.is_none()
+                {
+                    crate::say(&format!("graphics: the new device refused something: {}", one_line(&text, LOG_CHARS)));
+                    *r = Some(one_line(&text, WHY_CHARS));
+                }
             }
-            return;
-        }
-        // in a browser, anything else taken as the device lost and made
-        // again, never a panic that stops the page: the browser's WebGPU
-        // names no cause, and a refusal there comes as the device goes
-        // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
-        // window 2 of 2: "wgpu error: Validation failure." in the same
-        // moment as "the device was lost (Unknown)"); a loss again within
-        // `REPEAT` of a recovery is not recovered from, as any loss
-        #[cfg(target_arch = "wasm32")]
-        {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            mark(&format!("the browser refused a call ({line}): taken as the device lost"));
-            return;
-        }
-        // anything else as wgpu's default handler takes it
-        #[allow(unreachable_code)]
-        {
-            panic!("wgpu error: {e}\n");
+            // in a browser, anything else taken as the device lost and made
+            // again, never a panic that stops the page: the browser's WebGPU
+            // names no cause, and a refusal there comes as the device goes
+            // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
+            // window 2 of 2: "wgpu error: Validation failure." in the same
+            // moment as "the device was lost (Unknown)"); a loss again within
+            // `REPEAT` of a recovery is not recovered from, as any loss
+            Refusal::Lost => {
+                let text = e.to_string();
+                crate::say(&format!("graphics: the browser refused a call: {}", one_line(&text, LOG_CHARS)));
+                mark(&format!("the browser refused a call ({}): taken as the device lost", one_line(&text, WHY_CHARS)));
+            }
+            // as wgpu's default handler takes it
+            Refusal::Panic => panic!("wgpu error: {e}\n"),
         }
     }));
+}
+
+/// What a refused call nothing else takes is (`watch`'s handler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// the recovery failed (`refused`)
+    Recovery,
+    /// a page's: the device taken as lost, made again
+    Lost,
+    /// wgpu's default: a panic
+    Panic,
+}
+
+/// `recovered`: the device is a recovery's, watched `since`; `page`: the
+/// browser's. Natively whatever a recovery's device refuses fails the
+/// recovery (the game starts again). A page's fails it only within `REPEAT`
+/// of it, while what was made again is first drawn: later it is an ordinary
+/// refusal, as on the first device (crash reports of 2026-12: a page stopped
+/// for good 43 minutes after a recovery it had gone on from).
+pub fn refusal(recovered: bool, since: Duration, page: bool) -> Refusal {
+    match (recovered, page) {
+        (true, false) => Refusal::Recovery,
+        (true, true) if since < REPEAT => Refusal::Recovery,
+        (_, true) => Refusal::Lost,
+        (false, false) => Refusal::Panic,
+    }
+}
+
+/// The characters of an error kept as why the device was lost, which a
+/// notice says, and those written in the log.
+const WHY_CHARS: usize = 300;
+const LOG_CHARS: usize = 2000;
+
+/// An error's words on one line, cut at `most` characters. wgpu's words are
+/// "Validation Error", a blank line, "Caused by:" and the cause under it:
+/// its first three lines, all the log once kept, never reach the cause.
+pub fn one_line(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(most) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
 }
 
 /// Whether an error's words say the device is lost: wgpu-core's
@@ -656,6 +694,23 @@ mod tests {
         assert!(lost() && again_soon(), "lost again within REPEAT: no second recovery");
         *RECOVERED.lock().unwrap() = Instant::now().checked_sub(REPEAT + Duration::from_secs(1));
         assert!(!again_soon(), "past REPEAT, recovered from again");
+    }
+
+    /// wgpu's words reach the cause in one line (crash reports' "(Validation
+    /// Error Caused by:)" said nothing), and a page's recovered device fails
+    /// the recovery by a refusal only while it is new; natively as before.
+    #[test]
+    fn a_refusal_says_its_cause() {
+        let e = "Validation Error\n\nCaused by:\n  In Device::create_bind_group, label = 'layer'\n    Buffer with 'vertices' label is invalid\n";
+        assert_eq!(one_line(e, 300), "Validation Error Caused by: In Device::create_bind_group, label = 'layer' Buffer with 'vertices' label is invalid");
+        assert_eq!(one_line("abc\ndef", 3), "abc...");
+        assert_eq!(one_line("abc", 3), "abc", "the control: not cut");
+        let soon = Duration::from_secs(1);
+        assert_eq!(refusal(true, soon, true), Refusal::Recovery);
+        assert_eq!(refusal(true, REPEAT, true), Refusal::Lost, "a page's, later: an ordinary refusal");
+        assert_eq!(refusal(false, soon, true), Refusal::Lost);
+        assert_eq!(refusal(true, Duration::from_secs(3600), false), Refusal::Recovery, "natively as before");
+        assert_eq!(refusal(false, soon, false), Refusal::Panic);
     }
 
     /// The crash reports' panics (petitions 5076 and 5105, Safari's words)
