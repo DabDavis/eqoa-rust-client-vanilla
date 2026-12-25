@@ -61,6 +61,18 @@ pub fn describe(boot: Option<&str>) -> (bool, String) {
     }
 }
 
+/// A page's read of the disc image refused (`why`, the browser's words), in
+/// a player's words where the browser can no longer read the file it was
+/// given: moved or changed since it was picked, or on a drive or a synced
+/// folder that went away (NotReadableError, NotFoundError).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn read_error(why: String) -> String {
+    if why.contains("NotReadableError") || why.contains("NotFoundError") {
+        return format!("The browser can no longer read your disc image: it was moved, renamed or changed, or is on a drive or cloud folder that went away. Reload the page and choose it again, best from a folder on this computer. ({why})");
+    }
+    why
+}
+
 /// What to tell a player whose image is cut short, by a dump or a copy that
 /// stopped early: `len` its bytes, `entries` the disc's files, `volume` the
 /// size its descriptor gives. A read past the end gets nothing, so the game
@@ -558,6 +570,15 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    /// A file the browser lost says so; any other failure is left as it was.
+    #[test]
+    fn a_disc_the_browser_lost_says_to_choose_it_again() {
+        let lost = "JsValue(NotReadableError: The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.)";
+        let said = super::read_error(lost.to_string());
+        assert!(said.starts_with("The browser can no longer read your disc image") && said.ends_with(&format!("({lost})")), "{said}");
+        assert_eq!(super::read_error("JsValue(RangeError: Array buffer allocation failed)".into()), "JsValue(RangeError: Array buffer allocation failed)", "the control");
+    }
+
     use super::*;
 
     const CNF: &[u8] = b"BOOT2 = cdrom0:\\SLUS_207.44;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n";

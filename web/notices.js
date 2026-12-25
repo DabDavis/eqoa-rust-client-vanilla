@@ -211,7 +211,12 @@ function crash(title, detail) {
     const lines = String(detail).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ');
     localStorage.setItem('eqoa.lastCrash', `${new Date().toISOString().slice(0, 19)}Z, page ${window.eqoaBuild || 'unbuilt'}: ${title}: ${lines}`.slice(0, 600));
   } catch { /* a private window: nothing kept */ }
-  const head = `${title}: ${String(detail).split('\n')[0]}\n\nThe client cannot go on: reload the page to play again.`;
+  // memory the browser refused the client, where that is what stopped it (a
+  // trap's "unreachable" says nothing of it to a player)
+  const oom = /out of memory/.test(memoryFacts())
+    ? '\nThe browser would not give the game more memory: closing other tabs and game windows before reloading helps, and the downloaded game has more room.'
+    : '';
+  const head = `${title}: ${String(detail).split('\n')[0]}${oom}\n\nThe client cannot go on: reload the page to play again.`;
   const say = (more) => notice('crash', 'bad', head + more, [['Reload', () => location.reload(), true]]);
   say('\nSending a crash report...');
   sendCrash('crash', title, detail, (id, why) => say(id ? `\nA crash report was sent (${id}): thank you.` : `\nThe crash report could not be sent (${why}).`));

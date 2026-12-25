@@ -22,7 +22,7 @@ pub struct WebDisc {
 }
 
 fn err(e: JsValue) -> String {
-    e.as_string().unwrap_or_else(|| format!("{e:?}"))
+    crate::discs::read_error(e.as_string().unwrap_or_else(|| format!("{e:?}")))
 }
 
 /// `len` bytes at `off` of the image.

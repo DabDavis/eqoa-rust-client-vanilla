@@ -555,6 +555,14 @@ async def tests(a, site, base, page):
     buttons = await page.js("JSON.stringify([...document.querySelectorAll('#notices .notice[data-key=crash] button')].map(b => b.textContent))")
     check("the client stopping is a notice to reload by, one only", shown.count("crash") == 1 and said.startswith("The client stopped: a test panic\n")
           and "its trap" not in said and "reload the page" in said and buttons == '["Reload"]', f"{shown} {said!r} {buttons}")
+    check("a stop with memory to spare says nothing of memory (control)", "more memory" not in said, said)
+
+    # one that memory refused: said
+    await page.open(base + q)
+    await page.js("window.eqoaMemoryFacts = () => 'wasm heap 1136 MB; out of memory: an allocation of 6500727 bytes refused with the wasm heap at 1136 MB'; "
+                  "eqoaCrash(['The client stopped', 'RuntimeError: unreachable']); true")
+    said = await page.js("document.querySelector('#notices .notice[data-key=crash] .text').textContent") or ""
+    check("a stop for want of memory says so", "would not give the game more memory" in said and "reload the page" in said, said)
 
     await gpuguard(page, check, base + q)
 
