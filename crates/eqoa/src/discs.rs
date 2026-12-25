@@ -73,6 +73,20 @@ pub fn read_error(why: String) -> String {
     why
 }
 
+/// Why a page could not open a picked file as a disc image, in a player's
+/// words. A file with no ISO 9660 descriptor is most often an archive still
+/// packed, or no disc image at all (a report of 2026-12-25: four tries of
+/// one file, each answered "no ISO 9660 primary volume descriptor"). A read
+/// the browser refused is in a player's words already (`read_error`).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn open_error(e: &iso::Error) -> String {
+    match e {
+        iso::Error::NotIso => "This file is not a disc image the game can read. Choose your EverQuest Online Adventures: Frontiers .iso; a .zip, .7z or .rar has to be unpacked first.".into(),
+        iso::Error::Io(x) if x.kind() == std::io::ErrorKind::Other => x.to_string(),
+        e => format!("not an EQOA disc image: {e}"),
+    }
+}
+
 /// `why` a file would not read, said as the image (`len` bytes) cut short
 /// where the image ends before the file does, as a copy that stopped early
 /// leaves it: a player who started past `cut_short`'s warning saw only "the
@@ -602,6 +616,36 @@ mod tests {
         let said = super::read_error(lost.to_string());
         assert!(said.starts_with("The browser can no longer read your disc image") && said.ends_with(&format!("({lost})")), "{said}");
         assert_eq!(super::read_error("JsValue(RangeError: Array buffer allocation failed)".into()), "JsValue(RangeError: Array buffer allocation failed)", "the control");
+    }
+
+    /// A picked file that is no disc image says what to choose; a read the
+    /// browser refused keeps its own words.
+    #[test]
+    fn a_file_that_is_no_image_says_what_to_choose() {
+        let mut zip = vec![0u8; 40 * 2048];
+        zip[..4].copy_from_slice(b"PK\x03\x04");
+        let e = iso::list(&mut Bytes(zip)).unwrap_err();
+        let said = super::open_error(&e);
+        assert!(said.contains(".iso") && said.contains("unpacked first") && !said.contains("volume descriptor"), "{said}");
+        let lost = iso::Error::Io(std::io::Error::other("The browser can no longer read your disc image"));
+        assert_eq!(super::open_error(&lost), "The browser can no longer read your disc image");
+        assert_eq!(super::open_error(&iso::Error::BlockSize(2352)), "not an EQOA disc image: unsupported logical block size 2352", "the control");
+    }
+
+    /// An image's bytes in memory.
+    struct Bytes(Vec<u8>);
+
+    impl iso::Source for Bytes {
+        fn size(&mut self) -> std::io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let at = off as usize;
+            let part = self.0.get(at..at + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            buf.copy_from_slice(part);
+            Ok(())
+        }
     }
 
     use super::*;

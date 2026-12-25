@@ -634,6 +634,14 @@ async def tests(a, site, base, page):
     await page.pick(a.iso)
     line = await page.until("document.getElementById('iso-what').className.includes('ok') && document.getElementById('iso-what').textContent", 10)
     check("the whole disc picked after it is named with no warning", bool(line) and "cut short" not in line, str(line))
+    # a file that is no disc image at all (a zip still packed)
+    zipped = site.root / "packed.zip"
+    zipped.write_bytes(b"PK\x03\x04" + bytes(64 << 10))
+    await page.pick(zipped)
+    line = await page.until("document.getElementById('iso-what').textContent.includes('unpacked first') && document.getElementById('iso-what').textContent", 10)
+    check("a file that is no disc image says what to choose", bool(line) and ".iso" in line and "volume descriptor" not in line, str(line))
+    await page.pick(a.iso)
+    await page.until("document.getElementById('iso-what').className.includes('ok')", 10)
     if a.other_iso:
         await page.pick(a.other_iso)
         line = await page.until("document.getElementById('iso-what').className.includes('warn') && document.getElementById('iso-what').textContent", 10)

@@ -83,7 +83,7 @@ impl WebDisc {
     pub async fn open(file: web_sys::File) -> Result<Self, String> {
         let len = file.size() as u64;
         let mut d = WebDisc { file, len, entries: Vec::new(), sparse: Sparse::new(len) };
-        d.entries = d.drive(iso::list).await.map_err(|e| format!("not an EQOA disc image: {e}"))?;
+        d.entries = d.drive(iso::list).await.map_err(|e| crate::discs::open_error(&e))?;
         Ok(d)
     }
 

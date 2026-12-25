@@ -22,6 +22,8 @@ is put on the page by `.github/workflows/notes.yml`.
 - In a browser, if the disc image can no longer be read (moved, changed, or on
   a drive that went away), a file on it is cut short, or the browser will not
   give the game more memory, the message now says so and what to do.
+- In a browser, picking a file that is not a disc image (a zip not yet
+  unpacked, say) now says what to choose instead of a technical error.
 - In a browser, an add-on's own error no longer shows up as a problem with the
   game.
 - On an iPhone or Mac in Lockdown Mode, the page now says that it turns off
