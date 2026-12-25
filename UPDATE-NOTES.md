@@ -23,6 +23,8 @@ is put on the page by `.github/workflows/notes.yml`.
   give the game more memory, the message now says so and what to do.
 - In a browser, an add-on's own error no longer shows up as a problem with the
   game.
+- On an iPhone or Mac in Lockdown Mode, the page now says that it turns off
+  something the game needs (turn it off for this site), not a code error.
 
 ## 2026-12-24 · Crafting in the auction search
 
