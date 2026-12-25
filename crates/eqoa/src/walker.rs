@@ -632,7 +632,8 @@ impl Walker {
         }
         if sound.is_some() {
             let at = self.cam.walk.phys.smooth_location();
-            cs.process_sounds(&self.eye.position, &self.eye.direction, &at, sound);
+            let ear = crate::lod::ear(&self.cam, &self.eye);
+            cs.process_sounds(&ear.position, &ear.direction, &at, sound);
         }
         // the skeleton's level from no farther than the game's camera could
         // be, as the mesh's (`lod::eye`): zoomed out, the camera only moves

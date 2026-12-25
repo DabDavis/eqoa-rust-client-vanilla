@@ -8008,7 +8008,7 @@ impl App {
                         // the game's sound on the game's frames, the output
                         // fed between (`pregame::host`'s `sound_frame`)
                         if game_frame {
-                            s.frame(&mut w.scene, &w.eye, game_hour(play.as_ref(), clock), now);
+                            s.frame(&mut w.scene, &crate::lod::ear(&w.cam, &w.eye), game_hour(play.as_ref(), clock), now);
                         } else {
                             s.feed();
                         }

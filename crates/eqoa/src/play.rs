@@ -2498,7 +2498,7 @@ fn let_go(s: &mut crate::sound::Sound, p: &mut Option<Puppet>) {
 }
 
 /// The creatures whose sounds are made this frame (`VICSprite::Process`'s
-/// half): the `RETAIL_SLOTS` nearest the listener (`walker.eye.position`,
+/// half): the `RETAIL_SLOTS` nearest the listener (`lod::ear`,
 /// where `CalcVolumeAndPan` measures from), where they are drawn
 /// (`actor_pos`), nearer first, the player's own not among them (its sprite
 /// sounds through the walker). The PS2 has 24 entity slots, the server's 24
@@ -6008,7 +6008,7 @@ impl Play {
         self.position_due(&walker.cam.walk.committed, clock);
         let me = self.self_id32();
         // the creatures that make their sounds: the PS2's 24 (`heard`)
-        let heard = heard_slots(&self.entities.slots, me, &walker.eye.position);
+        let heard = heard_slots(&self.entities.slots, me, &crate::lod::ear(&walker.cam, &walker.eye).position);
         // the far characters' turns, by how many were far the last frame
         let every = far_pose_every(self.far_last);
         let mut far = 0;
@@ -6171,14 +6171,15 @@ impl Play {
                 // quiet, its loops stopped (`hush`)
                 if let Some(s) = sound.as_deref_mut() {
                     // (a hidden merc unheard as well as unseen)
-                    let heard = !hidden && heard[slot] && CSprite::calc_volume_and_pan(&walker.eye.position, &walker.eye.direction, &at).0 > F::ZERO;
+                    let ear = crate::lod::ear(&walker.cam, &walker.eye);
+                    let heard = !hidden && heard[slot] && CSprite::calc_volume_and_pan(&ear.position, &ear.direction, &at).0 > F::ZERO;
                     if heard && p.wisp {
                         // a Wisp's moving makes no sound (`wisp::Hushed`)
                         let quiet = crate::wisp::step_sounds(cs);
                         let mut sink = s.sink();
-                        cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut crate::wisp::Hushed { inner: &mut sink, quiet }));
+                        cs.process_sounds(&ear.position, &ear.direction, &at, Some(&mut crate::wisp::Hushed { inner: &mut sink, quiet }));
                     } else if heard {
-                        cs.process_sounds(&walker.eye.position, &walker.eye.direction, &at, Some(&mut s.sink()));
+                        cs.process_sounds(&ear.position, &ear.direction, &at, Some(&mut s.sink()));
                     } else {
                         hush(cs, s);
                     }
@@ -6657,10 +6658,11 @@ impl Play {
         }
         // the sounds of the casts of the 24 heard (`heard_slots`), the player's
         // own among them; every one's at 24 or fewer shown (`Spells::hear_only`)
-        let heard = heard_slots(&self.entities.slots, me, &walker.eye.position);
+        let heard = heard_slots(&self.entities.slots, me, &crate::lod::ear(&walker.cam, &walker.eye).position);
         let shown = self.entities.slots.iter().filter(|e| e.as_ref().is_some_and(|e| Some(e.id) != me)).count();
         spells.hear_only((shown > RETAIL_SLOTS).then(|| heard.iter().enumerate().filter(|&(_, &h)| h).map(|(k, _)| k as i32).chain([SELF]).collect()));
-        spells.frame(&mut bodies, &casts, if has_self { SELF } else { -1 }, Some(&mut walker.cam.effect), game_ms, &walker.eye, lib, sound);
+        let ear = crate::lod::ear(&walker.cam, &walker.eye);
+        spells.frame(&mut bodies, &casts, if has_self { SELF } else { -1 }, Some(&mut walker.cam.effect), game_ms, &ear, lib, sound);
         self.rumbles.append(&mut spells.rumbles);
     }
 

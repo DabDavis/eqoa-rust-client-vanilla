@@ -131,6 +131,14 @@ pub fn eye(cam: &WalkCamera<Ee>, eye: &Vect3<Ee>) -> Vect3<Ee> {
     Vect3::new(pivot.x + (eye.x - pivot.x) * k, pivot.y + (eye.y - pivot.y) * k, pivot.z + (eye.z - pivot.z) * k)
 }
 
+/// Where sounds are heard from: the camera, but no farther from the player
+/// than the game's camera could be (`eye`). A sound falls to nothing 50 from
+/// the listener, so at the options' Camera Distance of 50 the player's own
+/// casts, buffs and steps went unheard.
+pub fn ear(cam: &WalkCamera<Ee>, view: &vi::camera::Eye<Ee>) -> vi::camera::Eye<Ee> {
+    vi::camera::Eye { position: eye(cam, &view.position), direction: view.direction }
+}
+
 /// `VIHSprite::Raster`'s `Process(CalcLODLevelIndex(modelview))`: the level
 /// a skeleton is posed at for an actor whose transform is `actor`, seen from
 /// `eye` (`lod::eye`'s, as the meshes' levels are: the model view's
@@ -284,6 +292,13 @@ mod tests {
             assert_eq!(level(&BODY, &own), Some(0), "{d}: the player's own body, near");
             assert!(within(&ahead, &e, off_dist(&BODY)), "{d}: 60 ahead is drawn");
         }
+        // a sound at the player: from 50 back it was silent; from the ear it
+        // is as loud as at the game's farthest
+        let ahead_of = Vect3::of(0.0, 0.0, 1.0);
+        let loud = |e: &Vect3<Ee>| vi::csprite::CSprite::<Ee>::calc_volume_and_pan(e, &ahead_of, &centre).0.0;
+        let heard = ear(&cam, &vi::camera::Eye { position: back(50.0), direction: ahead_of });
+        assert!((loud(&heard.position) - loud(&back(8.0))).abs() < 0.02 && loud(&heard.position) > 0.8, "as at 8");
+        assert_eq!(loud(&back(50.0)), 0.0, "the control: from the camera itself");
         let near = back(5.0);
         assert_eq!(eye(&cam, &near).to_array(), near.to_array(), "within the ceiling: the eye");
         cam.camera_mode = 2;

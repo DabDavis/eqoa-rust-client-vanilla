@@ -29,6 +29,7 @@ mod disc;
 // a server's own worlds, built off the disc into the origin's storage
 // (`crate::serverworlds`, web/worlds.js)
 mod worlds;
+pub(crate) use worlds::heap_bytes;
 // the GM panel's spell-visual preview (`crate::fxview`, web/fxview.html)
 mod fxview;
 pub mod pad;

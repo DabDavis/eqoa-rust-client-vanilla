@@ -12,7 +12,7 @@
 //! the library), then the rest nearest the place asked for (the player, or
 //! the map's middle while it is open).
 
-use super::cells::{Cells, OVERVIEW, TILE};
+use super::cells::{CELL, Cells, OVERVIEW, TILE};
 
 use super::picture;
 use super::store::{Got, Store};
@@ -195,6 +195,9 @@ pub struct Builder {
     pub tile: u32,
     /// tiles to put on the screen: (zone, `tile` across, RGBA)
     pub tiles_out: Vec<(usize, Vec<u8>)>,
+    /// draw only the zones round the focus (`near`): a browser short of
+    /// memory with the map behind the game (`Map::frame`)
+    pub near_only: bool,
     /// tiles asked of the cache and not come yet
     tiles_asked: BTreeSet<usize>,
     started: Option<Instant>,
@@ -220,7 +223,7 @@ impl Builder {
             s.list();
         }
         let zones = (0..n).map(|z| if cells.cell_of[z].is_none() { Zone::Failed } else if listed { Zone::Missing } else { Zone::Unknown }).collect();
-        Builder { world, cells, zones, store, listed, source, job: Job::Idle, renderer: None, uploaded: HashSet::new(), shot: None, tile: TILE, cells_out: Vec::new(), tiles_out: Vec::new(), tiles_asked: BTreeSet::new(), started: None, stats: Stats::default(), trace: trace(), icon: None, want_icon: false, peek: None }
+        Builder { near_only: false, world, cells, zones, store, listed, source, job: Job::Idle, renderer: None, uploaded: HashSet::new(), shot: None, tile: TILE, cells_out: Vec::new(), tiles_out: Vec::new(), tiles_asked: BTreeSet::new(), started: None, stats: Stats::default(), trace: trace(), icon: None, want_icon: false, peek: None }
     }
 
     /// Whether the zones read from now on are looked through for the stable
@@ -372,6 +375,15 @@ impl Builder {
         }
     }
 
+    /// Whether zone `zi`'s cell holds `focus` or comes within half a cell of
+    /// it: what `near_only` still draws.
+    fn near(&self, zi: usize, focus: [f32; 2]) -> bool {
+        let r = self.cells.rect(self.cells.cell_of[zi].unwrap_or(0));
+        let dx = (r[0] - focus[0]).max(focus[0] - r[2]).max(0.0);
+        let dz = (r[1] - focus[1]).max(focus[1] - r[3]).max(0.0);
+        dx * dx + dz * dz <= (CELL / 2.0) * (CELL / 2.0)
+    }
+
     /// The next zone to draw: one the library has first, then the nearest
     /// to `focus`.
     fn next_zone(&self, lib: &Library, focus: [f32; 2]) -> Option<usize> {
@@ -381,7 +393,7 @@ impl Builder {
             dx * dx + dz * dz
         };
         (0..self.zones.len())
-            .filter(|&zi| self.zones[zi] == Zone::Missing)
+            .filter(|&zi| self.zones[zi] == Zone::Missing && (!self.near_only || self.near(zi, focus)))
             .min_by(|&a, &b| (lib.zone(self.world, a).is_none(), d(a)).partial_cmp(&(lib.zone(self.world, b).is_none(), d(b))).unwrap_or(std::cmp::Ordering::Equal))
     }
 
@@ -736,6 +748,22 @@ mod tests {
         b.zones[3] = Zone::Shown;
         assert_eq!(b.next_zone(&lib, [9500.0, 1000.0]), Some(2));
         assert_eq!(b.next_zone(&lib, [0.0, 1000.0]), Some(0), "the control");
+    }
+
+    /// With `near_only` (a browser short of memory) only the zones round the
+    /// player are drawn; the control draws the far one too.
+    #[test]
+    fn near_only_draws_only_round_the_player() {
+        let mut lib = Library::new();
+        lib.add("W", Container::empty());
+        let mut b = Builder::new(0, &row(4), None, None);
+        b.near_only = true;
+        assert_eq!(b.next_zone(&lib, [2500.0, 1000.0]), Some(0));
+        b.zones[0] = Zone::Shown;
+        assert_eq!(b.next_zone(&lib, [2500.0, 1000.0]), None, "the far ones wait");
+        assert_eq!(b.next_zone(&lib, [3900.0, 1000.0]), Some(1), "within half a cell");
+        b.near_only = false;
+        assert_eq!(b.next_zone(&lib, [2500.0, 1000.0]), Some(1), "the control");
     }
 
     /// A zone is made a piece a frame: with no time to spare a frame does one

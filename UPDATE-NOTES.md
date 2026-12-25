@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Spell sounds when zoomed out; a lighter web map
+
+- With **Camera Distance** turned up, your own spells, buffs and footsteps, and creatures' sounds, are heard again:
+  sounds are now heard from no farther back than the game's own camera.
+- In a browser short of memory, the map behind the game draws only the ground round you, so the tab is less likely
+  to run out. Opening the map draws the rest as before.
+
 ## 2026-12-25 · The Switch Pro Controller on Windows
 
 - A Nintendo Switch Pro Controller plugged into a Windows PC no longer presses

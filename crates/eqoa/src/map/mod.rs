@@ -136,6 +136,20 @@ const PLAY_BUDGET: (Duration, f32) = (Duration::from_millis(2), 0.12);
 /// How long after a world is entered the map starts drawing behind the
 /// game (the walk's own zones are read first).
 const PLAY_DELAY: Duration = Duration::from_secs(5);
+/// The browser's heap past which the map behind the game draws only the
+/// ground round the player: a tab ran out at 1136 MB while the map was
+/// drawing the world (ticket 5109). The open map draws as before, and
+/// pictures already kept still load.
+#[cfg(target_arch = "wasm32")]
+const WEB_HEAP_CROWDED: f64 = 1.0e9;
+
+/// Whether memory is short (a browser's alone).
+fn crowded() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::heap_bytes() >= WEB_HEAP_CROWDED;
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
 
 /// Tiles held on the GPU at once (512 across with their mips, 1.4 MB each),
 /// and the scale (world units a pixel) below which they are wanted: where an
@@ -1787,6 +1801,11 @@ impl Map {
             None if self.open => Some(budget(OPEN_BUDGET, cx.dt)),
             None => (w.made.elapsed() >= PLAY_DELAY).then(|| budget(PLAY_BUDGET, cx.dt)),
         };
+        let near_only = !self.open && crowded();
+        if near_only && !w.builder.near_only {
+            crate::say("map: memory is short: behind the game only the ground round you is drawn");
+        }
+        w.builder.near_only = near_only;
         if let Some(b) = budget {
             w.builder.step(lib, &build::Gpu { device: cx.device, queue: cx.queue }, focus, b);
         }
