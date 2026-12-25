@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · The Switch Pro Controller on Windows
+
+- A Nintendo Switch Pro Controller plugged into a Windows PC no longer presses
+  buttons by itself in the Windows program: its buttons, d-pad and sticks now
+  reach the game as they are pressed, also in a window behind another. It does
+  not vibrate yet.
+
 ## 2026-12-25 · The Kerplunk Outpost coach is on the map
 
 - The map now shows the coach marker at Kerplunk Outpost, with the routes to

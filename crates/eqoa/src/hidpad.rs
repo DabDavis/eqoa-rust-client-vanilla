@@ -1,4 +1,5 @@
-//! PlayStation controllers on Windows, read over HID (`input::Gamepads`).
+//! PlayStation controllers on Windows, and Nintendo's Switch Pro Controller,
+//! read over HID (`input::Gamepads`).
 //!
 //! Windows reads a DualShock 4 or a DualSense through Windows.Gaming.Input,
 //! which answers only the program whose window is in front, and XInput does
@@ -22,8 +23,14 @@
 //! they are, and a Bluetooth one stays in the reduced reports it starts in
 //! (they hold every button, the triggers and the sticks) until its first
 //! rumble, which turns it to its full reports, as SDL and Steam do.
+//!
+//! A Switch Pro Controller (`switchpro`) is read here for another reason:
+//! over USB it describes its own reports wrongly, and Windows.Gaming.Input,
+//! which goes by the description, gave presses nobody made.
 
 use crate::input::{Latch, Report, bit};
+
+pub mod switchpro;
 
 /// The controllers read here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +38,7 @@ pub enum Model {
     DualShock4,
     DualSense,
     DualSenseEdge,
+    SwitchPro,
 }
 
 const SONY: u16 = 0x054C;
@@ -46,6 +54,7 @@ impl Model {
             (SONY, 0x05C4 | 0x09CC | DS4_ADAPTER) => Some(Model::DualShock4),
             (SONY, 0x0CE6) => Some(Model::DualSense),
             (SONY, 0x0DF2) => Some(Model::DualSenseEdge),
+            (switchpro::NINTENDO, switchpro::SWITCH_PRO) => Some(Model::SwitchPro),
             _ => None,
         }
     }
@@ -55,7 +64,14 @@ impl Model {
             Model::DualShock4 => "DualShock 4",
             Model::DualSense => "DualSense",
             Model::DualSenseEdge => "DualSense Edge",
+            Model::SwitchPro => "Switch Pro Controller",
         }
+    }
+
+    /// Whether its motors are set here (`rumble_report`): a PlayStation
+    /// controller's. A Switch Pro Controller is only read.
+    pub fn rumbles(self) -> bool {
+        self != Model::SwitchPro
     }
 }
 
@@ -201,10 +217,12 @@ pub const DUALSENSE_RUMBLE_V2: u16 = 0x0215;
 /// so its block starts at 3. Its block's flags choose the rumble: the newer
 /// one (`v2`, flag 0x04 at the block's 38 and "haptics select" 0x02 at 0),
 /// or the first firmware's (0x01 | 0x02 at 0). A Bluetooth report ends in
-/// the CRC-32 of 0xA2 (the HID header) and its other 74 bytes.
+/// the CRC-32 of 0xA2 (the HID header) and its other 74 bytes. A controller
+/// that is only read (`Model::rumbles`) has none: no bytes.
 pub fn rumble_report(model: Model, bluetooth: bool, m: Motors, seq: u8, v2: bool) -> Vec<u8> {
     let mut r;
     match model {
+        Model::SwitchPro => return Vec::new(),
         Model::DualShock4 => {
             if bluetooth {
                 r = vec![0u8; 78];
@@ -272,9 +290,19 @@ pub fn dualsense_firmware(feature: &[u8]) -> Option<u16> {
 /// Windows machine (F3 20261024-204603: the d-pad held up, triangle read as
 /// L2, the shoulders at random: the reduced report's bytes in the full one's
 /// places), so the length decides only off Bluetooth.
+///
+/// A Switch Pro Controller's sticks are read by what they sent before
+/// (`switchpro::Sticks`); here, by none.
+#[cfg(test)]
 pub fn parse(model: Model, bluetooth: bool, data: &[u8]) -> Option<PsPad> {
+    parse_with(model, bluetooth, data, &mut switchpro::Sticks::default())
+}
+
+/// `parse`, with a Switch Pro Controller's sticks as learned so far.
+fn parse_with(model: Model, bluetooth: bool, data: &[u8], sticks: &mut switchpro::Sticks) -> Option<PsPad> {
     let n = data.len();
     match (model, *data.first()?) {
+        (Model::SwitchPro, _) => switchpro::parse(data, sticks),
         // USB, and Bluetooth's reduced report
         (Model::DualShock4, 0x01) if n == 10 || (n >= 64 && data[31] & 0x04 == 0) => ds4_state(&data[1..]),
         // Bluetooth's full reports: two bytes more, the first saying the
@@ -295,8 +323,8 @@ pub fn parse(model: Model, bluetooth: bool, data: &[u8]) -> Option<PsPad> {
 /// its state, if it holds one (`parse`), is the controller's now, and its
 /// buttons are kept for that read, so one pressed and let go before it
 /// still reaches the game (`Latch`).
-pub fn take(model: Model, bluetooth: bool, data: &[u8], pad: &mut PsPad, latch: &mut Latch) -> Option<PsPad> {
-    let p = parse(model, bluetooth, data)?;
+pub fn take(model: Model, bluetooth: bool, data: &[u8], pad: &mut PsPad, latch: &mut Latch, sticks: &mut switchpro::Sticks) -> Option<PsPad> {
+    let p = parse_with(model, bluetooth, data, sticks)?;
     *pad = p;
     latch.saw(p.report().buttons);
     Some(p)
@@ -464,7 +492,7 @@ pub mod mac {
             let Some(dev) = NonNull::new(v as *mut IOHIDDevice).map(|p| unsafe { CFRetained::retain(p) }) else { continue };
             let (Some(vendor), Some(product)) = (number(&dev, kIOHIDVendorIDKey), number(&dev, kIOHIDProductIDKey)) else { continue };
             let ids = (vendor as u16, product as u16);
-            let Some(model) = Model::of(ids.0, ids.1) else { continue };
+            let Some(model) = Model::of(ids.0, ids.1).filter(|m| m.rumbles()) else { continue };
             if text(&dev, kIOHIDTransportKey).is_none_or(|t| t != "USB") {
                 continue;
             }
@@ -546,7 +574,7 @@ pub mod mac {
 /// with an overlapped read drained every frame, the last one kept.
 #[cfg(windows)]
 mod device {
-    use super::{FirstReport, Model, PsPad, bluetooth, name, take};
+    use super::{FirstReport, Model, PsPad, bluetooth, name, switchpro, take};
     use crate::input::Latch;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -564,7 +592,7 @@ mod device {
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile};
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
 
-    /// A Sony controller's HID interface present now, and whether it is a
+    /// A controller's HID interface present now, and whether it is a
     /// Bluetooth one (`bluetooth`: its reports are read by it, `parse`).
     #[derive(Clone, Debug, PartialEq)]
     struct Listed {
@@ -689,6 +717,8 @@ mod device {
         pad: PsPad,
         /// the buttons it pressed since the last read (`take`)
         latch: Latch,
+        /// a Switch Pro Controller's sticks, as learned so far
+        sticks: switchpro::Sticks,
         /// when a report last held its state
         valid: Option<Instant>,
         /// the first report of each ID it sent (`FirstReport`), each said
@@ -716,7 +746,7 @@ mod device {
             // SAFETY: an open HID handle; a refusal leaves the driver's own
             // number, as before
             unsafe { HidD_SetNumInputBuffers(handle, INPUT_BUFFERS) };
-            Some(Device { listed: l.clone(), handle, read: Box::new(Pending { ov: OVERLAPPED::default(), buf: [0; 1024], busy: false }), pad: PsPad::default(), latch: Latch::default(), valid: None, first: Vec::new(), motors: None, error: 0 })
+            Some(Device { listed: l.clone(), handle, read: Box::new(Pending { ov: OVERLAPPED::default(), buf: [0; 1024], busy: false }), pad: PsPad::default(), latch: Latch::default(), sticks: switchpro::Sticks::default(), valid: None, first: Vec::new(), motors: None, error: 0 })
         }
 
         /// Every report waiting read, the last state kept and every state's
@@ -754,7 +784,7 @@ mod device {
                 }
                 r.busy = false;
                 let data = &r.buf[..(n as usize).min(r.buf.len())];
-                let state = take(self.listed.model, self.listed.bluetooth, data, &mut self.pad, &mut self.latch);
+                let state = take(self.listed.model, self.listed.bluetooth, data, &mut self.pad, &mut self.latch, &mut self.sticks);
                 if state.is_some() {
                     self.valid = Some(Instant::now());
                 }
@@ -990,7 +1020,8 @@ mod device {
         pub bluetooth: bool,
     }
 
-    /// The PlayStation controllers present, read over HID.
+    /// The PlayStation controllers and Switch Pro Controllers present, read
+    /// over HID.
     pub struct Hid {
         listed: Arc<Mutex<Vec<Listed>>>,
         stop: Arc<AtomicBool>,
@@ -1092,6 +1123,9 @@ mod device {
         pub fn rumble(&mut self, k: usize, m: super::Motors, ms: u32) {
             let Some(wanted) = self.order.get(k) else { return };
             let Some(d) = self.devices.iter_mut().find(|d| name(&d.listed.path, d.listed.ids) == *wanted) else { return };
+            if !d.listed.model.rumbles() {
+                return;
+            }
             if d.motors.is_none() && m != super::Motors::OFF {
                 d.motors = writer::Writer::start(&d.listed);
             }
@@ -1423,7 +1457,7 @@ mod tests {
             let mut out = Vec::new();
             for reports in &reads {
                 for r in reports {
-                    take(Model::DualSense, false, r, &mut pad, &mut latch);
+                    take(Model::DualSense, false, r, &mut pad, &mut latch, &mut switchpro::Sticks::default());
                 }
                 let mut report = pad.report();
                 let between = latch.take(report.buttons);
@@ -1438,7 +1472,7 @@ mod tests {
         assert!(keys(false).is_empty(), "the control: the last report alone");
         // a report that holds no state: nothing taken
         let (mut pad, mut latch) = (PsPad::default(), Latch::default());
-        assert_eq!(take(Model::DualSense, false, &other, &mut pad, &mut latch), None);
+        assert_eq!(take(Model::DualSense, false, &other, &mut pad, &mut latch, &mut switchpro::Sticks::default()), None);
         assert_eq!((pad, latch.take(0)), (PsPad::default(), 0));
     }
 
@@ -1452,6 +1486,10 @@ mod tests {
         assert_eq!(Model::of(0x054C, DS4_ADAPTER), Some(Model::DualShock4));
         assert_eq!(Model::of(0x054C, 0x0CE6), Some(Model::DualSense));
         assert_eq!(Model::of(0x054C, 0x0DF2), Some(Model::DualSenseEdge));
+        assert_eq!(Model::of(0x057E, 0x2009), Some(Model::SwitchPro));
+        assert_eq!(Model::of(0x057E, 0x2006), None, "a Joy-Con: half a controller");
+        assert!(!Model::SwitchPro.rumbles() && rumble_report(Model::SwitchPro, false, Motors { large: 255, small: 255 }, 0, true).is_empty(), "never written to");
+        assert!([Model::DualShock4, Model::DualSense, Model::DualSenseEdge].iter().all(|m| m.rumbles()));
         assert_eq!(Model::of(0x045E, 0x028E), None, "the control: an Xbox 360 pad");
         assert_eq!([Model::DualShock4, Model::DualSense, Model::DualSenseEdge].map(Model::label), ["DualShock 4", "DualSense", "DualSense Edge"]);
         let p = r"\\?\HID#VID_054C&PID_05C4&MI_03#7&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
