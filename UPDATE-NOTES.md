@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Web page: less memory while reading the disc
+
+- **The page needs less memory while it reads your disc**, so it is less likely to stop on the way into the world.
+  If the browser still refuses the memory, the page now says so and asks you to close other tabs.
+
 ## 2026-12-25 · Web page: the frame rate after switching tabs
 
 - **The status line no longer shows 1000+ fps right after you switch back to a tab that was hidden**, as with
