@@ -130,6 +130,7 @@ impl Play {
                     self.mode = 11;
                     self.bank.state = 0;
                 }
+                if self.mode == 11 && super::modplay::window_taken(self, 11) { self.bank.open = false; self.mode = 0; }
             }
             0x1253 => {
                 // the bank's tunar
@@ -218,6 +219,7 @@ impl Play {
             self.run_auction_search(vui, r);
             return;
         }
+        if self.mode != 11 && super::modplay::bank_taken_tick(self, vui) { return; }
         if self.mode != 11 {
             self.bank.keys.clear();
             return;
