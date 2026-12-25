@@ -94,9 +94,11 @@ public class EqoaActivity extends NativeActivity {
     static native void nativeTouch(int action, int id, float x, float y);
     static native void nativeKey(int code, int unicode, boolean down, int repeat, boolean soft);
     static native void nativeText(int back, String text);
-    static native void nativePadKey(int device, String label, int code, boolean down);
+    static native void nativePadKey(int device, String label, int code, int scan, boolean down);
     static native void nativePadAxes(int device, String label, float lx, float ly, float rx, float ry, float hatX, float hatY, float lt, float rt);
     static native void nativePadGone(int device);
+    static native void nativeInputDevices(String devices);
+    static native void nativeInputSeen(String what);
     static native void nativeDisc(String path);
     static native void nativeDiscAnswer(boolean yes);
     static native void nativePaused(boolean paused);
@@ -194,6 +196,7 @@ public class EqoaActivity extends NativeActivity {
         nativePaused(false);
         backFromInstallSettings();
         getSystemService(InputManager.class).registerInputDeviceListener(devices, null);
+        noteDevices();
         immersive();
     }
 
@@ -283,11 +286,79 @@ public class EqoaActivity extends NativeActivity {
         return d != null ? d.getName() : "controller";
     }
 
+    /**
+     * A d-pad key Android gave no key code: the kernel's BTN_DPAD_UP to
+     * BTN_DPAD_RIGHT, which a key layout of the controller's that names none
+     * of them hands over as an unknown key (the Switch Pro Controller's d-pad
+     * comes this way from its kernel driver).
+     */
+    private static boolean dpadScan(KeyEvent e) {
+        int scan = e.getScanCode();
+        return e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN && scan >= 0x220 && scan <= 0x223;
+    }
+
+    /**
+     * The controllers and other pads of buttons connected, each by name, ids,
+     * sources and axes: a bug report says them (android.rs), for a controller
+     * whose input does not arrive as one.
+     */
+    private void noteDevices() {
+        StringBuilder all = new StringBuilder();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) {
+                continue;
+            }
+            int s = d.getSources();
+            boolean pad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                    || (s & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+                    || (s & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE;
+            if (!pad) {
+                continue;
+            }
+            all.append(all.length() > 0 ? "; " : "").append(id).append(" \"").append(d.getName()).append("\" ")
+                    .append(String.format("%04x:%04x src %x", d.getVendorId(), d.getProductId(), s));
+            String sep = " axes ";
+            for (InputDevice.MotionRange r : d.getMotionRanges()) {
+                if ((r.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
+                    all.append(sep).append(MotionEvent.axisToString(r.getAxis()).replace("AXIS_", ""));
+                    sep = ",";
+                }
+            }
+        }
+        nativeInputDevices("Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", kernel "
+                + System.getProperty("os.version") + ": " + (all.length() > 0 ? all : "no controller"));
+    }
+
+    /** The d-pad's and the extra axes' last values, so a change is noted once. */
+    private String hatSeen = "";
+
+    /** What a pad's hat (and any axis its layout gave no name) says, noted as it changes. */
+    private void noteHat(MotionEvent e) {
+        StringBuilder v = new StringBuilder();
+        for (int a : new int[] {MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y}) {
+            v.append(' ').append(Math.round(e.getAxisValue(a)));
+        }
+        for (int a = MotionEvent.AXIS_GENERIC_1; a <= MotionEvent.AXIS_GENERIC_4; a++) {
+            float g = e.getAxisValue(a);
+            if (Math.abs(g) > 0.5f) {
+                v.append(" generic").append(a - MotionEvent.AXIS_GENERIC_1 + 1).append('=').append(Math.round(g));
+            }
+        }
+        String now = v.toString();
+        if (!now.equals(hatSeen)) {
+            hatSeen = now;
+            nativeInputSeen(e.getDeviceId() + " hat" + now);
+        }
+    }
+
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
         // a controller's sticks, hat and triggers, all of them each time
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
             InputDevice d = e.getDevice();
+            noteHat(e);
             // the right stick on Z and RZ, or on RX and RY where there is no RZ
             boolean rz = d == null || d.getMotionRange(MotionEvent.AXIS_RZ, e.getSource()) != null;
             nativePadAxes(e.getDeviceId(), label(d),
@@ -339,10 +410,16 @@ public class EqoaActivity extends NativeActivity {
             return;
         }
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        boolean arrow = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+        boolean pad = fromPad(e) && (KeyEvent.isGamepadButton(code) || arrow || dpadScan(e));
+        // what a controller's d-pad and buttons send, for a bug report
+        if (down && e.getRepeatCount() == 0 && (pad || arrow || fromPad(e) || KeyEvent.isGamepadButton(code))) {
+            nativeInputSeen(e.getDeviceId() + " key " + code + " scan " + e.getScanCode() + " src " + Integer.toHexString(e.getSource()));
+        }
         // a controller's buttons and d-pad: the controller's state
-        if (fromPad(e) && (KeyEvent.isGamepadButton(code) || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
-                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            nativePadKey(e.getDeviceId(), label(e.getDevice()), code, down);
+        if (pad) {
+            nativePadKey(e.getDeviceId(), label(e.getDevice()), code, e.getScanCode(), down);
             return;
         }
         // Back: the game's Escape
@@ -355,14 +432,19 @@ public class EqoaActivity extends NativeActivity {
 
     private final InputManager.InputDeviceListener devices = new InputManager.InputDeviceListener() {
         @Override
-        public void onInputDeviceAdded(int id) {}
+        public void onInputDeviceAdded(int id) {
+            noteDevices();
+        }
 
         @Override
-        public void onInputDeviceChanged(int id) {}
+        public void onInputDeviceChanged(int id) {
+            noteDevices();
+        }
 
         @Override
         public void onInputDeviceRemoved(int id) {
             nativePadGone(id);
+            noteDevices();
         }
     };
 

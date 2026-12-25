@@ -171,6 +171,10 @@ pub fn compose(play: &[(&str, String)]) -> String {
     if !pads.is_empty() {
         lines.push(format!("controllers: {pads}"));
     }
+    // Android's: every controller connected and what each last sent, read as
+    // a controller or not
+    #[cfg(target_os = "android")]
+    lines.extend(crate::android::input_note());
     for (k, v) in play {
         lines.push(format!("{k}: {v}"));
     }

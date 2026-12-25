@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Android: a controller's d-pad
+
+- **The d-pad some phones send without a key code is read now**, as the Switch Pro Controller's over Bluetooth.
+- A bug report from an Android phone now says which controllers are connected, what they last sent, and the phone's
+  model and Android version, so a button that still does nothing can be found.
+
 ## 2026-12-25 · Ray Tracing: missing shadows are back
 
 - **With Ray Tracing and Light Shadows on, your lantern casts everyone's shadow again.** You, the people next to
