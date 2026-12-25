@@ -5,6 +5,23 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Fewer stops, and clearer words when one happens
+
+- On a Steam Deck, or anywhere the Windows version runs through Proton or
+  Wine, the game no longer switches to DirectX 12, which stopped it at every
+  start with a graphics error. If yours stopped that way, just start it again.
+- A graphics start that fails no longer sticks: the next start tries another
+  graphics system.
+- In a browser, a page whose graphics stop for a moment recovers more often
+  instead of ending: with WebGL2 it no longer waits for graphics the browser
+  never took away, moves to a fresh canvas when the browser does not give them
+  back, and gets over a single repeat right after.
+- In a browser, long sessions use much less graphics memory, so "out of
+  graphics memory" stops should be rarer.
+- In a browser, if the disc image can no longer be read (moved, changed, or on
+  a drive that went away), or the browser will not give the game more memory,
+  the message now says so and what to do.
+
 ## 2026-12-24 · Crafting in the auction search
 
 - The auction search's Equip Type list has CRAFTING, just under NONE: it finds
