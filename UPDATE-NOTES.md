@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · A mail icon
+
+- While you have mail, a red envelope shows at the bottom right of the screen:
+  a gram you have not read, or one with items or tunar still on it for you to
+  take. It goes away once you have read and taken them. It keeps clear of the
+  chat box, the bars and a phone's touch buttons, and /hud moves and resizes it.
+  It is there on servers that support it.
+
 ## 2026-12-25 · The map shows one plane at a time
 
 - In the Secret Zones, the map and the minimap now show only the plane you are

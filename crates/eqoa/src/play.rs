@@ -5300,6 +5300,7 @@ impl Play {
                 // the Board of Memories' list (`memoryboard`)
                 Event::Opcode { op: net::session::OP_MEMORY_BOARD_DATA, data } => self.memory_data(&data),
                 Event::Opcode { op: crate::mailattach::OP_MAIL_ATTACH, data } => self.mail_attach(&data),
+                Event::Opcode { op: crate::mailicon::OP_MAIL_STATUS, data } => self.mail_status(&data),
                 Event::Opcode { op: 0x1402, data } => self.cm_msgs.push(data),
                 Event::Opcode { op: 0x0468, data } => {
                     if let Some(o) = self.guild.recv_0468(&data) {
@@ -13379,6 +13380,8 @@ impl Play {
             tracker: self.tracker_quests(),
             meter: self.meter_shown(),
             faction: self.faction_shown(),
+            // while the HUD moves too, to be placed with no mail there
+            mail: self.mail.status.has_mail() || self.hud_moving(),
         };
         let now = self.session.now();
         let dt = ((time_ms - self.hud_last).clamp(0, 250)) as f32 / 1000.0;
