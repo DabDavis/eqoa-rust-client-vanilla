@@ -388,9 +388,7 @@ impl Store {
         }
         let root = self.root()?;
         fs::create_dir_all(root).map_err(|_| "Cannot create mod profile directory")?;
-        // Serialize the complete check/collect/publish operation across clients.
-        // Keep the lock file so contenders always lock the same inode. The OS
-        // releases the lock even if the migrating client exits unexpectedly.
+        // Keep the lock file so contenders always lock the same inode.
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1004,7 +1002,7 @@ mod tests {
         let first = Store::new(Some(scratch.0.clone()));
         let second = Store::new(Some(scratch.0.clone()));
         fs::create_dir_all(first.root().unwrap()).unwrap();
-        // Client one is still collecting legacy data. Client two must not publish.
+        // Client one is still creating the Default. Client two must not publish.
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)

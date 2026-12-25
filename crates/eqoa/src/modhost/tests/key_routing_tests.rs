@@ -76,7 +76,7 @@ fn controls_text(row: usize) -> Vec<String> {
 }
 
 #[test]
-fn round7e_mod_takes_game_key_on_controls() {
+fn mod_takes_game_key_on_controls() {
     reset();
     let host = bind("alpha", "b");
     let jump = row_named("jump").unwrap();
@@ -94,7 +94,7 @@ fn round7e_mod_takes_game_key_on_controls() {
 }
 
 #[test]
-fn round7e_game_takes_mod_key_on_controls_and_keeps_the_swap() {
+fn game_takes_mod_key_on_controls_and_keeps_the_swap() {
     reset();
     let host = bind("alpha", "b");
     let jump = row_named("jump").unwrap();
@@ -120,7 +120,7 @@ fn round7e_game_takes_mod_key_on_controls_and_keeps_the_swap() {
 }
 
 #[test]
-fn round7e_mods_swap_keys_on_controls() {
+fn mods_swap_keys_on_controls() {
     reset();
     let alpha = bind("alpha", "b");
     let beta = bind("beta", "9");
@@ -135,7 +135,7 @@ fn round7e_mods_swap_keys_on_controls() {
 }
 
 #[test]
-fn round7e_default_does_not_take_existing_game_or_mod_key() {
+fn default_does_not_take_existing_game_or_mod_key() {
     reset();
     let _alpha = bind("alpha", "space");
     let _beta = bind("beta", "b");
@@ -151,7 +151,7 @@ fn round7e_default_does_not_take_existing_game_or_mod_key() {
 }
 
 #[test]
-fn round7e_legacy_conflicts_have_one_winner_without_rewriting_the_file() {
+fn legacy_conflicts_have_one_winner_without_rewriting_the_file() {
     reset();
     let saved = b"mod.alpha.act=space\nmod.beta.act=b\nmod.gamma.act=b\n";
     testing::put(MOD_KEYS, saved);
@@ -172,7 +172,7 @@ fn round7e_legacy_conflicts_have_one_winner_without_rewriting_the_file() {
 }
 
 #[test]
-fn round7e_controls_marks_both_sides_of_a_saved_conflict() {
+fn controls_marks_both_sides_of_a_saved_conflict() {
     reset();
     assert!(!controls_text(row_named("jump").unwrap()).contains(&"!".into()));
     testing::put(
@@ -190,7 +190,7 @@ fn round7e_controls_marks_both_sides_of_a_saved_conflict() {
 }
 
 #[test]
-fn round7e_mod_takes_game_key_with_no_key_to_swap() {
+fn mod_takes_game_key_with_no_key_to_swap() {
     reset();
     testing::put(KEYS, b"key.walk_forward=\nkey.bar1_slot1=y\n");
     let host = bind("alpha", "");
@@ -209,7 +209,7 @@ fn round7e_mod_takes_game_key_with_no_key_to_swap() {
 }
 
 #[test]
-fn round7e_disabled_binding_cannot_fire_and_still_has_one_winner_on_return() {
+fn disabled_binding_cannot_fire_and_still_has_one_winner_on_return() {
     reset();
     testing::put(MOD_KEYS, b"mod.alpha.act=b\nmod.beta.act=b\n");
     let beta = bind("beta", "");
@@ -225,7 +225,7 @@ fn round7e_disabled_binding_cannot_fire_and_still_has_one_winner_on_return() {
 }
 
 #[test]
-fn round7e_chat_and_menus_suppress_the_binding() {
+fn chat_and_menus_suppress_the_binding() {
     reset();
     let host = bind("alpha", "b");
     press("b", false, false, &[&host]);
@@ -240,7 +240,7 @@ fn said(page: &mut ControlsPage) -> String {
 }
 
 #[test]
-fn round7e_notes_say_swapped_and_freed_in_both_directions() {
+fn notes_say_swapped_and_freed_in_both_directions() {
     reset();
     let _alpha = bind("alpha", "b");
     let d = binds::display;
@@ -263,7 +263,7 @@ fn round7e_notes_say_swapped_and_freed_in_both_directions() {
 }
 
 #[test]
-fn round7e_notes_say_freed_when_there_is_no_key_to_swap() {
+fn notes_say_freed_when_there_is_no_key_to_swap() {
     reset();
     let _alpha = bind("alpha", "");
     let d = binds::display;
@@ -287,7 +287,7 @@ fn round7e_notes_say_freed_when_there_is_no_key_to_swap() {
 }
 
 #[test]
-fn round7e_mod_taking_a_game_key_survives_a_restart() {
+fn mod_taking_a_game_key_survives_a_restart() {
     reset();
     let alpha = bind("alpha", "b");
     capture(&mut ControlsPage::default(), ROWS.len(), "space");
@@ -306,7 +306,7 @@ fn round7e_mod_taking_a_game_key_survives_a_restart() {
 }
 
 #[test]
-fn round7e_a_macro_trigger_key_is_not_given_to_a_mod_and_wins_at_press() {
+fn a_macro_trigger_key_is_not_given_to_a_mod_and_wins_at_press() {
     reset();
     let host = bind("alpha", "");
     let mut game = settings::binds();
@@ -332,7 +332,7 @@ fn capture_refused(row: usize, name: &str) {
 }
 
 #[test]
-fn round7e_defaults_button_keeps_a_blocked_default_empty() {
+fn defaults_button_keeps_a_blocked_default_empty() {
     reset();
     let _alpha = bind("alpha", "space");
     assert!(bindpage::set_key("alpha", "act", "9"));
@@ -344,7 +344,7 @@ fn round7e_defaults_button_keeps_a_blocked_default_empty() {
 }
 
 #[test]
-fn round7e_a_saved_conflict_says_who_wins() {
+fn a_saved_conflict_says_who_wins() {
     reset();
     testing::put(MOD_KEYS, b"mod.alpha.act=space\n");
     let _alpha = bind("alpha", "");
@@ -353,7 +353,7 @@ fn round7e_a_saved_conflict_says_who_wins() {
 }
 
 #[test]
-fn round7e_typing_in_chat_suppresses_the_binding() {
+fn typing_in_chat_suppresses_the_binding() {
     reset();
     let host = bind("alpha", "b");
     input::testing_text_capture(true);
@@ -364,7 +364,7 @@ fn round7e_typing_in_chat_suppresses_the_binding() {
     hits(&host, 1);
 }
 
-// ---- fix round 1 (review of aa4fe9ba) ---------------------------------------------------
+// ---- more cases of the key rules ---------------------------------------------------
 //
 // These go through `Runtime::scripted_key`, the same `route_key` -> `route_mod_key` path a
 // window key takes in `Runtime::event`, with the modifiers the window last said. The App's
@@ -421,7 +421,7 @@ fn refused(row: usize, name: &str, why: &str) {
 }
 
 #[test]
-fn round7e_fix_h1_ctrl_u_on_a_game_row_does_not_also_fire_a_bare_u_mod() {
+fn fix_h1_ctrl_u_on_a_game_row_does_not_also_fire_a_bare_u_mod() {
     reset();
     let host = bind("alpha", "9");
     let mut rt = runtime();
@@ -439,7 +439,7 @@ fn round7e_fix_h1_ctrl_u_on_a_game_row_does_not_also_fire_a_bare_u_mod() {
 }
 
 #[test]
-fn round7e_fix_h1_a_mod_bound_to_a_combo_fires_on_that_combo_only() {
+fn fix_h1_a_mod_bound_to_a_combo_fires_on_that_combo_only() {
     reset();
     let host = bind("alpha", "");
     let mut rt = runtime();
@@ -454,7 +454,7 @@ fn round7e_fix_h1_a_mod_bound_to_a_combo_fires_on_that_combo_only() {
 }
 
 #[test]
-fn round7e_fix_h1_a_ctrl_combo_over_a_plain_game_key_is_the_mods_and_w_still_walks() {
+fn fix_h1_a_ctrl_combo_over_a_plain_game_key_is_the_mods_and_w_still_walks() {
     // Ctrl+W is a key of its own. A mod may have it; W alone is Walk forward's.
     reset();
     let host = bind("alpha", "");
@@ -472,7 +472,7 @@ fn round7e_fix_h1_a_ctrl_combo_over_a_plain_game_key_is_the_mods_and_w_still_wal
 }
 
 #[test]
-fn round7e_fix_h1_alt_enter_is_the_windows_not_a_mods_enter() {
+fn fix_h1_alt_enter_is_the_windows_not_a_mods_enter() {
     reset();
     let chat = row_named("chat").unwrap();
     let mut game = settings::binds();
@@ -489,7 +489,7 @@ fn round7e_fix_h1_alt_enter_is_the_windows_not_a_mods_enter() {
 }
 
 #[test]
-fn round7e_fix_h2_m7_client_keys_are_never_mod_keys() {
+fn fix_h2_m7_client_keys_are_never_mod_keys() {
     reset();
     testing::put(MOD_KEYS, b"mod.beta.act=f3\n");
     let alpha = bind("alpha", "f11");
@@ -518,7 +518,7 @@ fn round7e_fix_h2_m7_client_keys_are_never_mod_keys() {
 }
 
 #[test]
-fn round7e_fix_h2_the_clients_own_combos_are_refused_for_a_mod() {
+fn fix_h2_the_clients_own_combos_are_refused_for_a_mod() {
     reset();
     let _host = bind("alpha", "");
     // Escape is the page's own (it gives a capture up), the rest are refused
@@ -529,7 +529,7 @@ fn round7e_fix_h2_the_clients_own_combos_are_refused_for_a_mod() {
 }
 
 #[test]
-fn round7e_fix_m7_a_bare_mod_key_does_not_fire_on_the_clipboard_combo() {
+fn fix_m7_a_bare_mod_key_does_not_fire_on_the_clipboard_combo() {
     reset();
     let host = bind("alpha", "9");
     let mut rt = runtime();
@@ -540,7 +540,7 @@ fn round7e_fix_m7_a_bare_mod_key_does_not_fire_on_the_clipboard_combo() {
 }
 
 #[test]
-fn round7e_fix_m6_the_winner_of_a_shared_default_does_not_depend_on_load_order() {
+fn fix_m6_the_winner_of_a_shared_default_does_not_depend_on_load_order() {
     for order in [["alpha", "beta"], ["beta", "alpha"]] {
         reset();
         for who in order {
@@ -552,7 +552,7 @@ fn round7e_fix_m6_the_winner_of_a_shared_default_does_not_depend_on_load_order()
 }
 
 #[test]
-fn round7e_fix_m6_a_saved_key_beats_a_default_in_either_load_order() {
+fn fix_m6_a_saved_key_beats_a_default_in_either_load_order() {
     for order in [["alpha", "beta"], ["beta", "alpha"]] {
         reset();
         testing::put(MOD_KEYS, b"mod.beta.act=9\n");
@@ -573,7 +573,7 @@ fn round7e_fix_m6_a_saved_key_beats_a_default_in_either_load_order() {
 }
 
 #[test]
-fn round7e_fix_m5_a_mod_returning_from_disabled_is_checked_again() {
+fn fix_m5_a_mod_returning_from_disabled_is_checked_again() {
     reset();
     let _alpha = bind("alpha", "9");
     bindpage::set_addon_enabled("alpha", false);
@@ -586,7 +586,7 @@ fn round7e_fix_m5_a_mod_returning_from_disabled_is_checked_again() {
 }
 
 #[test]
-fn round7e_fix_m5_a_mod_returning_is_checked_against_the_game_too() {
+fn fix_m5_a_mod_returning_is_checked_against_the_game_too() {
     reset();
     let _alpha = bind("alpha", "9");
     bindpage::set_addon_enabled("alpha", false);
@@ -600,7 +600,7 @@ fn round7e_fix_m5_a_mod_returning_is_checked_against_the_game_too() {
 }
 
 #[test]
-fn round7e_fix_m5_the_defaults_button_obeys_the_rule_for_every_mod_and_keeps_its_reason() {
+fn fix_m5_the_defaults_button_obeys_the_rule_for_every_mod_and_keeps_its_reason() {
     reset();
     let _alpha = bind("alpha", "space");
     let _gamma = bind("gamma", "space");
@@ -633,7 +633,7 @@ fn round7e_fix_m5_the_defaults_button_obeys_the_rule_for_every_mod_and_keeps_its
 }
 
 #[test]
-fn round7e_fix_l9_a_key_that_cannot_be_kept_is_said_not_hidden() {
+fn fix_l9_a_key_that_cannot_be_kept_is_said_not_hidden() {
     reset();
     testing::reset(true);
     let _host = bind("alpha", "");
@@ -644,7 +644,7 @@ fn round7e_fix_l9_a_key_that_cannot_be_kept_is_said_not_hidden() {
 }
 
 #[test]
-fn round7e_fix_h1_the_windows_modifier_events_reach_the_key_naming() {
+fn fix_h1_the_windows_modifier_events_reach_the_key_naming() {
     use winit::event::{Modifiers, WindowEvent};
     use winit::keyboard::ModifiersState;
     reset();
@@ -725,7 +725,7 @@ fn mod_file() -> String {
 }
 
 #[test]
-fn round7e_h3_a_cancel_puts_back_what_a_game_row_took_from_a_mod() {
+fn h3_a_cancel_puts_back_what_a_game_row_took_from_a_mod() {
     reset();
     let _alpha = bind("alpha", "b");
     let jump = row_named("jump").unwrap();
@@ -740,7 +740,7 @@ fn round7e_h3_a_cancel_puts_back_what_a_game_row_took_from_a_mod() {
 }
 
 #[test]
-fn round7e_h3_a_cancel_puts_back_what_a_mod_took_from_a_game_row() {
+fn h3_a_cancel_puts_back_what_a_mod_took_from_a_game_row() {
     reset();
     let _alpha = bind("alpha", "b");
     let jump = row_named("jump").unwrap();
@@ -755,7 +755,7 @@ fn round7e_h3_a_cancel_puts_back_what_a_mod_took_from_a_game_row() {
 }
 
 #[test]
-fn round7e_h3_a_cancel_after_defaults_brings_the_saved_mod_keys_back() {
+fn h3_a_cancel_after_defaults_brings_the_saved_mod_keys_back() {
     reset();
     let _alpha = bind("alpha", "b");
     assert!(bindpage::set_key("alpha", "act", "9"));
@@ -769,7 +769,7 @@ fn round7e_h3_a_cancel_after_defaults_brings_the_saved_mod_keys_back() {
 }
 
 #[test]
-fn round7e_h3_save_changes_keeps_a_swap() {
+fn h3_save_changes_keeps_a_swap() {
     reset();
     let _alpha = bind("alpha", "b");
     let jump = row_named("jump").unwrap();
@@ -788,7 +788,7 @@ fn round7e_h3_save_changes_keeps_a_swap() {
     assert_eq!(settings::binds().key(jump), Some("b"));
 }
 
-// ---- fix round 2 ------------------------------------------------------------------------
+// ---- ------------------------------------------------------------------------
 
 /// The game's own naming of a key (`App::key_name`, viewer.rs), written out branch by branch,
 /// and its key dispatch (`KeyEdge`). It takes what the App takes as arguments: the key,
@@ -892,7 +892,7 @@ fn press_consumed(rt: &mut Runtime, mods: (bool, bool, bool), key: &Key, base: O
 }
 
 #[test]
-fn round7e_fix2_h1_shift_on_a_named_key_is_a_key_of_its_own_for_a_mod() {
+fn fix2_h1_shift_on_a_named_key_is_a_key_of_its_own_for_a_mod() {
     // A modifier plus a key the game uses plain is a legitimate separate key.
     for combo in ["shift+space", "shift+tab", "shift+f5", "shift+up", "shift+`", "shift+enter"] {
         reset();
@@ -904,7 +904,7 @@ fn round7e_fix2_h1_shift_on_a_named_key_is_a_key_of_its_own_for_a_mod() {
 }
 
 #[test]
-fn round7e_fix2_h1_shift_space_belongs_to_the_mod_and_space_still_jumps() {
+fn fix2_h1_shift_space_belongs_to_the_mod_and_space_still_jumps() {
     reset();
     let host = bind("alpha", "");
     let mut rt = runtime();
@@ -924,7 +924,7 @@ fn round7e_fix2_h1_shift_space_belongs_to_the_mod_and_space_still_jumps() {
 }
 
 #[test]
-fn round7e_fix2_h1_a_game_row_on_a_shifted_symbol_does_not_stop_shift_1_being_a_mod_key() {
+fn fix2_h1_a_game_row_on_a_shifted_symbol_does_not_stop_shift_1_being_a_mod_key() {
     reset();
     let host = bind("alpha", "");
     let mut rt = runtime();
@@ -941,7 +941,7 @@ fn round7e_fix2_h1_a_game_row_on_a_shifted_symbol_does_not_stop_shift_1_being_a_
 }
 
 #[test]
-fn round7e_fix2_h1_a_macro_on_the_same_name_still_refuses_the_mod() {
+fn fix2_h1_a_macro_on_the_same_name_still_refuses_the_mod() {
     reset();
     let _host = bind("alpha", "");
     let mut game = settings::binds();
@@ -961,7 +961,7 @@ fn round7e_fix2_h1_a_macro_on_the_same_name_still_refuses_the_mod() {
 }
 
 #[test]
-fn round7e_fix2_m2_a_release_is_named_as_its_press_was() {
+fn fix2_m2_a_release_is_named_as_its_press_was() {
     reset();
     let host = bind("alpha", "");
     host.execute("log = {}; eqoa.events.on('input.key', function(e) log[#log + 1] = e.data.combo .. (e.data.down and '+' or '-') end)")
@@ -984,7 +984,7 @@ fn round7e_fix2_m2_a_release_is_named_as_its_press_was() {
 }
 
 #[test]
-fn round7e_fix2_m2_the_game_names_a_release_the_same_way() {
+fn fix2_m2_the_game_names_a_release_the_same_way() {
     // the mirror agrees: the game's own release is named as its press (viewer.rs key_names)
     reset();
     let mut game = GameKeys::new();
@@ -997,7 +997,7 @@ fn round7e_fix2_m2_the_game_names_a_release_the_same_way() {
 }
 
 #[test]
-fn round7e_fix2_l3_super_is_no_plain_key() {
+fn fix2_l3_super_is_no_plain_key() {
     reset();
     let host = bind("alpha", "9");
     let mut rt = runtime();
@@ -1017,7 +1017,7 @@ fn round7e_fix2_l3_super_is_no_plain_key() {
 }
 
 #[test]
-fn round7e_fix2_l3_window_modifier_events_carry_super() {
+fn fix2_l3_window_modifier_events_carry_super() {
     use winit::event::{Modifiers, WindowEvent};
     use winit::keyboard::ModifiersState;
     reset();
@@ -1031,12 +1031,12 @@ fn round7e_fix2_l3_window_modifier_events_carry_super() {
     hits(&host, 1);
 }
 
-// ---- fix round 3: the press is exact, a table only fills in where no press exists -------------
+// ---- the press is exact, a table only fills in where no press exists -------------
 
 const CTRL_SHIFT: (bool, bool, bool) = (true, false, true);
 
 #[test]
-fn round7e_fix3_a_german_shift_7_is_the_mods_by_its_name_not_by_what_it_types() {
+fn fix3_a_german_shift_7_is_the_mods_by_its_name_not_by_what_it_types() {
     // Rule: the name decides. A mod on shift+7 owns that press on every layout, so on a German
     // layout (where it types `/`, the command key) it fires and the command line does not open.
     reset();
@@ -1056,7 +1056,7 @@ fn round7e_fix3_a_german_shift_7_is_the_mods_by_its_name_not_by_what_it_types() 
 }
 
 #[test]
-fn round7e_fix3_a_uk_shift_quote_is_the_mods_by_its_name_even_with_a_game_row_on_at() {
+fn fix3_a_uk_shift_quote_is_the_mods_by_its_name_even_with_a_game_row_on_at() {
     reset();
     let host = bind("alpha", "");
     let mut rt = runtime();
@@ -1074,7 +1074,7 @@ fn round7e_fix3_a_uk_shift_quote_is_the_mods_by_its_name_even_with_a_game_row_on
 }
 
 #[test]
-fn round7e_fix3_the_numpad_with_numlock_off_is_named_by_its_place() {
+fn fix3_the_numpad_with_numlock_off_is_named_by_its_place() {
     // Numpad1 with NumLock off arrives as End but is `1` by its place: Ctrl+Numpad1 is `ctrl+1`.
     reset();
     let host = bind("alpha", "");
@@ -1091,7 +1091,7 @@ fn round7e_fix3_the_numpad_with_numlock_off_is_named_by_its_place() {
 }
 
 #[test]
-fn round7e_fix3_a_capture_is_accepted_whatever_the_layout_types() {
+fn fix3_a_capture_is_accepted_whatever_the_layout_types() {
     reset();
     let _host = bind("alpha", "");
     let mut rt = runtime();
@@ -1102,7 +1102,7 @@ fn round7e_fix3_a_capture_is_accepted_whatever_the_layout_types() {
 }
 
 #[test]
-fn round7e_fix3_a_release_is_named_as_its_press_even_when_unmodified() {
+fn fix3_a_release_is_named_as_its_press_even_when_unmodified() {
     reset();
     let host = bind("alpha", "");
     host.execute("log = {}; eqoa.events.on('input.key', function(e) log[#log + 1] = e.data.key .. '/' .. e.data.combo .. (e.data.down and '+' or '-') end)")
@@ -1118,7 +1118,7 @@ fn round7e_fix3_a_release_is_named_as_its_press_even_when_unmodified() {
 }
 
 #[test]
-fn round7e_fix3_a_let_go_key_is_forgotten_wherever_it_went() {
+fn fix3_a_let_go_key_is_forgotten_wherever_it_went() {
     reset();
     let host = bind("alpha", "");
     host.execute("log = {}; eqoa.events.on('input.key', function(e) log[#log + 1] = e.data.combo .. (e.data.down and '+' or '-') end)")
@@ -1138,7 +1138,7 @@ fn round7e_fix3_a_let_go_key_is_forgotten_wherever_it_went() {
 }
 
 #[test]
-fn round7e_fix3_modifier_order_in_a_saved_name_does_not_matter() {
+fn fix3_modifier_order_in_a_saved_name_does_not_matter() {
     reset();
     testing::put(MOD_KEYS, b"mod.alpha.act=shift+ctrl+9\nmod.beta.act=ctrl+super+c\nmod.gamma.act=alt+super+enter\n");
     let alpha = bind("alpha", "");
@@ -1154,7 +1154,7 @@ fn round7e_fix3_modifier_order_in_a_saved_name_does_not_matter() {
 
 
 #[test]
-fn round7e_fix3_a_mark_means_the_same_name_is_the_games() {
+fn fix3_a_mark_means_the_same_name_is_the_games() {
     reset();
     let _host = bind("alpha", "");
     // no game control holds shift+7: no mark, on any layout
@@ -1214,7 +1214,7 @@ fn live_capture(
 }
 
 #[test]
-fn round7e_owner1_shift_and_friends_over_a_game_key_are_accepted_in_the_live_order() {
+fn owner1_shift_and_friends_over_a_game_key_are_accepted_in_the_live_order() {
     // "you can have a key that is already bound, plus a modifier".
     let cases: [(&str, (bool, bool, bool), Key, Option<&'static str>); 7] = [
         ("shift+space", SHIFT, Key::Named(NamedKey::Space), None),
@@ -1239,7 +1239,7 @@ fn round7e_owner1_shift_and_friends_over_a_game_key_are_accepted_in_the_live_ord
 }
 
 #[test]
-fn round7e_owner1_a_shifted_character_is_what_it_types() {
+fn owner1_a_shifted_character_is_what_it_types() {
     // Shift+1 types ! on a US keyboard: nothing of the game's is on !, so it is accepted
     reset();
     let _alpha = bind("alpha", "");
@@ -1271,7 +1271,7 @@ fn shift_space_in(s: &mut Session, rt: &mut Runtime, row: usize, who: &str) -> S
 }
 
 #[test]
-fn round7e_owner1_shift_space_is_accepted_after_the_swaps_the_owner_made() {
+fn owner1_shift_space_is_accepted_after_the_swaps_the_owner_made() {
     let jump = row_named("jump").unwrap();
     let mut wrong = Vec::new();
     for scenario in ["fresh", "swap then cancel", "jump takes then cancel", "defaults then cancel", "swap saved then swapped back"] {
@@ -1317,7 +1317,7 @@ fn round7e_owner1_shift_space_is_accepted_after_the_swaps_the_owner_made() {
 }
 
 #[test]
-fn round7e_owner1_a_saved_shift_space_fires_the_mod_and_not_jump_and_is_not_marked() {
+fn owner1_a_saved_shift_space_fires_the_mod_and_not_jump_and_is_not_marked() {
     reset();
     testing::put(MOD_KEYS, b"mod.alpha.act=shift+space\n");
     let host = bind("alpha", "");
@@ -1335,7 +1335,7 @@ fn round7e_owner1_a_saved_shift_space_fires_the_mod_and_not_jump_and_is_not_mark
 }
 
 #[test]
-fn round7e_owner1_a_game_control_on_shift_space_is_a_real_conflict_and_swaps_as_any_game_key() {
+fn owner1_a_game_control_on_shift_space_is_a_real_conflict_and_swaps_as_any_game_key() {
     reset();
     let host = bind("alpha", "");
     let mut rt = runtime();
@@ -1359,7 +1359,7 @@ fn round7e_owner1_a_game_control_on_shift_space_is_a_real_conflict_and_swaps_as_
 }
 
 #[test]
-fn round7e_owner1_a_bare_mod_key_is_never_consumed_only_a_modifier_combination_is() {
+fn owner1_a_bare_mod_key_is_never_consumed_only_a_modifier_combination_is() {
     reset();
     let host = bind("alpha", "9");
     let mut rt = runtime();
@@ -1425,7 +1425,7 @@ fn f(n: u8) -> Key {
 }
 
 #[test]
-fn round7e_mgr1_a_fresh_install_has_shift_f10_and_it_opens_and_closes_the_manager() {
+fn mgr1_a_fresh_install_has_shift_f10_and_it_opens_and_closes_the_manager() {
     mgr_reset();
     bindpage::register_manager_row();
     assert_eq!(mgr_key(), "shift+f10", "the default, one constant (F10 is the game's Settings)");
@@ -1447,7 +1447,7 @@ fn round7e_mgr1_a_fresh_install_has_shift_f10_and_it_opens_and_closes_the_manage
 }
 
 #[test]
-fn round7e_mgr1_it_is_not_fired_while_a_menu_or_chat_has_the_keyboard() {
+fn mgr1_it_is_not_fired_while_a_menu_or_chat_has_the_keyboard() {
     mgr_reset();
     bindpage::register_manager_row();
     let mut rt = runtime();
@@ -1459,7 +1459,7 @@ fn round7e_mgr1_it_is_not_fired_while_a_menu_or_chat_has_the_keyboard() {
 }
 
 #[test]
-fn round7e_mgr1_a_key_a_game_control_has_leaves_the_row_empty_and_names_it() {
+fn mgr1_a_key_a_game_control_has_leaves_the_row_empty_and_names_it() {
     mgr_reset();
     let slot = row_named("bar1_slot1").unwrap();
     let mut game = settings::binds();
@@ -1488,7 +1488,7 @@ fn round7e_mgr1_a_key_a_game_control_has_leaves_the_row_empty_and_names_it() {
 }
 
 #[test]
-fn round7e_mgr1_giving_it_a_key_a_game_control_has_swaps_as_for_a_mod_key() {
+fn mgr1_giving_it_a_key_a_game_control_has_swaps_as_for_a_mod_key() {
     mgr_reset();
     bindpage::register_manager_row();
     let art = row_named("art").unwrap();
@@ -1507,7 +1507,7 @@ fn round7e_mgr1_giving_it_a_key_a_game_control_has_swaps_as_for_a_mod_key() {
 }
 
 #[test]
-fn round7e_mgr1_a_saved_key_a_game_control_has_is_marked_and_does_nothing() {
+fn mgr1_a_saved_key_a_game_control_has_is_marked_and_does_nothing() {
     mgr_reset();
     let slot = row_named("bar1_slot1").unwrap();
     let mut game = settings::binds();
@@ -1521,35 +1521,38 @@ fn round7e_mgr1_a_saved_key_a_game_control_has_is_marked_and_does_nothing() {
     assert!(!press_for_manager_with(&mut rt, SHIFT, &f(10), true), "the game's control wins at press time");
 }
 
-/// A player whose saved key is the old default F10, which the game now has (Settings),
-/// moves to Shift+F10; one who chose another key keeps it, and so does one who has moved Settings off F10.
+/// A saved key stays exactly as saved: a player whose saved key is F10, which the game has (Settings), keeps it (the
+/// Controls page marks it and it does nothing at press time, as for any key the game has); the client moves no saved key.
 #[test]
-fn round7e_mgr1_a_saved_old_default_f10_moves_to_shift_f10_because_f10_is_the_games_now() {
+fn mgr1_a_saved_f10_stays_as_saved_though_f10_is_the_games() {
     mgr_reset();
     assert!(settings::binds().row_on("f10").is_some(), "control: F10 is a game control (Settings)");
-    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f10\n", bindpage::MANAGER_ADDON).as_bytes());
+    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f10
+", bindpage::MANAGER_ADDON).as_bytes());
     bindpage::register_manager_row();
-    assert_eq!(mgr_key(), "shift+f10", "the saved F10 went back to the default");
-    assert!(!String::from_utf8_lossy(&testing::kept(MOD_KEYS).unwrap_or_default()).contains("mods_addons=f10"));
+    assert_eq!(mgr_key(), "f10", "the saved F10 stays");
+    assert!(String::from_utf8_lossy(&testing::kept(MOD_KEYS).unwrap_or_default()).contains("mods_addons=f10"), "and the file is untouched");
     // another key the player chose stays
     mgr_reset();
-    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f8\n", bindpage::MANAGER_ADDON).as_bytes());
+    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f8
+", bindpage::MANAGER_ADDON).as_bytes());
     bindpage::register_manager_row();
     assert_eq!(mgr_key(), "f8");
-    // F10 given up by the game (Settings moved to a key nobody had): the player's F10 is his
+    // with the game's Settings off F10 the saved F10 is the player's own and stays too
     mgr_reset();
     let settings_row = row_named("settings").unwrap();
     let mut game = settings::binds();
     game.bind_key(settings_row, "ctrl+f10");
     settings::set_binds(game);
-    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f10\n", bindpage::MANAGER_ADDON).as_bytes());
+    testing::put(MOD_KEYS, format!("mod.{}.mods_addons=f10
+", bindpage::MANAGER_ADDON).as_bytes());
     bindpage::register_manager_row();
     assert_eq!(mgr_key(), "f10", "F10 is free of the game: kept");
 }
 
 
 #[test]
-fn round7e_mgr2_a_combo_on_the_manager_row_owns_its_press_with_no_mod_enabled() {
+fn mgr2_a_combo_on_the_manager_row_owns_its_press_with_no_mod_enabled() {
     mgr_reset();
     bindpage::register_manager_row();
     assert!(bindpage::set_key(mgr().0, mgr().1, "shift+space"));
@@ -1564,7 +1567,7 @@ fn round7e_mgr2_a_combo_on_the_manager_row_owns_its_press_with_no_mod_enabled() 
 }
 
 #[test]
-fn round7e_mgr2_the_manager_key_does_nothing_where_the_window_would_not_be_usable() {
+fn mgr2_the_manager_key_does_nothing_where_the_window_would_not_be_usable() {
     mgr_reset();
     bindpage::register_manager_row();
     let mut rt = runtime();

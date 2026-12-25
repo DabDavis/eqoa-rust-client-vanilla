@@ -1,6 +1,6 @@
 //! Native-only addon discovery engine.
 //! Discovers legacy loose and packaged Lua addons, imported child script trees,
-//! and native package manifests adhering to schemaVersion: 1.
+//! and package manifests (`mod.json`) with `schema_version` 1.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -174,7 +174,7 @@ pub(crate) struct Discovery {
     pub diagnostics: Vec<DiscoveryDiagnostic>,
 }
 
-/// What the player is told about a script or folder made for legacy (no `mod.json`): shown beside the mods.
+/// What the player is told about a script or folder that is not a mod (no `mod.json`): shown beside the mods.
 pub(crate) const LEGACY_STYLE_REASON: &str =
     "Made for legacy (no mod.json). This client runs eqoa/1 mods only.";
 
@@ -842,7 +842,7 @@ mod tests {
         }
     }
 
-    /// A script or folder made for legacy (no `mod.json`: a loose `.lua`, a folder with `<name>.lua`, `main.lua`
+    /// A script or folder that is not a mod (no `mod.json`: a loose `.lua`, a folder with `<name>.lua`, `main.lua`
     /// or `init.lua`, or the old `<folder>/scripts/` layout) is not loaded, and each is listed with the same reason, so
     /// it does not vanish from the mods window. Control: a `mod.json` mod beside them loads with no diagnostic, and a
     /// folder with no script in it says nothing.
@@ -960,7 +960,7 @@ mod tests {
         )
         .unwrap();
 
-        // Existing companion manifest (parser): command, no runtime -> skipped cleanly
+        // Another tool's manifest (a command, no entry) -> skipped cleanly
         let companion_dir = root.join("eqoa_parser");
         fs::create_dir_all(&companion_dir).unwrap();
         fs::write(
@@ -999,7 +999,7 @@ mod tests {
         fs::create_dir_all(&bad_json).unwrap();
         fs::write(bad_json.join("mod.json"), "{ invalid json").unwrap();
 
-        // 2. Unsupported schemaVersion
+        // 2. Unsupported schema_version
         let bad_schema = root.join("bad_schema");
         fs::create_dir_all(&bad_schema).unwrap();
         fs::write(
@@ -1158,7 +1158,7 @@ mod tests {
         let temp = TempDir::new("schema_type_failures");
         let root = temp.path();
 
-        // 1. Invalid schemaVersion string
+        // 1. Invalid schema_version string
         let p1 = root.join("bad_schema_str");
         fs::create_dir_all(&p1).unwrap();
         fs::write(p1.join("mod.json"), r#"{"schemaVersion": "1", "runtime": "lua", "api": "eqoa/1", "id": "p1", "entry": "e.lua"}"#).unwrap();
@@ -1241,6 +1241,10 @@ mod tests {
         assert!(disc.addons.is_empty());
         assert!(disc.diagnostics.is_empty());
     }
+    /// A manifest that uses a key an earlier client read is refused with a diagnostic that names the key and what to do,
+    /// not read as if the key were still there: `schemaVersion`, `runtime` and `entryMode`. The control: the same manifest
+    /// without those keys (with `schema_version`) loads. A `manifest.json` is not a manifest at all: the folder is a
+    /// script folder with no `mod.json`, listed as not a mod.
     #[test]
     fn review_fix_m2_discovery_rejects_invalid_entry_modes_and_records_once() {
         let temp = TempDir::new("entry_mode");

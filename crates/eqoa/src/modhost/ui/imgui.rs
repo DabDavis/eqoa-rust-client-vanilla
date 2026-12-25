@@ -945,7 +945,7 @@ impl Bridge {
     }
 }
 
-// Avoids passes string.format("%d%%", n), i.e. a literal "25%".
+// A mod may pass string.format("%d%%", n), i.e. a literal "25%".
 // Escape that trailing literal before printf while still rejecting conversions
 // such as %n/%s that could access memory with the widget's numeric argument.
 fn slider_format(value: &str, float: bool) -> Result<CString> {

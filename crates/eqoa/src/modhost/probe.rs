@@ -233,7 +233,7 @@ mod tests {
             let _slow = scope("mod file write");
             sleep(SLOW + Duration::from_millis(60));
         }
-        write_ended("journal.json", Some("eqoa_creature_journal"), Duration::from_millis(10));
+        write_ended("journal.json", Some("example_mod"), Duration::from_millis(10));
         let seen = take_seen_for_test();
         assert!(seen[0].contains("a background write was running"), "{seen:?}");
         reset_for_test();
@@ -259,10 +259,10 @@ mod tests {
     fn stall_probe_a_slow_background_write_is_a_line_of_its_own() {
         reset_for_test();
         write_began();
-        write_ended("journal.json", Some("eqoa_creature_journal"), SLOW_WRITE + Duration::from_millis(5));
+        write_ended("journal.json", Some("example_mod"), SLOW_WRITE + Duration::from_millis(5));
         let seen = take_seen_for_test();
         assert_eq!(seen.len(), 1, "{seen:?}");
-        assert!(seen[0].starts_with("slow: background write of journal.json for eqoa_creature_journal took "), "{seen:?}");
+        assert!(seen[0].starts_with("slow: background write of journal.json for example_mod took "), "{seen:?}");
         reset_for_test();
         write_began();
         write_ended("journal.json", None, Duration::from_millis(20));

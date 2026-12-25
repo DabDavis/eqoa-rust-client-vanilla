@@ -88,10 +88,10 @@ impl Play {
     /// The Mods & Addons key works only where its window would be shown and usable: not on the loading screen, not with
     /// the full map up (the window would open unseen behind it), not while the world changes. (Character select, and a
     /// game window or typing, are not plain play at all.)
+    /// This does NOT change `addon_input_available`, which ordinary mod keys use.
     pub(crate) fn manager_key_blocked(&mut self) -> bool {
         self.loading.up() || self.map.open || self.world_change.is_some()
     }
-
     /// Whether a mod's key may act now: plain play, with no game window, search, typing or death in the way.
     pub(crate) fn addon_input_available(&mut self) -> bool {
         matches!(self.mode, 0 | 38)

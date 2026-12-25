@@ -96,8 +96,7 @@ impl HudClaimsRegistry {
 }
 
 thread_local! {
-    /// Each running mod's VM with the instance its hide claims are kept under and the registry they are in, so an event
-    /// meant for the mod that holds a piece (`hud.piece_requested`) finds it. Entries of a mod that is gone are dropped
+    /// Each running mod's VM with the instance its hide claims are kept under and the registry they are in. Entries of a mod that is gone are dropped
     /// on the next look.
     pub(in crate::modhost::ui) static HOLDERS: RefCell<Vec<(u64, InstanceToken, std::rc::Weak<RefCell<HudClaimsRegistry>>)>> = const { RefCell::new(Vec::new()) };
 }

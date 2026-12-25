@@ -69,7 +69,7 @@ fn create_base_host() -> Result<BaseHost> {
     // Extract original pcall before modifying globals
     let orig_pcall: Function = lua.globals().get("pcall")?;
 
-    // Deliberately constrained spike: strip dangerous functions and coroutine
+    // A constrained Lua: strip dangerous functions and coroutine
     for key in [
         "dofile",
         "loadfile",

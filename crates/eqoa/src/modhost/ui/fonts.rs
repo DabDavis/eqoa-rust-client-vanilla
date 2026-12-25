@@ -1,7 +1,7 @@
 //! Safe TrueType font loading, atlas lifecycle management, and ImFont userdata.
 //!
-//! Implements the `load_font` service (`services.rs`), `ImGui.PushFont`, `ImGui.PopFont`, and
-//! `ImGui.SetWindowFontScale` matching legacy reference semantics:
+//! Implements the `load_font` service (`services.rs`), `eqoa.imgui.PushFont`, `eqoa.imgui.PopFont`, and
+//! `eqoa.imgui.SetWindowFontScale` matching legacy reference semantics:
 //! - Context requirement: returns `nil` before ImGui context initialization.
 //! - Graceful fallback: missing/corrupt font files return a fallback handle resolving to default font.
 //! - Safe loading: uses `dear_imgui_rs::fonts::atlas::validated::StbTrueTypeFontData` and

@@ -2100,7 +2100,7 @@ mod tests {
         runtime_missing.shutdown();
         assert_eq!(observed_pos, [15.0, 25.0]);
 
-        // Tolerating corrupt ini file
+        // An older client's layout file is not read, so a corrupt one is of no concern
         let corrupt_config = Scratch::new();
         let corrupt_ini = corrupt_config.0.join("addons").join("imgui.ini");
         fs::create_dir_all(corrupt_ini.parent().unwrap()).unwrap();
