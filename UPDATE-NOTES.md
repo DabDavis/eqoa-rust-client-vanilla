@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · The Kerplunk Outpost coach is on the map
+
+- The map now shows the coach marker at Kerplunk Outpost, with the routes to
+  Grobb and Dark Solace ending at the coachman.
+
 ## 2026-12-25 · Macros of up to five lines
 
 - **New: write a macro of up to five lines.** It does its lines in order, once,

@@ -22,8 +22,8 @@ tooltip:
     towns its coach runs to (EQOA-Data's Map/coach_map.json, in those names; a
     town only named as a destination runs to the towns naming it); and the
     routes as lines, each pair of towns the coach map joins once, both ends in
-    one world (a coach's place, else the town's: Kerplunk Outpost has no
-    coachman; Oggok's routes, out of Rathe into Tunaria, left out).
+    one world (a coach's place, else the town's; Oggok's routes, out of Rathe
+    into Tunaria, left out).
   - The towns: EQOA-Data's Map/zones.json towns, each in its world: Tunaria's
     where coachtowns.go's coachTowns puts it (the same points by its fit, in
     the names its coach menus use), Odus's by the camps' fit below, Oggok in
@@ -79,11 +79,12 @@ def map_world(mx, my):
     return 2 if mx < 3700 and my > 7400 else 0
 
 
-# Coachmen coachtowns.go names no town for: Coachman Dilga stands in Oggok (the
-# map's own area name there), Rathe's only coach, which go-eqoa-server's coach
+# Coachmen coachtowns.go's list names no town for: Coachman Dilga stands in Oggok
+# (the map's own area name there), Rathe's only coach, which go-eqoa-server's coach
 # menus leave out as no route of theirs leaves Rathe; EQOA-Data's coach map has
-# Oggok's.
-EXTRA_TOWNS = {"Coachman Dilga": "Oggok"}
+# Oggok's. Coachman Saca is Kerplunk Outpost's, as go-eqoa-server names them by
+# where they stand (its TownAt; Live 7056: the outpost had no coach on the map).
+EXTRA_TOWNS = {"Coachman Dilga": "Oggok", "Coachman Saca": "Kerplunk Outpost"}
 
 # Towns not where EQOA-Data's sheet puts them: at this coachman's spawn.
 TOWN_AT_COACH = {"Oggok": "Coachman Dilga"}
@@ -387,7 +388,7 @@ def main():
         world, x, z = spawns[man]
         town = served.get(man) or EXTRA_TOWNS.get(man, "")
         if not town:
-            # a coachman the server names no town for (a GM's own, e.g. the Rathe's Coach Rubgar, Saca, the Homelands' coachmen):
+            # a coachman the server names no town for (a GM's own, e.g. the Rathe's Coach Rubgar, the Homelands' coachmen):
             # no route to draw, and the map's coaches there are the game's own
             print(f"coach {man:22} left out: no town, world {world}", file=sys.stderr)
             continue
