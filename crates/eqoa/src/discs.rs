@@ -73,6 +73,18 @@ pub fn read_error(why: String) -> String {
     why
 }
 
+/// A file the image (`len` bytes) ends before the end of, as a copy cut
+/// short leaves it: said as such, not failed on later as a file that ends too
+/// soon (crash reports of 2026-12, a player who started past `cut_short`'s
+/// warning).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn whole(len: u64, e: &iso::Entry) -> Result<(), String> {
+    if e.lba as u64 * iso::SECTOR + e.size as u64 <= len {
+        return Ok(());
+    }
+    Err(format!("{}: your disc image is cut short (a dump or a copy that stopped early) and this file is incomplete in it. Dump or copy the disc again.", e.path))
+}
+
 /// What to tell a player whose image is cut short, by a dump or a copy that
 /// stopped early: `len` its bytes, `entries` the disc's files, `volume` the
 /// size its descriptor gives. A read past the end gets nothing, so the game
@@ -570,6 +582,17 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    /// A file past the image's end says the image is cut short; one ending on
+    /// its last byte does not.
+    #[test]
+    fn a_file_past_the_images_end_says_so() {
+        let e = iso::Entry { path: "DATA/TUNARIA.ESF".into(), lba: 10, size: 4096 };
+        let end = 10 * iso::SECTOR + 4096;
+        assert_eq!(super::whole(end, &e), Ok(()), "the control: all there");
+        let said = super::whole(end - 1, &e).unwrap_err();
+        assert!(said.starts_with("DATA/TUNARIA.ESF: your disc image is cut short"), "{said}");
+    }
+
     /// A file the browser lost says so; any other failure is left as it was.
     #[test]
     fn a_disc_the_browser_lost_says_to_choose_it_again() {

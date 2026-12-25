@@ -170,6 +170,7 @@ impl WebDisc {
     /// `stream::open_file` opens one natively), anything else whole.
     pub async fn container(&mut self, name: &str) -> Result<esf::Container, String> {
         let e = self.find(name).ok_or_else(|| format!("{name}: not on the disc"))?.clone();
+        crate::discs::whole(self.len, &e)?;
         let world = self
             .drive_window(&e, |w| {
                 let mut h = [0u8; 24];
@@ -371,6 +372,7 @@ impl WebDisc {
     /// a file anywhere when exactly one has it, as `iso::Iso::find`).
     pub async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         let e = self.find(path).ok_or_else(|| format!("{path}: not on the disc"))?.clone();
+        crate::discs::whole(self.len, &e)?;
         self.read_at(e.lba as u64 * iso::SECTOR, e.size as usize).await
     }
 
