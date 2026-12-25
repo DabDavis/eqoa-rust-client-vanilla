@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · Web page: the frame rate after switching tabs
+
+- **The status line no longer shows 1000+ fps right after you switch back to a tab that was hidden**, as with
+  several windows open. It now counts the frames over the time that really passed.
+
 ## 2026-12-25 · Android: a controller's d-pad
 
 - **The d-pad some phones send without a key code is read now**, as the Switch Pro Controller's over Bluetooth.

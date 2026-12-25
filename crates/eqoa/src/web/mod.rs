@@ -757,15 +757,21 @@ pub fn page_port(var: &str) -> Option<u16> {
 fn rate(what: &'static str) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut last = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut since = web_time::Instant::now();
         loop {
             sleep(1000).await;
             let n = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+            // over the time that really passed: a hidden tab's timers are slowed (once a
+            // minute after a while) while its frames go on (`hidden_tick`), so the first
+            // reading after it comes back covers all of that (petition 7125: "1000+ fps")
+            let secs = since.elapsed().as_secs_f64();
+            since = web_time::Instant::now();
             let mem = wasm_bindgen::memory().dyn_into::<js_sys::WebAssembly::Memory>().map_or(0.0, |m| m.buffer().dyn_into::<js_sys::ArrayBuffer>().map_or(0.0, |b| b.byte_length() as f64));
             let [lead, dry] = &crate::audio::PAGE_SOUND;
             let lead = lead.load(std::sync::atomic::Ordering::Relaxed);
             let sound = if lead > 0 { format!(" · sound +{lead} ms, dry {}", dry.load(std::sync::atomic::Ordering::Relaxed)) } else { String::new() };
             let fps = if crate::settings::client().show_fps {
-                format!(" · {} fps", n.wrapping_sub(last))
+                format!(" · {} fps", (f64::from(n.wrapping_sub(last)) / secs.max(0.001)).round())
             } else {
                 String::new()
             };
