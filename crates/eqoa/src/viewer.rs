@@ -4564,7 +4564,11 @@ impl App {
         if self.gfx.as_ref().is_some_and(|g| g.surface.is_none()) {
             return true;
         }
-        if crate::gpulost::again_soon() {
+        #[cfg(target_arch = "wasm32")]
+        let webgl = crate::web::on_webgl();
+        #[cfg(not(target_arch = "wasm32"))]
+        let webgl = false;
+        if crate::gpulost::again_soon(webgl) {
             let why = format!("the graphics device was lost again ({}) within {} s of the last time", crate::gpulost::why(), crate::gpulost::REPEAT.as_secs());
             self.give_up_gfx(el, &why);
             return false;

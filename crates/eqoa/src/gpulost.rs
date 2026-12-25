@@ -44,6 +44,11 @@ static DEVICE: AtomicU64 = AtomicU64::new(0);
 static DEVICE_KEY: AtomicU64 = AtomicU64::new(0);
 /// When the last recovery made its device, for `again_soon`.
 static RECOVERED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Whether the loss last recovered from came within `REPEAT` of the recovery
+/// before it (`again_soon`'s one free try on WebGL2).
+static QUICK_BEFORE: AtomicBool = AtomicBool::new(false);
+/// When the loss now being recovered from was taken (`mark`).
+static LOST_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// How many recoveries this run.
 static RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// What a recovered device refused (the first), if it refused anything: an
@@ -64,7 +69,8 @@ pub fn device() -> u64 {
 
 /// A device lost again this soon after a recovery is not recovered from
 /// again: the graphics card (or the browser's graphics process) would only
-/// lose it again.
+/// lose it again. On a page drawing with WebGL2 one such loss is recovered
+/// from, a second in a row not (`again_soon`).
 pub const REPEAT: Duration = Duration::from_secs(60);
 
 /// The window's device, watched for a loss (`Destroyed` is the program's own
@@ -292,6 +298,9 @@ pub fn mark(why: &str) {
     // lost callback runs inside the call that found the loss
     render::set_lost_device(DEVICE_KEY.load(Ordering::SeqCst));
     if !LOST.swap(true, Ordering::SeqCst) {
+        if let Ok(mut t) = LOST_AT.lock() {
+            *t = Some(Instant::now());
+        }
         crate::say(&format!("graphics: the device was lost ({why}): a new one is made, the game going on"));
     }
 }
@@ -357,9 +366,14 @@ pub fn why() -> String {
 }
 
 /// Whether a loss now comes too soon after the last recovery to recover
-/// from again (`REPEAT`).
-pub fn again_soon() -> bool {
-    !PLANNED.load(Ordering::SeqCst) && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+/// from again (`REPEAT`). `webgl`: a page drawing with WebGL2, whose Intel
+/// drivers on Windows lose the context now and then twice in a row and draw
+/// on for hours after (reports of 2026-12: up to 14 recoveries in a run,
+/// stopped by the first quick one): the first such is recovered from too.
+pub fn again_soon(webgl: bool) -> bool {
+    !PLANNED.load(Ordering::SeqCst)
+        && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+        && (!webgl || QUICK_BEFORE.load(Ordering::SeqCst))
 }
 
 /// A new device is in place of the lost one: the loss is over, its time kept
@@ -370,6 +384,8 @@ pub fn recovered() {
     if !PLANNED.swap(false, Ordering::SeqCst)
         && let Ok(mut r) = RECOVERED.lock()
     {
+        let lost = LOST_AT.lock().ok().and_then(|t| *t).unwrap_or_else(Instant::now);
+        QUICK_BEFORE.store(r.is_some_and(|t| lost.saturating_duration_since(t) < REPEAT), Ordering::SeqCst);
         *r = Some(Instant::now());
     }
     if let Ok(mut r) = REFUSED.lock() {
@@ -554,7 +570,10 @@ pub fn test(device: &wgpu::Device, now: i64) {
 /// Chrome whose GPU process keeps failing still draws on (in software if it
 /// must); refused, WebGL2 on that canvas for 2 minutes more. On WebGL2
 /// (chosen, or fallen back to: never back to WebGPU in that
-/// page) WebGL2 again on its canvas once the browser gives the context back.
+/// page) WebGL2 again on its canvas, once the browser gives the context back
+/// where it took it; not given back, or refused on it, on a fresh canvas as
+/// after WebGPU (Intel's and Android's WebGL2 pages stopped there before,
+/// 2026-12).
 pub mod page {
     use render::wgpu::Backend;
 
@@ -589,7 +608,11 @@ pub mod page {
     /// The legs, in order, for a device lost on `drawn`.
     pub fn plan(drawn: Backend) -> Vec<Leg> {
         if drawn == Backend::Gl {
-            return vec![Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false }];
+            return vec![
+                Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false },
+                Leg { backends: &[Backend::Gl], pauses_ms: &FALLBACK_PAUSES_MS, fresh_canvas: true },
+                Leg { backends: &[Backend::Gl], pauses_ms: &BLOCKED_PAUSES_MS, fresh_canvas: true },
+            ];
         }
         vec![
             Leg { backends: &[Backend::BrowserWebGpu], pauses_ms: &WEBGPU_PAUSES_MS, fresh_canvas: false },
@@ -651,9 +674,9 @@ mod tests {
     /// its surface would take the canvas from WebGL2). Only the first leg
     /// is on the lost device's canvas, and it asks for WebGPU alone (that
     /// canvas gives no "webgl2" context). On WebGL2 only WebGL2, on its own
-    /// canvas: a page fallen back never goes back to WebGPU (the backend it
-    /// draws on is WebGL2's from then). The control: the old schedule's 16 s,
-    /// too short for Roach's driver reset.
+    /// canvas, then on a fresh one: a page fallen back never goes back to
+    /// WebGPU (the backend it draws on is WebGL2's from then). The control:
+    /// the old schedule's 16 s, too short for Roach's driver reset.
     #[test]
     fn page_remake_plan() {
         let p = page::plan(Backend::BrowserWebGpu);
@@ -670,9 +693,13 @@ mod tests {
         assert!(w.windows(2).all(|d| d[0] <= d[1]), "the pauses never shorten");
         assert!(w[0] <= 250, "the first try comes at once, as a lone GPU-process restart wants");
         let g = page::plan(Backend::Gl);
-        assert_eq!(g.len(), 1);
-        assert_eq!((g[0].backends, g[0].fresh_canvas), (&[Backend::Gl][..], false), "no flip back to WebGPU");
+        assert_eq!(
+            g.iter().map(|l| (l.backends, l.fresh_canvas)).collect::<Vec<_>>(),
+            [(&[Backend::Gl][..], false), (&[Backend::Gl][..], true), (&[Backend::Gl][..], true)],
+            "no flip back to WebGPU; a fresh canvas where its own gives nothing"
+        );
         assert!(g[0].pauses_ms.iter().all(|&ms| ms <= 5000));
+        assert_eq!(&g[1..], &p[1..], "the fresh canvas's legs as after WebGPU");
         assert!(p[1].pauses_ms.iter().all(|&ms| ms <= 5000) && page::total_ms(p[1].pauses_ms) < 15_000, "the fallback is quick once WebGPU had its 50 s");
         assert!(page::total_ms(&page::WEBGL_PAUSES_MS) < 45_000, "the control: the old 16 s schedule is short of a TDR");
     }
@@ -682,18 +709,25 @@ mod tests {
     /// control). The only test that touches the statics.
     #[test]
     fn a_loss_soon_after_a_recovery_falls_back() {
-        assert!(!lost() && !again_soon(), "nothing lost, nothing recovered yet");
+        assert!(!lost() && !again_soon(false), "nothing lost, nothing recovered yet");
         mark("one");
         assert!(lost() && why() == "one");
         mark("two");
         assert_eq!(why(), "one", "the first reason is kept");
-        assert!(!again_soon(), "the control: the first loss is recovered from");
+        assert!(!again_soon(false), "the control: the first loss is recovered from");
         recovered();
         assert!(!lost() && why().is_empty() && recoveries() == 1);
         mark("three");
-        assert!(lost() && again_soon(), "lost again within REPEAT: no second recovery");
+        assert!(lost() && again_soon(false), "lost again within REPEAT: no second recovery");
+        assert!(!again_soon(true), "but one on WebGL2");
+        recovered();
+        mark("four");
+        assert!(again_soon(true), "a second quick one in a row on WebGL2: no");
         *RECOVERED.lock().unwrap() = Instant::now().checked_sub(REPEAT + Duration::from_secs(1));
-        assert!(!again_soon(), "past REPEAT, recovered from again");
+        assert!(!again_soon(false) && !again_soon(true), "past REPEAT, recovered from again");
+        recovered();
+        mark("five");
+        assert!(!again_soon(true), "the run of quick ones ended: one free again");
     }
 
     /// wgpu's words reach the cause in one line (crash reports' "(Validation
