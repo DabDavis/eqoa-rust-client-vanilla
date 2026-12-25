@@ -9,6 +9,7 @@
 use super::Play;
 use crate::blacksmith::{Blacksmith, RepairQuote, SmithOut};
 use crate::cs::{CsClient, Inbox, InboxUp, Request, RequestUp};
+#[path = "modhost/play/held_support.rs"] pub(in crate::play) mod held;
 
 const OP_REPAIR_ALL: u16 = 0x7ED3;
 

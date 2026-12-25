@@ -332,6 +332,9 @@
 
 #![allow(clippy::too_many_arguments)]
 
+#[path = "modhost/options_page.rs"]
+mod extra;
+
 use crate::bindpage::ControlsPage;
 use crate::macropage::MacrosPage;
 use crate::pc_cursor;
@@ -658,14 +661,14 @@ fn search_rows(query: &str) -> Vec<(usize, i32)> {
         return Vec::new();
     }
     let mut out: Vec<(usize, i32)> = Vec::new();
-    for c in (0..CATEGORIES.len()).filter(|&c| page_shown(c)) {
+    for c in (0..extra::pages().len()).filter(|&c| page_shown(c)) {
         let cat = category(c);
         for &item in cat.items {
             let label = label_of(item);
             if label.is_empty() || out.iter().any(|&(_, i)| i == item) {
                 continue;
             }
-            let hay = format!("{label} {} {}", cat.name, CATEGORIES[c].folder.join(" ")).to_lowercase();
+            let hay = format!("{label} {} {}", cat.name, extra::pages()[c].folder.join(" ")).to_lowercase();
             if words.iter().all(|w| hay.contains(w.as_str())) {
                 out.push((c, item));
             }
@@ -728,7 +731,7 @@ impl WndOptions {
     /// Row `item` of page `c` opened as the folders would open it: its
     /// folder's menu (and the folder's in it), the page, the row chosen.
     fn go_to_row(&mut self, vui: &Vui, r: &dyn Raster, c: usize, item: i32) {
-        let f = CATEGORIES[c].folder;
+        let f = extra::pages()[c].folder;
         let tops = top_folders();
         let Some(g) = tops.iter().position(|&t| t == f[0]) else { return };
         self.search.open = false;
@@ -836,6 +839,7 @@ impl WndOptions {
         self.saved_spell_bar_scale = crate::hudlayout::piece_scale_percent(crate::hudlayout::Piece::SpellBars);
         self.spell_bar_scale_edited = false;
         self.saved_binds = crate::settings::binds();
+        crate::modhost::keys::session_begin();
         self.edit = [(o.no_faction == 0) as u8, (o.no_loot == 0) as u8, o.auto_attack, o.vibration];
         self.sel = 0;
         self.page = -1;
@@ -1051,6 +1055,7 @@ impl WndOptions {
                 o.no_damage = s.no_damage;
                 crate::settings::set_client(self.saved_client);
                 crate::settings::set_binds(self.saved_binds.clone());
+                crate::modhost::keys::session_cancel();
                 if self.spell_bar_scale_edited {
                     crate::hudlayout::set_piece_scale_percent(crate::hudlayout::Piece::SpellBars, self.saved_spell_bar_scale);
                     self.spell_bar_scale_edited = false;
@@ -1860,7 +1865,7 @@ impl WndOptions {
                         let at = all.iter().position(|&r| r == crate::settings::frame_rate()).unwrap_or(0);
                         c.frame_rate = Some(all[(at + if d < 0 { all.len() - 1 } else { 1 }) % all.len()]);
                     }
-                    _ => {}
+                    _ => { extra::change(&mut c, self.item); }
                 }
                 crate::settings::set_client(c);
             }
@@ -1980,6 +1985,10 @@ impl WndOptions {
         }
         // ✕ on Texture Folder shows it, as left and right do (`change`); on
         // any other row of a page it does nothing, as on the game's
+        if self.page == 3 && self.cat.is_some() && extra::activate(self.item) {
+            cues.push(8);
+            return false;
+        }
         if self.page == 3 && self.cat.is_some() && self.item == 55 {
             cues.push(if crate::texpack::open_folder() { 8 } else { 9 });
             return false;
@@ -2701,14 +2710,14 @@ impl WndOptions {
     /// What category `c`'s page says beside its Back legend (`Note`), its
     /// row being the one drawn last (`item`).
     fn page_note(&self, c: usize) -> Option<String> {
-        if crate::settings::qol::item_off(self.item, TARGET_LEVEL) && CATEGORIES[c].items.contains(&self.item) {
+        if crate::settings::qol::item_off(self.item, TARGET_LEVEL) && extra::pages()[c].items.contains(&self.item) {
             return Some(OFF_HERE.to_string());
         }
-        if crate::settings::qol::item_default_off(self.item) && CATEGORIES[c].items.contains(&self.item) {
+        if crate::settings::qol::item_default_off(self.item) && extra::pages()[c].items.contains(&self.item) {
             return Some(DEFAULT_OFF_HERE.to_string());
         }
         // a reset or a rebuild pressed once (`arm`): the second press wanted
-        if self.armed == Some(self.item) && CATEGORIES[c].items.contains(&self.item) {
+        if self.armed == Some(self.item) && extra::pages()[c].items.contains(&self.item) {
             return Some(if self.item == PACK_REBUILD {
                 "Press again to rebuild"
             } else if preset_of_row(self.item).is_some() {
@@ -2718,7 +2727,7 @@ impl WndOptions {
             }
             .to_string());
         }
-        match CATEGORIES[c].note {
+        match extra::pages()[c].note {
             Note::Movement => (self.item == PLAYERS_PASS).then(|| "Always on in Heroic Raids".to_string()),
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
@@ -3958,7 +3967,7 @@ const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_T
 /// between the PC's and the Controller's (`ACTION_BARS`, `CHAT_WINDOW`,
 /// `AUTO_CAST_PAGE`) with this one's.
 fn category(i: usize) -> Category {
-    let mut cat = CATEGORIES[i];
+    let mut cat = extra::pages()[i];
     let pc = crate::settings::pc_mode();
     cat.items = match cat.name {
         "Mouse" if !pc => &[],
@@ -4003,7 +4012,7 @@ const NUMBER_COLORS: &[i32] = &[64, 65, 66, 67, 68, 69, crate::numcolor::TAKEN_I
 
 /// Whether page `i` is listed: it has rows here and its folder is.
 fn page_shown(i: usize) -> bool {
-    !category(i).items.is_empty() && folder_shown(CATEGORIES[i].folder[0])
+    !category(i).items.is_empty() && folder_shown(extra::pages()[i].folder[0])
 }
 
 /// What a folder's menu lists: a page (its place in `CATEGORIES`), or a
@@ -4017,7 +4026,7 @@ enum Entry {
 impl Entry {
     fn name(self) -> &'static str {
         match self {
-            Entry::Page(c) => CATEGORIES[c].name,
+            Entry::Page(c) => extra::pages()[c].name,
             Entry::Folder(f) => f,
         }
     }
@@ -4026,8 +4035,8 @@ impl Entry {
 /// The first menu's folders, in their pages' order: each with a page listed.
 fn top_folders() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
-        let f = CATEGORIES[i].folder[0];
+    for i in (0..extra::pages().len()).filter(|&i| page_shown(i)) {
+        let f = extra::pages()[i].folder[0];
         if !out.contains(&f) {
             out.push(f);
         }
@@ -4039,8 +4048,8 @@ fn top_folders() -> Vec<&'static str> {
 /// it): its listed pages, and the folders in it, in their pages' order.
 fn entries(path: &[&str]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
-    for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
-        let f = CATEGORIES[i].folder;
+    for i in (0..extra::pages().len()).filter(|&i| page_shown(i)) {
+        let f = extra::pages()[i].folder;
         if f.len() < path.len() || f[..path.len()] != *path {
             continue;
         }
@@ -4083,7 +4092,7 @@ pub(crate) fn path_of(item: i32) -> Option<String> {
     if SOUND_ROWS.contains(&item) {
         return Some(format!("Options > {}", SOUND_PAGE));
     }
-    let c = CATEGORIES.iter().find(|c| c.items.contains(&item))?;
+    let c = extra::pages().iter().find(|c| c.items.contains(&item))?;
     Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).collect::<Vec<_>>().join(" > "))
 }
 
@@ -4257,14 +4266,23 @@ const fn pages_fit(cats: &[Category]) -> bool {
 
 const _: () = assert!(pages_fit(CATEGORIES), "a category's page would be too tall");
 
+/// Ids from here up are for rows from outside the game (`extra`); the game's own (`EXTENDED_ITEMS`) are all below.
+const OUTSIDE: i32 = 1000;
+const fn items_below(items: &[(i32, &str)], most: i32) -> bool {
+    let mut i = 0;
+    while i < items.len() && items[i].0 < most { i += 1; }
+    i == items.len()
+}
+const _: () = assert!(items_below(EXTENDED_ITEMS, OUTSIDE), "a game row's id is among the rows from outside");
+
 /// Whether `item` is one of Extended's rows.
 fn extended(item: i32) -> bool {
-    EXTENDED_ITEMS.iter().any(|&(i, _)| i == item)
+    extra::items().any(|&(i, _)| i == item)
 }
 
 /// An Extended row's label.
 fn label_of(item: i32) -> &'static str {
-    EXTENDED_ITEMS.iter().find(|&&(i, _)| i == item).map_or("", |&(_, l)| l)
+    extra::items().find(|&&(i, _)| i == item).map_or("", |&(_, l)| l)
 }
 
 /// An Extended row's value as its frame shows it; none for a slider
@@ -4468,7 +4486,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         }),
         32 => wide(c.output.as_ref().map_or(SYSTEM_DEFAULT, |d| d.as_str())),
         33 => wide(if crate::display::full() { "Full Screen" } else { "Window" }),
-        _ => return None,
+        _ => return extra::value_text(vui, item, &c),
     })
 }
 

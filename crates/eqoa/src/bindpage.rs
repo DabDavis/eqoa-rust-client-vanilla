@@ -46,12 +46,12 @@ enum Entry {
 }
 
 fn entry(e: i32) -> Entry {
-    if e < ROWS.len() as i32 { Entry::Row(e.max(0) as usize) } else { Entry::Defaults }
+    if e < defaults() { Entry::Row(e.max(0) as usize) } else { Entry::Defaults }
 }
 
 /// Defaults' entry: after the rows.
 pub fn defaults() -> i32 {
-    ROWS.len() as i32
+    ROWS.len() as i32 + crate::modhost::keys::extra_rows()
 }
 
 /// The page's own rows besides the list: the header, a gap, the help (two),
@@ -118,6 +118,7 @@ impl ControlsPage {
     /// which the game gives none, can be given one), or a button (a row of
     /// the client's keys can be given one; the sticks stay sticks).
     fn bindable(row: i32, col: i32) -> bool {
+        if row >= ROWS.len() as i32 { return col == 0; }
         match entry(row) {
             Entry::Row(r) => {
                 let slot = binds::bar_slot(r).is_some();
@@ -183,7 +184,7 @@ impl ControlsPage {
     }
 
     fn clear_key(&mut self, cues: &mut Vec<i32>) {
-        if self.col != 0 || !Self::bindable(self.row, self.col) {
+        if self.col != 0 || !Self::bindable(self.row, self.col) || self.row >= ROWS.len() as i32 {
             return;
         }
         let mut b = crate::settings::binds();
@@ -212,6 +213,7 @@ impl ControlsPage {
     /// awaited; what cannot be moved says why.
     fn select(&mut self, cues: &mut Vec<i32>) {
         if entry(self.row) == Entry::Defaults {
+            crate::modhost::keys::reset_defaults();
             let b = crate::settings::binds();
             let d = b.controls_defaults_profile(crate::binds::pc_shortcuts());
             let lost = (0..binds::MACROS).filter(|&m| d.macros[m].triggers.len() != b.macros[m].triggers.len()).count();
@@ -250,6 +252,7 @@ impl ControlsPage {
             return;
         }
         let row = self.row as usize;
+        if crate::modhost::keys::capture_key(&mut self.capture, &mut self.note, row, name, cues) { return; }
         let mut b = crate::settings::binds();
         let had = b.macros_with(&Input::Key(name.to_string()));
         let moved = b.bind_key_profile(row, name, crate::binds::pc_shortcuts());
@@ -391,6 +394,7 @@ impl ControlsPage {
                 self.hits.push(rows_rect(w, vui, r, 40, at, width - KEY_X - 48, 1), entry * 4);
                 continue;
             }
+            if crate::modhost::keys::draw(self.capture, self.col, vui, r, w, entry, on, at, &mut self.hits) { continue; }
             let row = &ROWS[entry as usize];
             w.text_box(vui, r, &wide(&label(vui, entry as usize)), 40, at, width - KEY_X - 48, 1, c, 2);
             self.hits.push(rows_rect(w, vui, r, 40, at, width - KEY_X - 48, 1), entry * 4);
@@ -459,14 +463,14 @@ impl ControlsPage {
                 expand(vui, row.help)
             }
         } else {
-            "Puts every key and button back as the game began. The macros (Options, Macros) keep what they press, and their triggers of keys no row has.".into()
+            crate::modhost::keys::help_or_defaults(self.row)
         };
         w.text_box(vui, r, &wide(&help), 40, list_end, width - 80, 2, UI_COLORS[0], 2);
         w.text_box(vui, r, &wide(&window_keys(&b)), 40, list_end + 2, width - 80, 2, UI_COLORS[1], 0);
         let legend = format!("|x Change   |V|v Column   |t {}", vui.words.get(217, vui.language));
         let clear_x = width - 40 - KEY_W;
         w.text_box(vui, r, &wide(&legend), 40, rows - 1, clear_x - 56, 1, UI_COLORS[0], 0);
-        if self.col == 0 && Self::bindable(self.row, self.col)
+        if self.col == 0 && Self::bindable(self.row, self.col) && self.row < ROWS.len() as i32
             && b.profile_key(self.row as usize, pc).is_some_and(|s| !s.is_empty())
         {
             w.draw_frame(vui, r, clear_x, rows - 1, KEY_W, 1, 0x40);

@@ -96,6 +96,16 @@ pub fn paint(colors: &mut net::entity::LiveColors, o: &Open, c: u32) {
 }
 
 impl Play {
+    /// The open waiting for the game to be where it may come up, taken.
+    pub(super) fn dye_pending_take(&mut self) -> Option<Open> {
+        self.dyepick.pending.take()
+    }
+
+    /// An open to wait for that place.
+    pub(super) fn dye_pending_set(&mut self, open: Option<Open>) {
+        self.dyepick.pending = open;
+    }
+
     /// The picker's window has the keys.
     pub fn dyepick_owns(&self) -> bool {
         self.mode == MODE
@@ -216,7 +226,7 @@ impl Play {
     }
 
     /// OK or Cancel: told to the server, the picker down.
-    fn dyepick_done(&mut self, up: PickerUp) {
+    pub(super) fn dyepick_done(&mut self, up: PickerUp) {
         let Some(o) = self.dyepick.open.take() else {
             self.dyepick_close(false);
             return;
@@ -252,7 +262,7 @@ impl Play {
         let now = self.dyepick_now();
         // an open waiting: up where a window may come (play, the dyer's box
         // answered, the chat line's history)
-        if self.dyepick.pending.is_some() && matches!(self.mode, 0 | 7 | 9 | MODE) {
+        if self.dyepick.pending.is_some() && matches!(self.mode, 0 | 7 | 9 | MODE) && !super::modplay::server_window_blocked("dye picker") {
             let o = self.dyepick.pending.take().unwrap_or_default();
             if let Some(old) = self.dyepick.open.take().filter(|old| old.token != o.token && self.dyepick.picker.open) {
                 self.session.send(&net::dyepick::cancelled(old.token));
@@ -525,5 +535,19 @@ mod tests {
         p.dyepick_key(132, true);
         p.run_dyepick(&vui, &mut r);
         assert_eq!(crate::petdye::of(0x0300_0001, 0x8A41_6241), None);
+    }
+
+    /// The waiting open is set and taken through its functions: what was set is what comes out, once.
+    #[test]
+    fn the_waiting_open_is_set_and_taken_through_its_functions() {
+        let mut p = play();
+        assert_eq!(p.dye_pending_take(), None);
+        p.dye_pending_set(Some(Open { token: 7, ..Default::default() }));
+        assert_eq!(p.dyepick.pending.as_ref().map(|o| o.token), Some(7));
+        assert_eq!(p.dye_pending_take().map(|o| o.token), Some(7));
+        assert_eq!(p.dyepick.pending, None, "taken, it is not there to take again");
+        p.dye_pending_set(Some(Open::default()));
+        p.dye_pending_set(None);
+        assert_eq!(p.dye_pending_take(), None, "set to none, it is none");
     }
 }

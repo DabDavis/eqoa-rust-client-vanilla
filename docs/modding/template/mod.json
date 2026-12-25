@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "api": "eqoa/1",
+  "id": "my_first_mod",
+  "name": "My First Mod",
+  "entry": "main.lua",
+  "capabilities": ["eqoa.player.get", "eqoa.events.on", "eqoa.imgui"]
+}
