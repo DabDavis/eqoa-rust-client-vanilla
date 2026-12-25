@@ -278,6 +278,34 @@ impl ChatText {
         }
     }
 
+    /// The messages of `kind` taken out, with `older` only those that long ago
+    /// (ms): how many. The rows left keep their wrap, age and numbers, and
+    /// close up from the ring's first place.
+    fn remove(&mut self, kind: Kind, older: Option<u32>, now: u32) -> usize {
+        let goes = |channel: Option<Kind>, time: u32| {
+            channel == Some(kind) && older.is_none_or(|ms| now.wrapping_sub(time) as i32 > ms as i32)
+        };
+        let before = self.messages.len();
+        self.messages.retain(|m| !goes(Some(m.channel), m.time));
+        let removed = before - self.messages.len();
+        if removed == 0 {
+            return 0; // a view scrolled back holds the ring's places
+        }
+        let (mut kept, mut i) = (Vec::new(), self.head);
+        while i != self.tail {
+            let l = std::mem::take(&mut self.lines[i]);
+            if !goes(l.channel, l.time) {
+                kept.push(l);
+            }
+            i = Self::next(i);
+        }
+        self.head = 0;
+        self.tail = kept.len();
+        kept.resize_with(LINES, ChatLine::default);
+        self.lines = kept;
+        removed
+    }
+
     fn wrap(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>, channel: Kind) {
         self.src.clear();
         self.name = name;
@@ -691,6 +719,15 @@ pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
         return Kind::Combat;
     }
     Kind::System
+}
+
+/// What `/clearrolls` was asked: all of them (`Some(None)`), those older than
+/// that many ms, or no number of minutes (`None`).
+pub fn rolls_older(arg: &str) -> Option<Option<u32>> {
+    match arg.trim() {
+        "" => Some(None),
+        a => a.parse::<u32>().ok().filter(|m| (1..=1440).contains(m)).map(|m| Some(m * 60_000)),
+    }
 }
 
 /// Whether a Tells line (`Kind::Tells`) is someone's tell or whisper to the
@@ -1192,6 +1229,36 @@ impl WndChat {
         } else if here.scroll == 1 {
             here.arrived += (here.text.seq - seq) as usize;
         }
+    }
+
+    /// `/clearrolls`: the rolls taken out of every tab and pane, with `older`
+    /// only those that long ago (ms): how many. The view goes back to the
+    /// newest lines where any went.
+    pub fn clear_rolls(&mut self, older: Option<u32>, now: u32) -> usize {
+        let mut n = 0;
+        for (t, ring) in self.tabs.parked.iter_mut().enumerate() {
+            if let Some(ring) = ring {
+                n += ring.remove(Kind::Rolls, older, now);
+                if ring.count() == 0 {
+                    self.tabs.unread[t] = false;
+                }
+            }
+        }
+        for pane in self.panes.iter_mut().flatten() {
+            n += pane.clear_rolls(older, now);
+        }
+        let here = self.text.remove(Kind::Rolls, older, now);
+        if here > 0 {
+            // what the last frame drew and what was picked in it are gone
+            self.sel = None;
+            self.drag = None;
+            self.told = None;
+            self.shown.clear();
+            self.link_hits.clear();
+            self.name_hits.clear();
+            self.set_scroll(self.scroll);
+        }
+        n + here
     }
 
     /// The rows past the held history's view (0 on its newest lines).
@@ -2440,6 +2507,74 @@ mod tests {
         assert_eq!(dot.len(), 6);
         in_corner(&dot, main);
         assert!(c.show_tab(0) && !c.tabs.told[0]);
+    }
+
+    /// `/clearrolls` (Slagbreath petition 6833): the rolls go from the box,
+    /// a tab not shown and a pane, all or by age; the other lines stay.
+    #[test]
+    fn clearing_rolls_leaves_the_other_lines() {
+        let width = |s: &[u16]| s.len() as i32 * 8;
+        let gold = [1.0, 215.0 / 255.0, 64.0 / 255.0, 1.0];
+        let held = |t: &ChatText| t.rows(0, u64::MAX).lines().map(str::to_string).collect::<Vec<_>>();
+        let min = 60_000;
+        let fill = |c: &mut WndChat| {
+            c.add_line("Ann rolls 12 (0 to 100).", gold, 0, width, &[]);
+            c.add_line("Ann: grats", [1.0; 4], min, width, &[]);
+            c.add_line("Bob rolls Need on Long Sword of Testing the Wrap of a Line, all of it: 97.", gold, 6 * min, width, &[]);
+            c.add_line("Bob: ty", [1.0; 4], 7 * min, width, &[]);
+        };
+        let mut c = WndChat::new();
+        fill(&mut c);
+        c.set_scroll(1);
+        c.scroll_up();
+        let view = (c.top, c.bottom);
+        assert_eq!(c.clear_rolls(Some(30 * min), 8 * min), 0);
+        assert_eq!((c.top, c.bottom), view, "none that old: the view stays");
+        assert_eq!(c.clear_rolls(Some(5 * min), 8 * min), 1, "only the one over five minutes old");
+        assert_eq!(c.bottom, c.text.end());
+        let rows = held(&c.text);
+        assert!(rows.len() > 3 && rows[0] == "Ann: grats" && rows[1].starts_with("Bob rolls"), "{rows:?}");
+        assert_eq!(c.clear_rolls(None, 8 * min), 1, "every row of a wrapped roll, counted once");
+        assert_eq!(held(&c.text), ["Ann: grats", "Bob: ty"]);
+        assert_eq!(c.text.messages.len(), 2, "gone from what a new width wraps again");
+        c.add_line("Cat: hi", [1.0; 4], 9 * min, width, &[]);
+        assert_eq!(held(&c.text), ["Ann: grats", "Bob: ty", "Cat: hi"]);
+
+        // a tab of their own, not shown, then detached
+        let mut routes = [0; KINDS];
+        routes[Kind::Rolls.index()] = 1;
+        for detached in [false, true] {
+            let mut c = WndChat::new();
+            c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+            c.set_detached(1, detached);
+            fill(&mut c);
+            assert_eq!(c.clear_rolls(None, 8 * min), 2);
+            assert!(!c.tabs.unread[1], "nothing left to read");
+            assert_eq!(held(&c.text), ["Ann: grats", "Bob: ty"]);
+            let ring = if detached { &c.pane(1).unwrap().text } else { c.tabs.parked[1].as_ref().unwrap() };
+            assert_eq!((ring.count(), ring.messages.len()), (0, 0));
+        }
+
+        // a ring that has gone round
+        let mut c = WndChat::new();
+        for i in 0..LINES as u32 + 50 {
+            if i % 2 == 0 { c.add_line("Ann rolls 5 (0 to 100).", gold, i, width, &[]) } else { c.add_line("Bob: hi", [1.0; 4], i, width, &[]) }
+        }
+        assert_eq!(c.clear_rolls(None, 2000), 500);
+        assert_eq!(held(&c.text), vec!["Bob: hi"; 500]);
+    }
+
+    #[test]
+    fn clearrolls_takes_minutes() {
+        assert_eq!(rolls_older(" "), Some(None));
+        assert_eq!(rolls_older("5"), Some(Some(300_000)));
+        for bad in ["0", "-1", "all", "5 min", "99999999999"] {
+            assert_eq!(rolls_older(bad), None, "{bad}");
+        }
+        // its answers are not rolls themselves
+        for said in ["Cleared 2 rolls.", "Cleared 1 roll.", "There was nothing to clear.", "Type /clearrolls to clear every roll from chat, or /clearrolls 5 for those over 5 minutes old."] {
+            assert_eq!(kind_of(said, [1.0; 4]), Kind::System, "{said}");
+        }
     }
 
     #[test]
