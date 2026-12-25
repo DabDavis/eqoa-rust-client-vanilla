@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-25 · The map shows one plane at a time
+
+- In the Secret Zones, the map and the minimap now show only the plane you are
+  on: the Plane of Disease (Last Home) or the Zaoran Plateau, with its own names,
+  marks and group members. A world looked at from the list of places still shows
+  whole.
+
 ## 2026-12-24 · Crafting in the auction search
 
 - The auction search's Equip Type list has CRAFTING, just under NONE: it finds
