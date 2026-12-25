@@ -241,11 +241,25 @@ function gpuRefused(err) {
   return !!err && err.name === 'InvalidStateError' && /^GPU[A-Za-z]+\./.test(String(err.message || ''));
 }
 
+// an error of a script that is not the page's: an extension's (its stack, or
+// the errors of an extension's messages, which nothing of ours sends), or
+// Firefox for iOS's reader script
+function notOurs(err) {
+  const stack = String((err && err.stack) || '');
+  const text = String((err && err.message) || err);
+  return (/(chrome|moz|safari-web)-extension:\/\//.test(stack) && !stack.includes(location.origin))
+    || /runtime\.sendMessage|Receiving end does not exist|Extension context invalidated|window\.__firefox__/.test(text);
+}
+
 function caught(err, where) {
   // the page going: winit's unload on a loop left dead traps after its
   // panic, which the client lets go (main.js's pagehide); no crash
   if (window.eqoaUnloading) {
     console.log(`as the page leaves (${where}): ${errorText(err)}`);
+    return;
+  }
+  if (notOurs(err)) {
+    console.log(`an error of another script, not the page's (${where}): ${errorText(err)}`);
     return;
   }
   // a trap is the client stopping where no panic was raised (out of memory,

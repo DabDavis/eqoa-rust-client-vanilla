@@ -552,6 +552,10 @@ async def tests(a, site, base, page):
     await asyncio.sleep(0.5)
     shown = await page.js(notices) or ""
     check("another origin's script error is no problem", "problem:page" not in shown, shown)
+    await page.js("Promise.reject(new Error('a test rejection: Could not establish connection. Receiving end does not exist.')); 0")
+    await asyncio.sleep(0.5)
+    shown = await page.js(notices) or ""
+    check("an extension's messaging error is no problem", "problem:page" not in shown, shown)
     await page.js("dispatchEvent(new ErrorEvent('error', { message: 'a test', error: new Error('a test'), filename: location.href })); 0")
     check("an error of the page's own is one (control)", bool(await page.until(f"{notices}.includes('problem:page')", 5)))
 
@@ -1235,6 +1239,17 @@ async def tests(a, site, base, page):
         check("and the client is not fetched", fetched is False, str(fetched))
     finally:
         await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=nosimd["identifier"])
+    # one with WebAssembly turned off altogether (Safari's Lockdown Mode)
+    wasm_told = "(document.querySelector('#notices .notice[data-key=\"problem:wasm\"] .text') || {}).textContent || ''"
+    nowasm = await page.call("Page.addScriptToEvaluateOnNewDocument", source="delete globalThis.WebAssembly;")
+    try:
+        await page.call("Page.navigate", url=base + q)
+        text = await page.until(wasm_told, 15) or ""
+        check("a browser with WebAssembly turned off is told so", "WebAssembly turned off" in text and "Lockdown Mode" in text, text)
+        shown = await page.js(notices) or ""
+        check("and shown no page error for it", "problem:page" not in shown, shown)
+    finally:
+        await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=nowasm["identifier"])
     opened = await page.open(base + q)
     keys = await page.js(notices) or ""
     fetched = await page.js("performance.getEntriesByType('resource').some((e) => e.name.endsWith('eqoa_bg.wasm'))")
