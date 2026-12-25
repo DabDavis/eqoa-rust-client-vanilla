@@ -3870,6 +3870,7 @@ impl App {
         connected |= self.macro_run.connects();
         // dead, the pad still reaches a loot roll's strips (`Play::pad_frozen`)
         let frozen = self.play.as_ref().is_some_and(|p| p.pad_frozen());
+        crate::modhost::pad(&mut report, connected, true);
         let keys = self.console.poll(report, connected, motors, frozen);
         // `EQOA_PAD_TRACE=1`: every pad key, as the game gets it
         if crate::input::trace() {
@@ -4807,6 +4808,7 @@ impl App {
             report.merge(&self.touch.report());
             connected = true;
         }
+        crate::modhost::pad(&mut report, connected, false);
         let keys = self.console.poll(report, connected, motors, false);
         let Some(h) = self.host.as_mut() else { return };
         for (k, down) in keys {
@@ -8430,7 +8432,7 @@ impl App {
                 let play = self.play.as_ref();
                 g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {
                     if let Some(p) = play {
-                        p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
+                        crate::modhost::draw_minimap(&p.map, &g.device, enc, &f.color, &f.depth, window, f.size, g.config.format);
                     }
                 });
                 if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {

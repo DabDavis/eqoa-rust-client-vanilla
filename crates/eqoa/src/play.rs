@@ -347,6 +347,7 @@ fn mark_size(w: f32) -> f32 {
 impl Drop for Play {
     fn drop(&mut self) {
         crate::settings::qol::set_off(0);
+        modplay::dropped(self);
         crate::settings::automation::set_off(0);
     }
 }
@@ -4862,6 +4863,8 @@ impl Play {
         #[cfg(desktop)]
         p.observers.push(modplay::observer());
         crate::hideui::hold(p.observers.iter().fold(crate::hideui::Parts::NONE, |a, o| a | o.held(&p)));
+        #[cfg(desktop)]
+        { p.map.overlay = Some(crate::modhost::map_overlay()); }
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -4976,6 +4979,8 @@ impl Play {
 
     pub fn frame(&mut self, walker: &mut Walker, lib: &Library, mut g: Gpu, game_ms: i64, game_frame: bool, mut sound: Option<&mut crate::sound::Sound>) -> (Option<u32>, FrameTimings) {
         self.take_modules(sound.as_deref_mut());
+        modplay::begin_iteration(self, game_frame);
+        modplay::apply_camera(self, walker);
         for o in &self.observers {
             o.frame(self, walker, lib, game_frame);
         }
@@ -5836,7 +5841,7 @@ impl Play {
         // Stat Window: a server that sends its offence and defence figures
         // told whether the window is open (closed, or the stat caps the
         // game's, they are forgotten: `statwnd`)
-        self.session.agree_stat_figures(crate::settings::stat_window());
+        self.session.agree_stat_figures(crate::settings::stat_window() || modplay::stat_figures_wanted());
         // Quest Markers: the server told what its row says (off, none drawn)
         self.session.agree_head_marks(crate::settings::head_marks());
         self.agree_number_tags();
@@ -6922,6 +6927,7 @@ impl Play {
         if self.roll_key(key, down) {
             return;
         }
+        modplay::chat_history_key(key, down);
         // □ with R2 held (a player's ask, 2026-12-09): the next chat tab or
         // torn-off pane, as the keyboard's C with Tab (`chat_history_shortcut`).
         // An item link's window open keeps □ for its pages (`link_key`, above).
@@ -8709,6 +8715,7 @@ impl Play {
         let now = self.session.now();
         let Some(e) = self.entities.slots.iter().flatten().find(|e| e.id == self.target) else { return };
         if e.p18 & 2 != 0 {
+            crate::modhost::loot_requested(self.target);
             let mut w = net::stream::Writer::op(0x0015);
             w.u32(self.target);
             self.session.send(&w.data);
@@ -10417,6 +10424,7 @@ impl Play {
                 // OpenTrainer: mode 12
                 0x0302_0000 => {
                     self.trainer_open = true;
+                    modplay::trainer_from_host_clear();
                     self.mode = 12;
                 }
                 // VIClientPart3834C::Use: the recipe book of a skill (its
@@ -10761,6 +10769,7 @@ impl Play {
                 // 260: CloseTrainer, back to the start menu
                 crate::trainer::TrainUp::Close => {
                     self.mode = 0;
+                    if modplay::take_trainer_from_host() { continue; }
                     self.open_start_menu(false);
                 }
                 crate::trainer::TrainUp::Train(points) => {
@@ -13260,7 +13269,9 @@ impl Play {
             return;
         }
         // the loading screen up or down since the quads kept: made again now
+        let stale = modplay::hud_stale(self);
         let held = crate::hideui::hold(self.observers.iter().fold(crate::hideui::Parts::NONE, |a, o| a | o.held(self)));
+        let held = held || stale;
         if step || self.loading.kept != self.loading.up() || held {
             self.loading.kept = self.loading.up();
             self.draw_hud(ui, walker, time_ms, view_proj, size);
@@ -13607,6 +13618,7 @@ impl Play {
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
                 let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::Chat);
                 let first = r.ui.quads.len();
+                modplay::chat_hidden_step(c, dt, self.mode);
                 {
                     let mut t = crate::ui::TextScale::new(&mut r, text_scale);
                     if crate::hideui::shows(crate::hideui::Part::Chat) {
@@ -14137,7 +14149,7 @@ impl Play {
     /// Default, and to stop when every one is (`numcolor::wanted`); also
     /// while Mercenary Numbers is off, whose numbers the tags tell.
     fn agree_number_tags(&mut self) {
-        let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden();
+        let want = crate::numcolor::wanted(&crate::settings::number_colors()) || self.merc_numbers_hidden() || modplay::number_tags_wanted();
         self.session.agree_number_tags(want);
         // Extended's Mercenaries folder listed where the server has mercs
         crate::options::set_mercs_here(self.session.mercs.is_some());
