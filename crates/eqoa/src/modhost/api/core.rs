@@ -9,7 +9,7 @@ use std::{
 pub(crate) fn none_windows_json() -> Json {
     json!({
         "mode": "none",
-        "native_mode": 0,
+        "game_mode": 0,
         "busy": false,
         "start_menu_open": false,
         "any_window_open": false,
@@ -24,6 +24,7 @@ pub(crate) struct View {
     pub phase: &'static str,
     pub world_id: Option<i32>,
     pub player: Json,
+    pub minimap: Option<crate::modhost::api::map_views::Projection>,
     pub map: Json,
     pub map_markers: Vec<Json>,
     pub player_stats: Option<Json>,
@@ -59,6 +60,7 @@ impl Default for View {
             phase: "pregame",
             world_id: None,
             player: Json::Null,
+            minimap: None,
             map: Json::Null,
             map_markers: Vec::new(),
             player_stats: None,
@@ -464,6 +466,7 @@ impl Core {
     }
     pub fn reset(&mut self, reason: &str) {
         crate::modhost::ui::input::reset_input_state_for_world();
+        crate::modhost::api::broker::reset_session(reason);
         if self.view.in_world {
             self.emit(
                 "world.leaving",
@@ -472,6 +475,11 @@ impl Core {
         }
         // `world.leaving` comes first (spec section 3); what the world's end closes (held sessions, questions) is
         // told right after it and before `state.reset`, not at the next flush, which would be after `state.reset`.
+        crate::modhost::api::window_takeover::release_all();
+        for (name, data) in crate::modhost::api::window_sessions::take_outbox() {
+            self.emit(name, data);
+        }
+        self.items_reset_events();
         self.generation += 1;
         self.pending_player_before = None;
         self.motion_tick = u64::MAX;
@@ -497,6 +505,7 @@ impl Core {
         self.words = None;
         self.chat.clear();
         self.view = View::default();
+        crate::modhost::api::guides::update(self);
         self.emit("state.reset", json!({"in_world":false,"initial":false}));
     }
     pub(crate) fn resolve_hotbar_items(&self, bars: &mut [Json]) {
@@ -707,8 +716,11 @@ impl Core {
         if before != after {
             self.emit("map.changed", json!({"before":self.view.map,"after":view.map,"changed":changed_fields(&before,&after)}));
         }
+        let item_changes = self.items_prepare(&mut view, entered);
         self.resolve_hotbar_items(&mut view.hotbar);
         let previous = std::mem::replace(&mut self.view, view);
+        self.items_emit(item_changes);
+        crate::modhost::api::guides::update(self);
         if self.view.in_world && previous.player_stats != self.view.player_stats {
             self.emit("player.stats_changed", json!({}));
         }
@@ -839,8 +851,10 @@ pub(crate) fn observe_text_from(text: &str, color: [f32; 4], speaker: Option<(u1
     let channel = CORE.with(|c| c.borrow().text_channel);
     // What the chat box's tabs sort a line by (`chat::kind_of`)
     let kind = crate::chat::kind_of(&text, color).key();
+    let links = crate::modhost::api::start_chat::take_line_links(&text);
     defer(text.len() + 256, move |c| {
-        let message = json!({"seq":c.seq+1,"time":c.source_time.unwrap_or_else(||time_unborrowed(c)),"text":text,"color":{"r":color[0],"g":color[1],"b":color[2],"a":color[3]},"channel":channel,"sender":sender,"kind":kind});
+        let mut message = json!({"seq":c.seq+1,"time":c.source_time.unwrap_or_else(||time_unborrowed(c)),"text":text,"color":{"r":color[0],"g":color[1],"b":color[2],"a":color[3]},"channel":channel,"sender":sender,"kind":kind});
+        message["links"] = json!(links);
         if c.chat.len() == 1000 {
             c.chat.pop_front();
         }
@@ -1006,12 +1020,14 @@ fn generation_loss(c: &mut Core, count: u64) {
 }
 pub(crate) fn flush_deferred() {
     crate::modhost::ui::input::poll_paste();
-    // An empty flush (no queued capture, nothing lost) changes nothing: skip the timer and the CORE borrow. Runs
-    // once per VM per frame, so this is the common case.
+    crate::modhost::api::window_sessions::flush_outbox();
+    // An empty flush (no queued capture, nothing lost, no guide to check) changes nothing: skip the timer, the
+    // CORE borrow and `guides::update`. Runs once per VM per frame, so this is the common case.
     let idle = DEFERRED.with(|d| {
         let d = d.borrow();
         !d.flushing && d.queue.is_empty() && d.lost == 0
     });
+    let idle = idle && crate::modhost::api::guides::none_set();
     if idle {
         return;
     }
@@ -1048,6 +1064,7 @@ pub(crate) fn flush_deferred() {
             c.source_time = Some(pending.time);
             (pending.apply)(&mut c);
         }
+        crate::modhost::api::guides::update(&mut c);
         (c.tick, c.frame, c.source_time) = saved;
     });
     DEFERRED.with(|d| d.borrow_mut().flushing = false);

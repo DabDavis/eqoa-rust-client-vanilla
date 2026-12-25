@@ -19,11 +19,13 @@ pub(crate) struct Snapshot {
     pub ui_mode: u32,
     pub ui_busy: bool,
     pub health: crate::modhost::ui::claims::HealthSnapshot,
+    pub weapon_sets: crate::modhost::api::weapon_sets::WeaponSetsSnapshot,
 }
 impl Snapshot {
     pub fn managed(mut self) -> Self {
         if !self.in_game {
             self.health = crate::modhost::ui::claims::HealthSnapshot::unavailable();
+            self.weapon_sets = crate::modhost::api::weapon_sets::WeaponSetsSnapshot::default();
         }
         self.in_game &= self.health.is_available();
         self
@@ -211,11 +213,6 @@ impl Host {
             .map_or("test", |a| a.id.as_str())
             .to_string()
     }
-    pub(crate) fn once_mode(&self) -> bool {
-        self.addon
-            .as_ref()
-            .is_some_and(|a| a.entry_mode == crate::modhost::vm::discovery::EntryMode::Once)
-    }
     pub(crate) fn requested_capabilities(&self) -> Option<&[String]> {
         self.addon
             .as_ref()
@@ -332,7 +329,7 @@ impl Host {
         })?;
         if !canon.starts_with(&addon.script_root) {
             return Err(mlua::Error::runtime(format!(
-                "addon entry '{}' escapes active script root",
+                "mod entry '{}' escapes active script root",
                 canon.display()
             )));
         }
@@ -370,18 +367,18 @@ impl Host {
         match &self.addon {
             Some(a) => crate::modhost::vm::package::resolve_resource(a, relative_path),
             None => Err(crate::modhost::vm::package::ResourceError::NotFound(
-                "host was not initialized for an addon".to_string(),
+                "host was not initialized for a mod".to_string(),
             )),
         }
     }
 
     pub fn compile(&self, source: &str) -> Result<Function> {
         if source.len() > 1024 * 1024 {
-            return Err(mlua::Error::runtime("spike source exceeds 1 MiB"));
+            return Err(mlua::Error::runtime("script source exceeds 1 MiB"));
         }
         self.lua
             .load(source)
-            .set_name("spike")
+            .set_name("script")
             .set_mode(ChunkMode::Text)
             .into_function()
     }
@@ -411,20 +408,15 @@ impl Host {
         self.begin_iteration();
         let bus = crate::modhost::api::events::bus(&self.lua);
         let initialized = bus.borrow().initialized;
-        let once = bus.borrow().once_mode;
         if initialized {
             crate::modhost::api::events::dispatch(self)?;
         } else {
             crate::modhost::api::events::prime(self);
         }
-        if !once || !initialized {
+        // a mod's entry runs once: its handlers and its render callback do the rest
+        if !initialized {
             let _phase = crate::modhost::api::phase(&self.lua, "entry");
-            let _drawing = crate::modhost::ui::imgui::drawing(!once);
-            let _gesture = (!once).then(|| {
-                let vm = bus.borrow().vm;
-                let addon = crate::modhost::api::session(&self.lua).borrow().addon.clone();
-                crate::modhost::ui::gesture::enter_render_scope(vm, &addon)
-            });
+            let _drawing = crate::modhost::ui::imgui::drawing(false);
             function.call::<()>(())?;
         }
         bus.borrow_mut().initialized = true;

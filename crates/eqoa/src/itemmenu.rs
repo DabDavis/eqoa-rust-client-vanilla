@@ -412,6 +412,10 @@ impl Default for ItemMenu {
 }
 
 impl ItemMenu {
+    /// The tab, the menu shown (-1 quick slots, -2 weapon sets, -3 none) and the row lit in the tab's menu.
+    pub fn read_state(&self) -> (i32, i32, i32) {
+        (self.tab, self.menu, self.menus.get(self.tab as usize).map_or(-1, |m| m.list.sel))
+    }
 
     pub fn set_second_item_slots(&mut self, slots: Option<[Option<usize>; crate::itemquickbar::SLOTS]>, inv: &ItemList) {
         self.second_item_slots = slots;

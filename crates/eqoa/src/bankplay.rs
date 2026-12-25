@@ -7,6 +7,7 @@
 
 use super::Play;
 use crate::bank::{Bank, BankOut, View};
+#[path = "modhost/play/held_bank.rs"] pub(in crate::play) mod held;
 
 /// `VIBankControl`'s waiting state and the window.
 pub struct BankPlay {
@@ -43,6 +44,11 @@ impl BankPlay {
             }
         }
     }
+}
+
+impl BankPlay {
+    /// The player's inventory list and the bank's list.
+    pub fn read_lists(&self) -> (&crate::wndlist::WndList, &crate::wndlist::WndList) { self.wnd.read_lists() }
 }
 
 impl Default for BankPlay {

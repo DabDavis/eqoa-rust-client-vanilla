@@ -207,11 +207,11 @@ pub fn create_module(lua: &Lua) -> Result<Table> {
 }
 
 pub(crate) fn install_native(lua: &Lua) -> Result<()> {
-    crate::modhost::api::describe_module(lua, "bit", Some(2), "native BitOp subset");
+    crate::modhost::api::describe(lua, "bit");
     for name in [
         "tobit", "bnot", "band", "bor", "bxor", "lshift", "rshift", "arshift",
     ] {
-        crate::modhost::api::describe(lua, &format!("bit.{name}"), "supported", Some(2), "");
+        crate::modhost::api::describe(lua, &format!("bit.{name}"));
     }
     Ok(())
 }

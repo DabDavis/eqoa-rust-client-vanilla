@@ -97,6 +97,7 @@ pub(crate) fn focus(focused: bool) {
     FOCUSED.with(|f| f.set(focused));
     if !focused {
         // A mod window's hold on the controller ends when the system takes the focus
+        crate::modhost::api::window_sessions::focus_lost();
         PRESSES.with(|c| c.borrow_mut().clear());
         INPUT_STATE.with(|s| {
             let mut state = s.borrow_mut();
@@ -933,7 +934,7 @@ mod tests {
 
     fn test_addon(root: &Path) -> DiscoveredAddon {
         let entry = root.join("main.lua");
-        fs::write(&entry, "-- test input addon").unwrap();
+        fs::write(&entry, "-- test input mod").unwrap();
         DiscoveredAddon {
             id: "test_input".to_string(),
             name: "Test Input".to_string(),
@@ -943,7 +944,6 @@ mod tests {
             module_dirs: vec![root.to_path_buf()],
             resource_dirs: vec![],
             api: Some("eqoa/1".to_string()),
-            entry_mode: Default::default(),
             capabilities_declared: true,
             requested_capabilities: vec![],
             extensions: Default::default(),

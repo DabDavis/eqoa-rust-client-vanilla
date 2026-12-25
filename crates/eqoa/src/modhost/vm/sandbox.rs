@@ -104,7 +104,7 @@ impl Mounts {
         let root = self
             .data
             .as_ref()
-            .ok_or("addon data directory unavailable")?;
+            .ok_or("mod data directory unavailable")?;
         let target = root.join("files").join(&key);
         let deleted = root.join("removed").join(&key);
         let _guard = lock_parents(&target, true)?;
@@ -132,7 +132,7 @@ impl Mounts {
         let root = self
             .data
             .as_ref()
-            .ok_or("addon data directory unavailable")?;
+            .ok_or("mod data directory unavailable")?;
         let target = root.join("files").join(&key);
         let deleted = root.join("removed").join(&key);
         let _guard = lock_parents(&target, false)?;
@@ -210,7 +210,7 @@ pub(crate) fn lock_parents(path: &Path, create: bool) -> Result<PathGuard, Strin
                 & 0x400
                 != 0
             {
-                return Err("reparse point in addon path".into());
+                return Err("reparse point in mod path".into());
             }
             handles.push(file);
         }
@@ -250,7 +250,7 @@ pub(crate) fn lock_resource(path: &Path) -> Result<PathGuard, String> {
             & 0x400
             != 0
         {
-            return Err("reparse point in addon resource".into());
+            return Err("reparse point in mod resource".into());
         }
         guard._parents.push(file);
     }
@@ -282,7 +282,7 @@ pub(crate) fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
             & 0x400
             != 0
         {
-            return Err("reparse point in addon file".into());
+            return Err("reparse point in mod file".into());
         }
     }
     let mut bytes = Vec::new();
@@ -314,7 +314,7 @@ pub(crate) fn check_settings_quota_known(
 ) -> Result<(), String> {
     let size = serde_json::to_vec(value).map_err(|e| e.to_string())?.len();
     if size > 1024 * 1024 {
-        return Err("addon settings exceeds 1 MiB quota".into());
+        return Err("mod settings exceeds 1 MiB quota".into());
     }
     check_quota_inner(root, &root.join(".settings-reservation"), size, Some(slot), known)
 }
@@ -402,7 +402,7 @@ fn settings_usage(root: &Path, excluded: Option<&Path>, known: Option<&ProfileUs
     };
     size = size.saturating_add(usage.0.get(key).copied().unwrap_or(0));
     if size > 16 * 1024 * 1024 {
-        return Err("addon settings exceeds 16 MiB quota".into());
+        return Err("mod settings exceeds 16 MiB quota".into());
     }
     Ok(size)
 }
@@ -416,7 +416,7 @@ fn check_quota_inner(
     let mut pending = vec![root.to_path_buf()];
     let mut size = (new_len as u64).saturating_add(settings_usage(root, settings_slot, known)?);
     if size > 16 * 1024 * 1024 {
-        return Err("addon storage exceeds 16 MiB quota".into());
+        return Err("mod storage exceeds 16 MiB quota".into());
     }
     let mut count = 0;
     while let Some(dir) = pending.pop() {
@@ -431,7 +431,7 @@ fn check_quota_inner(
             if import_path(root,&path) {continue}
             count += 1;
             if count > 4096 {
-                return Err("addon storage entry quota exceeded".into());
+                return Err("mod storage entry quota exceeded".into());
             }
             let metadata = e.metadata().map_err(|e| e.to_string())?;
             if metadata.is_dir() {
@@ -440,7 +440,7 @@ fn check_quota_inner(
                 size = size.saturating_add(metadata.len().max(1));
             }
             if size > 16 * 1024 * 1024 {
-                return Err("addon storage exceeds 16 MiB".into());
+                return Err("mod storage exceeds 16 MiB".into());
             }
         }
     }

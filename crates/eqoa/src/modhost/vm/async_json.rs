@@ -316,7 +316,7 @@ pub(crate) fn install(host: &Host) -> Result<()> {
     lua.set_named_registry_value("eqoa_json_array", array)?;
     let modules: Table = lua.named_registry_value("eqoa_modules")?;
     modules.get::<Table>("files")?.set("null", null)?;
-    crate::modhost::api::describe(lua, "eqoa.files.null", "supported", Some(4), "");
+    crate::modhost::api::describe(lua, "eqoa.files.null");
     bind(
         lua,
         "files",
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     #[ignore = "historical unsandboxed baseline; live save and catalogue benchmarks cover current paths"]
-    fn round4_measure_lua_journal_save_14_mib() {
+    fn measure_lua_journal_save_14_mib() {
         let lua = mlua::Lua::new();
         let root =
             std::env::temp_dir().join(format!("eqoa-journal-measure-{}", std::process::id()));
@@ -415,7 +415,7 @@ mod tests {
             62000
         );
         println!(
-            "ROUND4_LUA_SAVE entries=62000 bytes={} frame_ms={:.3}",
+            "HOST_LUA_SAVE entries=62000 bytes={} frame_ms={:.3}",
             bytes.len(),
             elapsed.as_secs_f64() * 1000.0
         );

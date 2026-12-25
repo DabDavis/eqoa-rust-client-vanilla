@@ -87,6 +87,9 @@
 //! instead (`quests::FilterList`): every quest, Spells, Armour, New Places,
 //! Epic & Path, Hunt & Gather, Weres & Vampires, or Hide Quests.
 
+#[cfg(desktop)]
+#[path = "../modhost/map_api.rs"]
+pub(crate) mod extension;
 // the names of a world's dark corners (`beyond`: Tunaria's south-west, "Frontiers")
 pub mod beyond;
 pub mod build;

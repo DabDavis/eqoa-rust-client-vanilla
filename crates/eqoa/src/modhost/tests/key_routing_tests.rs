@@ -1152,6 +1152,49 @@ fn fix3_modifier_order_in_a_saved_name_does_not_matter() {
     hits(&alpha, 1);
 }
 
+#[test]
+fn fix3_nothing_listening_means_no_key_work() {
+    use crate::modhost::perf_alloc::measure;
+    reset();
+    bindpage::reset_in_memory();
+    let mut rt = runtime();
+    let u = Key::Character("9".into());
+    // no mod at all: the runtime keeps nothing of the key
+    input::set_modifiers(CTRL);
+    rt_key(&mut rt, 9301, true, &u, Some("9"));
+    rt_key(&mut rt, 9301, false, &u, Some("9"));
+    let (_, _, allocs, _) = measure(|| {
+        for _ in 0..300 {
+            rt_key(&mut rt, 9301, true, &u, Some("9"));
+            rt_key(&mut rt, 9301, false, &u, Some("9"));
+        }
+    });
+    input::set_modifiers(NONE);
+    assert_eq!(allocs, 0, "no mod: no allocation on the key path");
+    assert_eq!(input::testing_key_ring_len(), 0, "no mod: no key ring kept");
+    // one mod that is on, with no key bound and no input.key listener
+    let _quiet = option_test_host("quiet");
+    input::set_modifiers(CTRL);
+    input::route_mod_key_based(&u, Some("9"), true, false, false, true, false);
+    input::route_mod_key_based(&u, Some("9"), false, false, false, true, false);
+    let (_, _, allocs, _) = measure(|| {
+        for _ in 0..300 {
+            input::route_mod_key_based(&u, Some("9"), true, false, false, true, false);
+            input::route_mod_key_based(&u, Some("9"), false, false, false, true, false);
+        }
+    });
+    input::set_modifiers(NONE);
+    assert_eq!(allocs, 0, "a mod with nothing bound or listening: no allocation");
+    // control: a mod that has a key bound does the work
+    let _loud = bind("loud", "");
+    input::set_modifiers(CTRL);
+    let (_, _, allocs, _) = measure(|| {
+        input::route_mod_key_based(&u, Some("9"), true, false, false, true, false);
+        input::route_mod_key_based(&u, Some("9"), false, false, false, true, false);
+    });
+    input::set_modifiers(NONE);
+    assert!(allocs > 0, "the meter sees a listening mod's key work");
+}
 
 #[test]
 fn fix3_a_mark_means_the_same_name_is_the_games() {
@@ -1550,6 +1593,51 @@ fn mgr1_a_saved_f10_stays_as_saved_though_f10_is_the_games() {
     assert_eq!(mgr_key(), "f10", "F10 is free of the game: kept");
 }
 
+#[test]
+fn mgr1_no_key_set_means_no_key_work_and_a_key_survives_a_restart_and_a_cancel() {
+    use crate::modhost::perf_alloc::measure;
+    mgr_reset();
+    bindpage::register_manager_row();
+    assert!(bindpage::set_key(mgr().0, mgr().1, ""));
+    let mut rt = runtime();
+    let u = Key::Character("9".into());
+    // no key set: F10 and every other key cost no allocation
+    rt.scripted_key_based(13001, &f(10), None, None, ElementState::Pressed, true);
+    rt.scripted_key_based(13001, &f(10), None, None, ElementState::Released, true);
+    let (_, _, allocs, _) = measure(|| {
+        for _ in 0..300 {
+            for (key, base) in [(&f(10), None), (&u, Some("9"))] {
+                rt.scripted_key_based(13002, key, base, None, ElementState::Pressed, true);
+                rt.scripted_key_based(13002, key, base, None, ElementState::Released, true);
+            }
+        }
+    });
+    assert_eq!(allocs, 0, "no key set: nothing on the key path allocates");
+    assert!(!take_toggle_request());
+    // with the default key set, the other keys still allocate nothing
+    assert!(bindpage::set_key(mgr().0, mgr().1, "f10"));
+    let (_, _, allocs, _) = measure(|| {
+        for _ in 0..300 {
+            rt.scripted_key_based(13003, &u, Some("9"), None, ElementState::Pressed, true);
+            rt.scripted_key_based(13003, &u, Some("9"), None, ElementState::Released, true);
+        }
+    });
+    assert_eq!(allocs, 0, "a key that is not the manager's costs nothing");
+    // a key kept across a restart
+    assert!(bindpage::set_key(mgr().0, mgr().1, "f9"));
+    let kept = testing::kept(MOD_KEYS).unwrap();
+    assert!(String::from_utf8_lossy(&kept).contains(&format!("mod.{}.mods_addons=f9", bindpage::MANAGER_ADDON)));
+    mgr_reset();
+    testing::put(MOD_KEYS, &kept);
+    bindpage::register_manager_row();
+    assert_eq!(mgr_key(), "f9");
+    // a cancelled Options session puts it back
+    let mut s = Session::open();
+    s.give(ROWS.len(), "f10");
+    assert_eq!(mgr_key(), "f10");
+    s.cancel();
+    assert_eq!(mgr_key(), "f9");
+}
 
 #[test]
 fn mgr2_a_combo_on_the_manager_row_owns_its_press_with_no_mod_enabled() {

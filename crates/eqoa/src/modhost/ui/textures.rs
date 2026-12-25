@@ -303,7 +303,7 @@ impl Textures {
                     match upload_and_create_userdata(
                         &bank,
                         lua,
-                        "Legacy memory texture",
+                        "Memory texture",
                         width,
                         height,
                         &bytes.as_bytes(),
@@ -326,7 +326,7 @@ impl Textures {
                                 Value::Nil,
                                 Some(&e.to_string()),
                             )?;
-                            Err(mlua::Error::runtime(format!("spike textures: {e}")))
+                            Err(mlua::Error::runtime(format!("textures: {e}")))
                         }
                     }
                 },
@@ -365,14 +365,15 @@ impl Textures {
         crate::modhost::vm::rooted::register_addon(addon);
         owner.borrow_mut().set_budget(ADDON_BUDGET);
         let log_path = if addon.package_root.join("mod.lua").is_file() {
-            addon.package_root.join("addons_error.log")
+            addon.package_root.join("mods_error.log")
         } else if let Some(parent) = addon.package_root.parent() {
-            parent.join("addons_error.log")
+            parent.join("mods_error.log")
         } else {
-            addon.package_root.join("addons_error.log")
+            addon.package_root.join("mods_error.log")
         };
         owner.borrow_mut().log_path = Some(log_path);
         Self::install_memory_and_release(owner, lua)?;
+        crate::modhost::ui::icons::attach_icon_cache(lua, owner.clone())?;
 
         let legacy = crate::modhost::vm::services::get(lua)?;
 
@@ -526,7 +527,7 @@ impl Textures {
         self.entries.retain(|_, entry| {
             if all || !entry.alive {
                 if let Err(error) = renderer.unregister_external_texture(entry.external) {
-                    eprintln!("Legacy texture cleanup: {error}");
+                    eprintln!("Texture cleanup: {error}");
                 }
                 self.allocated_bytes = self.allocated_bytes.saturating_sub(entry.byte_size);
                 false
@@ -866,10 +867,10 @@ mod tests {
         let render_fn = host
             .compile(
                 r#"
-                if ImGui.Begin("Shared Color Test", true, ImGuiWindowFlags.AlwaysAutoResize) then
-                    ImGui.Image(shared_tex, 16, 16)
+                if eqoa.imgui.Begin("Shared Color Test", true, eqoa.imgui.WindowFlags.AlwaysAutoResize) then
+                    eqoa.imgui.Image(shared_tex, 16, 16)
                 end
-                ImGui.End()
+                eqoa.imgui.End()
             "#,
             )
             .unwrap();
@@ -1071,10 +1072,10 @@ mod tests {
                 .any(|d| d.contains("failed to decode PNG") || d.contains("invalid PNG header"))
         );
         assert!(diagnostics.iter().any(|d| d.contains("parent traversal")));
-        let log_content = fs::read_to_string(addon.package_root.join("addons_error.log")).unwrap_or_default();
+        let log_content = fs::read_to_string(addon.package_root.join("mods_error.log")).unwrap_or_default();
         assert!(
             log_content.contains("nonexistent.png"),
-            "missing optional texture logged to addons_error.log: {log_content}"
+            "missing optional texture logged to mods_error.log: {log_content}"
         );
         let lines_before = log_content
             .lines()
@@ -1088,7 +1089,7 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(missing_again, Value::Nil);
-        let log_content2 = fs::read_to_string(addon.package_root.join("addons_error.log")).unwrap_or_default();
+        let log_content2 = fs::read_to_string(addon.package_root.join("mods_error.log")).unwrap_or_default();
         let lines_after = log_content2
             .lines()
             .filter(|l| l.contains("nonexistent.png"))
@@ -1134,10 +1135,10 @@ mod tests {
             "missing optional texture must raise no visible diagnostic, got: {diags:?}"
         );
 
-        let log_content = fs::read_to_string(addon.package_root.join("addons_error.log")).unwrap_or_default();
+        let log_content = fs::read_to_string(addon.package_root.join("mods_error.log")).unwrap_or_default();
         assert!(
             log_content.contains("class_icons/bard.png"),
-            "missing optional texture logged to addons_error.log: {log_content}"
+            "missing optional texture logged to mods_error.log: {log_content}"
         );
 
         // Probe repeatedly: must log at most once per missing path
@@ -1154,14 +1155,14 @@ mod tests {
             diags_repeat.is_empty(),
             "repeated misses still raise no visible diagnostics"
         );
-        let log_repeat = fs::read_to_string(addon.package_root.join("addons_error.log")).unwrap_or_default();
+        let log_repeat = fs::read_to_string(addon.package_root.join("mods_error.log")).unwrap_or_default();
         assert_eq!(
             log_repeat
                 .lines()
                 .filter(|l| l.contains("class_icons/bard.png"))
                 .count(),
             1,
-            "missing path logged at most once in addons_error.log"
+            "missing path logged at most once in mods_error.log"
         );
 
         // 2. Corrupt PNG: must return nil AND raise a visible diagnostic
@@ -1285,10 +1286,10 @@ mod tests {
                     tex = SERVICES.load_texture("purple.png")
                     assert(tex ~= nil)
                 end
-                if ImGui.Begin("Texture Test", true, ImGuiWindowFlags.AlwaysAutoResize) then
-                    ImGui.Image(tex, 32, 32)
+                if eqoa.imgui.Begin("Texture Test", true, eqoa.imgui.WindowFlags.AlwaysAutoResize) then
+                    eqoa.imgui.Image(tex, 32, 32)
                 end
-                ImGui.End()
+                eqoa.imgui.End()
             "#,
             )
             .unwrap();

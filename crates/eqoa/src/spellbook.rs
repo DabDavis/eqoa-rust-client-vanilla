@@ -189,6 +189,9 @@ impl Default for SpellBook {
 }
 
 impl SpellBook {
+    /// The top row of the list.
+    pub fn top(&self) -> i32 { self.top }
+
     pub fn set_pc_slot_capacity(&mut self, capacity: Option<i32>) {
         let slots = capacity.map(|n| n.clamp(5, 40));
         if self.pc_slots != slots {

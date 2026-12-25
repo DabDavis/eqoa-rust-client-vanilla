@@ -308,6 +308,10 @@ impl Runtime {
     }
     pub fn event(&mut self, window: &Window, event: &WindowEvent, plain_play: bool) -> bool {
         crate::modhost::ui::input::observe_modifiers(event);
+        let pointer_capture = crate::modhost::ui::pointer::observe(
+            event,
+            (window.inner_size().width, window.inner_size().height),
+        );
         let (mut keyboard, mut mouse) = (false, false);
         match self.graphics.as_mut() {
             Some(Graphics::Managed(active)) => {
@@ -330,7 +334,8 @@ impl Runtime {
                             .handle_window_event(&mut active.context, window, event)
                 {
                     self.error = Some(e.to_string());
-                    crate::say(&format!("Addons: {e}"));
+                    crate::modhost::api::window_sessions::mods_stopped("ended");
+                    crate::say(&format!("Mods: {e}"));
                 }
                 if self.error.is_none() {
                     keyboard = active.context.io().want_capture_keyboard();
@@ -346,6 +351,7 @@ impl Runtime {
         if let WindowEvent::Focused(focused) = event {
             crate::modhost::ui::input::focus(*focused);
         }
+        mouse |= pointer_capture;
         let consumed = match event {
             WindowEvent::KeyboardInput {
                 event,
@@ -442,6 +448,15 @@ impl Runtime {
     }
 
     fn route_key(&mut self, event: KeyRoute<'_>, plain_play: bool, keyboard: bool) -> bool {
+        // The player's own key press answers the question a mod's destroy or drop-quest put to them
+        // (`confirm.rs`); a synthetic or repeated event never does
+        if event.down && !event.repeat && !event.synthetic && crate::modhost::api::confirm::is_open() && crate::modhost::api::confirm::key(event.logical) {
+            return true;
+        }
+        // the box that says two mods want one window: Escape closes it and nothing else happens
+        if event.down && !event.repeat && !event.synthetic && self.error.is_none() && crate::modhost::api::window_conflict::key(event.logical) {
+            return true;
+        }
         // The manager key opens and closes the Mods & Addons window, with or without a mod.
         if crate::modhost::ui::input::manager_key_pressed(
             event.logical,
@@ -561,7 +576,7 @@ impl Runtime {
                 Launch::Managed => match Active::new(&self.paths, window, device, queue, format) {
                     Ok(active) => self.graphics = Some(Graphics::Managed(Box::new(active))),
                     Err(e) => {
-                        crate::say(&format!("Addons: {e}"));
+                        crate::say(&format!("Mods: {e}"));
                         self.error = Some(e);
                     }
                 },
@@ -602,7 +617,9 @@ impl Runtime {
                         active.manager.suspend_sound();
                         crate::modhost::ui::hud_claims::publish(false);
                         self.want_mouse = false;
-                        crate::say(&format!("Addons paused: {e}"));
+                        crate::say(&format!("Mods paused: {e}"));
+                        // No mod window is drawn now, so none holds a session, a question or the controller
+                        crate::modhost::api::window_sessions::mods_stopped("ended");
                         self.error = Some(e);
                     }
                 }
@@ -646,13 +663,13 @@ impl Runtime {
         }
         self.stopped = true;
         if let Some(Graphics::Managed(active)) = self.graphics.as_mut() {
-            if std::env::var("EQOA_SCENE_BAG_LOG").is_ok_and(|value| value == "1") {
-                active.manager.log_bag_viewer_scene();
+            if std::env::var("EQOA_SCENE_LOG").is_ok_and(|value| value == "1") {
+                crate::modhost::build_slots::scene_report(&|id| active.manager.shipped_lua(id));
             }
             active.manager.shutdown();
             active.manager.flush_profile(&mut active.context, true);
             if let Err(e) = active.platform.detach_window(&mut active.context) {
-                crate::say(&format!("Addons: {e}"));
+                crate::say(&format!("Mods: {e}"));
             }
         }
         self.graphics = None;
@@ -865,18 +882,204 @@ pub(in crate::modhost) fn dispatch_frame(
     selected
 }
 
+/// The question a mod's destroy or drop-quest put to the player is the client's. It is drawn LAST, after
+/// every mod window (`mods` draws them), and brought to the front each frame, so nothing a mod draws can cover it,
+/// take the click meant for its buttons or ride on it.
+pub(in crate::modhost) fn with_question_on_top<R>(ui: &Ui, mods: impl FnOnce() -> R) -> R {
+    // the frame has just begun: the window the last press landed on comes to the front, and a real window under
+    // a claimed window in front of it does not see the pointer (`pointer_order`)
+    crate::modhost::ui::pointer_order::begin_frame();
+    let out = mods();
+    crate::modhost::api::confirm::draw(ui);
+    out
+}
+
 struct FrameState {
     open: bool,
     settings: Option<String>,
 }
-/// What Mods & Addons tells the player about a mod before it is enabled: the windows and keys it adds.
-/// Derived from the manifest only, never from what the mod says.
+pub(crate) fn autonomous_action_label(caps: &[String]) -> Option<String> {
+    let mut kinds: Vec<&str> = Vec::new();
+    for cap in caps {
+        if cap == "eqoa.map.waypoint" {
+            if !kinds.contains(&"map waypoint") {
+                kinds.push("map waypoint");
+            }
+        } else if cap == "eqoa.who.request" {
+            if !kinds.contains(&"who search") {
+                kinds.push("who search");
+            }
+        } else if cap == "eqoa.lfg.search" {
+            if !kinds.contains(&"group search") {
+                kinds.push("group search");
+            }
+        } else if cap == "eqoa.lfg.register" {
+            if !kinds.contains(&"register for group search") {
+                kinds.push("register for group search");
+            }
+        } else if cap == "eqoa.lfg.unregister" {
+            if !kinds.contains(&"unregister from group search") {
+                kinds.push("unregister from group search");
+            }
+        } else if cap == "eqoa.actions.*" {
+            if !kinds.contains(&"all actions") {
+                kinds.push("all actions");
+            }
+        } else if let Some(kind) = cap.strip_prefix("eqoa.actions.") {
+            let label = match kind {
+                "chat" => "chat (ordinary lines)",
+                "command" => "command (slash lines)",
+                // its own line (`TEXT_BOXES_LABEL`)
+                "input_text" => continue,
+                // These never act on their own: the player's Yes is asked first (`asks_first_label`)
+                "destroy" | "destroy_many" | "drop_quest" | "guild_kick" | "friend_accept" | "guild_accept" | "loot_assign" | "loot_abandon" => continue,
+                // Their own line (`native_a8::crafting_label`)
+                k if k.starts_with("craft_") => continue,
+                // Their own lines (`native_a9::trading_label`, `asks_first_label`)
+                "blacksmith_repair" => "repair items (spends your coin)",
+                k if crate::modhost::api::trade::NAMES.contains(&k) => continue,
+                // Their own line (`native_a11::label_again`)
+                k if crate::modhost::api::merc_dye_fishing::NAMES.contains(&k) => continue,
+                // Their own line (`native_a10::mail_label`) or asked first (`asks_first_label`)
+                k if crate::modhost::api::mail_auction::is_a10_action(k) => continue,
+                // The same for spending training points and the two Class Mastery steps
+                "train_stats" | "mastery_buy" | "mastery_refund" => continue,
+                "open_chat_line" => "open your chat line with a text in it (you still press Enter to send it)",
+                "request_factions" => "ask for faction standings",
+                "request_combat_record" => "ask for the combat record",
+                _ => kind,
+            };
+            if !label.is_empty() && !kinds.contains(&label) {
+                kinds.push(label);
+            }
+        }
+    }
+    if kinds.is_empty() {
+        None
+    } else {
+        Some(format!("Actions: can act on its own ({})", kinds.join(", ")))
+    }
+}
+
+/// The windows a manifest's `replaces` names, by the game's own window titles: first those this build can
+/// replace, then (a mod written for a later build) those it cannot replace yet.
+fn replacement_labels(replaces: &[String], can_takeover: bool) -> [Option<String>; 3] {
+    let (mut now, mut later, mut hud) = (Vec::new(), Vec::new(), Vec::new());
+    for kind in replaces {
+        if crate::modhost::ui::hud_claims::is_hud_disclosure(kind) {
+            let label = match kind.as_str() {
+                "hud.target" => "Target frame",
+                "hud.player" => "Character frame",
+                "hud.raid_list" => "Raid list",
+                "hud.quest_tracker" => "Quest Tracker",
+                "hud.dps_meter" => "DPS Meter",
+                "hud.breath" => "Breath gauge",
+                "hud.name_plates" => "Name plates",
+                "hud.damage_numbers" => "Damage numbers",
+                "hud.target_rings" => "Target rings",
+                "hud.stat_window" => "Stat Window",
+                "hud.spell_bars" => "Spell Bars",
+                "hud.utility_bars" => "Utility Bars",
+                "hud.all_pieces" => "All HUD pieces",
+                _ => kind.as_str(),
+            };
+            let list = if can_takeover { &mut now } else { &mut hud };
+            if !list.contains(&label) {
+                list.push(label);
+            }
+            continue;
+        }
+        let Some(title) = crate::modhost::api::window_kinds::title(kind) else {
+            continue;
+        };
+        let list = if crate::modhost::api::window_takeover::TakeoverKind::parse(kind).is_ok() {
+            if !can_takeover {
+                continue;
+            }
+            &mut now
+        } else {
+            &mut later
+        };
+        if !list.contains(&title) {
+            list.push(title);
+        }
+    }
+    [
+        (!now.is_empty()).then(|| format!("Replaces game windows: {}", now.join(", "))),
+        (!later.is_empty()).then(|| format!("Not replaceable in this version: {}", later.join(", "))),
+        (!hud.is_empty()).then(|| format!("Replaces HUD: {}", hud.join(", "))),
+    ]
+}
+
+/// What Mods & Addons tells the player about a mod before it is enabled: what it can do on its own and
+/// which game windows it replaces. Derived from the manifest only, never from what the mod says.
 pub(crate) fn disclosure_lines(addon: &crate::modhost::vm::discovery::DiscoveredAddon) -> Vec<String> {
+    let host_import: Vec<String>;
+    let caps = if addon.api.is_none() {
+        host_import = crate::modhost::api::LEGACY_IMPORT_ACTIONS.map(str::to_owned).to_vec();
+        &host_import[..]
+    } else {
+        addon.declared_capabilities().unwrap_or(&[])
+    };
     let mut lines = Vec::new();
+    lines.extend(autonomous_action_label(caps));
+    let can_takeover = crate::modhost::api::capability_grants(caps, "eqoa.windows.takeover");
+    // What the mod adds (its windows and their keys) before what it hides
     if !addon.extensions.provides.is_empty() {
         lines.push(format!("Provides: {}", addon.extensions.provides.join(", ")));
     }
+    lines.extend(replacement_labels(&addon.extensions.replaces, can_takeover).into_iter().flatten());
+    if declares_dialog_actions(caps) {
+        lines.push("Can answer NPC dialogs".into());
+    }
+    if crate::modhost::api::capability_grants(caps, "eqoa.actions.input_text") {
+        lines.push(TEXT_BOXES_LABEL.into());
+    }
+    lines.extend(asks_first_label(caps));
+    lines.extend(crate::modhost::api::craft::crafting_label(caps));
+    lines.extend(crate::modhost::api::trade::trading_label(caps));
+    lines.extend(crate::modhost::api::merc_dye_fishing::label_again(caps));
+    lines.extend(crate::modhost::api::mail_auction::mail_label(caps));
     lines
+}
+
+/// "Asks you first: ..." for the steps a mod can only start, never finish: the game's "are you sure?" goes to the
+/// player (starting on No) and only their own Yes acts (`confirm.rs`). `eqoa.actions.*` grants them too.
+pub(crate) fn asks_first_label(caps: &[String]) -> Option<String> {
+    let mut steps = Vec::new();
+    for (name, words) in [
+        ("destroy", "destroy an item"),
+        ("destroy_many", "destroy several items"),
+        ("drop_quest", "drop a quest"),
+        ("loot_assign", "give a corpse item to a raid member (master looter)"),
+        ("loot_abandon", "abandon a corpse's loot (master looter)"),
+        ("guild_kick", "kick a guild member"),
+        ("friend_accept", "accept a friend request"),
+        ("guild_accept", "accept a guild invitation"),
+        ("trade_accept", "accept a trade or a duel wager"),
+        ("train_stats", "spend training points"),
+        ("mastery_buy", "buy a Class Mastery skill"),
+        ("mastery_refund", "refund a Class Mastery skill"),
+        ("mail_delete", "delete a mail"),
+        ("mail_send", "send mail that carries tunar or an item"),
+        ("auction_bid", "bid at the auction"),
+        ("auction_buyout", "buy out an auction lot"),
+        ("auction_sell", "put an item up at the auction"),
+    ] {
+        if crate::modhost::api::capability_grants(caps, &format!("eqoa.actions.{name}")) {
+            steps.push(words);
+        }
+    }
+    (!steps.is_empty()).then(|| format!("Asks you first: {}", steps.join(", ")))
+}
+
+/// What `eqoa.actions.input_text` grants, said plainly in Mods & Addons.
+pub(crate) const TEXT_BOXES_LABEL: &str = "Text boxes: can type into and submit the game's open text boxes";
+
+fn declares_dialog_actions(caps: &[String]) -> bool {
+    crate::modhost::api::window_actions::ANSWERS_DIALOGS
+        .iter()
+        .any(|action| crate::modhost::api::capability_grants(caps, action))
 }
 
 /// A mod's display name by its id (the id itself when the mod is not known).
@@ -896,8 +1099,13 @@ fn controls(
         if let Some(readiness)=manager.health_readiness() {ui.text_wrapped(readiness);}
         if let Some(root)=root {ui.text_wrapped(root.to_string_lossy());}
         if ui.button("Rescan folder") {actions.push(Action::Rescan);}
+        let mut use_game_windows = crate::modhost::api::window_takeover::use_game_windows();
+        if ui.checkbox("Use the game's windows", &mut use_game_windows) {
+            crate::modhost::api::window_takeover::set_use_game_windows(use_game_windows);
+        }
         let entries=manager.entries();
-        if entries.is_empty() {ui.text_wrapped("No addons found. Open Mods Folder in Options to add Lua files or addon folders, then rescan.");}
+        let entries_all: Vec<(String, String)> = entries.iter().map(|e| (e.metadata.id.clone(), e.metadata.name.clone())).collect();
+        if entries.is_empty() {ui.text_wrapped("No mods found. Open Mods Folder in Options to add Lua files or mod folders, then rescan.");}
         for entry in entries {
             ui.separator();ui.text(format!("{} ({})",entry.metadata.name,entry.metadata.id));
             ui.text(match entry.status {crate::modhost::manager::Status::Disabled=>"Disabled",crate::modhost::manager::Status::Enabled=>"Enabled",crate::modhost::manager::Status::Failed=>"Failed — reload to retry"});
@@ -908,6 +1116,10 @@ fn controls(
             }
             for line in disclosure_lines(&entry.metadata) {
                 ui.text_wrapped(line);
+            }
+            // a window this mod asked for and another mod has (`window_conflict`)
+            for line in crate::modhost::api::window_conflict::unmet_lines(&entry.metadata.id, &|id| name_of(&entries_all, id)) {
+                ui.text_colored([1.0, 0.85, 0.2, 1.0], line);
             }
             let id=&entry.metadata.id;
             let warnings=manager.diagnostics().iter().filter(|d|d.id.as_ref()==Some(id)).count();
@@ -920,7 +1132,7 @@ fn controls(
                 if ui.button(format!("Save profile##{id}")) {actions.push(Action::Save(id.clone()));}
                 ui.same_line();if ui.button(format!("Load profile##{id}")) {actions.push(Action::Load(id.clone()));}
             }
-            if !entry.initialized {ui.text("Enable this addon to initialize its settings.");}
+            if !entry.initialized {ui.text("Enable this mod to initialize its settings.");}
         }
         for diagnostic in manager.diagnostics() {
             ui.separator();ui.text_wrapped(format!("{}{}",diagnostic.id.as_ref().map(|id|format!("{id}: ")).unwrap_or_default(),diagnostic.message));
@@ -930,6 +1142,7 @@ fn controls(
     actions
 }
 
+#[cfg_attr(not(test), allow(unused_mut))]
 fn render_managed(
     context: &mut Context,
     renderer: &Rc<RefCell<WgpuRenderer>>,
@@ -944,6 +1157,8 @@ fn render_managed(
     let fault = plan.fault;
     let result = (|| {
         let extent = FramebufferExtent::from_texture(final_target.texture());
+        crate::modhost::ui::hud_layout::set_window_size(extent.width(), extent.height());
+        crate::modhost::ui::hud_layer::clear_all();
         context
             .io_mut()
             .set_display_size([extent.width() as f32, extent.height() as f32]);
@@ -951,22 +1166,44 @@ fn render_managed(
         manager.profile_boundary(context, snapshot.character, &plan.server);
         manager.flush_pending_fonts(context);
         let ui = context.try_frame().map_err(|e| e.to_string())?;
-        let snapshot_start_menu = snapshot.start_menu;
+        let (snapshot_start_menu, snapshot_in_game) = (snapshot.start_menu, snapshot.in_game);
         let mut open = plan.controls.unwrap_or(false);
-        // the client's own windows first (Mods & Addons, the profile set-up), then the mods'
-        if !snapshot_start_menu {
-            manager.profile_setup_controls(ui);
-        }
-        if open && !snapshot_start_menu {
-            let actions = controls(ui, manager, &mut open, plan.root.as_ref());
-            let extra = FramePlan::collect(actions, plan.settings.take());
-            plan.commands.extend(extra.commands);
-            plan.settings = extra.settings;
-        }
-        let settings = {
-            let _probe = crate::modhost::probe::scope("mods frame (all mods)");
-            dispatch_frame(ui, manager, snapshot, plan)
-        };
+        let mut show_manager = false;
+        // h: the pointer is settled for the frame before ANY window is built, the client's own (Mods & Addons,
+        // the profile set-up) included: a click on a mod window in front of Mods & Addons is not also a click on it
+        // (`pointer_order::windows_in_order`)
+        let mut state = (&mut *manager, Some(plan), &mut open, &mut show_manager);
+        let settings = crate::modhost::ui::pointer_order::windows_in_order(
+            ui,
+            &mut state,
+            |ui, (manager, plan, open, _)| {
+                let plan = plan.as_mut().expect("the frame's plan");
+                if !snapshot_start_menu {
+                    manager.profile_setup_controls(ui);
+                }
+                crate::modhost::api::window_conflict::begin_frame();
+                crate::modhost::api::window_sessions::set_manager_open(**open && !snapshot_start_menu);
+                if **open && !snapshot_start_menu {
+                    let actions = controls(ui, manager, open, plan.root.as_ref());
+                    let extra = FramePlan::collect(actions, plan.settings.take());
+                    plan.commands.extend(extra.commands);
+                    plan.settings = extra.settings;
+                }
+            },
+            |ui, (manager, plan, _, show_manager)| {
+                let _probe = crate::modhost::probe::scope("mods frame (all mods)");
+                let settings = dispatch_frame(ui, manager, snapshot, plan.take().expect("the frame's plan"));
+                // two mods wanted one window (`window_conflict`): its box, over the mods' windows
+                // only in the world with nothing of the game's up: the button must open Mods & Addons, which cannot open
+                // over Options, the Start menu, the map or a game window, and nothing is said over login or the pregame
+                if crate::modhost::api::window_conflict::is_open() && snapshot_in_game && !snapshot_start_menu {
+                    let names: Vec<(String, String)> = manager.entries().iter().map(|e| (e.metadata.id.clone(), e.metadata.name.clone())).collect();
+                    **show_manager = crate::modhost::api::window_conflict::draw(ui, &|id| name_of(&names, id));
+                }
+                settings
+            },
+        );
+        open |= show_manager;
         #[cfg(test)]
         if fault == Some(RenderFault::PrepareRender) {
             return Err("injected prepare_render failure".into());
@@ -1056,8 +1293,8 @@ mod tests {
         }
         fn native(&self, source: &str) {
             fs::create_dir(self.0.join("a")).unwrap();
-            fs::write(self.0.join("a/main.lua"), source).unwrap();
-            fs::write(self.0.join("a/mod.json"),r#"{"schemaVersion":1,"runtime":"lua","api":"eqoa/1","id":"a","name":"a","entry":"main.lua","enabled":true}"#).unwrap();
+            fs::write(self.0.join("a/main.lua"), crate::modhost::fixture::per_frame_main(source)).unwrap();
+            fs::write(self.0.join("a/mod.json"),r#"{"schema_version":1,"api":"eqoa/1","id":"a","name":"a","entry":"main.lua","enabled":true,"capabilities":["eqoa.events.on"]}"#).unwrap();
         }
     }
     impl Drop for Scratch {
@@ -1098,6 +1335,182 @@ mod tests {
         );
     }
 
+    /// Device recovery with a live, mod-running runtime: the old runtime must
+    /// flush the mod's changed option to the profile before the GPU objects go,
+    /// and the replacement runtime must read that option back on its new device.
+    #[test]
+    fn device_recovery_flushes_json_and_releases_views_claims_guides_and_options() {
+        let instance = wgpu::Instance::default();
+        let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!(
+                    "SKIP device_recovery_flushes_a_changed_mod_option GPU prerequisite: {e}"
+                );
+                return;
+            }
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let root = Scratch::new();
+        let config = Scratch::new();
+        let mut p = crate::play::Play::ui_fixture();
+        p.map.mini.up = true;
+        p.host_snapshot(None);
+        // The mod's option is 'default' until its 3rd frame, then 'changed'.
+        // Load restores a saved option; Save reports the option and how many
+        // times this Lua state was asked to save (a second shutdown would
+        // show up as a second save in the old state's final document).
+        root.native(
+            r#"
+            frames=0
+            option='default'
+            saves=0
+            eqoa.events.on('disabling',function()
+                assert(eqoa.files.save_json('journal.json',{stage=42,payload=string.rep('x',14*1024*1024-128)}))
+            end)
+            SERVICES.register_callback(SERVICES.callback_type.Load,function(t)
+                if t and t.option then option=t.option end
+            end)
+            SERVICES.register_callback(SERVICES.callback_type.Save,function()
+                saves=saves+1
+                return {option=option,saves=saves}
+            end)
+            eqoa.events.on('render', function()
+                frames=frames+1
+                if frames==1 then
+                    held=assert(eqoa.map.view{})
+                    assert(eqoa.input.claim_pointer{x=1,y=1,width=10,height=10})
+                    assert(eqoa.map.set_guide{world_id=0,entity_id=2002})
+                end
+                if frames==3 then option='changed' end
+            end)
+        "#,
+        );
+        let manifest = root.0.join("a/mod.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        meta["capabilities"] = serde_json::json!(["large_data", "eqoa.events.on"]);
+        fs::write(&manifest, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let paths = Paths::select(root.0.clone(), None, Some(config.0.clone()));
+        let discovered = discover(&root.0).addons.remove(0);
+        assert_eq!(
+            crate::modhost::vm::host::Host::for_addon(&discovered)
+                .unwrap()
+                .lua
+                .set_memory_limit(256 * 1024 * 1024)
+                .unwrap(),
+            256 * 1024 * 1024
+        );
+        let journal = Storage::new(Some(config.0.clone()))
+            .data_dir(&discovered)
+            .unwrap()
+            .unwrap()
+            .join("files/data/journal.json");
+        let addon_key = Storage::key(&discover(&root.0).addons.remove(0)).unwrap();
+        let saved_addon = || {
+            crate::modhost::profiles::Store::new(Some(config.0.clone()))
+                .read("Default")
+                .ok()
+                .and_then(|d| d.addons.get(&addon_key).cloned())
+        };
+        // Profiles store a Lua table as {"table":[[key,value],...]}.
+        let field = |doc: &serde_json::Value, key: &str| {
+            doc["table"]
+                .as_array()
+                .and_then(|pairs| pairs.iter().find(|p| p[0] == key))
+                .map(|p| p[1].clone())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let frames = |runtime: &mut Runtime, count: usize| {
+            let Some(Graphics::Managed(active)) = runtime.graphics.as_mut() else {
+                panic!("runtime must be launched");
+            };
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            for _ in 0..count {
+                active.context.io_mut().set_delta_time(1.0 / 60.0);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let snapshot = Snapshot {
+                    in_game: true,
+                    health: crate::modhost::ui::claims::HealthSnapshot::new(true, 1, 100),
+                    ..Default::default()
+                };
+                render_managed(
+                    &mut active.context,
+                    &active.renderer,
+                    &mut active.manager,
+                    &mut encoder,
+                    &view,
+                    snapshot,
+                    FramePlan::collect(Vec::new(), None),
+                    None,
+                )
+                .unwrap();
+                queue.submit([encoder.finish()]);
+            }
+        };
+
+        let mut old = Runtime::new(paths.clone());
+        old.launch_headless(&device, &queue, format).unwrap();
+        frames(&mut old, 3);
+        assert!(crate::modhost::api::map_views::held_count() > 0);
+        assert!(crate::modhost::ui::pointer::claim_count() > 0);
+        assert!(crate::modhost::api::guides::guide_count() > 0);
+        assert!(
+            saved_addon().is_none(),
+            "nothing is flushed while the old runtime is still running"
+        );
+        let mut next = old.for_new_device();
+        let doc: serde_json::Value = serde_json::from_slice(
+            &fs::read(&journal).expect("runtime shutdown flushes JSON before returning"),
+        )
+        .unwrap();
+        assert_eq!(doc["stage"], 42);
+        assert_eq!(
+            doc["payload"].as_str().unwrap().len(),
+            14 * 1024 * 1024 - 128
+        );
+        assert_eq!(crate::modhost::api::map_views::held_count(), 0);
+        assert_eq!(crate::modhost::ui::pointer::claim_count(), 0);
+        assert_eq!(crate::modhost::api::guides::guide_count(), 0);
+        let flushed =
+            saved_addon().expect("device recovery must flush the old runtime's mod state");
+        assert_eq!(field(&flushed, "option"), "changed", "flushed: {flushed}");
+        assert_eq!(
+            field(&flushed, "saves"),
+            1,
+            "the old runtime shuts down exactly once (a second shutdown would save twice)"
+        );
+        assert!(next.graphics.is_none(), "the replacement attaches lazily");
+
+        next.launch_headless(&device, &queue, format).unwrap();
+        // Two frames never reach the mod's 3rd-frame change, so 'changed'
+        // can only come back through the profile.
+        frames(&mut next, 2);
+        next.shutdown();
+        let after = saved_addon().unwrap();
+        assert_eq!(
+            field(&after, "option"),
+            "changed",
+            "the new runtime must read the option back, not rebuild the default"
+        );
+        assert_eq!(field(&after, "saves"), 1);
+    }
 
     #[test]
     fn host_runtime_lazy_missing_empty_disabled_and_diagnostic_roots_need_an_open_request() {
@@ -1301,7 +1714,7 @@ mod tests {
     }
 
     #[test]
-    fn round7e_mgr2_a_manager_combo_is_consumed_on_press_repeat_and_release_with_no_mod() {
+    fn mgr2_a_manager_combo_is_consumed_on_press_repeat_and_release_with_no_mod() {
         crate::settings::testing::reset(false);
         crate::modhost::controls::reset_in_memory();
         crate::modhost::controls::register_manager_row();
@@ -1350,7 +1763,7 @@ mod tests {
         crate::modhost::ui::input::testing_text_capture(true);
         let took_press = edge(&mut runtime, 1, ElementState::Pressed);
         crate::modhost::ui::input::testing_text_capture(false);
-        assert!(took_press, "an addon editor took the scripted press");
+        assert!(took_press, "a mod editor took the scripted press");
         assert!(
             edge(&mut runtime, 1, ElementState::Released),
             "release follows its press owner"
@@ -1498,8 +1911,20 @@ mod tests {
         assert!(chat.input_active, "the field keeps the keyboard");
     }
 
+    #[test]
+    fn host_runtime_reopens_same_context_after_prepare_render_failure() {
+        assert_failure_reopen(RenderFault::PrepareRender);
+    }
 
+    #[test]
+    fn host_runtime_reopens_same_context_after_renderer_consumer_failure() {
+        assert_failure_reopen(RenderFault::RendererConsumer);
+    }
 
+    #[test]
+    fn host_runtime_post_render_failure_cleanup_is_idempotent() {
+        assert_failure_reopen(RenderFault::AfterRender);
+    }
 
     fn assert_failure_reopen(fault: RenderFault) {
         let root = Scratch::new();
@@ -1508,7 +1933,7 @@ mod tests {
             frames=(frames or 0)+1
             SERVICES.test_hold_health('runtime recovery')
             if frames>=2 then
-                ImGui.GetBackgroundDrawList():AddLine(ImVec2.new(128,0),ImVec2.new(128,192),ImGui.GetColorU32(0,1,0,1),4)
+                eqoa.imgui.GetBackgroundDrawList():AddLine(eqoa.imgui.vec2(128,0),eqoa.imgui.vec2(128,192),eqoa.imgui.GetColorU32(0,1,0,1),4)
             end
             SERVICES.register_callback(SERVICES.callback_type.Save,function() return {[1]=frames} end)
         "#);
@@ -1671,14 +2096,13 @@ mod tests {
         let root = Scratch::new();
         let config = Scratch::new();
         root.native(r#"
-            local w,h=ImGui.GetDisplaySize()
-            assert(w==256 and h==192,'overlay dimensions must be final physical client area')
-            ImGui.GetBackgroundDrawList():AddLine(ImVec2.new(w/2,0),ImVec2.new(w/2,h),ImGui.GetColorU32(0,1,0,1),4)
-            if not registered then
-                registered=true
-                SERVICES.register_callback(SERVICES.callback_type.Settings,function() settings=(settings or 0)+1;ImGui.Text('settings body') end)
-                SERVICES.register_callback(SERVICES.callback_type.Save,function() return {[1]=settings or 0} end)
-            end
+            SERVICES.register_callback(SERVICES.callback_type.Settings,function() settings=(settings or 0)+1;eqoa.imgui.Text('settings body') end)
+            SERVICES.register_callback(SERVICES.callback_type.Save,function() return {[1]=settings or 0} end)
+            eqoa.events.on('render', function()
+                local w,h=eqoa.imgui.GetDisplaySize()
+                assert(w==256 and h==192,'overlay dimensions must be final physical client area')
+                eqoa.imgui.GetBackgroundDrawList():AddLine(eqoa.imgui.vec2(w/2,0),eqoa.imgui.vec2(w/2,h),eqoa.imgui.GetColorU32(0,1,0,1),4)
+            end)
         "#);
         let instance = wgpu::Instance::default();
         let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
@@ -1813,7 +2237,7 @@ mod tests {
             if not registered then
                 registered = true
                 SERVICES.register_callback(SERVICES.callback_type.Settings, function()
-                    ImGui.Text("settings body")
+                    eqoa.imgui.Text("settings body")
                 end)
             end
         "#,
@@ -2004,11 +2428,14 @@ mod tests {
 
         let root = Scratch::new();
         let config = Scratch::new();
-        let ini_file = config.0.join("addons").join("imgui.ini");
-        assert!(!ini_file.exists());
+        // the Default profile holds a saved layout (nothing older is imported)
         let legacy_ini = "[Window][ChatWindow]\nPos=33,44\nSize=80,80\nCollapsed=0\n\n";
-        fs::create_dir_all(ini_file.parent().unwrap()).unwrap();
-        fs::write(&ini_file, legacy_ini).unwrap();
+        {
+            let store = crate::modhost::profiles::Store::new(Some(config.0.clone()));
+            let mut doc = store.ensure_default(&[]).unwrap();
+            doc.layout = legacy_ini.into();
+            store.write("Default", &doc).unwrap();
+        }
 
         let paths = Paths::select(root.0.clone(), None, Some(config.0.clone()));
 
@@ -2040,11 +2467,6 @@ mod tests {
                 .build(|| {});
         });
         runtime.shutdown();
-        assert_eq!(
-            fs::read_to_string(&ini_file).unwrap(),
-            legacy_ini,
-            "Legacy ini is a read-only migration input"
-        );
         let ini_text = crate::modhost::profiles::Store::new(Some(config.0.clone()))
             .read("Default")
             .unwrap()
@@ -2128,12 +2550,11 @@ mod tests {
             b"INVALID GARBAGE ::: [[[ == \x00\xFF\xFE\xFD"
         );
         assert!(
-            !corrupt_config
-                .0
-                .join("addons/profiles/Default.json")
-                .exists(),
-            "failed migration must not create an empty Default"
+            corrupt_config.0.join("addons/profiles/Default.json").exists(),
+            "an older layout file is not read, whatever it holds: the Default is made as usual"
         );
+        let layout = crate::modhost::profiles::Store::new(Some(corrupt_config.0.clone())).read("Default").unwrap().layout;
+        assert!(layout.contains("[Window][CorruptTest]") && !layout.contains("GARBAGE"), "it carries the session's windows, nothing of the older file: {layout}");
 
         // EQOA_CONFIG redirection
         let custom_config = Scratch::new();
@@ -2183,7 +2604,97 @@ mod tests {
         );
     }
 
+    #[test]
+    fn manager_labels_come_from_manifest_declarations() {
+        assert_eq!(replacement_labels(&[], true), [None, None, None]);
+        assert_eq!(
+            replacement_labels(&["bank".into(), "spellbook".into(), "loot".into(), "bank".into()], true),
+            [
+                Some("Replaces game windows: Bank, Loot".into()),
+                Some("Not replaceable in this version: Abilities".into()),
+                None,
+            ]
+        );
+        assert_eq!(
+            replacement_labels(&["hud.target".into()], true),
+            [Some("Replaces game windows: Target frame".into()), None, None]
+        );
+        assert!(declares_dialog_actions(&[
+            "eqoa.actions.dialog_answer".into()
+        ]));
+        assert!(declares_dialog_actions(&["eqoa.actions.*".into()]));
+        assert!(!declares_dialog_actions(&["eqoa.actions.talk".into()]));
+        assert!(declares_dialog_actions(&["eqoa.actions.activate_row".into()]));
+    }
 
+    /// Only the player's own, first (not repeated, not synthetic) Enter or arrow answers the question
+    /// a mod's destroy or drop-quest put to them. The negative control is the same press made synthetic or a
+    /// repeat: it answers nothing, and goes on to the game as any key does.
+    #[test]
+    fn the_question_takes_only_the_players_own_key_press() {
+        use crate::modhost::api::confirm;
+        confirm_reset();
+        let mut runtime = Runtime::new(Paths::select(PathBuf::new(), None, None));
+        let open = || {
+            confirm::open(1, "mod", None, confirm::Act::DropQuest { index: 1, title: "Bat Eyes".into(), stamp: 1, revision: 1 }, "Drop?".into(), 0)
+                .unwrap();
+        };
+        let enter = Key::Named(NamedKey::Enter);
+        let right = Key::Named(NamedKey::ArrowRight);
+        let mut route = |runtime: &mut Runtime, key: &Key, down: bool, repeat: bool, synthetic: bool| {
+            runtime.route_key(
+                KeyRoute { button: Button::ScriptedKey(78), logical: key, down, repeat, synthetic, base: None },
+                true,
+                false,
+            )
+        };
+        open();
+        // a synthetic Right and a repeated Right choose nothing; neither does a key release
+        assert!(!route(&mut runtime, &right, true, false, true), "synthetic");
+        assert!(!route(&mut runtime, &right, true, true, false), "repeat");
+        assert!(!route(&mut runtime, &right, false, false, false), "release");
+        assert!(!confirm::current_for_test().unwrap().yes);
+        // and a synthetic Enter on the starting No (or after the player chose Yes) answers nothing
+        assert!(route(&mut runtime, &right, true, false, false), "the player's own Right is taken");
+        assert!(confirm::current_for_test().unwrap().yes);
+        assert!(!route(&mut runtime, &enter, true, false, true), "a synthetic Enter is not an answer");
+        assert!(!route(&mut runtime, &enter, true, true, false), "a repeated Enter is not an answer");
+        assert!(confirm::is_open() && confirm::take_answered().is_empty());
+        // the player's own Enter answers it
+        assert!(route(&mut runtime, &enter, true, false, false));
+        assert_eq!(confirm::take_answered().len(), 1);
+        assert!(!confirm::is_open());
+        // control: with no question up the same key is the game's
+        assert!(!route(&mut runtime, &enter, true, false, false));
+        confirm_reset();
+    }
 
+    fn confirm_reset() {
+        crate::modhost::api::confirm::reset_for_test();
+    }
 
+    #[test]
+    fn addons_ui_labels_autonomous_action_capabilities() {
+        assert_eq!(
+            autonomous_action_label(&["eqoa.inventory.get".into(), "eqoa.actions.*".into()]).as_deref(),
+            Some("Actions: can act on its own (all actions)")
+        );
+        assert_eq!(
+            autonomous_action_label(&[
+                "eqoa.actions.loot".into(),
+                "eqoa.actions.sell".into(),
+                "eqoa.actions.bank_move".into(),
+            ])
+            .as_deref(),
+            Some("Actions: can act on its own (loot, sell, bank_move)")
+        );
+        assert_eq!(
+            autonomous_action_label(&["eqoa.actions.open_chat_line".into()]).as_deref(),
+            Some("Actions: can act on its own (open your chat line with a text in it (you still press Enter to send it))")
+        );
+        assert_eq!(
+            autonomous_action_label(&["eqoa.player.stats".into(), "eqoa.hud.text".into()]),
+            None
+        );
+    }
 }

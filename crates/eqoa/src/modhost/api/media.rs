@@ -1,4 +1,4 @@
-use crate::modhost::api::{RefusalShape, bind, describe, describe_module, error, refuse_member};
+use crate::modhost::api::{bind, describe, error};
 use crate::modhost::ui::textures::{Handle, Textures};
 use mlua::{AnyUserData, Function, Lua, Result, Table, UserData, Value};
 use std::{cell::RefCell, rc::Rc};
@@ -11,70 +11,23 @@ pub(crate) fn honours(capability: &str) -> bool {
 pub(crate) fn imgui(lua: &Lua, imgui: &Table) -> Result<()> {
     let root: Table = lua.named_registry_value("eqoa_root")?;
     root.set("imgui", imgui.clone())?;
-    for name in ["vec2", "vec4"] {
-        let constructor: Table =
-            lua.globals()
-                .get(if name == "vec2" { "ImVec2" } else { "ImVec4" })?;
-        imgui.set(name, constructor.get::<Function>("new")?)?;
-    }
     for pair in imgui.clone().pairs::<String, Value>() {
         let (name, v) = pair?;
         if v.is_function() {
-            for prefix in ["eqoa.imgui", "ImGui"] {
-                describe(lua, &format!("{prefix}.{name}"), "supported", Some(2), "");
-            }
+            describe(lua, &format!("eqoa.imgui.{name}"));
         }
     }
-    for module in ["eqoa.imgui", "ImGui"] {
-        describe_module(lua, module, Some(2), "bounded native bridge");
-    }
-    // The enum globals mods pass to `ImGui.Begin` and `ImGui.SetNext...`: each name a table holds is a supported member
-    // (read from the tables the bridge installed, so the contract names what exists). Values are ImGui's own numbers.
-    for enum_name in ["ImGuiWindowFlags", "ImGuiCond"] {
-        if let Ok(values) = lua.globals().get::<Table>(enum_name) {
+    describe(lua, "eqoa.imgui");
+    // The enum tables mods pass to `eqoa.imgui.Begin` and `eqoa.imgui.SetNext...`: each name a table holds is a supported
+    // member (read from the tables the bridge installed, so the contract names what exists). Values are ImGui's own numbers.
+    for enum_name in ["WindowFlags", "Cond", "Col", "InputTextFlags", "ChildFlags", "TreeNodeFlags", "TabBarFlags", "TabItemFlags", "HoveredFlags"] {
+        if let Ok(values) = imgui.get::<Table>(enum_name) {
             for pair in values.pairs::<String, Value>() {
                 let (name, v) = pair?;
                 if matches!(v, Value::Integer(_) | Value::Number(_)) {
-                    describe(lua, &format!("{enum_name}.{name}"), "supported", Some(2), "");
+                    describe(lua, &format!("eqoa.imgui.{enum_name}.{name}"));
                 }
             }
-        }
-    }
-    // Not in the bounded ImGui bridge of `eqoa/1`, and not scheduled: each answers `unsupported` with what
-    // to use instead.
-    const MOUSE: &str = "the ImGui bridge has only IsMouseDown, IsMouseReleased, IsMouseDragging and GetMouseDragDelta for the mouse; for the pointer's position use eqoa.input.pointer(), and the pointer.pressed and pointer.wheel events";
-    const NOT_BRIDGED: &str = "not part of the ImGui bridge in eqoa/1";
-    for (name, reason) in [
-        ("BeginTooltip", NOT_BRIDGED),
-        ("EndTooltip", NOT_BRIDGED),
-        ("BeginItemTooltip", NOT_BRIDGED),
-        ("GetMousePos", MOUSE),
-        ("GetMousePosOnOpeningCurrentPopup", MOUSE),
-        ("GetMouseWheel", MOUSE),
-        ("ResetMouseDragDelta", MOUSE),
-        ("IsMouseClicked", MOUSE),
-        ("IsMouseDoubleClicked", MOUSE),
-        ("IsMousePosValid", MOUSE),
-        ("SetMousePos", MOUSE),
-        ("SetMouseCursor", MOUSE),
-        ("PushStyleVar", NOT_BRIDGED),
-        ("PopStyleVar", NOT_BRIDGED),
-        ("PushItemWidth", NOT_BRIDGED),
-        ("PopItemWidth", NOT_BRIDGED),
-        ("SetNextWindowFocus", NOT_BRIDGED),
-        ("SetWindowFocus", NOT_BRIDGED),
-        ("GetForegroundDrawList", NOT_BRIDGED),
-    ] {
-        if imgui.raw_get::<Value>(name)?.is_nil() {
-            refuse_member(
-                lua,
-                imgui,
-                &format!("ImGui.{name}"),
-                "unsupported",
-                None,
-                reason,
-                RefusalShape::Native,
-            )?;
         }
     }
     let mt = lua.create_table()?;
@@ -83,7 +36,7 @@ pub(crate) fn imgui(lua: &Lua, imgui: &Table) -> Result<()> {
         lua.create_function(|lua, (_, key): (Table, String)| {
             crate::modhost::api::diagnose(
                 lua,
-                &format!("ImGui.{key}"),
+                &format!("eqoa.imgui.{key}"),
                 "unknown_symbol",
                 "unbound ImGui member",
             );
@@ -129,7 +82,7 @@ pub(crate) fn textures(lua: &Lua, bank: &Rc<RefCell<Textures>>) -> Result<()> {
                     lua,
                     "eqoa.textures.load",
                     "permission_denied",
-                    "native paths must be relative",
+                    "paths must be relative",
                 );
             }
             match load.call::<Value>(path)? {
@@ -219,9 +172,7 @@ pub(crate) fn textures(lua: &Lua, bank: &Rc<RefCell<Textures>>) -> Result<()> {
             lua.pack_multi((true, Value::Nil))
         })?,
     )?;
-    // Capability flags, not Lua values (round 7H): a mod probes them with `eqoa.capabilities.has`.
-    describe(lua, "eqoa.textures.formats.png", "supported", Some(2), "PNG files load: a capability flag, probed with eqoa.capabilities.has; there is no eqoa.textures.formats table");
-    describe(lua, "eqoa.textures.formats.rgba", "supported", Some(2), "raw RGBA pixels load: a capability flag, probed with eqoa.capabilities.has; there is no eqoa.textures.formats table");
+    // Capability flags, not Lua values: a mod probes them with `eqoa.capabilities.has`.
     Ok(())
 }
 fn texture_info(lua: &Lua, ud: AnyUserData) -> Result<Table> {
@@ -287,7 +238,7 @@ pub(crate) fn sound(lua: &Lua, owner: &Rc<RefCell<crate::modhost::ui::sound::Sou
                     lua,
                     "eqoa.sound.load",
                     "permission_denied",
-                    "native paths must be relative",
+                    "paths must be relative",
                 );
             }
             let legacy = crate::modhost::vm::services::get(lua)?;
@@ -412,7 +363,7 @@ pub(crate) fn sound(lua: &Lua, owner: &Rc<RefCell<crate::modhost::ui::sound::Sou
                         lua,
                         &symbol,
                         "failed",
-                        "native audio backend rejected operation",
+                        "the audio backend rejected the operation",
                     )
                 }
             })?,

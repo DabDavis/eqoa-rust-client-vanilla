@@ -101,24 +101,6 @@ thread_local! {
     pub(in crate::modhost::ui) static HOLDERS: RefCell<Vec<(u64, InstanceToken, std::rc::Weak<RefCell<HudClaimsRegistry>>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Does the mod running as VM `vm` hold a hide claim on the HUD element `element` right now (the claim `hidden_by` lists)?
-pub(crate) fn vm_holds(vm: u64, element: &str) -> bool {
-    HOLDERS.with(|h| {
-        let mut h = h.borrow_mut();
-        h.retain(|(_, _, registry)| registry.strong_count() > 0);
-        h.iter().filter(|(v, _, _)| *v == vm).any(|(_, token, registry)| {
-            registry.upgrade().is_some_and(|r| {
-                native_leaves(element).is_some_and(|leaves| {
-                    let r = r.borrow();
-                    leaves.iter().any(|leaf| {
-                        r.claims.get(*leaf).and_then(|instances| instances.get(token)).is_some_and(|set| !set.is_empty())
-                    })
-                })
-            })
-        })
-    })
-}
-
 pub(in crate::modhost::ui) struct Intent {
     pub(in crate::modhost::ui) desired: HashMap<String, HashSet<String>>,
     pub(in crate::modhost::ui) active: bool,
@@ -475,6 +457,7 @@ pub(crate) fn publish(hidden: bool) {
         health_bar: hidden,
         ..PublishedVisibility::default()
     });
+    crate::modhost::ui::hud_parts::sync_held();
 }
 
 pub(crate) fn publish_claims(claims: &HudClaimsRegistry) {
@@ -513,10 +496,12 @@ pub(crate) fn publish_claims(claims: &HudClaimsRegistry) {
         target_rings: claims.is_hidden("target_rings"),
         stat_window: claims.is_hidden("stat_window"),
     });
+    crate::modhost::ui::hud_parts::sync_held();
 }
 
 pub(crate) fn set_play_ready(ready: bool) {
     PLAY_READY.set(ready);
+    crate::modhost::ui::hud_parts::sync_held();
 }
 
 pub(crate) fn effective_visibility() -> PublishedVisibility {
@@ -564,7 +549,6 @@ mod tests {
             module_dirs: vec![],
             resource_dirs: vec![],
             api: None,
-            entry_mode: Default::default(),
             capabilities_declared: true,
             requested_capabilities: vec![],
             extensions: Default::default(),
@@ -580,11 +564,155 @@ mod tests {
 
 
 
+    #[test]
+    fn host_visibility_pending_labels_bounded_and_drop_clears_effective_claims() {
+        let registry = Rc::new(RefCell::new(HealthBarClaimsRegistry::new()));
+        let lease = VisibilityLease::new(registry.clone()).unwrap();
+        let host = host();
+        crate::modhost::ui::hud_parts::install_hud_api(&host, &lease).unwrap();
+        lease.update(HealthSnapshot::unavailable(), true);
+        assert!(
+            host.execute("SERVICES.test_hold_health(string.rep('x',129))")
+                .is_err()
+        );
+        host.execute(
+            "for i=1,32 do SERVICES.test_hold_health(tostring(i)) end",
+        )
+        .unwrap();
+        assert!(host.execute("SERVICES.test_hold_health('overflow')").is_err());
+        lease.update(HealthSnapshot::new(true, 1, 100), true);
+        assert_eq!(registry.borrow().total_claims_count(), 32);
+        drop(lease);
+        assert!(
+            !registry.borrow().is_hidden(),
+            "Lua closure references must not prevent owner cleanup"
+        );
+    }
 
+    #[test]
+    fn host_visibility_pending_ready_two_owners_suspend_disable_and_explicit_enable() {
+        let registry = Rc::new(RefCell::new(HealthBarClaimsRegistry::new()));
+        let a = VisibilityLease::new(registry.clone()).unwrap();
+        let b = VisibilityLease::new(registry.clone()).unwrap();
+        let host_a = host();
+        let host_b = host();
+        crate::modhost::ui::hud_parts::install_hud_api(&host_a, &a).unwrap();
+        crate::modhost::ui::hud_parts::install_hud_api(&host_b, &b).unwrap();
+        a.update(HealthSnapshot::unavailable(), true);
+        host_a
+            .execute(
+                "assert(SERVICES.test_hold_health('hearts')==false)",
+            )
+            .unwrap();
+        assert!(!registry.borrow().is_hidden());
+        let ready = HealthSnapshot::new(true, 0, 100);
+        a.update(ready, true);
+        assert!(
+            registry.borrow().is_hidden(),
+            "pending Initialize intent promotes without another callback"
+        );
+        b.update(ready, true);
+        host_b
+            .execute("assert(SERVICES.test_hold_health('hearts'))")
+            .unwrap();
+        a.clear();
+        assert!(registry.borrow().is_hidden(), "neighbor keeps its claim");
+        b.suspend();
+        assert!(!registry.borrow().is_hidden());
+        b.update(ready, true);
+        assert!(registry.borrow().is_hidden());
+        b.clear();
+        b.update(ready, true);
+        assert!(
+            !registry.borrow().is_hidden(),
+            "disable does not resurrect intent"
+        );
+        a.update(HealthSnapshot::unavailable(), true);
+        host_a
+            .execute("SERVICES.test_hold_health('hearts');SERVICES.test_release_health('hearts')")
+            .unwrap();
+        a.update(ready, true);
+        assert!(
+            !registry.borrow().is_hidden(),
+            "explicit Enable removes pending too"
+        );
+        a.clear();
+        host_a
+            .execute("assert(SERVICES.test_hold_health('inactive')==false)")
+            .unwrap();
+        a.update(ready, true);
+        assert!(
+            !registry.borrow().is_hidden(),
+            "inactive callback cannot leave intent"
+        );
+    }
 }
 
 #[cfg(test)]
-mod round4_tests {
+mod minimap_claim_tests {
     use super::*;
+    #[test]
+    fn minimap_claim_uses_play_health_and_releases_without_hiding_compass() {
+        let mut p = crate::play::Play::ui_fixture();
+        p.map.mini.up = true;
+        p.map.mini.frame_px = [474.0, 50.0, 586.0, 162.0];
+        assert!(crate::modhost::minimap_contains(&p.map, [530.0, 106.0]));
+        let h = crate::modhost::vm::host::Host::new().unwrap();
+        let snapshot = p.host_snapshot(None);
+        h.snapshot.set(snapshot);
+        let lease =
+            VisibilityLease::new(Rc::new(RefCell::new(HealthBarClaimsRegistry::new()))).unwrap();
+        lease.update(snapshot.health, true);
+        crate::modhost::ui::hud_parts::install_hud_api(&h, &lease).unwrap();
+        h.execute("all=assert(eqoa.hud.hide('all'));assert(#eqoa.hud.hidden_by('minimap')==0)")
+            .unwrap();
+        publish_claims(&lease.intent.borrow().hud_claims.borrow());
+        assert!(
+            !effective_visibility().minimap,
+            "all keeps the minimap visible"
+        );
+        h.execute("assert(eqoa.hud.show(all))").unwrap();
+        h.execute("claim=assert(eqoa.hud.hide('minimap'))").unwrap();
+        publish_claims(&lease.intent.borrow().hud_claims.borrow());
+        assert!(crate::modhost::ui::hud_layout::hud_element_visible("compass"));
+        assert!(!crate::modhost::ui::hud_layout::hud_element_visible("minimap"));
+        assert!(!crate::modhost::minimap_contains(&p.map, [530.0, 106.0]));
+        h.execute("assert(eqoa.hud.show(claim));local x,e=eqoa.hud.hide('bogus');assert(x==nil and e.code=='invalid_argument')").unwrap();
+        publish_claims(&lease.intent.borrow().hud_claims.borrow());
+        assert!(crate::modhost::ui::hud_layout::hud_element_visible("minimap"));
+        assert!(crate::modhost::minimap_contains(&p.map, [530.0, 106.0]));
+    }
 }
 
+#[cfg(test)]
+#[test]
+fn minimap_layout_tracks_upstream_drag_and_reset() {
+    use crate::hudlayout::{self, Beyond, Piece};
+    hudlayout::reset();
+    let before = crate::modhost::ui::hud_layout::hud_layout_json((640, 448));
+    assert_eq!(before["minimap"]["frame_x"], 474.0);
+    hudlayout::frame_begin();
+    hudlayout::note(Piece::Minimap, [474.0, 50.0, 586.0, 162.0], [0.0, 0.0]);
+    hudlayout::frame_end();
+    hudlayout::set_unlocked(true);
+    let b = Beyond::of((640, 448));
+    hudlayout::press([530.0, 106.0], b);
+    hudlayout::drag_to([500.0, 126.0], b);
+    assert!(hudlayout::release());
+    let moved = crate::modhost::ui::hud_layout::hud_layout_json((640, 448));
+    assert_eq!(
+        moved["minimap"]["frame_x"].as_f64().unwrap(),
+        before["minimap"]["frame_x"].as_f64().unwrap() - 30.0
+    );
+    assert_eq!(moved["minimap"]["frame_y"], 70.0);
+    assert_eq!(
+        moved["player"], before["player"],
+        "moving minimap does not move player bars"
+    );
+    hudlayout::reset();
+    hudlayout::set_unlocked(false);
+    assert_eq!(
+        crate::modhost::ui::hud_layout::hud_layout_json((640, 448))["minimap"],
+        before["minimap"]
+    );
+}

@@ -71,7 +71,7 @@ impl FileState {
         result
     }
     fn diagnostic(&self, error: &str) {
-        let message = format!("addon file flush failed: {error}");
+        let message = format!("mod file flush failed: {error}");
         let mut registry = self.registry.borrow_mut();
         if registry.diagnostics.len() < 64 && !registry.diagnostics.contains(&message) {
             registry.diagnostics.push(message);
@@ -214,10 +214,10 @@ pub(in crate::modhost) fn relative(
     }
     let path = path.replace("\\\\?\\", "").replace('\\', "/");
     if path.split('/').any(|part| part == "..") {
-        return Err("parent traversal in addon resource path".into());
+        return Err("parent traversal in mod resource path".into());
     }
     if path.len() > 4096 || path.chars().any(char::is_control) {
-        return Err("invalid addon resource path".into());
+        return Err("invalid mod resource path".into());
     }
     // Absolute Windows paths contain a drive prefix; compare normalized roots
     // case-insensitively there, preserving the original spelling for I/O.
@@ -234,7 +234,7 @@ pub(in crate::modhost) fn relative(
         &path[prefix.len()..]
     } else {
         if path.contains(':') || path.starts_with('/') {
-            return Err("file path outside issued addon mounts".into());
+            return Err("file path outside issued mod mounts".into());
         }
         mapped = if let Some(tail) = path.strip_prefix("package_resources/") {
             let package = addon
@@ -259,7 +259,7 @@ pub(in crate::modhost) fn relative(
                 || reserved_device(s)
         })
     {
-        return Err("invalid addon resource path".into());
+        return Err("invalid mod resource path".into());
     }
     let rel = PathBuf::from(tail);
     let source = addon.script_root.join(&rel);
@@ -269,7 +269,7 @@ pub(in crate::modhost) fn relative(
         && !source.starts_with(&shared)
         && !(!starts && tail.starts_with("data/"))
     {
-        return Err("file path outside addon resources".into());
+        return Err("file path outside mod resources".into());
     }
     Ok(rel)
 }
@@ -312,13 +312,13 @@ pub(crate) fn no_links(path: &Path) -> std::result::Result<(), String> {
     for p in path.ancestors() {
         if let Ok(meta) = fs::symlink_metadata(p) {
             if meta.file_type().is_symlink() {
-                return Err("symlink in addon file path".into());
+                return Err("symlink in mod file path".into());
             }
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
                 if meta.file_attributes() & 0x400 != 0 {
-                    return Err("reparse point in addon file path".into());
+                    return Err("reparse point in mod file path".into());
                 }
             }
         }
@@ -342,7 +342,7 @@ fn overlay_room(
     while let Some(dir) = pending.pop() {
         dirs += 1;
         if dirs > 1024 {
-            return Err("addon file directory limit exceeded".into());
+            return Err("mod file directory limit exceeded".into());
         }
         if !dir.exists() {
             continue;
@@ -362,7 +362,7 @@ fn overlay_room(
             } else if !entry.path().starts_with(root.join("removed")) {
                 files += 1;
                 if files >= 64 {
-                    return Err("addon file count limit exceeded".into());
+                    return Err("mod file count limit exceeded".into());
                 }
             }
         }
@@ -443,7 +443,7 @@ pub(in crate::modhost) fn install(host: &Host, addon: &DiscoveredAddon, data: Op
                     no_links(deleted)?;
                 }
                 if mode == "w" {
-                    let target = target.ok_or("addon data directory unavailable")?;
+                    let target = target.ok_or("mod data directory unavailable")?;
                     let _guard = crate::modhost::vm::sandbox::lock_parents(&target, true)?;
                     overlay_room(data_open.as_ref().unwrap(), &target, deleted.as_deref())?;
                     crate::modhost::vm::deferred_sync::atomic_replace_deferred(&target, &[], Some(&addon_open.id)).map_err(|e| e.to_string())?;
@@ -623,7 +623,7 @@ fn list_entries(
             &root,
             |name, is_link| {
                 if is_link {
-                    return Err(denied("symlink in addon file path".into()));
+                    return Err(denied("symlink in mod file path".into()));
                 }
                 let name = name
                     .into_string()
@@ -708,7 +708,7 @@ pub(in crate::modhost) fn install_native(host: &Host) -> Result<()> {
         "eqoa.files.FileEntry.kind",
         "eqoa.files.FileEntry.size",
     ] {
-        crate::modhost::api::describe(&host.lua, path, "supported", Some(7), "");
+        crate::modhost::api::describe(&host.lua, path);
     }
     crate::modhost::api::bind(
         &host.lua,
@@ -917,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_export_waits_for_accepted_async_snapshot_before_first_file_exists() {
+    fn export_waits_for_accepted_async_snapshot_before_first_file_exists() {
         use crate::modhost::vm::json_save;
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
@@ -941,7 +941,7 @@ mod tests {
         });
         let (entered, release) = json_save::pause_next_commit();
         let mut release = Release(Some(release));
-        host.execute("accepted=false;done=false;failed='';button_id=assert(eqoa.options.button({id='export',label='Export journal'},function() assert(eqoa.files.save_json_async('journal.json',{stage=42,payload=string.rep('x',2*1024*1024)}));local id,e=eqoa.files.export('journal.json','journal.json');accepted=id~=nil;failed=e and e.message or '' end)).item_id;eqoa.events.on('resource.ready',function(e) if e.data.kind=='export' then done=true end end);eqoa.events.on('resource.failed',function(e) if e.data.kind=='export' then failed=e.data.error.message end end)").unwrap();
+        host.execute("accepted=false;done=false;failed='';button_id=assert(eqoa.options.button({id='export',label='Export journal'},function() assert(eqoa.files.save_json('journal.json',{stage=42,payload=string.rep('x',2*1024*1024)}));local id,e=eqoa.files.export('journal.json','journal.json');accepted=id~=nil;failed=e and e.message or '' end)).item_id;eqoa.events.on('resource.ready',function(e) if e.data.kind=='export' then done=true end end);eqoa.events.on('resource.failed',function(e) if e.data.kind=='export' then failed=e.data.error.message end end)").unwrap();
         assert!(options::activate_button(
             host.lua.globals().get("button_id").unwrap()
         ));
@@ -973,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_remove_notifies_shared_readers() {
+    fn review_remove_notifies_shared_readers() {
         let (dir, owner, mut addon) = fixture();
         addon.id = "owner_remove".into();
         addon.extensions.shares = vec!["data/journal.json".into()];
@@ -991,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_disconnect_reports_original_import_kind() {
+    fn review_disconnect_reports_original_import_kind() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::{self, TestIo};
@@ -1020,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_export_has_no_partial_final_file() {
+    fn review_export_has_no_partial_final_file() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::{self, TestIo};
@@ -1073,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_unused_delegated_action_expires_after_dispatch() {
+    fn review_unused_delegated_action_expires_after_dispatch() {
         use crate::modhost::api::core::CORE;
         use crate::modhost::api::events as native_events;
         use std::sync::atomic::Ordering;
@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_disabled_dialog_stays_single_and_has_mod_title() {
+    fn review_disabled_dialog_stays_single_and_has_mod_title() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::{BlockPick, TestIo};
@@ -1120,7 +1120,7 @@ mod tests {
             }
         }
         let (dir, host, mut addon) = fixture();
-        addon.name = "Journal addon".into();
+        addon.name = "Journal mod".into();
         addon.extensions.permissions = vec!["import".into()];
         let root = dir.0.join("config");
         install(&host, &addon, Some(root.clone())).unwrap();
@@ -1150,7 +1150,7 @@ mod tests {
             host.lua
                 .named_registry_value::<String>("player_file_picker_title")
                 .unwrap(),
-            "Journal addon: Journal"
+            "Journal mod: Journal"
         );
         native_events::clear(&host);
         install(&host, &addon, Some(root.clone())).unwrap();
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_one_physical_action_is_spent_across_vms() {
+    fn review_one_physical_action_is_spent_across_vms() {
         use crate::modhost::api::core::CORE;
         use crate::modhost::api::events as native_events;
         use crate::modhost::vm::player_files::TestIo;
@@ -1265,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_import_ids_survive_enable_and_staging_cannot_starve_saves() {
+    fn review_import_ids_survive_enable_and_staging_cannot_starve_saves() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::TestIo;
@@ -1326,7 +1326,7 @@ mod tests {
         let imports = root.join("files/data/imports");
         assert_eq!(fs::read_dir(&imports).unwrap().count(), 3);
         assert!(!imports.join("import-1.json").exists());
-        host.execute("local ok,e=eqoa.files.write('imports/escape.json','{}');assert(ok==nil and e.code=='permission_denied');local ok,e=eqoa.files.save_json_async('imports/escape.json',{});assert(ok==nil and e.code=='permission_denied');done=false;req=assert(eqoa.files.save_json_async('journal.json',{payload=string.rep('j',14*1024*1024-128)}))").unwrap();
+        host.execute("local ok,e=eqoa.files.write('imports/escape.json','{}');assert(ok==nil and e.code=='permission_denied');local ok,e=eqoa.files.save_json('imports/escape.json',{});assert(ok==nil and e.code=='permission_denied');done=false;req=assert(eqoa.files.save_json('journal.json',{payload=string.rep('j',14*1024*1024-128)}))").unwrap();
         wait();
         assert!(
             fs::metadata(root.join("files/data/journal.json"))
@@ -1338,7 +1338,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn round4b_review_redirected_desktop_and_picked_file_keep_private_checks() {
+    fn review_redirected_desktop_and_picked_file_keep_private_checks() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::TestIo;
@@ -1408,7 +1408,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_commands_preserve_other_events_and_sender_fairness() {
+    fn review_commands_preserve_other_events_and_sender_fairness() {
         use crate::modhost::api::core::CORE;
         use crate::modhost::api::events as native_events;
         let (rd, receiver, mut ra) = fixture();
@@ -1442,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_review_export_refuses_executable_and_reserved_names() {
+    fn review_export_refuses_executable_and_reserved_names() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::TestIo;
@@ -1478,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_option_buttons_are_player_activations_and_disable_cleanly() {
+    fn option_buttons_are_player_activations_and_disable_cleanly() {
         use crate::modhost::api::events as native_events;
         use crate::modhost::ui::toggles as options;
         use crate::modhost::vm::player_files::TestIo;
@@ -1519,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_mod_command_can_target_its_own_vm() {
+    fn mod_command_can_target_its_own_vm() {
         let (dir, host, mut addon) = fixture();
         addon.extensions.commands = vec!["self".into()];
         install(&host, &addon, Some(dir.0.join("config"))).unwrap();
@@ -1529,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_player_command_import_export_copy_files_and_cancel() {
+    fn player_command_import_export_copy_files_and_cancel() {
         use crate::modhost::api::core::CORE;
         use crate::modhost::api::events as events;
         use crate::modhost::vm::player_files::TestIo;
@@ -1623,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_file_actions_require_permission_and_player_activation() {
+    fn file_actions_require_permission_and_player_activation() {
         let (dir, host, mut addon) = fixture();
         host.execute("local ok,e=eqoa.files.import({title='Journal',extensions={'json'}});assert(ok==nil and e.code=='permission_denied');local ok,e=eqoa.files.export('journal.json','journal.json');assert(ok==nil and e.code=='permission_denied')").unwrap();
         addon.extensions.permissions = vec!["import".into(), "export".into()];
@@ -1636,7 +1636,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_mod_commands_are_declared_bounded_and_delayed() {
+    fn mod_commands_are_declared_bounded_and_delayed() {
         let (dir, receiver, mut addon) = fixture();
         addon.id = "journal_receiver".into();
         addon.extensions.commands = vec!["import_journal".into()];
@@ -1653,7 +1653,7 @@ mod tests {
     }
 
     #[test]
-    fn round4b_shared_json_requires_running_owner_and_declared_path() {
+    fn shared_json_requires_running_owner_and_declared_path() {
         let (_owner_dir, owner, mut addon) = fixture();
         addon.id = "journal_owner".into();
         addon.extensions.shares = vec!["data/journal.json".into()];
@@ -1676,7 +1676,7 @@ mod tests {
         }
         reader.execute("changes=0;eqoa.events.on('shared.changed',function(e) assert(e.data.mod=='journal_owner' and e.data.path=='data/journal.json');changes=changes+1 end)").unwrap();
         owner
-            .execute("assert(eqoa.files.save_json_async('journal.json',{Bat={}}))")
+            .execute("assert(eqoa.files.save_json('journal.json',{Bat={}}))")
             .unwrap();
         while reader.lua.globals().get::<u32>("changes").unwrap() == 0 {
             assert!(std::time::Instant::now() < deadline);
@@ -1847,7 +1847,7 @@ mod tests {
         }
     }
     #[test]
-    fn round4_json_calls_keep_ordinary_heap_and_manifest_opt_in() {
+    fn json_calls_keep_ordinary_heap_and_manifest_opt_in() {
         let (_scratch, h, addon) = fixture();
         fs::write(addon.package_root.join("resources/a.json"), b"{}").unwrap();
         h.execute("assert(eqoa.files.load_json('package_resources/a.json'))")
@@ -1859,7 +1859,7 @@ mod tests {
         );
     }
     #[test]
-    fn round4_json_memory_failure_delivers_failed_without_faulting_host() {
+    fn json_memory_failure_delivers_failed_without_faulting_host() {
         let (_scratch, h, addon) = fixture();
         fs::write(
             addon.package_root.join("resources/nodes.json"),
@@ -1877,7 +1877,7 @@ mod tests {
         h.execute("assert(1+1==2)").unwrap();
     }
     #[test]
-    fn round4_json_private_journal_flushes_on_drop_and_reloads() {
+    fn json_private_journal_flushes_on_drop_and_reloads() {
         let (scratch, h, addon) = fixture();
         h.lua.set_memory_limit(crate::modhost::vm::async_json::JSON_HEAP).unwrap();
         let data = h
@@ -1887,7 +1887,7 @@ mod tests {
             .data
             .clone()
             .unwrap();
-        h.execute("assert(eqoa.files.save_json_async('journal.json',{stage=99,payload=string.rep('x',14*1024*1024-128)}))").unwrap();
+        h.execute("assert(eqoa.files.save_json('journal.json',{stage=99,payload=string.rep('x',14*1024*1024-128)}))").unwrap();
         drop(h);
         let file = data.join("files/data/journal.json");
         let bytes = fs::read(&file).expect("shutdown must flush accepted save before returning");
@@ -1899,10 +1899,10 @@ mod tests {
         drive_json(&next, "finished");
     }
     #[test]
-    fn round4_save_generations_reject_old_commit_and_disable_flushes() {
+    fn save_generations_reject_old_commit_and_disable_flushes() {
         let (scratch, old, addon) = fixture();
         let (started, release) = crate::modhost::vm::json_save::pause_next_commit();
-        old.execute("finished=false;eqoa.events.on('resource.failed',function(e) assert(e.data.request==req and e.data.kind=='json_saved');finished=true end);req=assert(eqoa.files.save_json_async('journal.json',{stage=1}))").unwrap();
+        old.execute("finished=false;eqoa.events.on('resource.failed',function(e) assert(e.data.request==req and e.data.kind=='json_saved');finished=true end);req=assert(eqoa.files.save_json('journal.json',{stage=1}))").unwrap();
         started
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1919,13 +1919,13 @@ mod tests {
                 },
             )
             .unwrap();
-        next.execute("assert(eqoa.files.save_json_async(new_path,{stage=2}))")
+        next.execute("assert(eqoa.files.save_json(new_path,{stage=2}))")
             .unwrap();
         release.send(()).unwrap();
         drive_json(&old, "finished");
         drop(old);
         let (started, release) = crate::modhost::vm::json_save::pause_next_commit();
-        next.execute("assert(eqoa.files.save_json_async('journal.json',{stage=3}))")
+        next.execute("assert(eqoa.files.save_json('journal.json',{stage=3}))")
             .unwrap();
         started
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1951,7 +1951,7 @@ mod tests {
         assert!(!file.exists(), "no late write after disable");
     }
     #[test]
-    fn round4_save_timeout_is_bounded_and_cancels_late_rename() {
+    fn save_timeout_is_bounded_and_cancels_late_rename() {
         let (_scratch, h, _addon) = fixture();
         let data = h
             .lua
@@ -1961,7 +1961,7 @@ mod tests {
             .clone()
             .unwrap();
         let (started, release) = crate::modhost::vm::json_save::pause_next_commit();
-        h.execute("assert(eqoa.files.save_json_async('timeout.json',{stage=1}))")
+        h.execute("assert(eqoa.files.save_json('timeout.json',{stage=1}))")
             .unwrap();
         started
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1989,32 +1989,32 @@ mod tests {
         drive_json(&h, "finished");
     }
     #[test]
-    fn round4_json_read_cap_is_enforced() {
+    fn json_read_cap_is_enforced() {
         rejected_json(
             format!("{{\"v\":\"{}\"}}", "x".repeat(16 * 1024 * 1024)).as_bytes(),
             "byte limit",
         );
     }
     #[test]
-    fn round4_json_root_is_enforced() {
+    fn json_root_is_enforced() {
         rejected_json(b"123", "root");
     }
     #[test]
-    fn round4_json_depth_is_enforced() {
+    fn json_depth_is_enforced() {
         rejected_json(
             format!("{}0{}", "[".repeat(34), "]".repeat(34)).as_bytes(),
             "depth/node",
         );
     }
     #[test]
-    fn round4_json_nodes_are_enforced() {
+    fn json_nodes_are_enforced() {
         rejected_json(
             format!("[{}0]", "0,".repeat(2_000_000)).as_bytes(),
             "depth/node",
         );
     }
     #[test]
-    fn round4_json_shared_mount_and_inflight_quota() {
+    fn json_shared_mount_and_inflight_quota() {
         let (_scratch, h, addon) = fixture();
         fs::write(
             addon.script_root.join("resources/shared.json"),
@@ -2025,7 +2025,7 @@ mod tests {
         drive_json(&h, "finished");
     }
     #[test]
-    fn round4_json_worker_save_quota_reports_correlated_failure() {
+    fn json_worker_save_quota_reports_correlated_failure() {
         let (_scratch, h, _addon) = fixture();
         let data = h
             .lua
@@ -2036,12 +2036,12 @@ mod tests {
             .unwrap();
         fs::create_dir_all(data.join("files/data")).unwrap();
         fs::write(data.join("files/data/full"), vec![b'x'; 15 * 1024 * 1024]).unwrap();
-        h.execute("finished=false;eqoa.events.on('resource.failed',function(e) assert(e.data.request==req and e.data.kind=='json_saved');finished=true end);local p='x';for i=1,21 do p=p..p end;req=assert(eqoa.files.save_json_async('journal.json',{payload=p}))").unwrap();
+        h.execute("finished=false;eqoa.events.on('resource.failed',function(e) assert(e.data.request==req and e.data.kind=='json_saved');finished=true end);local p='x';for i=1,21 do p=p..p end;req=assert(eqoa.files.save_json('journal.json',{payload=p}))").unwrap();
         drive_json(&h, "finished");
     }
 
     #[test]
-    fn round4_async_json_loads_large_readonly_resource_and_reports_failure() {
+    fn async_json_loads_large_readonly_resource_and_reports_failure() {
         let (scratch, h, addon) = fixture_with_large_data(true);
         fs::write(
             addon.package_root.join("resources/large.json"),
@@ -2071,11 +2071,11 @@ mod tests {
     }
 
     #[test]
-    fn round4_async_json_save_is_private_and_latest_value_wins() {
+    fn async_json_save_is_private_and_latest_value_wins() {
         let (_scratch, h, addon) = fixture_with_large_data(true);
-        h.execute("saved=false;eqoa.events.on('resource.ready',function(e) if e.data.kind=='json_saved' and e.data.request==last then saved=true end end);assert(eqoa.files.save_json_async('journal.json',{stage=0}));payload=string.rep('x',14*1024*1024-128) ;local n,e=eqoa.files.save_json_async('../escape',{});assert(n==nil and e.code=='permission_denied');local n,e=eqoa.files.save_json_async('package_resources/no.json',{});assert(n==nil and e.code=='permission_denied');local c={};c.self=c;local n,e=eqoa.files.save_json_async('cycle.json',c);assert(n==nil and e.code=='invalid_argument')").unwrap();
+        h.execute("saved=false;eqoa.events.on('resource.ready',function(e) if e.data.kind=='json_saved' and e.data.request==last then saved=true end end);assert(eqoa.files.save_json('journal.json',{stage=0}));payload=string.rep('x',14*1024*1024-128) ;local n,e=eqoa.files.save_json('../escape',{});assert(n==nil and e.code=='permission_denied');local n,e=eqoa.files.save_json('package_resources/no.json',{});assert(n==nil and e.code=='permission_denied');local c={};c.self=c;local n,e=eqoa.files.save_json('cycle.json',c);assert(n==nil and e.code=='invalid_argument')").unwrap();
         let now = std::time::Instant::now();
-        h.execute("for i=1,3 do last=assert(eqoa.files.save_json_async('journal.json',{stage=i,payload=payload})) end").unwrap();
+        h.execute("for i=1,3 do last=assert(eqoa.files.save_json('journal.json',{stage=i,payload=payload})) end").unwrap();
         let caller_ms = now.elapsed().as_secs_f64() * 1000.0;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !h.lua.globals().get::<bool>("saved").unwrap() {
@@ -2101,7 +2101,7 @@ mod tests {
         assert!(!addon.package_root.join("resources/no.json").exists());
         assert!(crate::modhost::vm::json_save::worked_off_thread(&h.lua));
         println!(
-            "ROUND4_ASYNC_SAVE snapshots=3 payload_bytes={} caller_ms={:.3}",
+            "HOST_ASYNC_SAVE snapshots=3 payload_bytes={} caller_ms={:.3}",
             14 * 1024 * 1024 - 128,
             caller_ms
         );
@@ -2129,7 +2129,6 @@ mod tests {
             module_dirs: vec![],
             resource_dirs: vec![],
             api: None,
-            entry_mode: Default::default(),
             capabilities_declared: true,
             requested_capabilities: if large_data {
                 vec!["large_data".into()]
@@ -2249,7 +2248,7 @@ mod tests {
         "#).unwrap();
     }
     #[test]
-    fn round4b_optional_json_missing_is_not_found_without_warning() {
+    fn optional_json_missing_is_not_found_without_warning() {
         let (_scratch, host, _addon) = fixture();
         host.execute("local value,err=eqoa.files.load_json('missing.json');assert(value==nil and err.code=='not_found')").unwrap();
         assert!(

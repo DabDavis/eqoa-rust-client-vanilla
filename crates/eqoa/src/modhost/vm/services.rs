@@ -84,7 +84,7 @@ mod tests {
         std::fs::write(dir.join("main.lua"), "-- fixture").unwrap();
         std::fs::write(
             dir.join("mod.json"),
-            r#"{"schemaVersion":1,"runtime":"lua","api":"eqoa/1","id":"fixture","entry":"main.lua"}"#,
+            r#"{"schema_version":1,"api":"eqoa/1","id":"fixture","entry":"main.lua"}"#,
         )
         .unwrap();
         Host::for_addon(&discover(&root).addons[0]).unwrap()
