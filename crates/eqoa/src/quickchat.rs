@@ -26,6 +26,7 @@
 
 use crate::editbox::{EditBox, EditUp};
 use crate::pointer::{Hits, key, rows_rect};
+use crate::macrolines;
 use vi::textset::{Record, TextPair, TextSets, child_id, make_id};
 use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
 
@@ -84,6 +85,9 @@ pub enum Out {
     /// the editor's Put on Spell Bar (`macrogems`, the client's own): the
     /// choice's name and line, held for a spell bar's slot
     Bar(Vec<u16>, Vec<u16>),
+    /// a macro edited (`macrolines`): its name and lines as a gem has them,
+    /// before and after, for the gems of it on the bars
+    Edited([(Vec<u16>, Vec<u16>); 2]),
     /// a key the menus pass up to the game window (down, or let go)
     Key(i32, bool),
 }
@@ -156,7 +160,7 @@ fn gem_name(vui: &Vui, label: &[u16], line: &[u16]) -> Vec<u16> {
     }
     match command(line).and(command_number(line)) {
         Some(n) => COMMAND_WORDS.get(n as usize).map_or_else(|| line.to_vec(), |&w| word(vui, w)),
-        None => line.to_vec(),
+        None => macrolines::split(line)[0].clone(),
     }
 }
 
@@ -386,6 +390,14 @@ enum EditorUp {
 /// Put on Spell Bar's row (`macrogems`, the client's own), under Done.
 const BAR_ROW_TEXT: &str = "Put on Spell Bar";
 
+/// The macro window's Done row, under its lines.
+const MACRO_DONE: i32 = macrolines::LINES as i32;
+/// Its Put on Spell Bar row, under Done.
+const MACRO_BAR: i32 = MACRO_DONE + 1;
+/// Its icons (`macroicon`), over the lines, and its Name row over them.
+const MACRO_ICON: i32 = -1;
+const MACRO_NAME: i32 = -2;
+
 /// `VIWndMenu4Edit`: a menu over the choice (the name; the line, or with a
 /// branch "back to a line"; "make it a branch" above depth 3; Done), the
 /// "text or command" window and the command list, all three about the
@@ -408,8 +420,19 @@ pub struct Menu4Edit {
     center: [i32; 2],
     kind_window: Window,
     kind_center: [i32; 2],
-    /// 0 a text, 1 a command
+    /// 0 a text, 1 a command, 2 a macro (the client's own, `macrolines`)
     pub kind: i32,
+    macro_window: Window,
+    macro_open: bool,
+    /// opened by `/macro`'s pick: the macro window alone, whose Done and
+    /// Cancel are the editor's
+    direct: bool,
+    /// the macro window's row: `MACRO_NAME`, `MACRO_ICON`, a line, `MACRO_DONE`
+    /// or `MACRO_BAR`
+    macro_sel: i32,
+    macro_lines: [Vec<u16>; macrolines::LINES],
+    /// its icon (`macroicon`)
+    macro_icon: usize,
     cmd_window: Window,
     cmd_center: [i32; 2],
     /// the command list's entry, 0..33 (a line's own number when it opens)
@@ -418,7 +441,7 @@ pub struct Menu4Edit {
     scroll_dir: i32,
     pub depth: i32,
     /// where the rows were drawn: 0.. the menu's, 100.. the kind's, 200 + i
-    /// the command list's row i
+    /// the command list's row i, 298.. the macro window's, 320.. its icons
     hits: Hits,
 }
 
@@ -441,6 +464,12 @@ impl Menu4Edit {
             kind_window: Window::default(),
             kind_center: center,
             kind: 0,
+            macro_window: Window::default(),
+            macro_open: false,
+            direct: false,
+            macro_sel: 0,
+            macro_lines: Default::default(),
+            macro_icon: 0,
             cmd_window: Window::default(),
             cmd_center: center,
             cmd: 0,
@@ -482,9 +511,10 @@ impl Menu4Edit {
     }
 
     /// The edit box with `text`, at (32, 190), given the keys (its focus
-    /// starts a fresh session).
-    fn open_edit(&mut self, text: &[u16], now: i64) {
+    /// starts a fresh session); `most` characters with the terminator.
+    fn open_edit(&mut self, text: &[u16], most: usize, now: i64) {
         let e = self.edit.get_or_insert_with(EditBox::default);
+        e.set_max_length(most);
         e.set_text(text);
         e.set_pos([32, 190]);
         e.focus(now);
@@ -551,6 +581,45 @@ impl Menu4Edit {
                 }
                 _ => {}
             }
+        } else if self.macro_open {
+            match key {
+                19 | 138 => {
+                    self.macro_sel = (self.macro_sel - 1).max(MACRO_NAME);
+                    cues.push(11);
+                }
+                20 | 139 => {
+                    self.macro_sel = (self.macro_sel + 1).min(MACRO_BAR);
+                    cues.push(11);
+                }
+                // the icons go round
+                17 | 136 | 18 | 137 if self.macro_sel == MACRO_ICON => {
+                    let n = crate::macroicon::COUNT;
+                    self.macro_icon = (self.macro_icon + if matches!(key, 17 | 136) { n - 1 } else { 1 }) % n;
+                    cues.push(11);
+                }
+                13 | 134 => {
+                    let ok = self.accept_macro(now);
+                    cues.push(if ok { 13 } else { 8 });
+                    if !self.macro_open && self.macro_sel == MACRO_BAR {
+                        return EditorUp::Bar;
+                    }
+                    if self.direct && !self.macro_open {
+                        return EditorUp::Done;
+                    }
+                }
+                27 | 132 if self.direct => {
+                    cues.push(8);
+                    return EditorUp::Cancel;
+                }
+                27 | 132 => {
+                    self.macro_window.close(false);
+                    self.macro_open = false;
+                    self.kind_open = true;
+                    self.kind_window.open(false);
+                    cues.push(8);
+                }
+                _ => {}
+            }
         } else if self.kind_open && self.kind_window.is_open() {
             match key {
                 19 | 138 => {
@@ -558,7 +627,7 @@ impl Menu4Edit {
                     cues.push(11);
                 }
                 20 | 139 => {
-                    self.kind = (self.kind + 1).min(1);
+                    self.kind = (self.kind + 1).min(2);
                     cues.push(11);
                 }
                 13 | 134 => {
@@ -600,10 +669,10 @@ impl Menu4Edit {
     fn accept(&mut self, now: i64) -> EditorUp {
         if self.sel == 0 {
             let t = self.title.clone();
-            self.open_edit(&t, now);
+            self.open_edit(&t, 64, now);
         } else if !self.has_sub && self.sel == 1 {
             self.kind_open = true;
-            self.kind = (self.text.first() == Some(&(b'|' as u16))) as i32;
+            self.kind = if macrolines::is_macro(&self.text) { 2 } else { (self.text.first() == Some(&(b'|' as u16))) as i32 };
             self.kind_window.open(false);
         } else if self.has_sub {
             if self.sel == 1 {
@@ -625,7 +694,8 @@ impl Menu4Edit {
     }
 
     /// `AcceptKind`: a text edits the line as text (a command's dropped
-    /// first); a command opens the list at the line's own number.
+    /// first, a macro's but its first line); a command opens the list at the
+    /// line's own number; a macro its window on the lines there are.
     fn accept_kind(&mut self, now: i64) {
         let n = command_number(&self.text);
         match self.kind {
@@ -633,9 +703,14 @@ impl Menu4Edit {
                 if self.text.first() == Some(&(b'|' as u16)) {
                     self.text.clear();
                 }
-                let t = self.text.clone();
-                self.open_edit(&t, now);
+                let t = macrolines::split(&self.text)[0].clone();
+                self.open_edit(&t, 64, now);
                 self.kind_window.close(false);
+            }
+            2 => {
+                self.kind_window.close(false);
+                self.kind_open = false;
+                self.open_macro();
             }
             1 => {
                 self.kind_window.close(false);
@@ -652,6 +727,50 @@ impl Menu4Edit {
     fn pick_command(&mut self) {
         self.text = field(Some(&wide(&format!("|{}", self.cmd))), 128);
         self.cmd_window.close(false);
+    }
+
+    /// The macro window on the lines there are (a command's dropped), its
+    /// Name row first while the choice has none.
+    fn open_macro(&mut self) {
+        self.macro_open = true;
+        self.macro_window = Window::default();
+        self.macro_window.open(false);
+        self.macro_sel = if self.title.is_empty() { MACRO_NAME } else { 0 };
+        let command = command_number(&self.text).is_some() && !macrolines::is_macro(&self.text);
+        self.macro_icon = macrolines::icon(&self.text);
+        self.macro_lines = if command { Default::default() } else { macrolines::split(&self.text) };
+    }
+
+    /// ✕ on the macro window: the name or a line in the edit box, or Done, which makes the
+    /// lines the choice's text (and names a choice that has no name). False,
+    /// and the window stays, while a line is one a macro may not have (or
+    /// there is none to put on a bar).
+    fn accept_macro(&mut self, now: i64) -> bool {
+        if self.macro_sel == MACRO_NAME {
+            let t = self.title.clone();
+            self.open_edit(&t, 32, now);
+            return true;
+        }
+        if self.macro_sel == MACRO_ICON {
+            self.macro_sel = 0;
+            return true;
+        }
+        if let Some(line) = self.macro_lines.get(self.macro_sel as usize) {
+            let (t, room) = (line.clone(), macrolines::room(&self.macro_lines, self.macro_sel as usize));
+            self.open_edit(&t, room + 1, now);
+            return true;
+        }
+        let text = macrolines::text(&self.macro_lines, self.macro_icon);
+        if macrolines::read_all(&text).is_err() || self.macro_sel == MACRO_BAR && text.is_empty() {
+            return false;
+        }
+        if self.title.is_empty() && !text.is_empty() {
+            self.title = wide("Macro");
+        }
+        self.text = field(Some(&text), 128);
+        self.macro_window.close(false);
+        self.macro_open = false;
+        true
     }
 
     /// `ResetCommand`
@@ -673,7 +792,16 @@ impl Menu4Edit {
         match e.key(vui, r, key, ctx.now, ctx.cues) {
             EditUp::Done(_) => {
                 let t = e.text.clone();
-                if self.sel == 0 {
+                if self.macro_open {
+                    // the next line's row, ready to be written
+                    if self.macro_sel == MACRO_NAME {
+                        self.title = field(Some(&t), 32);
+                        self.macro_sel = 0;
+                    } else if let Some(l) = self.macro_lines.get_mut(self.macro_sel as usize) {
+                        *l = t;
+                        self.macro_sel += 1;
+                    }
+                } else if self.sel == 0 {
                     self.title = field(Some(&t), 32);
                 } else if self.sel == 1 && !self.has_sub {
                     self.text = field(Some(&t), 128);
@@ -701,7 +829,9 @@ impl Menu4Edit {
         let c0 = UI_COLORS[0];
         let row = |me: &Self, i: i32| UI_COLORS[(me.sel == i) as usize];
         self.hits.clear();
-        if self.has_sub {
+        if self.direct {
+            // `/macro`'s: the macro window alone
+        } else if self.has_sub {
             self.window.init(vui, r, self.center, 220, 7, 0);
             self.window.open(false);
             if self.window.draw(vui, r) {
@@ -743,15 +873,16 @@ impl Menu4Edit {
             }
         }
         if self.kind_open {
-            self.kind_window.init(vui, r, self.kind_center, 230, 4, 0);
+            self.kind_window.init(vui, r, self.kind_center, 230, 5, 0);
             self.kind_window.draw(vui, r);
             if self.kind_window.is_open() {
                 let w = self.kind_window.size[0];
                 let kc = |me: &Self, i: i32| UI_COLORS[(me.kind == i) as usize];
                 self.kind_window.text_box(vui, r, &word(vui, 926), 20, 0, w - 40, 1, kc(self, 0), 8);
                 self.kind_window.text_box(vui, r, &word(vui, 927), 20, 1, w - 40, 1, kc(self, 1), 8);
-                self.kind_window.text_box(vui, r, &hint, 20, 3, w - 40, 1, c0, 0);
-                for k in 0..2 {
+                self.kind_window.text_box(vui, r, &wide("Macro"), 20, 2, w - 40, 1, kc(self, 2), 8);
+                self.kind_window.text_box(vui, r, &hint, 20, 4, w - 40, 1, c0, 0);
+                for k in 0..3 {
                     self.hits.push(rows_rect(&self.kind_window, vui, r, 20, k, w - 40, 1), 100 + k);
                 }
             }
@@ -772,10 +903,84 @@ impl Menu4Edit {
                 self.cmd_open = false;
             }
         }
+        if self.macro_open {
+            self.draw_macro(r, vui, &hint);
+        }
         if self.edit_open
             && let Some(e) = self.edit.as_mut()
         {
             e.draw(vui, r, ctx.now, ctx.cues);
+        }
+    }
+
+    /// The macro window (the client's own): the five lines, numbered; what is
+    /// wrong with the first bad one, else the room left (with none written,
+    /// what to write); and Done, dim while a line is bad.
+    fn draw_macro(&mut self, r: &mut dyn Raster, vui: &Vui, hint: &[u16]) {
+        // up off a computer's four rows of gems
+        self.macro_window.init(vui, r, [self.center[0], self.center[1] - 22], 440, 13, 0);
+        self.macro_window.draw(vui, r);
+        if !self.macro_window.is_open() {
+            return;
+        }
+        let w = self.macro_window.size[0];
+        let color = |me: &Self, i: i32| UI_COLORS[(me.macro_sel == i) as usize];
+        let win = &self.macro_window;
+        win.text_box(vui, r, &wide("Macro: five lines, run once"), 20, 0, w - 40, 1, UI_COLORS[0], 8);
+        let mut name = wide("Name: ");
+        name.extend(&self.title);
+        win.text_box(vui, r, &name, 20, 1, w - 40, 1, color(self, MACRO_NAME), 2);
+        for (k, line) in self.macro_lines.iter().enumerate() {
+            let mut s = wide(&format!("{}. ", k + 1));
+            s.extend(line);
+            win.text_box(vui, r, &s, 20, 4 + k as i32, w - 40, 1, color(self, k as i32), 2);
+        }
+        // each line by its own row's number, the empty ones counted
+        let bad = macrolines::read_all(&self.macro_lines.join(&(b'\n' as u16))).err();
+        let left = macrolines::ROOM.saturating_sub(self.macro_lines.iter().map(Vec::len).sum());
+        let (status, c) = match &bad {
+            _ if self.macro_sel == MACRO_ICON => (format!("Icon: {}", crate::macroicon::name(self.macro_icon)), UI_COLORS[0]),
+            Some(e) => (e.clone(), [0.7, 0.0, 0.0, 1.0]),
+            None if self.macro_lines.iter().all(Vec::is_empty) => ("Try /cast a1, /cast u1, /wait 1 or /assist".to_string(), UI_COLORS[0]),
+            None => (format!("{left} characters left"), UI_COLORS[0]),
+        };
+        win.text_box(vui, r, &wide(&status), 20, 9, w - 40, 1, c, 8 | 2);
+        let mut done = color(self, MACRO_DONE);
+        if bad.is_some() {
+            done[3] *= 0.4;
+        }
+        win.text_box(vui, r, &word(vui, 280), 20, 10, w - 40, 1, done, 8);
+        let mut bar = color(self, MACRO_BAR);
+        if bad.is_some() || self.macro_lines.iter().all(Vec::is_empty) {
+            bar[3] *= 0.4;
+        }
+        win.text_box(vui, r, &wide(BAR_ROW_TEXT), 20, 11, w - 40, 1, bar, 8);
+        win.text_box(vui, r, hint, 20, 12, w - 40, 1, UI_COLORS[0], 0);
+        // the icons, side by side over two rows, the one picked framed (in
+        // the selection's colour while they have the keys)
+        let y = (win.row_center(vui, r, 2)[1] + win.row_center(vui, r, 3)[1]) / 2 - 11;
+        let x0 = win.top_left()[0] + w / 2 - 14 * crate::macroicon::COUNT as i32;
+        for n in 0..crate::macroicon::COUNT {
+            let x = x0 + 28 * n as i32 + 3;
+            if n == self.macro_icon {
+                let c = if self.macro_sel == MACRO_ICON { [1.0, 0.85, 0.2, 1.0] } else { [0.25, 0.22, 0.15, 1.0] };
+                vui.fill_rectangle(r, [[x - 3, y - 3], [x + 25, y + 25]], c);
+            }
+            if let Some((front, _)) = crate::macroicon::picture(n) {
+                vui.fill_rectangle(r, [[x, y], [x + 22, y + 22]], [0.42, 0.39, 0.33, 1.0]);
+                r.blit(front as u32, 0, [x, y], [0, 0], [22, 22], 3, 1.0);
+            }
+            let plate = crate::macroicon::Plate { name: if self.title.is_empty() { wide("Macro") } else { self.title.clone() }, icon: n };
+            crate::hudmenu::draw_macro_gem(r, [x, y, 22, 22], &plate, 1.0, false);
+            self.hits.push([x - 3, y - 3, x + 25, y + 25], 320 + n as i32);
+        }
+        for k in (MACRO_NAME..=MACRO_BAR).filter(|&k| k != MACRO_ICON) {
+            let row = match k {
+                MACRO_NAME => 1,
+                k if k >= MACRO_DONE => 5 + k,
+                k => 4 + k,
+            };
+            self.hits.push(rows_rect(&self.macro_window, vui, r, 20, row, w - 40, 1), 300 + k);
         }
     }
 
@@ -842,9 +1047,20 @@ impl Menu4Edit {
                 _ => Vec::new(),
             };
         }
+        if self.macro_open {
+            return match hit {
+                298..=306 => to(self.macro_sel, hit - 300),
+                320.. => {
+                    let mut keys = crate::pointer::steps(self.macro_sel, MACRO_ICON, key::UP, key::DOWN);
+                    keys.extend(crate::pointer::steps(self.macro_icon as i32, hit - 320, key::LEFT, key::RIGHT));
+                    keys
+                }
+                _ => Vec::new(),
+            };
+        }
         if self.kind_open {
             return match hit {
-                100 | 101 if self.kind_window.is_open() => to(self.kind, hit - 100),
+                100..=102 if self.kind_window.is_open() => to(self.kind, hit - 100),
                 _ => Vec::new(),
             };
         }
@@ -993,6 +1209,15 @@ impl Menu4 {
             let had_child = sets.child(set_id, dir).is_some();
             let Some(set) = sets.get(set_id as i32) else { return };
             let pair = &mut set.pairs[dir as usize];
+            if let Some(old) = pair.text.as_ref().filter(|t| macrolines::is_macro(t))
+                && !ed.has_sub && !ed.text.is_empty()
+            {
+                let was = (gem_name(ctx.vui, pair.label.as_deref().unwrap_or(&[]), old), old.clone());
+                let is = (gem_name(ctx.vui, &ed.title, &ed.text), ed.text.clone());
+                if was != is {
+                    ctx.outs.push(Out::Edited([was, is]));
+                }
+            }
             pair.label = None;
             pair.text = None;
             let name = (!ed.title.is_empty()).then(|| ed.title.clone());
@@ -1131,6 +1356,9 @@ pub struct QuickChat {
     pub sets: TextSets,
     root: Menu4,
     keys: Vec<(i32, bool)>,
+    /// `/macro`: a tap on a choice opens its macro window in place of
+    /// running it (a branch still opens)
+    pick: bool,
 }
 
 impl Default for QuickChat {
@@ -1139,7 +1367,7 @@ impl Default for QuickChat {
         let mut root = Menu4::new();
         root.visible = false;
         root.pos = [175, 18];
-        QuickChat { sets: TextSets::default(), root, keys: Vec::new() }
+        QuickChat { sets: TextSets::default(), root, keys: Vec::new(), pick: false }
     }
 }
 
@@ -1160,6 +1388,30 @@ impl QuickChat {
         self.root.visible
     }
 
+    /// The menus up with the macro window open on `text`, or the kind window
+    /// with none (for a picture).
+    #[cfg(test)]
+    pub(crate) fn testing_macro(&mut self, text: Option<&str>, edit: bool) {
+        self.open();
+        self.root.dir = 3;
+        let mut e = Menu4Edit::new();
+        e.sel = 1;
+        e.set_text(text.map(wide).as_deref());
+        if text.is_some_and(|t| !t.is_empty()) {
+            e.title = wide("Nuke");
+        }
+        e.kind_open = true;
+        e.kind = 2;
+        e.kind_window.open(false);
+        if text.is_some() {
+            e.accept_kind(0);
+        }
+        if edit {
+            e.accept_macro(0);
+        }
+        self.root.editor = Some(Box::new(e));
+    }
+
     /// `VIWndGame::OnKeyDown` L2 (Z) in play: the root's set, shown, with
     /// the keys. False when it was up already.
     pub fn open(&mut self) -> bool {
@@ -1170,7 +1422,15 @@ impl QuickChat {
         self.root.visible = true;
         self.root.focused();
         self.keys.clear();
+        self.pick = false;
         true
+    }
+
+    /// `open`, for `/macro`: the next choice tapped is the macro's place.
+    pub fn open_pick(&mut self) -> bool {
+        let opened = self.open();
+        self.pick |= opened;
+        opened
     }
 
     /// `m_menu4->SetVisible(false)`: the menus down (an editor open on one,
@@ -1219,6 +1479,14 @@ impl QuickChat {
     /// The editor's edit box has the keys: the keyboard types into it.
     pub fn typing(&mut self) -> bool {
         matches!(self.active(), Some(Active::Edit(_)))
+    }
+
+    /// The edit box is up on the macro window's name or a line.
+    pub fn macro_typing(&mut self) -> bool {
+        match self.active() {
+            Some(Active::Edit(d)) => self.menu(d).editor.as_ref().is_some_and(|e| e.macro_open),
+            _ => false,
+        }
     }
 
     /// A menu (not its editor) has the keys: what the d-pad does there.
@@ -1281,7 +1549,14 @@ impl QuickChat {
                 let up = self.menu(d).editor.as_mut().map_or(EditorUp::None, |e| e.key_down(key, ctx));
                 let (root, sets) = (&mut self.root, &mut self.sets);
                 match up {
-                    EditorUp::Done => menu_at(root, d).editor_done(sets, ctx),
+                    EditorUp::Done => {
+                        let m = menu_at(root, d);
+                        let direct = m.editor.as_ref().is_some_and(|e| e.direct);
+                        m.editor_done(sets, ctx);
+                        if direct {
+                            ctx.outs.push(Out::Done(-1, 0));
+                        }
+                    }
                     EditorUp::Cancel => menu_at(root, d).closed_editor(),
                     // the edit kept as Done keeps it, then the line held for
                     // a slot and the menus closed (258 without a command)
@@ -1296,6 +1571,23 @@ impl QuickChat {
                 }
             }
             Active::Menu(d) => {
+                if self.pick && !down {
+                    let m = menu_at(&mut self.root, d);
+                    let dir = m.dir;
+                    if dir != -1 && direction(key) == Some(dir) && self.sets.child(m.set, dir).is_none() {
+                        let pair = m.pair(&self.sets, dir);
+                        let mut e = Menu4Edit::new();
+                        e.set_title(pair.label.as_deref());
+                        e.set_text(pair.text.as_deref());
+                        e.depth = m.depth;
+                        e.direct = true;
+                        e.open_macro();
+                        m.hold = -1;
+                        m.editor = Some(Box::new(e));
+                        ctx.cues.push(9);
+                        return;
+                    }
+                }
                 // from the menu with the keys down to the root, then the game
                 for depth in (0..=d).rev() {
                     let (root, sets) = (&mut self.root, &self.sets);
@@ -1600,6 +1892,205 @@ mod tests {
         t.outs.clear();
         t.tap(key::DOWN);
         assert_eq!(t.outs, vec![Out::Done(0x0603_0000, 0)]);
+    }
+
+    /// The macro window (`macrolines`, the client's own), written a line at a time: Edit Action, Macro, a line at a time (each Enter on to the
+    /// next row), Done, Done: one 0x006C with the lines, and a tap says them
+    /// for the game to run. A line a macro may not have keeps Done shut.
+    #[test]
+    fn a_macro_is_written_and_tapped() {
+        let mut q = chat();
+        q.open();
+        let mut t = Run::new(q);
+        t.frame(&[(key::DOWN, true)]);
+        for _ in 0..16 {
+            t.frame(&[]);
+        }
+        t.frame(&[(key::DOWN, false)]);
+        t.tap(key::DOWN);
+        t.tap(key::CROSS);
+        for _ in 0..8 {
+            t.frame(&[]);
+        }
+        t.tap(key::DOWN);
+        t.tap(key::DOWN);
+        t.tap(key::CROSS);
+        t.tap(key::DOWN);
+        t.tap(key::DOWN); // past the name and the icons
+        let ed = |t: &Run| -> (bool, i32, Vec<u16>) {
+            let e = t.q.root.editor.as_ref().unwrap();
+            (e.macro_open, e.macro_sel, e.text.clone())
+        };
+        assert_eq!(ed(&t), (true, 0, vec![]));
+        let write = |t: &mut Run, s: &str| {
+            t.tap(key::CROSS);
+            assert_eq!(t.q.active(), Some(Active::Edit(0)));
+            let typed: Vec<(i32, bool)> = s.chars().map(|c| (c as i32, true)).chain([(13, true)]).collect();
+            t.frame(&typed);
+        };
+        for l in ["/assist", "/cast 1", "/wait 2", "/cast 2", "/cast 1"] {
+            write(&mut t, l);
+        }
+        assert_eq!(ed(&t).1, MACRO_DONE, "on Done after the fifth");
+        t.tap(key::CROSS);
+        assert_eq!(ed(&t), (true, MACRO_DONE, vec![]), "a bad line: not done");
+        t.tap(key::UP);
+        t.tap(key::CROSS);
+        let back: Vec<(i32, bool)> = std::iter::repeat_n((8, true), 9).chain("/g go".chars().map(|c| (c as i32, true))).chain([(13, true)]).collect();
+        t.frame(&back);
+        t.tap(key::CROSS);
+        let text = w("/assist\n/cast 1\n/wait 2\n/cast 2\n/g go");
+        assert_eq!(ed(&t), (false, MACRO_DONE, text.clone()));
+        t.tap(key::DOWN);
+        t.tap(key::DOWN);
+        t.tap(key::CROSS);
+        assert_eq!(sent(&t.outs), vec![send_006c(0, &Record { slot: 3, text: text.clone(), label: w("Macro") })]);
+        t.outs.clear();
+        t.tap(key::DOWN);
+        assert_eq!(t.outs, vec![Out::Say(text), Out::Done(-1, 0)]);
+    }
+
+    /// `/macro`'s pick: a tap on a line opens the macro window on it and runs
+    /// nothing, a branch still opens, Cancel goes back to the menu, and Done
+    /// keeps the name and lines and closes. The control: opened by Z, a tap
+    /// runs the line.
+    #[test]
+    fn slash_macro_picks_a_choice_and_writes_it() {
+        let mut q = chat();
+        assert!(q.open_pick() && !q.open_pick());
+        let mut t = Run::new(q);
+        t.tap(key::RIGHT);
+        assert!(t.outs.is_empty(), "the line is not said");
+        assert_eq!(t.q.active(), Some(Active::Editor(0)));
+        t.tap(key::TRIANGLE);
+        assert_eq!(t.q.active(), Some(Active::Menu(0)));
+        assert!(sent(&t.outs).is_empty());
+        t.tap(key::UP);
+        assert_eq!(t.q.active(), Some(Active::Menu(1)), "the branch opened");
+        t.outs.clear();
+        t.tap(key::DOWN);
+        assert_eq!(t.q.menu(1).editor.as_ref().unwrap().macro_sel, MACRO_NAME);
+        for s in ["Nuke", "/assist", "/cast a1"] {
+            t.tap(key::CROSS);
+            let typed: Vec<(i32, bool)> = s.chars().map(|c| (c as i32, true)).chain([(13, true)]).collect();
+            t.frame(&typed);
+        }
+        for _ in 0..3 {
+            t.tap(key::DOWN);
+        }
+        t.tap(key::CROSS);
+        let rec = Record { slot: 3, text: w("/assist\n/cast a1"), label: w("Nuke") };
+        assert_eq!(sent(&t.outs), vec![send_006c(make_id(0, -1, -1), &rec)]);
+        assert!(t.outs.contains(&Out::Done(-1, 0)) && !t.q.visible(), "closed");
+        assert!(!t.outs.iter().any(|o| matches!(o, Out::Edited(_))), "new, not edited");
+        // renamed: up to its name, "2" typed after it, Done
+        t.outs.clear();
+        assert!(t.q.open_pick());
+        t.tap(key::UP);
+        t.tap(key::DOWN);
+        t.tap(key::UP);
+        t.tap(key::UP);
+        t.tap(key::CROSS);
+        t.frame(&[('2' as i32, true), (13, true)]);
+        for _ in 0..5 {
+            t.tap(key::DOWN);
+        }
+        t.tap(key::CROSS);
+        let line = w("/assist\n/cast a1");
+        assert!(t.outs.contains(&Out::Edited([(w("Nuke"), line.clone()), (w("Nuke2"), line)])), "{:?}", t.outs);
+        t.outs.clear();
+        assert!(t.q.open());
+        t.tap(key::RIGHT);
+        assert_eq!(t.outs[0], Out::Say(w("Hello %1!")));
+    }
+
+    /// A controller alone writes a macro and holds it for a bar: the soft
+    /// keyboard's cursor on the d-pad, ✕ its keys, ○ a space, □ back, R2
+    /// done; a line there already is edited, not begun again; Put on Spell
+    /// Bar keeps it (0x006C) and hands it on. A keyboard types into the same
+    /// box. With no line the row does nothing.
+    #[test]
+    fn a_controller_writes_a_macro_and_takes_it_to_the_bar() {
+        crate::editbox::set_pad_only(false);
+        let mut q = chat();
+        q.open_pick();
+        let mut t = Run::new(q);
+        t.tap(key::DOWN);
+        t.tap(key::DOWN);
+        for _ in 0..7 {
+            t.tap(key::DOWN);
+        }
+        t.tap(key::CROSS);
+        assert_eq!(t.q.active(), Some(Active::Editor(0)), "nothing to put on a bar");
+        for _ in 0..6 {
+            t.tap(key::UP);
+        }
+        t.tap(key::CROSS);
+        assert!(t.q.macro_typing());
+        // the soft keyboard: '/' at (8, 3), 'C' (2, 0), 'A' (0, 0), 'S'
+        // (3, 3), 'T' (4, 3), '1' (5, 0), '2' (6, 0)
+        let mut at = [0, 0];
+        let mut press = |t: &mut Run, to: [i32; 2]| {
+            while at[1] != to[1] {
+                let d = (to[1] - at[1]).signum();
+                t.tap(if d > 0 { key::DOWN } else { key::UP });
+                at[1] += d;
+            }
+            while at[0] != to[0] {
+                let d = (to[0] - at[0]).signum();
+                t.tap(if d > 0 { key::RIGHT } else { key::LEFT });
+                at[0] += d;
+            }
+            t.tap(key::CROSS);
+        };
+        for c in [[8, 3], [2, 0], [0, 0], [3, 3], [4, 3]] {
+            press(&mut t, c);
+        }
+        t.tap(135);
+        press(&mut t, [0, 0]);
+        press(&mut t, [5, 0]);
+        t.tap(143);
+        let line = |t: &Run| String::from_utf16_lossy(&t.q.root.editor.as_ref().unwrap().macro_lines[0]).to_lowercase();
+        assert_eq!(line(&t), "/cast a1");
+        // edited: □ takes the 1 off, a keyboard types the 2
+        t.tap(key::UP);
+        t.tap(key::CROSS);
+        t.tap(133);
+        t.frame(&[('2' as i32, true)]);
+        t.tap(143);
+        assert_eq!(line(&t), "/cast a2");
+        // the icon: up to them, two to the right (Flame), and the pointer on
+        // the last (Blue) and back
+        t.tap(key::UP);
+        t.tap(key::UP);
+        t.tap(key::RIGHT);
+        t.tap(key::RIGHT);
+        let e = t.q.root.editor.as_ref().unwrap();
+        assert_eq!((e.macro_sel, crate::macroicon::name(e.macro_icon)), (MACRO_ICON, "Flame"));
+        for _ in 0..8 {
+            t.frame(&[]);
+        }
+        let v = vui();
+        let win = &t.q.root.editor.as_ref().unwrap().macro_window;
+        let y = (win.row_center(&v, &NullRaster, 2)[1] + win.row_center(&v, &NullRaster, 3)[1]) / 2;
+        let at = |n: i32| [(win.top_left()[0] + win.size[0] / 2 - 14 * 14 + 28 * n + 14) as f32, y as f32];
+        let (blue, flame) = (at(13), at(2));
+        for (p, name) in [(blue, "Blue"), (flame, "Flame")] {
+            for k in t.q.point(p) {
+                t.tap(k);
+            }
+            assert_eq!(crate::macroicon::name(t.q.root.editor.as_ref().unwrap().macro_icon), name);
+        }
+        t.tap(key::DOWN);
+        t.tap(key::DOWN);
+        for _ in 0..5 {
+            t.tap(key::DOWN);
+        }
+        t.tap(key::CROSS);
+        assert_eq!(sent(&t.outs).len(), 1, "kept");
+        let held = t.outs.iter().find_map(|o| if let Out::Bar(n, l) = o { Some((String::from_utf16_lossy(n), String::from_utf16_lossy(l).to_lowercase())) } else { None });
+        assert_eq!(held, Some(("Macro".into(), "/icon 2\n/cast a2".into())));
+        assert!(!t.q.visible());
     }
 
     /// Put on Spell Bar (`macrogems`, the client's own), the row under Done:

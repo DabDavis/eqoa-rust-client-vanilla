@@ -3,6 +3,7 @@
 
 use super::Play;
 use crate::macrogems::{Command, Gem, Held, MSG, Put, Run};
+use crate::macrolines::{self, Gem as Gemmed, Line, Press, Step};
 use crate::sound::Cue;
 
 /// A refusal's colour, the game's warnings' red.
@@ -22,6 +23,7 @@ impl Play {
         let title = gem.title();
         eprintln!("play: macro gem {title:?} held for a slot");
         self.macro_gems.held = Some(Held { gem, from: None });
+        self.macro_gems.keep_on = false;
         self.cues.push(Cue::Ui(9));
         let how = if self.keyboard {
             "click a spell bar slot or press its key (Escape lets it go)"
@@ -29,6 +31,14 @@ impl Play {
             "select a spell bar slot and press Circle (Triangle lets it go)"
         };
         self.add_chat(format!("{title}: {how}."), [1.0; 4]);
+    }
+
+    /// A macro edited in its menu (`quickchat::Out::Edited`): the gems of it
+    /// on the bars follow. Whether there were any.
+    pub(super) fn macro_edited(&mut self, [was, is]: [(Vec<u16>, Vec<u16>); 2]) -> bool {
+        self.macro_who();
+        let gem = |(name, line)| Gem { name, line };
+        self.macro_gems.edited(&gem(was), &gem(is)) > 0
     }
 
     /// The banner over the bars while a gem is held (`hudmenu::draw_held`).
@@ -46,12 +56,161 @@ impl Play {
         eprintln!("play: macro gem {:?} on slot {slot} used", g.title());
         match g.run() {
             Run::Command(msg, arg) => self.do_action(msg, arg),
-            Run::Say(line) => {
-                let text = vi::ui::expand(&line, 256, false, &self.expand_context());
-                self.chat_line(&String::from_utf16_lossy(&text));
-            }
+            Run::Say(line) => self.say_choice(&line),
             Run::Nothing => {}
         }
+    }
+
+    /// A choice's text done: a macro's lines started (`macrolines`), any
+    /// other said (`VIClientText::Expand`, then `ChatLine`).
+    pub(super) fn say_choice(&mut self, line: &[u16]) {
+        if macrolines::is_macro(line) {
+            self.start_macro(line);
+            return;
+        }
+        let text = vi::ui::expand(line, 256, false, &self.expand_context());
+        self.chat_line(&String::from_utf16_lossy(&text));
+    }
+
+    /// A macro pressed: started, or dropped while one runs and until the
+    /// presses have stopped a while (`macrolines::Runner`), said once. One
+    /// with a line it may not have does nothing and says which.
+    pub(super) fn start_macro(&mut self, text: &[u16]) {
+        if !crate::input::by_hand() {
+            crate::say("macros: none in a scripted run");
+            return;
+        }
+        let lines = match macrolines::read_all(text) {
+            Ok(l) => l,
+            Err(e) => {
+                self.cues.push(Cue::Ui(8));
+                self.add_chat(format!("Macro not run. {e}."), RED);
+                return;
+            }
+        };
+        if self.button_macro {
+            // a button macro's press (the Macros page's): one that repeats
+            // would loop it
+            if self.macro_run.refuse(self.session.now() as i64) {
+                self.cues.push(Cue::Ui(8));
+                self.add_chat("A button macro (Options, Macros) can't start this one: press it yourself.".to_string(), RED);
+            }
+            return;
+        }
+        match self.macro_run.press(lines, self.session.now() as i64) {
+            Press::Started => eprintln!("play: macro started"),
+            Press::Dropped(true) => {
+                self.cues.push(Cue::Ui(8));
+                self.add_chat("One macro at a time: let it finish, then wait a moment before the next.".to_string(), RED);
+            }
+            Press::Dropped(false) => {}
+        }
+    }
+
+    /// Each frame: the macro's line that is due done. Death, a loading screen
+    /// and a cutscene end it.
+    pub(super) fn macro_tick(&mut self) {
+        if !self.macro_run.running() {
+            return;
+        }
+        let now = self.session.now() as i64;
+        if self.is_dead() || self.loading.up() || self.cutscene.active() {
+            self.macro_run.stop(now);
+            return;
+        }
+        match self.macro_run.step(now) {
+            Some(Step::Do(Line::Cast(gem))) => {
+                if !self.cast_gem(&gem) {
+                    self.macro_run.stop(now);
+                }
+            }
+            Some(Step::Do(Line::Quick(msg, arg))) => self.do_action(msg, arg),
+            Some(Step::Do(Line::Chat { text, .. })) => {
+                let text = vi::ui::expand(&crate::ui::wide(&text), 256, false, &self.expand_context());
+                self.chat_line(&String::from_utf16_lossy(&text));
+            }
+            Some(Step::NoTarget) => {
+                self.cues.push(Cue::Ui(8));
+                self.add_chat("Macro stopped: no target.".to_string(), RED);
+            }
+            Some(Step::Do(Line::Wait(_))) | None => {}
+        }
+    }
+
+    /// `/cast`: the spell on a gem used, as its key uses it. The bars are
+    /// lettered as they stand on the screen, a to d from the first: ten gems
+    /// each on a computer's rows, five on the game's bars. Never a macro gem.
+    /// The Utility Bars' item (`u1`) and weapon set (`w1`) as their keys do.
+    /// False when there is no such gem, or no spell on it (said).
+    pub(super) fn cast_gem(&mut self, gem: &Gemmed) -> bool {
+        let (wide, slots) = match self.pc_slot_capacity() {
+            Some(n) => (10, n as usize),
+            None => (5, self.ability_bars() as usize * 5),
+        };
+        use crate::hudmenu::{ITEMS_BAR, SECOND_ITEMS_BAR, SETS_BAR};
+        let four = crate::itemquickbar::SLOTS;
+        let utility = match *gem {
+            Gemmed::Item(n) if n < four => Some((ITEMS_BAR, n, true)),
+            Gemmed::Item(n) => Some((SECOND_ITEMS_BAR, n - four, self.second_item_bar_shown())),
+            Gemmed::Weapon(n) => Some((SETS_BAR, n, self.gear.on)),
+            _ => None,
+        };
+        if let Some((bar, n, shown)) = utility {
+            if let Some((msg, id)) = self.hud_menus.slot_entry(bar, n).filter(|_| shown) {
+                self.press_bar_entry(msg, id);
+                return true;
+            }
+        }
+        let spell = match gem {
+            Gemmed::Item(_) | Gemmed::Weapon(_) => None,
+            Gemmed::Name(name) => self.abilities.values().find(|a| a.valid != 0 && (0..slots as i64).contains(&a.slot) && a.name.eq_ignore_ascii_case(name)),
+            _ => macrolines::slot(gem, wide, slots).and_then(|s| self.gem_in_slot(s as i64)),
+        };
+        if let Some(id) = spell.map(|a| a.id) {
+            self.press_bar_entry(0x0806_0000, id);
+            return true;
+        }
+        let what = match gem {
+            Gemmed::Bar(bar, n) => format!("no spell on gem {}{}", (b'a' + *bar as u8) as char, n + 1),
+            Gemmed::Slot(n) => format!("no spell on gem {}", n + 1),
+            Gemmed::Item(n) => format!("nothing on utility slot u{}", n + 1),
+            Gemmed::Weapon(n) => format!("no weapon set w{}", n + 1),
+            Gemmed::Name(name) => format!("{name} is not on your spell bars"),
+        };
+        self.cues.push(Cue::Ui(8));
+        self.add_chat(format!("/cast: {what}."), RED);
+        false
+    }
+
+    /// `/cast`, typed.
+    pub(super) fn cast_command(&mut self, arg: &str) {
+        if !crate::input::by_hand() {
+            crate::say("/cast: not in a scripted run");
+            return;
+        }
+        match macrolines::gem(arg) {
+            Some(g) => {
+                self.cast_gem(&g);
+            }
+            None => self.add_chat("/cast a1: the first gem on your first spell bar (a to d, 1 to 10). /cast u1: a utility slot (u1 to u8). /cast w1: a weapon set (w1 to w5, 5 bare hands). /cast <spell name> works too.".to_string(), [1.0; 4]),
+        }
+    }
+
+    /// `/macro`: the quick chat opened to pick the macro's place, whose
+    /// window opens there; `/macro stop` ends the one running.
+    pub(super) fn macro_command(&mut self, arg: &str) {
+        // typed (the chat line's mode, 2, which it leaves up: `edit_done`)
+        if arg.trim().is_empty() && matches!(self.mode, 0 | 2) && !self.loading.up() && self.quick.open_pick() {
+            self.mode = 30;
+            self.add_chat("Pick a place for your macro: tap a direction. A ? is an empty one.".to_string(), [1.0; 4]);
+            return;
+        }
+        let line = if arg.trim().eq_ignore_ascii_case("stop") {
+            if self.macro_run.stop(self.session.now() as i64) { "Macro stopped." } else { "No macro is running." }
+        } else {
+            "/macro opens the macro editor; /macro stop ends a macro that is running. Or open the quick chat (Z or L2), hold a direction, and choose Edit Action, then Macro."
+        };
+        self.add_chat(line.to_string(), [1.0; 4]);
     }
 
     /// A slot's gem used from the bars, as `use_hud_entry` takes the entry.
@@ -158,7 +317,7 @@ impl Play {
                 .macro_gems
                 .on
                 .iter()
-                .map(|(slot, g)| format!("Spell gem {}: {} ({})", slot + 1, g.title(), String::from_utf16_lossy(&g.line)))
+                .map(|(slot, g)| format!("Spell gem {}: {} ({})", slot + 1, g.title(), String::from_utf16_lossy(macrolines::body(&g.line)).replace('\n', "; ")))
                 .collect(),
             Command::Clear => {
                 let n = self.macro_gems.clear();
@@ -270,6 +429,241 @@ mod tests {
         assert_eq!(play.macro_gems.get(39).map(|g| g.title()), Some("Bow".to_string()));
         build(&mut play);
         assert_eq!(play.hud_menus.pc_defs[1].entries[9].msg, MSG);
+    }
+
+    /// The bars' letters as the screen has them: `/cast b1` is slot 5 on the
+    /// game's bars of five and slot 10 on a computer's rows of ten; a name
+    /// takes the memorized spell. An empty gem casts nothing and says so.
+    #[test]
+    fn cast_takes_the_gem_named() {
+        for (pc, b1) in [(false, 5), (true, 10)] {
+            let mut play = fixture(pc);
+            play.abilities.insert(12, Ability { id: 12, display_index: 5, slot: b1, scope: 1, valid: 1, name: "Smite".into(), ..Default::default() });
+            for (line, slot) in [("/cast a1", Some(0)), ("/cast b1", Some(b1 as u8)), ("/cast smite", Some(b1 as u8)), ("/cast a2", None), ("/cast Spirit Strike", None)] {
+                play.session.record = Some(Vec::new());
+                play.chat_line(line);
+                assert_eq!(casts(&mut play), slot.into_iter().collect::<Vec<_>>(), "{line}, pc {pc}");
+            }
+            assert!(said(&play).iter().any(|l| l == "/cast: no spell on gem a2."), "{:?}", said(&play));
+        }
+    }
+
+    /// `/cast u1` and `/cast w1` do what the Utility Bars' own keys do: the
+    /// same message for the same slot, on both interfaces. An empty one, and
+    /// sets on a server without them, send nothing.
+    #[test]
+    fn cast_takes_items_and_weapon_sets() {
+        use crate::hudmenu::{ITEMS_BAR, SETS_BAR};
+        for pc in [false, true] {
+            let mut play = fixture(pc);
+            play.gear.on = true;
+            for (k, id) in [(0, 71), (2, 72)] {
+                play.dump.inventory.items.push(net::dump::NetItem { quantity: 1, equip_slot: -1, quick_slot: k, inv_index: id as u32, item: net::dump::Item { id, p4c: 2, name: format!("Potion {k}"), ..Default::default() }, ..Default::default() });
+            }
+            build(&mut play);
+            let sent = |play: &mut Play, f: &dyn Fn(&mut Play)| -> Vec<Vec<u8>> {
+                play.session.record = Some(Vec::new());
+                f(play);
+                play.session.record.replace(Vec::new()).unwrap().into_iter().map(|(_, d)| d).collect()
+            };
+            for (word, bar, n) in [("u1", ITEMS_BAR, 0), ("u3", ITEMS_BAR, 2), ("w5", SETS_BAR, 4)] {
+                assert!(play.hud_menus.slot_entry(bar, n).is_some(), "the fixture has {word}");
+                let cast = sent(&mut play, &|p| p.chat_line(&format!("/cast {word}")));
+                assert_eq!(cast.len(), 1, "{word}, pc {pc}");
+            }
+            for word in ["u2", "u5"] {
+                assert!(sent(&mut play, &|p| p.chat_line(&format!("/cast {word}"))).is_empty(), "{word}");
+            }
+            play.gear.on = false;
+            assert!(sent(&mut play, &|p| p.chat_line("/cast w5")).is_empty());
+            assert!(said(&play).iter().any(|l| l == "/cast: nothing on utility slot u2."), "{:?}", said(&play));
+        }
+    }
+
+    /// The slots of the 0x0032s sent since last asked.
+    fn casts(play: &mut Play) -> Vec<u8> {
+        let sent = play.session.record.replace(Vec::new()).unwrap();
+        sent.into_iter().filter_map(|(_, d)| d.windows(6).find(|w| w[..6] == [0x32, 0, 0x55, 0, 0, 0]).map(|w| w.as_ptr() as usize - d.as_ptr() as usize).map(|i| d[i + 6])).collect()
+    }
+
+    /// A macro in play: it starts from its spell gem, a second press is
+    /// dropped, and `/assist`'s "none" ends it before its cast. The control:
+    /// a target given, and the cast goes.
+    #[test]
+    fn a_macro_casts_only_with_its_target() {
+        for found in [true, false] {
+            let mut play = fixture(true);
+            play.hold_macro(w("Nuke"), w("/assist\n/cast a1"));
+            play.bar_slot_key(0, 2);
+            play.bar_slot_key(0, 2);
+            assert!(play.macro_run.running());
+            play.bar_slot_key(0, 2);
+            play.macro_tick();
+            play.msg_007b(if found { 0x200 } else { u32::MAX });
+            play.session.record = Some(Vec::new());
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while play.macro_run.running() && std::time::Instant::now() < end {
+                play.macro_tick();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!play.macro_run.running());
+            assert_eq!(casts(&mut play), if found { vec![0] } else { vec![] });
+            assert_eq!(said(&play).iter().any(|l| l == "Macro stopped: no target."), !found);
+            assert_eq!(said(&play).iter().filter(|l| l.starts_with("One macro at a time")).count(), 1);
+        }
+    }
+
+    /// A macro on the bars of both interfaces: put on an empty gem (○ on the
+    /// Controller's bar, a slot's key on a computer's), drawn there, and used
+    /// from it, it casts.
+    #[test]
+    fn a_macro_goes_on_both_interfaces_bars_and_casts() {
+        for pc in [false, true] {
+            let mut play = fixture(pc);
+            build(&mut play);
+            play.hold_macro(w("Heal"), w("/cast a1\n/wait 1"));
+            let press = |play: &mut Play| {
+                if pc {
+                    play.bar_slot_key(0, 2);
+                } else {
+                    play.hud_menus.sel = 0;
+                    play.hud_menus.menus[0].sel = 2;
+                    play.hud_key(crate::hudmenu::Key::Use);
+                }
+            };
+            press(&mut play);
+            assert_eq!(play.macro_gems.get(2).map(|g| g.title()), Some("Heal".to_string()), "pc {pc}");
+            assert!(!play.macro_run.running(), "placing it does not run it");
+            build(&mut play);
+            assert_eq!(play.hud_menus.slot_entry(0, 2), Some((MSG, 2)));
+            press(&mut play);
+            assert!(play.macro_run.running(), "pc {pc}");
+            play.session.record = Some(Vec::new());
+            play.macro_tick();
+            assert_eq!(casts(&mut play), [0], "pc {pc}");
+        }
+    }
+
+    /// A macro renamed in its menu is renamed on the bars of both interfaces
+    /// (its lines too); another gem is left alone. Put on the slot it is on
+    /// after the edit it stays; again with no edit, it comes off, as ever.
+    #[test]
+    fn a_renamed_macros_gem_is_renamed() {
+        use crate::quickchat::Out;
+        for pc in [false, true] {
+            let mut play = fixture(pc);
+            play.macro_who();
+            for (slot, name, line) in [(2, "Nuke", "/cast a1\n/wait 1"), (3, "Heal", "/cast a1\n/wait 1")] {
+                play.macro_gems.on.insert(slot, Gem { name: w(name), line: w(line) });
+            }
+            let was = (w("Nuke"), w("/cast a1\n/wait 1"));
+            let is = (w("Big Nuke"), w("/icon 2\n/cast a1\n/wait 2"));
+            play.quick_outs(vec![Out::Edited([was, is.clone()]), Out::Bar(is.0.clone(), is.1.clone())]);
+            build(&mut play);
+            let titles = |p: &Play| p.macro_gems.on.values().map(|g| g.title()).collect::<Vec<_>>();
+            assert_eq!(titles(&play), ["Big Nuke", "Heal"], "pc {pc}");
+            assert_eq!(play.macro_gems.get(2).unwrap().line, is.1);
+            assert!(play.place_macro(2));
+            assert_eq!(titles(&play), ["Big Nuke", "Heal"], "it stays");
+            play.quick_outs(vec![Out::Bar(is.0, is.1)]);
+            assert!(play.place_macro(2));
+            assert_eq!(titles(&play), ["Heal"], "off");
+        }
+    }
+
+    /// A gem's macro does not start itself or another: a `/cast` at a macro
+    /// gem's slot does nothing. Nor does a button macro start one, from a
+    /// gem or the quick chat.
+    #[test]
+    fn nothing_loops_a_macro() {
+        for (pc, slot) in [(false, "a3"), (true, "a3"), (true, "3")] {
+            let mut play = fixture(pc);
+            play.macro_who();
+            play.macro_gems.on.insert(2, Gem { name: w("Loop"), line: w(&format!("/cast {slot}\n/wait 1")) });
+            build(&mut play);
+            play.run_macro_gem(2);
+            assert!(play.macro_run.running());
+            play.session.record = Some(Vec::new());
+            play.macro_tick();
+            assert!(!play.macro_run.running(), "{slot}: no spell there, ended");
+            assert!(casts(&mut play).is_empty());
+            // the button macro's presses, then the player's own
+            let mut play = fixture(pc);
+            play.button_macro = true;
+            play.macro_who();
+            play.macro_gems.on.insert(2, Gem { name: w("Heal"), line: w("/cast a1\n/wait 1") });
+            play.run_macro_gem(2);
+            assert!(!play.macro_run.running(), "its gem");
+            play.quick_outs(vec![crate::quickchat::Out::Say(w("/cast a1\n/wait 1"))]);
+            assert!(!play.macro_run.running(), "its choice");
+            play.chat_line("/assist Bob");
+            assert!(!play.macro_run.running());
+            assert_eq!(said(&play).iter().filter(|l| l.starts_with("A button macro")).count(), 1);
+            play.button_macro = false;
+            play.session.record = Some(Vec::new());
+            play.macro_run = Default::default();
+            play.start_macro(&w("/cast a1"));
+            assert!(play.macro_run.running(), "the player's own press");
+        }
+    }
+
+    /// Macros and `/cast` are a player's: none in a run a script plays. (Run
+    /// again with `EQOA_SAY` or `EQOA_PAD` set, it checks the other half.)
+    #[test]
+    fn a_scripted_run_has_no_macros() {
+        let hand = ["EQOA_SAY", "EQOA_PAD"].iter().all(|v| std::env::var_os(v).is_none());
+        let mut play = fixture(true);
+        play.session.record = Some(Vec::new());
+        play.chat_line("/cast a1");
+        assert_eq!(casts(&mut play).len(), hand as usize);
+        play.say_choice(&w("/cast a1\n/wait 1"));
+        assert_eq!(play.macro_run.running(), hand);
+    }
+
+    /// The other way: a line macro's cast is a message to the server, not a
+    /// press, so a button macro whose trigger is every button there is hears
+    /// nothing of it. The control: the player's own ○ sets it off.
+    #[test]
+    fn a_line_macro_sets_off_no_button_macro() {
+        use crate::binds::{Binds, Input, Macro};
+        use crate::input::{Report, bit};
+        use crate::macros::{Held, Run};
+        let mut b = Binds::default();
+        b.macros[0] = Macro { triggers: (0..16).map(|n| vec![Input::Button(n)]).collect(), buttons: bit::CROSS, ..Default::default() };
+        for pc in [false, true] {
+            let mut play = fixture(pc);
+            play.session.record = Some(Vec::new());
+            play.start_macro(&w("/follow\n/cast a1"));
+            let (mut run, mut t, mut sent) = (Run::default(), 0.0, Vec::new());
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+            while play.macro_run.running() && std::time::Instant::now() < end {
+                play.macro_tick();
+                sent.extend(casts(&mut play));
+                t += 33.0;
+                let pad = run.frame(t, true, false, &Held::default(), &Report::default(), &b);
+                assert!(pad.buttons == 0 && !run.pressing(t), "no button, no button macro");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(sent, [0], "it did cast");
+            t += 33.0;
+            let held = Held { buttons: bit::CIRCLE, ..Default::default() };
+            run.frame(t, true, false, &held, &Report::default(), &b);
+            assert!(run.pressing(t), "the control");
+        }
+    }
+
+    /// `/macro` typed in the chat line leaves the menus up, not the game;
+    /// `/macro stop` does not open them.
+    #[test]
+    fn slash_macro_opens_from_the_chat_line() {
+        for (line, mode) in [("/macro", 30), ("/macro stop", 0)] {
+            let mut play = fixture(true);
+            play.open_chat_line();
+            assert_eq!(play.mode, 2);
+            play.edit.set_text(&w(line));
+            play.edit_done(0x0B0F_0000);
+            assert_eq!((play.mode, play.quick.visible()), (mode, mode == 30), "{line}");
+        }
     }
 
     #[test]

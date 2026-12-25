@@ -570,6 +570,14 @@ pub fn from_device() -> bool {
     !*SCRIPTED.get_or_init(|| SCRIPTS.iter().any(|v| std::env::var_os(v).is_some()))
 }
 
+/// Whether someone plays this run: no script presses keys in it (`SCRIPTS`),
+/// says lines or types. A scripted run starts no line macro and has no
+/// `/cast` (`macrolines`), so a list of timed lines is no bot.
+pub fn by_hand() -> bool {
+    static SPEAKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    from_device() && !*SPEAKS.get_or_init(|| ["EQOA_SAY", "EQOA_QUICK_TEXT", "EQOA_EDIT_TEXT"].iter().any(|v| std::env::var_os(v).is_some()))
+}
+
 /// The spell effect `EQOA_RUMBLE_TEST` casts: Fiery Burst's, the visual
 /// go-eqoa-server gives a harmful spell it has no visual for, whose caster's
 /// list runs the large motor at 127 for 319 ms (and its target's at 220 for

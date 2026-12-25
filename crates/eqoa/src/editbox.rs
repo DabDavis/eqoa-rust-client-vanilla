@@ -35,9 +35,16 @@ const KEYS: [u8; 66] = [
 /// `sPadOnly`: the compact face, no soft keyboard (1 in the game's image).
 static PAD_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PAD_ONLY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// `sPadOnly`, as `OnDrawSelf` sets it every frame: `gKeyboardAttached`
 /// and the options' Soft Keyboard (`m_x91`).
 pub fn set_pad_only(compact: bool) {
+    #[cfg(test)]
+    TEST_PAD_ONLY.set(Some(compact));
     PAD_ONLY.store(compact, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -69,6 +76,11 @@ pub fn compact_face(last_keyboard: bool, compact: bool) -> bool {
 
 /// The compact face is showing.
 pub fn pad_only() -> bool {
+    // a test's own face, whatever tests beside it set
+    #[cfg(test)]
+    if let Some(compact) = TEST_PAD_ONLY.get() {
+        return compact;
+    }
     PAD_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 

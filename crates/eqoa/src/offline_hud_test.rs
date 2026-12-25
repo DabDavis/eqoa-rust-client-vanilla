@@ -212,6 +212,49 @@ fn offline_focus_power_and_merc_stats_png() {
     }
 }
 
+/// The quick chat's macro window (`macrolines`), a good macro, one with a bad
+/// line and an empty one, and the kind window its row is on.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_macro_window_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1500, controls: Default::default() };
+    for (name, pc, text) in [
+        ("macro-window.png", true, Some("/icon 2\n/assist\n/cast a1\n/wait 2\n/cast b3\n/g Nuking %4!")),
+        ("macro-edit-controller.png", false, Some("/assist\n/cast a1")),
+        ("macro-edit-keyboard.png", true, Some("/assist\n/cast a1")),
+        ("macro-bar-controller.png", false, None),
+        ("macro-bar-pc.png", true, None),
+        ("macro-window-bad.png", false, Some("/target a very long name that goes past the end of the window's own row\n/autocast on")),
+        ("macro-window-empty.png", true, Some("")),
+        ("macro-kind.png", true, None),
+    ] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        p.loading = Default::default();
+        if name.contains("bar") {
+            // on the second gem, its spell let go
+            for a in p.abilities.values_mut().filter(|a| (0..14).contains(&a.slot)) {
+                a.slot = -1;
+            }
+            p.macro_gems.character(p.player.server_id, &p.dump.player.name);
+            for n in 0..crate::macroicon::COUNT {
+                let gem = crate::macrogems::Gem { name: crate::ui::wide("Nuke"), line: crate::ui::wide(&format!("/icon {n}\n/assist\n/cast a1")) };
+                p.macro_gems.on.insert(n as i64, gem);
+            }
+            p.hud_menus.menus[0].sel = 1;
+        } else {
+            p.mode = 30;
+            p.keyboard = pc;
+            crate::editbox::keyboard_pressed();
+            p.quick.testing_macro(text, name.contains("edit"));
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
 /// A vampire's blood beside the buffs (Heirloom petition 4730), on both UIs:
 /// 12 with two buffs, 0 alone, and no icon without Feed (the control).
 #[test]

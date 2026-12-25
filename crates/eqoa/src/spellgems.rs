@@ -360,7 +360,7 @@ impl Play {
             let Some(at) = self.pc_gems.cursor.filter(|_| self.spell_gems_active()) else { return };
             let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
             (r.ui.anchor, r.ui.vertical) = (Anchor::Middle, Vertical::Middle);
-            crate::hudmenu::draw_cursor_macro(r, &held.gem.name, frame_from_window(size, at), Beyond::of(size).screen());
+            crate::hudmenu::draw_cursor_macro(vui, r, &crate::macroicon::Plate::of(&held.gem), frame_from_window(size, at), Beyond::of(size).screen());
             (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
             return;
         }
