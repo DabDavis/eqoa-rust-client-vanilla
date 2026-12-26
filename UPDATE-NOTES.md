@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Emotes in ratwere and golem form on Slagbreath
+
+- **The ratwere and golem forms now wave, bow, point and cheer on Slagbreath too.** The last build did it only on
+  servers that have new races of their own.
+
 ## 2026-12-26 · Spell descriptions on the spell bar, emotes in ratwere form, a graphics crash
 
 - **Rest the mouse on a spell on the spell bars to read it**: what the spell book says of it, with its whole

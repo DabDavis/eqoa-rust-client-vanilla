@@ -1180,7 +1180,9 @@ or a browser (each described where it lives below):
   names (the body's own bone lengths, its tail and wings at rest), else its own nearest (the pixie's, fairy's
   and fungusman's). Another body a race's options offer a player (the ice giant's, a goblin king's, the faun's)
   plays its race's own body's (`raceemote::poses_of`: the body row's first step). The emote's entry itself is replaced, so a player's own emote and another player's are the
-  same; NPCs and every other body keep the game's (held to every CSprite on the disc). `eqoa emotes <body>
+  same; NPCs and every other body keep the game's (held to every CSprite on the disc). The golems and the ratwere an
+  illusion or a toy puts on a player (`raceemote::FORMS`) take the human's four as well, on any server of ours, told
+  by its races' options: Slagbreath has them and no races of its own (petition 7201). `eqoa emotes <body>
   <out.png> [wave bow point cheer N human:N ...]` draws a body's emotes, or its actions, a row each. The fall
   and the landing the same way (2026-11-09, "Yes, borrow the human's"; `raceemote::grant_air`): of the table's
   bodies only the brownie's, dryad's, orc's and skeleton's have their own (every player race's body has), the

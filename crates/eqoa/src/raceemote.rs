@@ -1280,13 +1280,28 @@ pub fn server_has_races(races: Option<&net::creation::Creation>) -> bool {
     races.is_some_and(|c| !c.races.is_empty()) || crate::racelabel::any()
 }
 
+std::thread_local! {
+    /// The server sent the races' options (0x7E23), which go-eqoa-server
+    /// alone does: one of ours, with races of its own or not (`Play` says).
+    static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the server is one of ours by its races' options, told each frame
+/// (`Play::frame`): Slagbreath sends them and has no races of its own.
+pub fn set_ours(ours: bool) {
+    OURS.set(ours);
+}
+
 /// `TABLE`'s emotes on `cs` (made of `model`, its clips in `sc`) when it is
 /// a player's character (`player`) on a server with races of its own
 /// (`races`, `server_has_races`) in a body the table lists, or another body a
-/// race's options offer (`poses_of`: its race's own body's); anything else is
-/// left as the game made it. Whether its emotes are the table's.
+/// race's options offer (`poses_of`: its race's own body's); and, on any
+/// server of ours (`set_ours`), in a form's body (`FORMS`: Slagbreath's
+/// ratwere, petition 7201). Anything else is left as the game made it.
+/// Whether its emotes are the table's.
 pub fn grant(lib: &Library, cs: &mut CSprite<Ee>, sc: &mut AnimScene<Ee>, model: u32, player: bool, races: Option<&net::creation::Creation>) -> bool {
-    let Some(p) = poses_of(model).filter(|_| player && server_has_races(races)) else { return false };
+    let on = server_has_races(races) || (FORMS.contains(&model) && OURS.get());
+    let Some(p) = poses_of(model).filter(|_| player && on) else { return false };
     put(lib, cs, sc, p);
     true
 }
@@ -1461,6 +1476,27 @@ mod tests {
         let mut npc = creature();
         put_air(&lib, &mut npc, &mut AnimScene::default(), air_poses(PIXIE).unwrap());
         assert_ne!(npc.entries[6].animation, creature().entries[6].animation, "the control");
+    }
+
+    /// A form's body (the ratwere, petition 7201) waves as the human on a
+    /// server of ours with no races of its own (Slagbreath), told by its
+    /// races' options; a race's body there, another server's form and an
+    /// NPC's stay the game's. Needs `run/eqoa.iso`.
+    #[test]
+    fn a_form_waves_on_our_server_without_races() {
+        let Some(lib) = disc() else { return };
+        const RATWERE: u32 = 0x82A6_9570;
+        crate::racelabel::clear();
+        set_ours(false);
+        let (mut cs, mut sc) = load(&lib, RATWERE);
+        assert!(!grant(&lib, &mut cs, &mut sc, RATWERE, true, None), "the control: another server");
+        set_ours(true);
+        assert!(!grant(&lib, &mut cs, &mut sc, RATWERE, false, None), "an NPC keeps the game's");
+        assert!(grant(&lib, &mut cs, &mut sc, RATWERE, true, None));
+        assert_ne!(cs.entries[56].animation, cs.entries[0].animation);
+        let (mut giant, mut gsc) = load(&lib, HILL_GIANT);
+        assert!(!grant(&lib, &mut giant, &mut gsc, HILL_GIANT, true, None), "a race's body only where there are races");
+        set_ours(false);
     }
 
     fn disc() -> Option<Library> {

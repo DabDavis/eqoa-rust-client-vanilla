@@ -4972,6 +4972,8 @@ impl Play {
         let now = self.session.now();
         // the loading screen's gears, turning by the clock (`SetTime(now)`)
         self.loading.frame(lib, g.renderer, g.device, g.queue, now as i64);
+        // a form's emotes on any server of ours (`raceemote::set_ours`)
+        crate::raceemote::set_ours(self.session.race_options.is_some());
         self.grant_walker(walker, lib);
         // Freecam (`freecam`): none while dead; a change said
         if crate::freecam::on() && self.is_dead() {
