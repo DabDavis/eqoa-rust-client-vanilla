@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · The d-pad no longer goes two ways at once on the spell bars
+
+- **A d-pad press that lands off-centre no longer also moves across.** On an Xbox pad, up with a little left could
+  switch bar and walk along it at once (most noticeable with stacked bars). On the spell and quick bars, a direction
+  pressed across one you are already holding is now ignored until you let it go. Windows, the map and macros are
+  as before.
+
 ## 2026-12-26 · A graphics reset that cannot be recovered from says so instead of crashing
 
 - **A graphics reset no longer ends in a crash when the new graphics device will not make something.** After a

@@ -109,6 +109,41 @@ pub fn hat_ways(x: f32, y: f32) -> u16 {
     [(y < -0.5, bit::UP), (y > 0.5, bit::DOWN), (x < -0.5, bit::LEFT), (x > 0.5, bit::RIGHT)].iter().filter(|p| p.0).fold(0, |a, p| a | p.1)
 }
 
+/// The d-pad one axis at a time, for the HUD's quick menus in play (petition
+/// 7247: an Xbox pad's d-pad pressed off-centre gives a way across too, so
+/// the stacked bars walked as they switched). A way pressed while one across
+/// it is held, or with one at once (up and down's wins then), is not pressed
+/// until it is let go.
+#[derive(Debug, Default)]
+pub struct OneAxis {
+    /// the d-pad's ways as they were last frame
+    down: u16,
+    /// those of them held back
+    held_back: u16,
+}
+
+impl OneAxis {
+    /// One frame's buttons (the game's fields), `menus` while the d-pad goes
+    /// to the HUD's quick menus. A way held back stays so until it is let go.
+    pub fn frame(&mut self, buttons: u16, menus: bool) -> u16 {
+        const VERTICAL: u16 = bit::UP | bit::DOWN;
+        const HORIZONTAL: u16 = bit::LEFT | bit::RIGHT;
+        let ways = buttons & bit::DPAD;
+        let fresh = ways & !self.down;
+        self.down = ways;
+        self.held_back &= ways;
+        if menus {
+            let held = ways & !fresh & !self.held_back;
+            if fresh & HORIZONTAL != 0 && (held | fresh) & VERTICAL != 0 {
+                self.held_back |= fresh & HORIZONTAL;
+            } else if fresh & VERTICAL != 0 && held & HORIZONTAL != 0 {
+                self.held_back |= fresh & VERTICAL;
+            }
+        }
+        buttons & !self.held_back
+    }
+}
+
 /// A stick axis as a DualShock 2's byte: 0 left or up, 255 right or down,
 /// scaled by 1.33 and clamped (see the module's notes).
 pub fn stick_byte(v: f32) -> u8 {
@@ -2309,6 +2344,30 @@ mod tests {
             let keys = c.poll(r, true, false, false);
             assert_eq!(keys, vec![(132 + k as i32, true)], "{n}");
         }
+    }
+
+    #[test]
+    fn a_dpad_pressed_off_centre_does_not_also_go_across() {
+        use bit::{CROSS, DOWN, LEFT, RIGHT, UP};
+        let mut d = OneAxis::default();
+        let mut run = |frames: &[u16]| frames.iter().map(|&b| d.frame(b, true)).collect::<Vec<_>>();
+        // up, then left joins it: left never presses, up lets go first
+        assert_eq!(run(&[UP, UP | LEFT, LEFT, 0]), [UP, UP, 0, 0]);
+        // both at once: up and down's, and left stays held back till let go
+        assert_eq!(run(&[DOWN | RIGHT, RIGHT, 0, RIGHT]), [DOWN, 0, 0, RIGHT]);
+        assert_eq!(run(&[0, UP | RIGHT, 0]), [0, UP, 0]);
+        // left walking, up drifts on: left goes on, up never presses
+        assert_eq!(run(&[LEFT, LEFT | UP, LEFT, 0]), [LEFT, LEFT, LEFT, 0]);
+        // the other buttons pass as they are
+        assert_eq!(run(&[CROSS | UP, CROSS | UP | RIGHT, 0]), [CROSS | UP, CROSS | UP, 0]);
+        // not the HUD's (a window, the map): both ways, and nothing of it held
+        let mut d = OneAxis::default();
+        assert_eq!([UP | LEFT, UP | LEFT, 0].map(|b| d.frame(b, false)), [UP | LEFT, UP | LEFT, 0]);
+        // held back in play, a window opened: still held back until let go
+        assert_eq!(d.frame(UP, true), UP);
+        assert_eq!(d.frame(UP | LEFT, true), UP);
+        assert_eq!(d.frame(UP | LEFT, false), UP);
+        assert_eq!(d.frame(0, false), 0);
     }
 
     #[test]

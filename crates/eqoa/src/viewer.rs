@@ -563,6 +563,7 @@ pub fn shot_with(
         let pad_script = crate::input::Script::from_env();
         let mut console = crate::input::Console::new();
         let mut pad_edge = crate::binds::PadEdge::default();
+        let mut one_axis = crate::input::OneAxis::default();
         let mut run_hold = crate::input::RunHold::default();
         let mouse_script = crate::mouse::script();
         let mut mouse = crate::mouse::Mouse::default();
@@ -615,7 +616,8 @@ pub fn shot_with(
                     p.hud_pad(&mut report, (w, h), t, capturing);
                 }
                 let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, b));
-                report.buttons = f.fields;
+                let menus = play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
+                report.buttons = one_axis.frame(f.fields, menus);
                 if let (Some(i), Some(p)) = (f.took, play.as_mut()) {
                     eprintln!("pad: button {} taken by the Controls page", crate::binds::BUTTONS[i as usize].0);
                     p.capture_button(i);
@@ -2976,6 +2978,8 @@ struct App {
     /// The wheel's motion toward whole notches for the bindings
     wheel_notches: crate::binds::WheelNotches,
     pad_edge: crate::binds::PadEdge,
+    /// the d-pad one axis at a time for the HUD's quick menus
+    one_axis: crate::input::OneAxis,
     /// the player's macros running (`macros`), and whether this frame drawn
     /// is one of the game's (they act at those, two fields each)
     macro_run: crate::macros::Run,
@@ -3201,6 +3205,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         mouse_keys: Vec::new(),
         wheel_notches: Default::default(),
         pad_edge: Default::default(),
+        one_axis: Default::default(),
         macro_run: Default::default(),
         macro_frame: false,
         run_hold: Default::default(),
@@ -3848,7 +3853,10 @@ impl App {
         let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, b));
         // the macros' triggers read the controllers as they hold them
         let held = crate::macros::Held { buttons: f.held, sticks: report.sticks, triggers: report.triggers };
-        report.buttons = f.fields;
+        // the HUD's quick menus get one axis of the d-pad at a time
+        // (`input::OneAxis`); windows, the map and macros get both
+        let menus = self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
+        report.buttons = self.one_axis.frame(f.fields, menus);
         // a stick's way in a macro's trigger is the trigger's, not the game's
         report.sticks = crate::settings::with_binds(|b| b.mask_ways(report.sticks));
         // every button a capture took, in order (a trigger takes them all;
