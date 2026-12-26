@@ -242,8 +242,9 @@ pub struct EditBox {
     pub purpose: u32,
     /// The physical keyboard opened this chat line in the HUD.
     pub inline_chat: bool,
-    /// On a touch browser, keep the letter grid for a controller-opened chat.
-    #[cfg(target_arch = "wasm32")]
+    /// On a touch browser or Android, keep the letter grid for a
+    /// controller-opened chat.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub controller_chat: bool,
     /// `m_x18C`: every character drawn as a star (STATION's password
     /// fields; CLIENT never sets it)
@@ -282,7 +283,7 @@ impl Default for EditBox {
             title: Vec::new(),
             purpose: 0,
             inline_chat: false,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
             controller_chat: false,
             password: false,
             pos: [16, 40],
@@ -420,7 +421,7 @@ impl EditBox {
     /// `OnMessage` 295: the focus starts a fresh session.
     pub fn focus(&mut self, now: i64) {
         self.inline_chat = false;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         {
             self.controller_chat = false;
         }
@@ -746,7 +747,7 @@ impl EditBox {
         ([self.pos[0] + 16, self.pos[1] + 16], [420, self.rows * 17 + 8])
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn text_contains(&self, at: [f32; 2]) -> bool {
         let ([left, top], [width, height]) = self.text_rect();
         (left as f32..(left + width) as f32).contains(&at[0]) && (top as f32..(top + height) as f32).contains(&at[1])

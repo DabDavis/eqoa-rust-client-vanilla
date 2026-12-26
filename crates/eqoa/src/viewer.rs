@@ -3832,7 +3832,7 @@ impl App {
         let (mut report, mut connected, motors) = self.pads.poll();
         self.arrival_pad(report.buttons);
         // Read the physical buttons before adding the touchscreen's pad.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let may_open_controller_chat = report.buttons != 0 && self.play.as_ref().is_some_and(|p| p.mode != 2);
         // a controller in use: the touch screen's pad goes
         if report.buttons != 0 || report.sticks.iter().any(|v| v.abs() > 0.5) {
@@ -3917,7 +3917,7 @@ impl App {
             }
         }
         self.pad_rows(el, &f.rows);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         if may_open_controller_chat && self.play.as_mut().is_some_and(|p| p.note_controller_chat()) {
             self.note_typing();
         }
@@ -4156,11 +4156,15 @@ impl App {
     /// there does.
     fn finger(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) {
         use crate::touch::Phase;
-        // The browser can show its keyboard during this gesture, before a
+        // A touch on a controller-opened chat's text brings the device's
+        // keyboard up: a browser shows it only during the gesture, before a
         // queued touchpad click is handled in the next frame.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         if phase == Phase::Ended && !self.touch_edit() && self.play.as_ref().is_some_and(|p| p.controller_chat_text_at(render::ui::frame_from_window(size, at))) {
+            #[cfg(target_arch = "wasm32")]
             crate::web::focus_touch_text();
+            #[cfg(target_os = "android")]
+            crate::android::want_text(true);
         }
         let p = render::ui::frame_from_window(size, at);
         // the update's notice: a finger put down on it is its on any account
@@ -4316,23 +4320,24 @@ impl App {
     /// Whether an edit box of the game's has the keys (one of the screens'
     /// before the world, or play's: the chat line, and a window's, the
     /// trade's chat line among them, `Play::keyboard_typing`), told to a page
-    /// when it changes: a phone's or a tablet's own keyboard comes up for it
-    /// there (`web::want_text`).
+    /// or Android when it changes: a phone's or a tablet's own keyboard comes
+    /// up for it there (`web::want_text`, `android::want_text`), but not for
+    /// a controller-opened chat until its text is touched.
     fn note_typing(&mut self) {
         let on = match self.host.as_ref() {
             Some(h) => h.pre.typing(),
             None => self.play.as_mut().is_some_and(|p| p.keyboard_typing()),
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let controller_chat = self.play.as_ref().is_some_and(|p| p.controller_chat());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let controller_chat = false;
         let typing = (on, controller_chat);
         if typing != std::mem::replace(&mut self.typing, typing) {
             #[cfg(target_arch = "wasm32")]
             crate::web::want_text(on, controller_chat);
             #[cfg(target_os = "android")]
-            crate::android::want_text(on);
+            crate::android::want_text(on && !controller_chat);
         }
     }
 

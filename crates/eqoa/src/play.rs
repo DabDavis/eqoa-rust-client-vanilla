@@ -11174,10 +11174,16 @@ impl Play {
         self.mode == 2 && self.edit.inline_chat
     }
 
-    /// A physical controller opened a chat editor in a browser with a touch keyboard.
-    #[cfg(target_arch = "wasm32")]
+    /// A physical controller opened a chat editor where the device has its own
+    /// keyboard on screen (a touch browser, or Android): the game's letter
+    /// grid for the pad, and no device keyboard until the text is touched.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn note_controller_chat(&mut self) -> bool {
-        if self.mode != 2 || self.edit.purpose != 0x0B0F_0000 || !crate::web::has_touch_keyboard() {
+        #[cfg(target_arch = "wasm32")]
+        let touch_keyboard = crate::web::has_touch_keyboard();
+        #[cfg(target_os = "android")]
+        let touch_keyboard = true;
+        if self.mode != 2 || self.edit.purpose != 0x0B0F_0000 || !touch_keyboard {
             return false;
         }
         self.edit.controller_chat = true;
@@ -11185,12 +11191,12 @@ impl Play {
         true
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn controller_chat(&self) -> bool {
         self.mode == 2 && self.edit.controller_chat
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn controller_chat_text_at(&self, at: [f32; 2]) -> bool {
         self.controller_chat()
             && self.pc_windows.input(self.pc_window().map(|(id, _)| id), at).is_some_and(|point| self.edit.text_contains(point))
@@ -13371,11 +13377,16 @@ impl Play {
         // VIWndEdit::OnDrawSelf's `sPadOnly`: a keyboard in use and the
         // options' Soft Keyboard on show the compact face
         let compact = crate::editbox::compact_face(self.keyboard, self.options.compact != 0);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let compact = compact && !self.controller_chat();
         // a macro's lines (`quickchat`): the face of whichever was pressed
         // last, so a controller has its keys though `/macro` was typed
         let compact = compact && (self.keyboard || !self.quick.macro_typing());
+        // Android: with the phone's own keyboard up for the chat line, the
+        // game's letter grid is not drawn with it (petition 7091: "both phones
+        // keyboard and game keyboard comes up during chatting")
+        #[cfg(target_os = "android")]
+        let compact = compact || (self.mode == 2 && self.edit.purpose == 0x0B0F_0000 && crate::android::keyboard_height() > 0);
         crate::editbox::set_pad_only(compact);
         let under_liquid = walker.cam.walk.is_under_liquid();
         let (start_stats, start_loc) = self.start_view(walker);

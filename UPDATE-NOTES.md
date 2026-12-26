@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · One keyboard for chat on Android
+
+- **On Android, chat no longer shows the phone's keyboard and the game's on top of each other.** While the phone's
+  keyboard is up for the chat line, the game's letter grid is put away.
+- **With a controller, opening chat shows only the game's keyboard**, for the d-pad. Tap the chat text if you would
+  rather type with the phone's keyboard (the web page has worked this way).
+
 ## 2026-12-26 · Tab takes the nearest one on a hill again
 
 - **Tab and R1 no longer put creatures up or down a hill after farther ones.** The rule that takes creatures on your
