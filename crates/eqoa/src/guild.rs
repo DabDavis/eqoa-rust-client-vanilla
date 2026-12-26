@@ -547,6 +547,9 @@ pub struct WndGuild {
     order: Vec<i32>,
     /// the member to keep selected once a pointer's sort is applied
     keep: Option<i32>,
+    /// the member whose menu is up (its title): what it picks acts on them,
+    /// wherever the roster has moved them since
+    menu_member: i32,
     /// the server's patch's who list sort, when it has one: the roster
     /// takes its keys, marks and legend (the client's, not S2's: S2 leaves
     /// the guild window be)
@@ -577,6 +580,7 @@ impl Default for WndGuild {
             sort: Sort::default(),
             order: Vec::new(),
             keep: None,
+            menu_member: -1,
             patch: None,
         }
     }
@@ -718,13 +722,14 @@ impl WndGuild {
 
     /// The box's answer (268 yes / 260 no): p1 1 the invitation, else a
     /// member operation (p1 its message, p2 the member).
-    fn answered(&mut self, a: BoxAnswer, g: &Guild) -> Option<Up> {
+    fn answered(&mut self, a: BoxAnswer) -> Option<Up> {
         self.mbox_visible = false;
         match a {
             BoxAnswer::Yes(1, _) => Some(Up::Join),
             BoxAnswer::No(1, _) => Some(Up::Refuse),
-            BoxAnswer::Yes(p1, _) => {
-                let id = self.member(g, self.sel).map_or(-1, |m| m.id);
+            // the member asked about (p2), not the one now in the selected
+            // row: the roster may have changed while the box was up
+            BoxAnswer::Yes(p1, id) => {
                 let sub = match p1 as u32 {
                     0x0B05_1003 => 4,
                     0x0B05_1004 => 5,
@@ -741,9 +746,9 @@ impl WndGuild {
     fn chose(&mut self, msg: u32, g: &Guild, me: i32, words: &dyn Fn(i32) -> String, now: i64, cues: &mut Vec<i32>) -> Option<Up> {
         self.menu.visible = false;
         cues.push(13);
-        let id = self.member(g, self.sel).map_or(-1, |m| m.id);
+        let id = self.menu_member;
         let (err, word) = match msg {
-            0x0B05_1002 => return Some(Up::Tell(self.member(g, self.sel).map(|m| m.name.clone()).unwrap_or_default())),
+            0x0B05_1002 => return g.members.get(&id).map(|m| Up::Tell(m.name.clone())),
             0x0B05_1003 => (Cmds::can_promote(g, me, id), 544),
             0x0B05_1004 => (Cmds::can_demote(g, me, id), 545),
             0x0B05_1005 => (Cmds::can_kick(g, me, id), 536),
@@ -772,7 +777,7 @@ impl WndGuild {
                 return None;
             }
             let a = self.mbox.key(box_key(key)?, cues)?;
-            return self.answered(a, g);
+            return self.answered(a);
         }
         if self.menu.visible {
             match self.menu.key(menus, key, down, cues) {
@@ -804,6 +809,7 @@ impl WndGuild {
                     // ShowMemberMenu(name)
                     self.menu.list.pos = [170, 50];
                     self.menu.title = wide(&m.name);
+                    self.menu_member = m.id;
                     self.menu.reset_scroll();
                     self.menu.visible = true;
                     self.menu.focus(now);
@@ -889,7 +895,7 @@ impl WndGuild {
         if self.mbox_visible
             && let Some(a) = self.mbox.draw(vui, r, now)
         {
-            up = self.answered(a, g).or(up);
+            up = self.answered(a).or(up);
         }
         if self.menu.visible {
             self.menu.draw(vui, r, menus, now, cues);
@@ -1147,14 +1153,13 @@ mod tests {
     #[test]
     fn the_invitation_box_answers() {
         let mut w = WndGuild::default();
-        let g = Guild::default();
         let c = Cmds { name: "Kim".into(), guild: "K".into(), ..Default::default() };
         w.show_invite(&|_| String::new(), &c, 0);
         assert_eq!(w.mbox.timeout, 45000);
-        assert_eq!(w.answered(BoxAnswer::Yes(1, 0), &g), Some(Up::Join));
-        assert_eq!(w.answered(BoxAnswer::No(1, 0), &g), Some(Up::Refuse));
-        assert_eq!(w.answered(BoxAnswer::Yes(0x0B05_1005, 7), &g), Some(Up::Member(6, -1)));
-        assert_eq!(w.answered(BoxAnswer::No(0x0B05_1005, 7), &g), None);
+        assert_eq!(w.answered(BoxAnswer::Yes(1, 0)), Some(Up::Join));
+        assert_eq!(w.answered(BoxAnswer::No(1, 0)), Some(Up::Refuse));
+        assert_eq!(w.answered(BoxAnswer::Yes(0x0B05_1005, 7)), Some(Up::Member(6, 7)), "the member asked about");
+        assert_eq!(w.answered(BoxAnswer::No(0x0B05_1005, 7)), None);
     }
 
     /// A pointer on the roster: a member selected, then the member menu
@@ -1327,6 +1332,40 @@ mod tests {
         assert_eq!(round, [Sort::Rank, Sort::Race, Sort::Class, Sort::Level, Sort::Online, Sort::Name]);
     }
 
+    /// The member menu and its box act on the member they were opened for,
+    /// though the roster's order changes while they are up (members joining
+    /// who sort first by name move the rows down).
+    #[test]
+    fn the_member_menu_keeps_its_member_when_the_roster_moves() {
+        use crate::pointer::testing::{NullRaster, vui};
+        let vui = vui();
+        let mut r = NullRaster;
+        let menus = Menus::default();
+        let mut list = vec![(1, "Zed", 0, 0, 30, 0, true), (2, "amy", 0, 0, 50, 0, true), (3, "Bob", 0, 0, 10, 3, true)];
+        let g = roster(&list);
+        let mut w = WndGuild::default();
+        w.close(&vui, &r, 0);
+        let mut cues = Vec::new();
+        w.draw(&vui, &mut r, &menus, &g, 0, &mut cues);
+        w.sel = 2;
+        let words = |_: i32| String::new();
+        w.key(&menus, &g, 3, &words, 134, true, 0, &mut cues);
+        assert!(w.menu.visible, "Zed's menu");
+        // Abe joins: the third row is Bob now
+        list.push((4, "Abe", 0, 0, 1, 0, true));
+        let g = roster(&list);
+        w.draw(&vui, &mut r, &menus, &g, 16, &mut cues);
+        assert_eq!(w.member(&g, w.sel).map(|m| m.name.as_str()), Some("Bob"));
+        assert_eq!(w.chose(0x0B05_1002, &g, 3, &words, 16, &mut cues), Some(Up::Tell("Zed".into())));
+        assert_eq!(w.chose(0x0B05_1005, &g, 3, &words, 16, &mut cues), None);
+        assert!(w.mbox_visible, "the kick asks");
+        // another joins while it asks: the yes still kicks Zed
+        list.push((5, "Aaa", 0, 0, 1, 0, true));
+        let g = roster(&list);
+        w.draw(&vui, &mut r, &menus, &g, 32, &mut cues);
+        assert_eq!(w.answered(BoxAnswer::Yes(w.mbox.p1, w.mbox.p2)), Some(Up::Member(6, 1)));
+    }
+
     /// ○ goes round the columns with the selected member kept selected, and
     /// the member menu's commands go to the member shown: a kick of Zed,
     /// shown third, kicks Zed (id 1), not the member third by id (Bob).
@@ -1344,10 +1383,12 @@ mod tests {
         assert_eq!(w.order, [2, 3, 1], "amy, Bob, Zed");
         w.sel = 2;
         let words = |_: i32| String::new();
-        // the kick's box, then its yes: Zed
+        // ✕: Zed's menu; the kick's box, then its yes: Zed
+        w.key(&menus, &g, 3, &words, 134, true, 0, &mut cues);
+        assert!(w.menu.visible);
         assert_eq!(w.chose(0x0B05_1005, &g, 3, &words, 0, &mut cues), None);
         assert!(w.mbox_visible);
-        assert_eq!(w.answered(BoxAnswer::Yes(0x0B05_1005u32 as i32, 1), &g), Some(Up::Member(6, 1)));
+        assert_eq!(w.answered(BoxAnswer::Yes(0x0B05_1005u32 as i32, 1)), Some(Up::Member(6, 1)));
         assert_eq!(g.member(w.sel).map(|m| m.id), Some(3), "by id the third is Bob: the game's order would kick him");
         // Tell names the member shown
         assert_eq!(w.chose(0x0B05_1002, &g, 3, &words, 0, &mut cues), Some(Up::Tell("Zed".into())));

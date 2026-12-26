@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Guild and buddy menus keep their person
+
+- **Promote, demote, kick, message, mail and remove now act on the person whose menu you opened.** If the list changed
+  while the menu or its question was up (someone new joining, or logging in while sorted by Online), they could act on
+  whoever had moved into that row.
+
 ## 2026-12-26 · Town colours stay as you zoom the map
 
 - **A town keeps its colour when you zoom the map in close.** Where the map wrote the area's own name over the

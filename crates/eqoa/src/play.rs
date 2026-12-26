@@ -12895,8 +12895,8 @@ impl Play {
                     self.edit.set_text(&crate::ui::wide(&format!("/t {name} ")));
                 }
                 BuddyUp::Mail(name) => self.buddy_mail(name),
-                BuddyUp::Remove(n) => {
-                    if let Some(req) = self.buddies.remove(n) {
+                BuddyUp::Remove(id) => {
+                    if let Some(req) = self.buddies.remove_id(id) {
                         self.session.send(&req);
                     }
                 }
