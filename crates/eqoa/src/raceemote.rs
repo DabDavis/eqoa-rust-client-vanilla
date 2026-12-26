@@ -241,12 +241,15 @@ pub fn poses_of(model: u32) -> Option<[Pose; 4]> {
 /// <out.png> wave bow point cheer`). Their emotes alone: a form's moves, fall
 /// and swim stay the game's (`race_of` does not list them). The disc's two
 /// other golem bodies (the rusted iron golem 0x35D27E31, a stone golem
-/// 0xBF00816A) have no animation at all, statues: not listed.
+/// 0xBF00816A) have no animation at all, statues: not listed. The ratwere
+/// (petition 7149) is on the human's bone names too and carries them.
 pub const FORMS: &[u32] = &[
     0xEC6A_0604, // the clay golem (the Gingerbread Man's body, `toys::ice`)
     0x1432_8B36, // the stone golem (granite, night, thulite golems; golem workers)
     0xED39_70FB, // the iron golem (sturdy iron golems, golem statues)
     0xABCC_4DF2, // the strong iron golem
+    0xBFF3_143C, // the clay golem a glamour or an illusion puts on
+    0x82A6_9570, // the ratwere (Ratwere)
 ];
 
 /// The merfolk's skeleton (go-eqoa-server's race 32, the Mermaid, petition
