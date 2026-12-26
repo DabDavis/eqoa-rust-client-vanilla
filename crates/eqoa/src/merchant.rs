@@ -463,14 +463,15 @@ impl Merchant {
     fn sell(&mut self, view: &View, i: i32, n: i32, now: i64, out: &mut Vec<MerchantOut>) {
         let Some(it) = view.info.inv.items.get(i as usize) else { return };
         let w = |id: i32| crate::livewords::word(view.info.words, id, 0);
+        let name = lang::server(&it.item.name);
         let warn = if it.equip_slot != -1 {
-            Some(w(930).replacen("%S", &it.item.name, 1).replacen("%s", &it.item.name, 1))
+            Some(w(930).replacen("%S", &name, 1).replacen("%s", &name, 1))
         } else if it.quick_slot >= 0 {
-            Some(w(931).replacen("%S", &it.item.name, 1).replacen("%s", &it.item.name, 1))
+            Some(w(931).replacen("%S", &name, 1).replacen("%s", &name, 1))
         } else if it.item.no_trade > 0 {
             Some(w(932))
         } else if !crate::infotext::is_misc(it) {
-            Some(w(1842).replacen("%S", &it.item.name, 1).replacen("%s", &it.item.name, 1))
+            Some(w(1842).replacen("%S", &name, 1).replacen("%s", &name, 1))
         } else {
             None
         };
@@ -513,7 +514,7 @@ impl Merchant {
         let it = if self.mode == 1 { inv.get(sel as usize) } else { wares.get(sel as usize) };
         let Some(it) = it else { return };
         self.stats = if self.mode == 1 { view.info.inv_item(sel, 0) } else { view.info.merchant_item(it) };
-        self.desc = it.item.desc.clone();
+        self.desc = lang::server(&it.item.desc).into_owned();
         self.whole = view.info.inspect_item(it);
         self.price = if self.mode == 1 { sell_price(it, view.shop.sell_rate) } else { merchant_price(it, view.shop.buy_rate) };
         self.coin = view.coin;

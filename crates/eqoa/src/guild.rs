@@ -936,8 +936,8 @@ impl WndGuild {
                 legend.extend(sort);
             }
             None => {
-                legend.extend(wide(&format!("   |c{}: ", crate::wholist::SORT)));
-                legend.extend(word(self.sort.word()));
+                legend.extend(wide("   |c"));
+                legend.extend(wide(&lang::fill("Sort: {}", &[&String::from_utf16_lossy(&word(self.sort.word()))])));
             }
         }
         self.window.text(vui, r, &legend, 20, 13, black, 0);
@@ -985,7 +985,7 @@ impl WndGuild {
                 name.truncate(11);
                 name.extend(b"...");
             }
-            cell(r, &wide(&String::from_utf8_lossy(&name)), x[0], y, c);
+            lang::plain(|| cell(r, &wide(&String::from_utf8_lossy(&name)), x[0], y, c));
             let rank = RANK_WORDS.get(m.rank.clamp(0, 3) as usize).copied().unwrap_or(541);
             cell(r, &word(rank), x[1], y, c);
             // CLIENT `continue`s past a race or class it has no word for,

@@ -177,7 +177,8 @@ impl Alarm {
     /// only digits and ':' (so "H.MM", which the parse would take, is
     /// refused: word 1402), at most five characters: "H:MM" or minutes.
     pub fn command(&mut self, arg: &str, off: &str, now: i64, words: &dyn Fn(i32) -> String) -> Vec<AlarmOut> {
-        if arg.eq_ignore_ascii_case(off) {
+        // ("off" too where the word is another language's)
+        if arg.eq_ignore_ascii_case(off) || arg.eq_ignore_ascii_case("off") {
             return self.set(false, 0, 0, now, words);
         }
         if arg.chars().any(|c| (c as u32).wrapping_sub('0' as u32) as u16 > 10) {
@@ -268,6 +269,8 @@ mod tests {
         a.command("45", "Off", 0, &words);
         assert_eq!((a.hours, a.minutes), (0, 45));
         assert_eq!(a.command("off", "Off", 0, &words), vec![AlarmOut::Word(1202)]);
+        a.command("1", "Aus", 0, &words);
+        assert_eq!(a.command("off", "Aus", 0, &words), vec![AlarmOut::Word(1202)], "and in another language's client");
         assert!(!a.on);
     }
 

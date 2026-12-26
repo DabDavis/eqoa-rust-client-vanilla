@@ -903,7 +903,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, output: d.output, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, ..self }
         }
     }
 
@@ -2160,6 +2160,12 @@ pub struct ClientOptions {
     /// before the title, as ever). A page's Reload notice the same
     /// (`web/main.js`).
     pub update_notices: bool,
+    /// Language, one for every window: its code (`lang::LANGUAGES`), "en" the
+    /// game's own words. Taken as the client starts (`language::start`).
+    pub language: &'static str,
+    /// Auto Download, one for every window: a start in a language looks for
+    /// its file, or a newer one (`langpack::open`). Off, only a pick does.
+    pub language_auto: bool,
     /// Mipmaps: on, the textures' mip levels sampled as the GS samples them
     /// (`render::gs_lod_k`: the level by depth, blended), which is how the
     /// game is drawn; off, every texel off the base level, sharper and
@@ -2768,6 +2774,8 @@ impl Default for ClientOptions {
             vsync: true,
             shouts: true,
             update_notices: true,
+            language: "en",
+            language_auto: true,
             text: render::ui::TextFilter::Sharp,
             mipmaps: true,
             flora: SHARE_FULL,
@@ -3262,6 +3270,13 @@ impl ClientOptions {
         if !self.update_notices {
             s.push_str("update_notices=off\n");
         }
+        // Language only when not English
+        if self.language != "en" {
+            s.push_str(&format!("language={}\n", self.language));
+        }
+        if !self.language_auto {
+            s.push_str("language_auto=off\n");
+        }
         if self.text == render::ui::TextFilter::Smooth {
             s.push_str("text=smooth\n");
         }
@@ -3555,6 +3570,9 @@ impl ClientOptions {
                 ("shouts", "off") => c.shouts = false,
                 ("update_notices", "on") => c.update_notices = true,
                 ("update_notices", "off") => c.update_notices = false,
+                ("language", v) => c.language = lang::language(v).map_or("en", |l| l.code),
+                ("language_auto", "on") => c.language_auto = true,
+                ("language_auto", "off") => c.language_auto = false,
                 ("raid_list", "on") => c.raid_list = true,
                 ("raid_list", "off") => c.raid_list = false,
                 ("pet_effects", "on") => c.pet_effects = true,
@@ -4025,9 +4043,10 @@ impl ClientOptions {
 impl ClientOptions {
     /// A later window's own file (`client-<n>.opt`): the Extended page's rows,
     /// the lines the windows share (Controller Focus, Capture Controller,
-    /// Sound in Background, Update Notices) left to client.opt.
+    /// Sound in Background, Update Notices, Language, Auto Download) left to
+    /// client.opt.
     fn rows_text(self) -> String {
-        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
+        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, language: "en", language_auto: true, ..self }.to_text()
     }
 }
 
@@ -4043,7 +4062,7 @@ fn read_client() -> ClientOptions {
     let shared = read_shared();
     let me = place();
     match settings_read("client").or_else(|| store::read(&own_file("client", me)).filter(|_| me > 0)) {
-        Some(b) => ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, capture: shared.capture, background_sound: shared.background_sound, update_notices: shared.update_notices, ..ClientOptions::from_text(&String::from_utf8_lossy(&b)) },
+        Some(b) => ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, capture: shared.capture, background_sound: shared.background_sound, update_notices: shared.update_notices, language: shared.language, language_auto: shared.language_auto, ..ClientOptions::from_text(&String::from_utf8_lossy(&b)) },
         None => shared,
     }
 }
@@ -4210,13 +4229,15 @@ fn write_client(mine: ClientOptions) -> Result<(), String> {
     shared.capture = mine.capture;
     shared.background_sound = mine.background_sound;
     shared.update_notices = mine.update_notices;
+    shared.language = mine.language;
+    shared.language_auto = mine.language_auto;
     if me == 0 {
         store::write(CLIENT_FILE, ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, ..mine }.to_text().as_bytes())?;
     } else {
         store::write(&own_file("client", me), mine.rows_text().as_bytes())?;
         store::write(CLIENT_FILE, shared.to_text().as_bytes())?;
     }
-    FILE_SHARED.with(|f| f.set(Some((shared.capture, shared.background_sound, shared.update_notices))));
+    FILE_SHARED.with(|f| f.set(Some((shared.capture, shared.background_sound, shared.update_notices, shared.language, shared.language_auto))));
     settings_write("client", mine.rows_text().as_bytes())
 }
 
@@ -4237,8 +4258,9 @@ thread_local! {
     /// Whether this window is not the one in front (`set_in_back`, natively).
     static IN_BACK: Cell<bool> = const { Cell::new(false) };
     /// What the windows share as `client.opt` last had it (`look_shared`):
-    /// Capture Controller, Sound in Background and Update Notices.
-    static FILE_SHARED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
+    /// Capture Controller, Sound in Background, Update Notices, Language and
+    /// Auto Download.
+    static FILE_SHARED: Cell<Option<(bool, bool, bool, &'static str, bool)>> = const { Cell::new(None) };
 }
 
 /// The client's settings now: what this window kept (`read_client`), as the
@@ -4256,7 +4278,7 @@ fn kept_client() -> ClientOptions {
         _ => {
             let v = read_client();
             c.set(Some((me, v)));
-            FILE_SHARED.with(|f| f.set(Some((v.capture, v.background_sound, v.update_notices))));
+            FILE_SHARED.with(|f| f.set(Some((v.capture, v.background_sound, v.update_notices, v.language, v.language_auto))));
             v
         }
     })
@@ -5253,7 +5275,8 @@ pub fn toggle_dps_merc_rows() {
 }
 
 /// What the windows share as another window saved it (Capture Controller,
-/// Sound in Background, Update Notices): `client.opt`'s, each taken when it changed since
+/// Sound in Background, Update Notices, Language, Auto Download):
+/// `client.opt`'s, each taken when it changed since
 /// this window last looked (`multibox::seat`'s look, twice a second), so a
 /// change saved in one window reaches the others while they run; this
 /// window's own change, not saved yet, stands until then. The other settings
@@ -5261,7 +5284,7 @@ pub fn toggle_dps_merc_rows() {
 pub fn look_shared() {
     let Some(b) = store::read(CLIENT_FILE) else { return };
     let file = ClientOptions::from_text(&String::from_utf8_lossy(&b));
-    let kept = (file.capture, file.background_sound, file.update_notices);
+    let kept = (file.capture, file.background_sound, file.update_notices, file.language, file.language_auto);
     let _ = client();
     let Some(last) = FILE_SHARED.with(|f| f.replace(Some(kept))) else { return };
     let mut c = client();
@@ -5276,6 +5299,14 @@ pub fn look_shared() {
     if last.2 != kept.2 {
         c.update_notices = kept.2;
         crate::say(&format!("update: Update Notices {} (saved in another window)", if kept.2 { "on" } else { "off" }));
+    }
+    if last.3 != kept.3 {
+        c.language = kept.3;
+        crate::say(&format!("language: {} at the next start (saved in another window)", kept.3));
+    }
+    if last.4 != kept.4 {
+        c.language_auto = kept.4;
+        crate::say(&format!("language: Auto Download {} (saved in another window)", if kept.4 { "on" } else { "off" }));
     }
     if last != kept {
         set_client(c);
@@ -5459,6 +5490,17 @@ pub fn toggle_quest_helper() {
 /// Whether the game asks to restart into a newer build (Update Notices).
 pub fn update_notices() -> bool {
     client().update_notices
+}
+
+/// The language's code kept, the next start's (Language).
+pub fn language() -> &'static str {
+    client().language
+}
+
+/// Whether a start in a language downloads its file, or a newer one (Auto
+/// Download).
+pub fn language_auto() -> bool {
+    client().language_auto
 }
 
 /// Whether a long trip keeps the loading screen up a while (Loading
@@ -8210,6 +8252,42 @@ mod tests {
         set_place(Some(0));
         CLIENT.with(|c| c.set(None));
         assert!(update_notices(), "window 1 reads it back on");
+        testing::reset(false);
+    }
+
+    /// Language is every window's and this device's: in client.opt only when
+    /// not English, never in a later window's own file, in the settings a
+    /// server or a code carries (`transfer`) only as that device's own; a code
+    /// this client does not know is English.
+    #[test]
+    fn the_language_is_the_devices_and_every_windows() {
+        use crate::multibox::testing::set_place;
+        testing::reset(false);
+        assert_eq!(language(), "en");
+        assert!(!ClientOptions::default().to_text().contains("language"), "English writes nothing: the file as it was");
+        let de = ClientOptions { language: "de", ..Default::default() };
+        assert_eq!(ClientOptions::from_text(&de.to_text()), de);
+        assert_eq!(ClientOptions::from_text("language=pt-br").language, "pt-BR");
+        assert_eq!(ClientOptions::from_text("language=tlh").language, "en");
+        let off = ClientOptions { language_auto: false, ..de };
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+        assert!(!de.to_text().contains("language_auto") && !off.rows_text().contains("language"), "on writes nothing");
+        look_shared();
+        testing::put(CLIENT_FILE, de.to_text().as_bytes());
+        assert_eq!(language(), "en", "the control: before the next look");
+        look_shared();
+        assert_eq!((language(), language_auto()), ("de", true), "chosen in another window");
+        testing::put(CLIENT_FILE, off.to_text().as_bytes());
+        look_shared();
+        assert_eq!((language(), language_auto()), ("de", false), "and Auto Download");
+        assert!(!de.rows_text().contains("language"));
+        set_place(Some(1));
+        assert_eq!((language(), language_auto()), ("de", false), "window 2 reads the shared lines");
+        set_client(ClientOptions { language: "fr", ..client() });
+        assert!(save(&GameOptions::default()));
+        assert!(String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap().contains("language=fr\nlanguage_auto=off\n"));
+        assert!(!String::from_utf8(testing::kept("client-2.opt").unwrap()).unwrap().contains("language"));
+        set_place(Some(0));
         testing::reset(false);
     }
 

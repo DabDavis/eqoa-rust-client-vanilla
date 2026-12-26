@@ -22,7 +22,7 @@
 //! (`Vertical`).
 
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use crate::BufferInit;
@@ -614,9 +614,16 @@ impl Picture {
     /// `width` x `height` RGBA8.
     pub fn rgba(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Arc<Picture> {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let p = Picture::clear(device, width, height);
+        queue.write_texture(p.view.texture().as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
+        p
+    }
+
+    /// `width` x `height` clear texels, to be written over.
+    fn clear(device: &wgpu::Device, width: u32, height: u32) -> Arc<Picture> {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui"),
-            size,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -624,8 +631,14 @@ impl Picture {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(tex.as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
         Arc::new(Picture { view: tex.create_view(&Default::default()), device: device.clone() })
+    }
+
+    /// Part of an RGBA8 picture written over.
+    fn write(&self, queue: &wgpu::Queue, at: [u32; 2], size: [u32; 2], rgba: &[u8]) {
+        let to = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: at[0], y: at[1], z: 0 }, ..self.view.texture().as_image_copy() };
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) };
+        queue.write_texture(to, rgba, layout, wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
     }
 
     /// A texture pack's in the form it is kept in: its blocks as they are,
@@ -660,21 +673,189 @@ pub struct Font {
     pub tex: usize,
     pub height: u32,
     glyphs: HashMap<u16, (u32, [f32; 4])>,
+    /// The letters added as they were met (`Ui::add_letters`), once the
+    /// client has asked for them (`ask_letters`). None: the font as packed.
+    later: Option<Later>,
+}
+
+/// The most letters a font asks for at once (`Font::wanted`): the rest of what
+/// is drawn asks again next frame.
+const WANTED_MOST: usize = 256;
+/// A page of letters' width and height, and the most pages a font has: a
+/// megabyte each, some 600 Han characters, made as they are needed. All full,
+/// the oldest is used again. (A Chinese interface draws 1,400 of its own.)
+pub(crate) const PAGE: u32 = 512;
+pub(crate) const PAGES: usize = 8;
+
+/// What a font has beside its own atlas, which is never touched: letters on
+/// pages of their own.
+#[derive(Default)]
+pub(crate) struct Later {
+    /// each letter's page, width and texture rectangle
+    glyphs: HashMap<u16, (usize, u32, [f32; 4])>,
+    /// the pages (textures of the layer), the one being filled last
+    pages: Vec<Page>,
+    /// the font's own glyphs that a letter is to stand in for
+    instead: HashSet<u16>,
+    /// letters no font on the device has: drawn as the game draws them
+    none: HashSet<u16>,
+    /// letters met and not here yet
+    wanted: std::sync::Mutex<BTreeSet<u16>>,
+    /// how far on the next glyph starts after a letter not here yet: as wide
+    /// as the widest, so a line wrapped meanwhile still fits
+    square: u32,
+    letter: u32,
+}
+
+struct Page {
+    tex: usize,
+    x: u32,
+    y: u32,
+    codes: Vec<u16>,
+}
+
+impl Later {
+    /// The letter's page's texture, its width and its texture rectangle.
+    pub(crate) fn get(&self, code: u16) -> Option<(usize, u32, [f32; 4])> {
+        self.glyphs.get(&code).map(|&(page, width, uv)| (self.pages[page].tex, width, uv))
+    }
+
+    /// Whether a letter that is not here is still to come, and noted as
+    /// wanted: not one no font has, and one that is a letter at all.
+    /// (0xe000 to 0xf8ff are no one's letters, and a surrogate is half of one.)
+    pub(crate) fn want(&self, code: u16) -> bool {
+        let could = code >= 0xa0 && !(0xd800..0xf900).contains(&code) && !self.none.contains(&code);
+        if could && let Ok(mut w) = self.wanted.lock() && w.len() < WANTED_MOST {
+            w.insert(code);
+        }
+        could
+    }
+
+    pub(crate) fn wanted(&self) -> Vec<u16> {
+        self.wanted.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default().into_iter().collect()
+    }
+
+    pub(crate) fn no_letters(&mut self, codes: impl IntoIterator<Item = u16>) {
+        self.none.extend(codes);
+    }
+
+    /// Room for `g`, `h` tall, in its ring of clear texels, on the last page,
+    /// else on one more (`new` makes its texture), else on the oldest, wiped:
+    /// the texture, the ring's corner and size, and its texels. None for one
+    /// that is here, or is no glyph of this height.
+    pub(crate) fn place(&mut self, g: &esf::font::Glyph, h: u32, new: impl FnOnce() -> usize) -> Option<(usize, [u32; 2], [u32; 2], Vec<u8>)> {
+        let (w, rh) = (g.width as u32 + 2, h + 2);
+        if w > PAGE || rh > PAGE || self.glyphs.contains_key(&g.code) || g.rgba.len() != (g.width as u32 * h * 4) as usize {
+            return None;
+        }
+        if self.pages.last().is_none_or(|p| (if p.x + w > PAGE { p.y + rh } else { p.y }) + rh > PAGE) {
+            let mut page = if self.pages.len() < PAGES {
+                Page { tex: new(), x: 0, y: 0, codes: Vec::new() }
+            } else {
+                let p = self.pages.remove(0);
+                for c in &p.codes {
+                    self.glyphs.remove(c);
+                }
+                for v in self.glyphs.values_mut() {
+                    v.0 -= 1;
+                }
+                p
+            };
+            (page.x, page.y) = (0, 0);
+            page.codes.clear();
+            self.pages.push(page);
+        }
+        let at = self.pages.len() - 1;
+        let p = &mut self.pages[at];
+        if p.x + w > PAGE {
+            (p.x, p.y) = (0, p.y + rh);
+        }
+        // the glyph in its ring of clear texels, as in the font's own atlas
+        let (ringed, ph, _) = pack(&esf::font::Font { id: 0, height: h, glyphs: vec![g.clone()] }, w);
+        debug_assert_eq!(ph, rh);
+        let s = PAGE as f32;
+        let uv = [(p.x + 1) as f32 / s, (p.y + 1) as f32 / s, (p.x + 1 + g.width as u32) as f32 / s, (p.y + 1 + h) as f32 / s];
+        self.glyphs.insert(g.code, (at, g.width as u32, uv));
+        p.codes.push(g.code);
+        let corner = [p.x, p.y];
+        p.x += w;
+        Some((p.tex, corner, [w, rh], ringed))
+    }
+}
+
+/// Where a glyph is and how wide, and how far on the next one starts.
+struct Place {
+    /// None: a letter on its way, its room left clear
+    tex: Option<usize>,
+    uv: [f32; 4],
+    width: u32,
+    advance: u32,
+}
+
+/// Whether a character fills a square (Han, kana, Hangul, full width forms).
+fn square(c: u16) -> bool {
+    matches!(c, 0x1100..=0x11ff | 0x2e80..=0xa4cf | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef)
 }
 
 impl Font {
-    /// `FindChar`, with `'?'` for a character the font lacks.
-    fn find(&self, code: u16) -> Option<&(u32, [f32; 4])> {
-        self.glyphs.get(&code).or_else(|| self.glyphs.get(&(b'?' as u16)))
+    /// `FindChar`, with `'?'` for a character the font lacks; where the
+    /// client adds letters (`later`), one that may come is noted as wanted and
+    /// its room left clear meanwhile, as wide as the widest.
+    fn find(&self, code: u16) -> Option<Place> {
+        let own = |c: u16| self.glyphs.get(&c).map(|&(width, uv)| Place { tex: Some(self.tex), uv, width, advance: width });
+        let Some(l) = &self.later else { return own(code).or_else(|| own(b'?' as u16)) };
+        if let Some((tex, width, uv)) = l.get(code) {
+            return Some(Place { tex: Some(tex), uv, width, advance: width });
+        }
+        if let Some(have) = own(code) {
+            if l.instead.contains(&code) {
+                l.want(code);
+            }
+            return Some(have);
+        }
+        let p = own(b'?' as u16)?;
+        if !l.want(code) {
+            return Some(p);
+        }
+        Some(Place { tex: None, advance: p.advance.max(if square(code) { l.square } else { l.letter }), ..p })
+    }
+
+    /// From now on a letter the font lacks is noted as it is met (`wanted`)
+    /// for the client to add (`Ui::add_letters`), and so is one of `instead`,
+    /// which the font has in another language's shape.
+    pub fn ask_letters(&mut self, instead: HashSet<u16>) {
+        let w = |c: char, or: u32| self.glyphs.get(&(c as u16)).map_or(or, |g| g.0);
+        self.later = Some(Later { instead, square: w('\u{56fd}', self.height), letter: w('m', self.height / 2), ..Default::default() });
+    }
+
+    /// Whether `ask_letters` was called.
+    pub fn asks(&self) -> bool {
+        self.later.is_some()
+    }
+
+    /// The letters met since the last call that are not here, and not known
+    /// to be nowhere.
+    pub fn wanted(&self) -> Vec<u16> {
+        self.later.as_ref().map(Later::wanted).unwrap_or_default()
+    }
+
+    /// No font on the device has these: not asked for again.
+    pub fn no_letters(&mut self, codes: impl IntoIterator<Item = u16>) {
+        if let Some(l) = &mut self.later {
+            l.no_letters(codes);
+        }
     }
 
     /// `VIRFont::GetStringWidth(s, 1)`: each glyph's width plus one; -1
     /// when even `'?'` is missing.
+    /// (Of `s` in the player's language, as it is drawn: `lang`.)
     pub fn string_width(&self, s: &[u16]) -> i32 {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let mut w = 0;
         for &c in s {
             let Some(g) = self.find(c) else { return -1 };
-            w += g.0 as i32 + 1;
+            w += g.advance as i32 + 1;
         }
         w
     }
@@ -733,8 +914,9 @@ pub struct Ui {
     retire: crate::Retire,
 }
 
-/// The layers made so far (`Ui::serial`).
-static LAYERS: AtomicU64 = AtomicU64::new(0);
+/// The layers made so far (`Ui::serial`), the name plates' (`text::Text`)
+/// among them.
+pub(crate) static LAYERS: AtomicU64 = AtomicU64::new(0);
 
 impl Ui {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, depth: wgpu::TextureFormat) -> Self {
@@ -974,31 +1156,51 @@ impl Ui {
     pub fn add_font(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, font: &esf::font::Font) -> usize {
         let (atlas, ah, glyphs) = pack(font, 2048);
         let tex = self.add_texture_as(device, queue, (2048, ah), 2048, ah, &atlas, true);
-        self.fonts.push(Font { tex, height: font.height, glyphs });
+        self.fonts.push(Font { tex, height: font.height, glyphs, later: None });
         self.fonts.len() - 1
+    }
+
+    /// Letters for a font that asked for them (`Font::ask_letters`), its
+    /// height tall, onto its pages; the font's own atlas stays as it is.
+    pub fn add_letters(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, font: usize, letters: &[esf::font::Glyph]) {
+        let Some(h) = self.fonts.get(font).filter(|f| f.asks()).map(|f| f.height) else { return };
+        let Some(mut l) = self.fonts[font].later.take() else { return };
+        for g in letters {
+            let new = || self.add_picture_as(device, (PAGE, PAGE), Picture::clear(device, PAGE, PAGE), true);
+            if let Some((tex, at, size, ringed)) = l.place(g, h, new) {
+                self.textures[tex]._picture.write(queue, at, size, &ringed);
+            }
+        }
+        self.fonts[font].later = Some(l);
     }
 
     /// `VIRaster::DrawString`: the glyphs from (x, y), each its width, one
     /// pixel apart, alpha-blended in `color` (`'?'` for a character the
     /// font lacks; nothing when it lacks that too).
+    /// In the player's language, looked up whole (`lang`): what is wrapped or
+    /// cut before it gets here is looked up there.
     pub fn text(&mut self, font: usize, x: i32, y: i32, color: [f32; 4], s: &[u16]) {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let f = &self.fonts[font];
-        let (tex, h) = (f.tex, f.height as f32);
+        let h = f.height as f32;
         let mut x0 = x as f32;
         let y0 = y as f32;
         let mut quads = Vec::new();
         for &c in s {
-            let Some(&(w, uv)) = f.find(c) else { return };
-            let x1 = x0 + w as f32;
+            let Some(Place { tex, uv, width, advance }) = f.find(c) else { return };
+            let x1 = x0 + width as f32;
+            let from = x0;
+            x0 += advance as f32 + 1.0;
+            let Some(tex) = tex else { continue };
             quads.push(Quad {
                 tex,
                 blend: 3,
-                pos: [[x0, y0], [x1, y0], [x1, y0 + h], [x0, y0 + h]],
+                pos: [[from, y0], [x1, y0], [x1, y0 + h], [from, y0 + h]],
                 uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
                 color,
                 clip: None,
             });
-            x0 = x1 + 1.0;
         }
         for q in quads {
             self.push(q);
@@ -1016,23 +1218,29 @@ impl Ui {
     /// `text_scaled`'s quads, at frame point (x, y) as given: not placed,
     /// cut or pushed (for what floats over the world, `push_whole`'s kind);
     /// none when the font lacks even `'?'`.
+    /// In the player's language, as `text`.
     pub fn text_quads(&self, font: usize, x: f32, y: f32, scale: f32, color: [f32; 4], s: &[u16]) -> Vec<Quad> {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let f = &self.fonts[font];
-        let (tex, h) = (f.tex, f.height as f32 * scale);
+        let h = f.height as f32 * scale;
         let mut x0 = x;
         let mut quads = Vec::new();
         for &c in s {
-            let Some(&(w, uv)) = f.find(c) else { return Vec::new() };
-            let x1 = x0 + w as f32 * scale;
-            quads.push(Quad {
-                tex,
-                blend: 3,
-                pos: [[x0, y], [x1, y], [x1, y + h], [x0, y + h]],
-                uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
-                color,
-                clip: None,
-            });
-            x0 = x1 + scale;
+            let Some(Place { tex, uv, width, advance }) = f.find(c) else { return Vec::new() };
+            let x1 = x0 + width as f32 * scale;
+            if let Some(tex) = tex {
+                quads.push(Quad {
+                    tex,
+                    blend: 3,
+                    pos: [[x0, y], [x1, y], [x1, y + h], [x0, y + h]],
+                    uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
+                    color,
+                    clip: None,
+                });
+            }
+            // (added as it always was where nothing is missing, float for float)
+            x0 = if advance == width { x1 } else { x0 + advance as f32 * scale } + scale;
         }
         quads
     }

@@ -342,7 +342,7 @@ impl SpellBook {
         let Some(a) = self.rows.get(self.sel.max(0) as usize).filter(|_| self.sel >= 0).and_then(|r| abilities.get(&r.id)) else { return };
         self.text = wide(&ability_header(vui, a));
         self.desc = wide(&a.desc);
-        self.whole = format!("{}\n \n{}", a.name, a.desc);
+        self.whole = format!("{}\n \n{}", lang::server(&a.name), a.desc);
     }
 
     /// A key, down or up (the game's codes): the popup's while it is up;
@@ -882,7 +882,7 @@ impl SpellBook {
             p[1] += 39;
         }
         for &(id, slot, _) in &self.slots.clone() {
-            let name = abilities.get(&id).map_or_else(Vec::new, |a| wide(&a.name));
+            let name = abilities.get(&id).map_or_else(Vec::new, |a| wide(&lang::server(&a.name)));
             if slot < 5 {
                 let lit = self.mode == 2 && slot == self.slot as i64;
                 let c = if lit { [1.0, 1.0, 0.0, 1.0] } else { [1.0; 4] };
@@ -932,7 +932,7 @@ impl SpellBook {
             }
         }
         for &(id, slot, _) in &self.slots.clone() {
-            let name = abilities.get(&id).map_or_else(Vec::new, |a| wide(&a.name));
+            let name = abilities.get(&id).map_or_else(Vec::new, |a| wide(&lang::server(&a.name)));
             if (first as i64..(first + 10).min(count) as i64).contains(&slot) {
                 let lit = self.mode == 2 && slot == self.slot as i64;
                 let c = if lit { [1.0, 1.0, 0.0, 1.0] } else { [1.0; 4] };
@@ -976,7 +976,7 @@ const BOTTOM_RAIL: i32 = 315;
 /// target, cast and recast times, power, weapon, level, range and parts.
 pub(crate) fn ability_header(vui: &Vui, a: &Ability) -> String {
     let word = |id: i32| vui.words.get(id, vui.language).to_string();
-    let mut s = format!("{}\n", a.name);
+    let mut s = format!("{}\n", lang::server(&a.name));
     // AddScope
     let scope = TARGET_WORDS.iter().rev().find(|t| t.1 == a.scope).map_or_else(|| a.scope.to_string(), |t| word(t.0));
     s += &format!("{}: {scope} ", word(465));
@@ -1023,7 +1023,8 @@ const TIP_WRAP: i32 = 300;
 pub(crate) fn draw_ability_tip(vui: &Vui, r: &mut dyn Raster, a: &Ability, cell: [f32; 4], screen: [f32; 4]) {
     let header = ability_header(vui, a);
     let head = wrap(vui, r, header.trim_end(), TIP_WRAP);
-    let desc = if a.desc.trim().is_empty() { Vec::new() } else { wrap(vui, r, a.desc.trim_end(), TIP_WRAP) };
+    let desc = if a.desc.trim().is_empty() { Vec::new() } else { wrap(vui, r, &lang::server(a.desc.trim_end()), TIP_WRAP) };
+    let _keep = lang::keep(); // the lines are the translation's already
     let fh = vui.font_height(r);
     let gap = if desc.is_empty() { 0 } else { fh / 2 };
     let w = head.iter().chain(&desc).map(|l| vui.string_width(r, l)).max().unwrap_or(0) + 20;
@@ -1050,6 +1051,11 @@ pub(crate) fn draw_ability_tip(vui: &Vui, r: &mut dyn Raster, a: &Ability, cell:
 fn wrap(vui: &Vui, r: &dyn Raster, text: &str, w: i32) -> Vec<Vec<u16>> {
     let mut lines = Vec::new();
     for part in text.split('\n') {
+        if let Some(rows) = crate::language::wrap(part, w, |s| vui.string_width(r, &wide(s))) {
+            // (an empty part is a line too)
+            lines.extend(if rows.is_empty() { vec![Vec::new()] } else { rows.iter().map(|l| wide(l)).collect() });
+            continue;
+        }
         let mut line = String::new();
         for word in part.split_whitespace() {
             let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };

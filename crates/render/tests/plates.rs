@@ -172,3 +172,38 @@ fn a_plates_edge_columns_keep_their_width() {
     assert_ne!(smooth, sharp, "the control: Smooth mixes across whole texels");
     render::ui::set_text_filter(render::ui::TextFilter::Sharp);
 }
+
+/// Letters the font lacks go on pages of their own once they are asked for,
+/// each plate over the one before it whichever picture its letters are on. The
+/// controls: not asked for, such a letter is left out and nothing is noted;
+/// the font's own letter is drawn the same, pixel for pixel, either way.
+#[test]
+fn letters_the_plates_font_lacks() {
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    let glyph = |c: char, grey: u8| esf::font::Glyph { code: c as u16, width: 8, rgba: [grey, grey, grey, 255].repeat(64) };
+    r.set_font(&g.device, &g.queue, &esf::font::Font { id: 1, height: 8, glyphs: vec![glyph('A', 255)] });
+    let (size, mid) = (448, (224, 224));
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    let plate = |text: &str, color| Label { at: [0.0, 0.0, 0.5], color, text: text.into(), size: 1.0 };
+    let clear = [CLEAR.x * 255.0, CLEAR.y * 255.0, CLEAR.z * 255.0];
+    let mut at = |r: &mut Renderer, plates: Vec<Label>| {
+        r.text.as_mut().unwrap().plates = plates;
+        pixel(&g, r, size, mid, &[])
+    };
+    let han = '\u{4e00}';
+    let t = r.text.as_mut().unwrap();
+    t.add_letters(&g.device, &g.queue, &[glyph(han, 128)]);
+    assert_eq!((t.ready("A"), t.ready("\u{4e00}"), t.wanted().len(), t.width("\u{4e00}")), (true, false, 0, 0), "not asked");
+    close(at(&mut r, vec![plate("\u{4e00}", red)]), clear, "left out");
+    let before = at(&mut r, vec![plate("A", blue)]);
+    let t = r.text.as_mut().unwrap();
+    t.ask_letters();
+    assert_eq!((t.ready("A\u{4e00}"), t.wanted(), t.wanted()), (false, vec![0x4e00], vec![]));
+    t.add_letters(&g.device, &g.queue, &[glyph(han, 128)]);
+    assert_eq!((t.ready("A\u{4e00}"), t.width("\u{4e00}")), (true, 9));
+    assert_eq!(at(&mut r, vec![plate("A", blue)]), before);
+    close(at(&mut r, vec![plate("\u{4e00}", red)]), [128.0, 0.0, 0.0], "on its page");
+    close(at(&mut r, vec![plate("A", blue), plate("\u{4e00}", red)]), [128.0, 0.0, 0.0], "the last over the first");
+    close(at(&mut r, vec![plate("\u{4e00}", red), plate("A", blue)]), [0.0, 0.0, 255.0], "and the other way");
+}

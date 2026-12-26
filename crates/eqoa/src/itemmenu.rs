@@ -799,7 +799,7 @@ impl ItemMenu {
         } else {
             self.second_item_slots.as_ref().and_then(|assigned| assigned.get(self.slot as usize - slots).copied().flatten())
         };
-        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| item.item.name.clone());
+        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| lang::server(&item.item.name).into_owned());
     }
 
     /// The live client's `ChangeGearSlot` (0x013746F8): the set chosen, 0-3.
@@ -890,7 +890,7 @@ impl ItemMenu {
             return;
         };
         let w = |id: i32| crate::livewords::word(&vui.words, id, vui.language);
-        let name = &it.item.name;
+        let name = &*lang::server(&it.item.name);
         let text = if it.equip_slot != -1 {
             w(916).replacen("%s", name, 1).replacen("%S", name, 1)
         } else if it.quick_slot >= 0 {

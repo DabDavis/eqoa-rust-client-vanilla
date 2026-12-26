@@ -53,6 +53,9 @@ const HINT_RIGHT: i32 = 262;
 /// `text` in lines no wider than `width` by `measure`, broken at spaces (a
 /// word wider than the width alone on its line).
 fn wrap(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
+    if let Some(rows) = crate::language::wrap(text, width, measure) {
+        return rows;
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -250,7 +253,7 @@ impl ReviewPage {
             self.hits.push(cross, CROSS);
             // the name, race, class and stats, in the font's black
             let mut tp = [60, 96];
-            r.draw_string(tp, black, &vi::ui::wide(&form.name));
+            lang::plain(|| r.draw_string(tp, black, &vi::ui::wide(&form.name)));
             tp[1] += 19;
             r.draw_string(tp, black, &tables::race_name(vui, form.race));
             tp[1] += 19;
@@ -296,7 +299,7 @@ impl ReviewPage {
             if let Some(h) = hint {
                 at[1] += 3;
                 for line in wrap(h, HINT_RIGHT - at[0], &|t| r.string_width(&vi::ui::wide(t))).iter().take(3) {
-                    r.draw_string(at, grey, &vi::ui::wide(line));
+                    lang::plain(|| r.draw_string(at, grey, &vi::ui::wide(line)));
                     at[1] += 16;
                 }
             }

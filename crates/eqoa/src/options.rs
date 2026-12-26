@@ -682,7 +682,7 @@ fn search_lines(results: &[(usize, i32)]) -> Vec<String> {
     if results.is_empty() {
         return vec!["Nothing matches: try other words".to_string()];
     }
-    let mut out: Vec<String> = results.iter().take(SEARCH_MOST).map(|&(c, i)| format!("{} - {}", label_of(i), category(c).name)).collect();
+    let mut out: Vec<String> = results.iter().take(SEARCH_MOST).map(|&(c, i)| format!("{} - {}", lang::text(label_of(i)), lang::text(category(c).name))).collect();
     if results.len() > SEARCH_MOST {
         out.push(format!("{} more: add a word", results.len() - SEARCH_MOST));
     }
@@ -722,7 +722,7 @@ impl WndOptions {
         self.search.sel = 0;
         self.search.open = true;
         let lines = search_lines(&self.search.results).len();
-        Self::extended_window(vui, r, &self.window, &mut self.search.window, 440, lines, &format!("{SEARCH}: {q}"));
+        Self::extended_window(vui, r, &self.window, &mut self.search.window, 440, lines, &format!("{}: {q}", lang::text(SEARCH)));
     }
 
     /// Row `item` of page `c` opened as the folders would open it: its
@@ -1289,6 +1289,17 @@ impl WndOptions {
                     SHOW_FPS => c.show_fps = !c.show_fps,
                     // Update Notices (`update::asks`)
                     29 => c.update_notices = !c.update_notices,
+                    // Language (`language`): the words read at the next start,
+                    // their file downloaded now if it is not here (`langpack`)
+                    LANGUAGE => match crate::language::step(c.language, d) {
+                        Some(l) => {
+                            c.language = l;
+                            crate::langpack::pick(l);
+                        }
+                        None => cues.push(9),
+                    },
+                    // Auto Download (`langpack::open`)
+                    LANGUAGE_AUTO => c.language_auto = !c.language_auto,
                     // Overlapping Names: the plates kept from the next
                     // frame (`play::labels`)
                     34 => c.overlapping_names = !c.overlapping_names,
@@ -2666,6 +2677,10 @@ impl WndOptions {
             self.armed = None;
         }
         let labels: Vec<Vec<u16>> = cat.items.iter().map(|&i| {
+            // ("Track" is also the quest journal's, to follow a quest)
+            if i == MUSIC_TRACK && lang::on() {
+                return wide(&lang::text("Music track"));
+            }
             wide(if i == 22 && crate::settings::pc_mode() { "Spell Bar Rows" } else { label_of(i) })
         }).collect();
         let values: Vec<Option<Vec<u16>>> = cat.items.iter().map(|&i| transfer_row(i).map_or_else(|| value_text(vui, i), |row| Some(wide(&self.transfer.value(row))))).collect();
@@ -2815,6 +2830,7 @@ impl WndOptions {
             Note::ColorVision => Some("Auto follows mode or contrast".to_string()),
             Note::CustomColors => Some("Editing enables Custom".to_string()),
             Note::None => None,
+            Note::Language => Some(crate::language::note(crate::settings::language())),
             Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
         }
     }
@@ -3142,6 +3158,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (26, "VSync"),
     (27, "Name Distance"),
     (29, "Update Notices"),
+    (LANGUAGE, "Language"),
+    (LANGUAGE_AUTO, "Auto Download"),
     (30, "Text Filter"),
     (32, "Playback Device"),
     (33, "Display Mode"),
@@ -3533,6 +3551,12 @@ pub(crate) const DARK_PLACES: i32 = 406;
 pub(crate) const DPS_COLUMNS: i32 = 272;
 pub(crate) const DPS_SORT: i32 = 273;
 const SHOW_FPS: i32 = 274;
+/// Language's item (Extended > System > Language, 2026-12-25). 520, clear of
+/// the numbers open branches take.
+pub(crate) const LANGUAGE: i32 = 520;
+/// Auto Download's, under it: a language's file, and newer ones, fetched by a
+/// start in it (jibrish, 2026-12-26).
+pub(crate) const LANGUAGE_AUTO: i32 = 521;
 /// Own Name Plate's item (Heirloom petition 3081), with Name Plates' rows.
 /// 291, not the next free, as Damage Taken's 290 (`numcolor::TAKEN_ITEM`).
 const OWN_PLATE: i32 = 291;
@@ -3608,7 +3632,7 @@ const PRESET_PAGE: &str = "Preset";
 /// The Preset page's entry in the Graphics menu and its title: "Graphics:"
 /// and the preset `c`'s rows are ("Graphics: High"), Custom when none.
 fn preset_label(c: &ClientOptions) -> String {
-    format!("{}: {}", F_GRAPHICS[0], crate::presets::Preset::of(c).map_or("Custom", |p| p.name()))
+    format!("{}: {}", lang::text(F_GRAPHICS[0]), lang::text(crate::presets::Preset::of(c).map_or("Custom", |p| p.name())))
 }
 
 /// The preset a Preset row puts on.
@@ -3763,6 +3787,8 @@ const SLOW_UNFOCUSED: i32 = 82;
 /// What a category's page says beside its Back legend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
+    /// that the language chosen is the next start's (`language::note`)
+    Language,
     ColorVision,
     CustomColors,
     None,
@@ -3856,7 +3882,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 48] = [
+const ALL_CATEGORIES: [Category; 49] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3937,6 +3963,8 @@ const ALL_CATEGORIES: [Category; 48] = [
     Category { name: "Touch Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, folder: F_TOUCH },
     // System: the client itself, what is kept and shared, several windows
     Category { name: "Updates & Loading", items: &[29, 38, 84], note: Note::None, folder: F_SYSTEM },
+    // the words' language, taken at the next start
+    Category { name: "Language", items: &[LANGUAGE, LANGUAGE_AUTO], note: Note::Language, folder: F_SYSTEM },
     // what is kept and shared, Settings Transfer's rows (`acctsettings`) after
     // the two that were here
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
@@ -4078,7 +4106,7 @@ fn entry_names(es: &[Entry]) -> Vec<String> {
             // the Preset page's: the preset the rows are now
             Entry::Page(_) if e.name() == PRESET_PAGE => preset_label(&crate::settings::client()),
             Entry::Page(_) => e.name().to_string(),
-            Entry::Folder(f) => format!("{f} >"),
+            Entry::Folder(f) => format!("{} >", lang::text(f)),
         })
         .collect()
 }
@@ -4092,6 +4120,32 @@ fn lone(path: &[&str]) -> Option<usize> {
     }
 }
 
+/// Every page of Extended as the menus have it: its name, its rows, and the
+/// entry to press in each menu down to it (for a picture of each).
+#[cfg(test)]
+pub(crate) fn testing_pages() -> Vec<(&'static str, usize, Vec<usize>)> {
+    let mut out = Vec::new();
+    for (g, f) in top_folders().into_iter().enumerate() {
+        if let Some(c) = lone(&[f]) {
+            out.push((CATEGORIES[c].name, category(c).items.len(), vec![g]));
+            continue;
+        }
+        for (k, e) in entries(&[f]).into_iter().enumerate() {
+            match e {
+                Entry::Page(c) => out.push((CATEGORIES[c].name, category(c).items.len(), vec![g, k])),
+                Entry::Folder(i) => {
+                    for (n, e) in entries(&[f, i]).into_iter().enumerate() {
+                        if let Entry::Page(c) = e {
+                            out.push((CATEGORIES[c].name, category(c).items.len(), vec![g, k, n]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A row's place as a player reads it: "Extended > Combat > DPS Meter", the
 /// folders and the page that list it (both interfaces' rows); "Options >
 /// Sound" for the client's rows on the game's Sound page (`SOUND_ROWS`); none
@@ -4099,17 +4153,17 @@ fn lone(path: &[&str]) -> Option<usize> {
 /// moved is never named where it was.
 pub(crate) fn path_of(item: i32) -> Option<String> {
     if SOUND_ROWS.contains(&item) {
-        return Some(format!("Options > {}", SOUND_PAGE));
+        return Some(format!("{} > {}", lang::text("Options"), lang::text(SOUND_PAGE)));
     }
     let c = CATEGORIES.iter().find(|c| c.items.contains(&item))?;
-    Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).collect::<Vec<_>>().join(" > "))
+    Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).map(lang::text).collect::<Vec<_>>().join(" > "))
 }
 
 /// A window's title naming where it is: a folder's own name, or the folder it
 /// is in and its name ("Combat > Damage Numbers").
 fn titled(path: &[&str], name: &str) -> String {
     match path.last() {
-        Some(p) => format!("{p} > {name}"),
+        Some(p) => format!("{} > {}", lang::text(p), lang::text(name)),
         None => name.to_string(),
     }
 }
@@ -4320,6 +4374,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         26 => on_off(crate::settings::vsync()),
         SHOW_FPS => on_off(c.show_fps),
         29 => on_off(c.update_notices),
+        LANGUAGE => wide(lang::language(c.language).map_or("English", |l| l.name)),
+        LANGUAGE_AUTO => on_off(c.language_auto),
         41 => on_off(c.map),
         TOWN_MAP => on_off(c.town_map),
         MAP_HD => on_off(c.map_hd),
@@ -5189,6 +5245,42 @@ mod tests {
         assert_eq!(volume_step(f(0.0), 1).0, 0.01);
         assert_eq!(volume_step(f(0.01), -1).0, 0.0);
         assert_eq!(volume_step(f(0.95), 1), F::ONE, "no further than 1");
+    }
+
+    /// Language: a page of its own under System, its value the language's own
+    /// name, the change the next start's, as its note says in the room there
+    /// is. Every language is there with no file of any on the device
+    /// (`langpack` fetches one that is picked; a unit test asks for nothing).
+    #[test]
+    fn language_under_system() {
+        use crate::pointer::testing::vui;
+        use crate::settings::{self, ClientOptions};
+        settings::testing::reset(false);
+        assert_eq!(path_of(LANGUAGE).as_deref(), Some("Extended > System > Language"));
+        assert_eq!(value_text(&vui(), LANGUAGE), Some(wide("English")));
+        let c = CATEGORIES.iter().position(|c| c.items.contains(&LANGUAGE)).unwrap();
+        let mut w = WndOptions { page: 3, cat: Some(c), item: LANGUAGE, ..Default::default() };
+        assert!(w.page_note(c).is_some_and(|n| n.chars().count() <= 30));
+        let mut cues = Vec::new();
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert_eq!((settings::language(), cues.contains(&9)), ("es", false));
+        let mut round = vec!["en", "es"];
+        while settings::language() != "en" {
+            w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+            round.push(settings::language());
+            assert!(w.page_note(c).is_some_and(|n| n.chars().count() <= 30));
+        }
+        assert_eq!(round, ["en", "es", "pt-BR", "fr", "de", "ru", "ja", "ko", "zh-CN", "pl", "tr", "en"]);
+        assert!(!lang::on(), "nothing changes until the next start");
+        settings::set_client(ClientOptions { language: "de", ..settings::client() });
+        assert_eq!(value_text(&vui(), LANGUAGE), Some(wide("Deutsch")));
+        assert!(settings::language_auto() && value_text(&vui(), LANGUAGE_AUTO).is_some());
+        w.row = 1;
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert_eq!((settings::language_auto(), settings::language()), (false, "de"));
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert!(settings::language_auto(), "and back: two values");
+        settings::testing::reset(false);
     }
 
     /// Show FPS (jibrish, 2026-12-08: "make sure the option to turn on show
@@ -7156,6 +7248,20 @@ mod tests {
         assert!(w.back(&mut cues), "and the menu closes");
     }
 
+    /// Extended's names put together from two are each translated where they
+    /// are joined, a chosen row lit between its glyphs among them. The
+    /// control: joined first, "Combat > DPS Meter" and "Graphics: Custom" are
+    /// nothing the pack has.
+    #[test]
+    fn joined_names_are_translated_in_parts() {
+        let _l = lang::testing("xx", "u\tGraphics\tGrafik\nu\tCustom\tEigene\nu\tCombat\tKampf\nu\tDPS Meter\tDPS-Anzeige\nu\tDamage Numbers\tSchaden\nu\tExtended\tErweitert\n");
+        assert_eq!((&*lang::text("Combat > DPS Meter"), &*lang::text("Graphics: Custom")), ("Combat > DPS Meter", "Graphics: Custom"), "the control");
+        assert_eq!(titled(&["Combat"], "DPS Meter"), "Kampf > DPS-Anzeige");
+        assert_eq!(entry_names(&[Entry::Page(0), Entry::Folder("Damage Numbers")]), ["Grafik: Eigene", "Schaden >"]);
+        assert_eq!(lang::text("|qGraphics|w"), "|qGrafik|w");
+        assert_eq!(path_of(70).as_deref(), Some("Erweitert > Kampf > DPS-Anzeige"));
+    }
+
     /// No folder of this tree is a single page (`lone` would open it with
     /// its folder), titles name the folder a page is in, and a folder in a
     /// folder is marked as one.
@@ -7302,6 +7408,7 @@ mod tests {
                 of(&["System"]),
                 vec![
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
+                    ("Language", vec!["Language", "Auto Download"]),
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     ("Performance", vec!["Show FPS"]),
@@ -7844,6 +7951,7 @@ mod tests {
             ("Saving & Sharing", Note::Shortcuts),
             ("Preset", Note::Preset),
             ("World", Note::World),
+            ("Language", Note::Language),
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
         ] {
@@ -7852,7 +7960,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 28 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 29 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

@@ -932,7 +932,7 @@ impl Request {
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 863))), 40, 3, c(self.sel == 1), 0);
         self.window.text_box(vui, r, &self.subcategory, 140, 3, w - 180, 1, c(false), 6);
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 522))), 40, 5, c(self.sel == 2), 0);
-        self.window.text_box(vui, r, &self.text, 140, 5, w - 180, 5, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.text, 140, 5, w - 180, 5, c(false), 6));
         self.window.text(vui, r, &wide(&word(vui, 218)), 40, 11, c(self.sel == 3), 0);
         let picking = self.picking || self.picking_sub;
         let legend = if picking { format!("|-|x{}   |-|t{}", word(vui, 212), word(vui, 161)) } else { format!("|x{}   |t{}", word(vui, 212), word(vui, 161)) };
@@ -1324,7 +1324,7 @@ impl Read {
                 String::from_utf16_lossy(&self.text)
             );
             self.full = wide(&s).into_iter().take(8703).collect();
-            let mut measure = |s: &[u16]| vui.string_width(r, s);
+            let mut measure = |s: &[u16]| lang::plain(|| vui.string_width(r, s));
             let n = self.full.len();
             self.lines = wrap(&mut self.full, 8704.min(n + 1), 1024, w - 90, &mut measure);
             self.rows = self.lines.len() as i32;
@@ -1337,7 +1337,7 @@ impl Read {
             for i in 0..8 {
                 if let Some(l) = self.lines.get((i + self.top) as usize) {
                     let row = &self.full[l.start..l.start + l.len];
-                    self.window.text_box(vui, r, row, 40, i + 1, w - 80, 1, UI_COLORS[0], 0);
+                    lang::plain(|| self.window.text_box(vui, r, row, 40, i + 1, w - 80, 1, UI_COLORS[0], 0));
                 }
             }
         }

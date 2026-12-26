@@ -633,16 +633,16 @@ impl MacrosPage {
                 let mut note = format!("Macro {}: {}.", m + 1, binds::chord_text(&c.parts));
                 for &(g, f) in &t.fields {
                     if let Some(r) = binds::ROWS.iter().position(|r| r.pad == binds::Pad::Button(1u16 << f)) {
-                        note.push_str(&format!(" {} has no button now.", bindpage::label(vui, r)));
+                        note.push_str(&lang::text(&format!(" {} has no button now.", bindpage::label(vui, r))));
                     } else {
-                        note.push_str(&format!(" {} is no game's button now.", binds::glyph(g)));
+                        note.push_str(&lang::text(&format!(" {} is no game's button now.", binds::glyph(g))));
                     }
                 }
                 for &(_, r) in &t.rows {
-                    note.push_str(&format!(" {} has no button now.", bindpage::label(vui, r)));
+                    note.push_str(&lang::text(&format!(" {} has no button now.", bindpage::label(vui, r))));
                 }
                 for (k, r) in &t.keys {
-                    note.push_str(&format!(" {} has no key now: {} is the macro's (the Controls page gives it another).", bindpage::label(vui, *r), binds::display(k)));
+                    note.push_str(&lang::text(&format!(" {} has no key now: {} is the macro's (the Controls page gives it another).", bindpage::label(vui, *r), binds::display(k))));
                 }
                 note.push_str(&freed_note(&t.freed));
                 crate::settings::set_binds(b);
@@ -984,7 +984,7 @@ fn freed_note(freed: &[u8]) -> String {
         return String::new();
     }
     let g: Vec<&str> = freed.iter().map(|&b| binds::glyph(b)).collect();
-    format!(" {} the game's again.", if g.len() == 1 { format!("{} is", g[0]) } else { format!("{} are", g.join(" ")) })
+    format!(" {}", lang::text(&if g.len() == 1 { format!("{} is the game's again.", g[0]) } else { format!("{} are the game's again.", g.join(" ")) }))
 }
 
 /// A setting stepped by `d` within `lo..=hi`: whether it moved.

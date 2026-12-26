@@ -725,14 +725,14 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
                 }
                 let verb = if s.kind == Kind::Show { "Show to" } else { "Give to" };
                 goals.push(QuestGoal { text: format!("{verb} {target}"), have: 0, need: 0 });
-                let needs: Vec<String> = s.items.iter().map(|&(n, c)| count_of(c, &shown(input.items, n))).chain((s.tunar > 0).then(|| format!("{} tunar", s.tunar))).collect();
+                let needs: Vec<String> = s.items.iter().map(|&(n, c)| count_of(c, &lang::server(&shown(input.items, n)))).chain((s.tunar > 0).then(|| format!("{} tunar", s.tunar))).collect();
                 add(2, target, places(s.target), mq(needs.join(", ")));
             }
             Kind::Loot => {
                 if let Some(&(n, c)) = s.items.first() {
                     let got = u16_of(have(n) as i64);
                     goals.push(QuestGoal { text: shown(input.items, n), have: got, need: c });
-                    add(3, target, places(s.target), mq(format!("{}: {} of {c}", shown(input.items, n), got.min(c))));
+                    add(3, target, places(s.target), mq(format!("{}: {}", lang::server(&shown(input.items, n)), lang::fill("{} of {}", &[&got.min(c).to_string(), &c.to_string()]))));
                 }
             }
             Kind::Kill => {

@@ -656,6 +656,9 @@ const DIM_LIT: [f32; 4] = [75.0 / 255.0, 95.0 / 255.0, 108.0 / 255.0, 1.0];
 /// sends gets that room and no more, where drawn whole it could run off the
 /// bar and out of the picture.
 pub fn fit_label(vui: &Vui, r: &dyn Raster, text: &[u16], tail: &[u16], w: i32) -> Vec<u16> {
+    let t = lang::tr(text);
+    let text = t.as_deref().unwrap_or(text);
+    let _keep = lang::keep();
     let whole = [text, tail].concat();
     if vui.string_width(r, &whole) <= w {
         return whole;

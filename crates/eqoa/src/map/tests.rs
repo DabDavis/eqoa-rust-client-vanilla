@@ -745,6 +745,21 @@ fn the_groups_line_names_the_world() {
     assert_eq!(m.group_line(community::Spot { world: 4, at: [1.0, 2.0] }, Some(&words)), None, "a world with no name");
 }
 
+/// The group's line is said and read back in English whatever language is
+/// drawn, so members in two languages read each other's; the map's title is
+/// in the player's (the control).
+#[test]
+fn the_groups_line_is_english_in_any_language() {
+    let mut m = up((1280, 720));
+    let mut words = vi::strtab::StringTable::parse(b"English\r\nTunaria\r\nPlane of Sky").unwrap();
+    m.names.names[4] = Some(3);
+    words.show(3, 0, "Himmelsebene");
+    assert_eq!(m.world_title(4, Some(&words)).as_deref(), Some("Himmelsebene"));
+    let line = m.group_line(community::Spot { world: 4, at: [0.0, 0.0] }, Some(&words)).unwrap();
+    assert_eq!(line, "Waypoint in Plane of Sky at x 0, z 0");
+    assert_eq!((m.world_named("plane of sky", Some(&words)), m.world_named("Himmelsebene", Some(&words))), (Some(4), None));
+}
+
 /// In the Plane of Sky the area is the isle (`skyisles`): the group is told
 /// "near Night Chain 1"; off every isle no area. The control: Tunaria's spot
 /// at the same x, z is none (Tunaria's zones are not named here).

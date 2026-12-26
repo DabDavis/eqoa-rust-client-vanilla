@@ -358,7 +358,7 @@ impl IgnoreList {
                 self.window.tick_r(vui, r, 45, row, focus);
             }
             let name = wide(&ignore.list[n as usize].name);
-            self.window.text_box(vui, r, &name, 50, row, width - 95, 1, UI_COLORS[(n == self.sel) as usize], 2);
+            lang::plain(|| self.window.text_box(vui, r, &name, 50, row, width - 95, 1, UI_COLORS[(n == self.sel) as usize], 2));
             self.hits.push(rows_rect(&self.window, vui, r, 50, row, width - 95, 1), n);
             row += 1;
             n += 1;
@@ -849,7 +849,8 @@ impl BuddyList {
         // who list's legend has them on the reference server), centred on the words'
         let half = r.point_size() >> 1;
         let sort = wide(&format!("|v|V{}", crate::wholist::SORT));
-        self.window.draw_text_internal(vui, r, &sort, p[0] + 100, p[1] - 10 + half, black, 0);
+        let sort_x = if lang::on() { (20 + r.string_width(&word(161)) + 12).max(100) } else { 100 };
+        self.window.draw_text_internal(vui, r, &sort, p[0] + sort_x, p[1] - 10 + half, black, 0);
         let y0 = self.window.row_center(vui, r, 0)[1] - 4;
         let width = self.window.size[0];
         // the headings, each a pointer's sort, out to the next; the one
@@ -882,7 +883,7 @@ impl BuddyList {
             };
             let Some(b) = self.buddy(buddies, k) else { break };
             self.hits.push(rows_rect(&self.window, vui, r, 40, i + 2, width - 80, 1), k);
-            r.draw_string([left + 40, y], c, &wide(&b.name));
+            lang::plain(|| r.draw_string([left + 40, y], c, &wide(&b.name)));
             r.draw_string([left + 170, y], c, &word(if b.online { 21 } else { 22 }));
             let Some(race) = race_short(b.race) else { continue };
             r.draw_string([left + 240, y], c, &crate::racelabel::short(&b.name).map_or_else(|| word(race), |s| wide(&s)));
@@ -891,7 +892,7 @@ impl BuddyList {
             r.draw_string([left + 364, y], c, &wide(&(b.level as u32).to_string()));
             // the world: a text box placed off the window's corner twice over,
             // as shipped
-            self.window.text_box(vui, r, &wide(&b.world), left + 406, i + 2, width - 446, 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&b.world), left + 406, i + 2, width - 446, 1, c, 2));
         }
         if self.flash.pulse(138) {
             self.step(-1, n, now, cues);

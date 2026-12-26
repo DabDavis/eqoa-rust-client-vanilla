@@ -94,6 +94,9 @@ pub fn ui_text(s: &str) -> Vec<u16> {
 /// character), measured as the window measures (`TextWidth`, the inline
 /// glyphs counted).
 fn wrap(w: &Window, vui: &Vui, r: &dyn Raster, text: &[u16], width: i32) -> Vec<Vec<u16>> {
+    let t = lang::tr(text);
+    let text = t.as_deref().unwrap_or(text);
+    let _keep = lang::keep();
     let mut out = Vec::new();
     let mut cur: Vec<u16> = Vec::new();
     for word in text.split(|&c| c == b' ' as u16).filter(|w| !w.is_empty()) {
@@ -312,7 +315,7 @@ impl NotesWnd {
         if let Some(lines) = &self.lines {
             for (row, line) in lines.iter().skip(first).take(LIST_ROWS as usize).enumerate() {
                 let c = if line.title { blue } else { black };
-                self.window.text_box(vui, r, &line.text, LIST_X + 4 + line.x, LIST_ROW + row as i32, LIST_W - 12 - line.x, 1, c, 0);
+                lang::plain(|| self.window.text_box(vui, r, &line.text, LIST_X + 4 + line.x, LIST_ROW + row as i32, LIST_W - 12 - line.x, 1, c, 0));
             }
         }
         let h = vui.font_height(r) - 4;
@@ -322,7 +325,7 @@ impl NotesWnd {
         self.list = [tl[0] + LIST_X - 4, ly - 3, tl[0] + LIST_X + LIST_W + 4, ly + LIST_ROWS * h + 1];
         // the line under it, centred
         for (k, line) in ask.iter().enumerate() {
-            self.window.text_box(vui, r, line, 20, ASK_ROW + k as i32, w - 40, 1, black, 8);
+            lang::plain(|| self.window.text_box(vui, r, line, 20, ASK_ROW + k as i32, w - 40, 1, black, 8));
         }
         // the choices, framed (`DrawFrame`'s rectangle theirs to press)
         let yes = if self.install { "Install now" } else { "Restart now" };

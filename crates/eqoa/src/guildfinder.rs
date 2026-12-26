@@ -422,6 +422,21 @@ impl FinderWnd {
 
     /// The line under the rows.
     fn status(&mut self, f: &Finder) -> String {
+        if lang::on() {
+            // each a sentence of its own: another language's order is not English's
+            let applicants = lang::fill("Applicants to {}: {}", &[&f.head.own, &f.applicants.len().to_string()]);
+            if self.showing_applicants(f) {
+                return applicants;
+            }
+            let s = lang::fill("Guilds taking applications: {}", &[&f.guilds.len().to_string()]);
+            return if f.head.standing & OFFICER != 0 {
+                format!("{s}. {applicants}")
+            } else if f.head.standing & IN_GUILD != 0 {
+                format!("{s}. {}", lang::fill("You are in {}", &[&f.head.own]))
+            } else {
+                s
+            };
+        }
         if self.showing_applicants(f) {
             let n = f.applicants.len();
             return format!("{n} {} to {}", if n == 1 { "applicant" } else { "applicants" }, f.head.own);
@@ -466,15 +481,15 @@ impl FinderWnd {
             let c = UI_COLORS[(i == self.sel) as usize];
             let (cells, dim): (Vec<String>, bool) = if applicants {
                 let a = &f.applicants[i as usize];
-                (vec![a.name.clone(), a.level.to_string(), a.class.clone(), a.race.clone(), a.ago.clone()], !a.online)
+                (vec![a.name.clone(), a.level.to_string(), lang::text(&a.class).into_owned(), lang::text(&a.race).into_owned(), lang::text(&a.ago).into_owned()], !a.online)
             } else {
                 let g = &f.guilds[i as usize];
-                let name = if g.applied { format!("{} (applied)", g.name) } else { g.name.clone() };
+                let name = if g.applied { lang::fill("{} (applied)", &[&g.name]) } else { g.name.clone() };
                 (vec![name, g.members.to_string(), g.online.to_string(), g.leader.clone()], false)
             };
             for (k, s) in cells.iter().enumerate() {
                 let c = if dim && k == 0 && i != self.sel { UI_COLORS[2] } else { c };
-                self.window.text_box(vui, r, &wide(s), x[k], row, x[k + 1] - x[k] - 5, 1, c, 2);
+                lang::plain(|| self.window.text_box(vui, r, &wide(s), x[k], row, x[k + 1] - x[k] - 5, 1, c, 2));
             }
             self.hits.push(rows_rect(&self.window, vui, r, x[0], row, x[x.len() - 1] - x[0], 1), i);
             if i == self.sel {
@@ -482,33 +497,34 @@ impl FinderWnd {
             }
         }
         let status = self.status(f);
-        self.window.text_box(vui, r, &wide(&status), 30, 11, width - 60, 1, UI_COLORS[1], 2);
+        lang::plain(|| self.window.text_box(vui, r, &wide(&status), 30, 11, width - 60, 1, UI_COLORS[1], 2));
         self.hits.push(rows_rect(&self.window, vui, r, 30, 11, width - 60, 1), STATUS);
         let at = self.sel.max(0) as usize;
         if applicants {
             if let Some(a) = f.applicants.get(at) {
-                let who = format!("{}, level {} {} {}: {}.", a.name, a.level, a.race, a.class, if a.online { "on now" } else { "not on" });
-                self.window.text_box(vui, r, &wide(&who), 30, 12, width - 60, 1, UI_COLORS[0], 2);
+                let on = if a.online { "on now" } else { "not on" };
+                let who = lang::fill("{}, level {} {} {}: {}.", &[&a.name, &a.level.to_string(), &lang::text(&a.race), &lang::text(&a.class), &lang::text(on)]);
+                lang::plain(|| self.window.text_box(vui, r, &wide(&who), 30, 12, width - 60, 1, UI_COLORS[0], 2));
             }
             let ours = if f.head.closed {
-                "Our guild takes no applications.".to_string()
+                lang::text("Our guild takes no applications.").into_owned()
             } else if f.head.message.is_empty() {
-                "Our message: (none). |sSet one.".to_string()
+                lang::text("Our message: (none). |sSet one.").into_owned()
             } else {
-                format!("Our message: {}", f.head.message)
+                lang::fill("Our message: {}", &[&f.head.message])
             };
-            self.window.text_box(vui, r, &wide(&ours), 30, 13, width - 60, 2, UI_COLORS[0], 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&ours), 30, 13, width - 60, 2, UI_COLORS[0], 2));
         } else if let Some(g) = f.guilds.get(at) {
-            let says = if g.message.is_empty() { "(no message)".to_string() } else { g.message.clone() };
-            self.window.text_box(vui, r, &wide(&says), 30, 12, width - 60, 3, UI_COLORS[0], 2);
+            let says = if g.message.is_empty() { lang::text("(no message)").into_owned() } else { g.message.clone() };
+            lang::plain(|| self.window.text_box(vui, r, &wide(&says), 30, 12, width - 60, 3, UI_COLORS[0], 2));
         }
         let word = |id: i32| vui.words.get(id, vui.language).to_string();
         let turn = match (f.head.standing & OFFICER != 0, applicants) {
-            (true, false) => "   |cApplicants",
-            (true, true) => "   |cGuilds",
-            _ => "",
+            (true, false) => format!("   |c{}", lang::text("Applicants")),
+            (true, true) => format!("   |c{}", lang::text("Guilds")),
+            _ => String::new(),
         };
-        let legend = format!("|x{}   |t{}   |sMore{turn}", word(212), word(161));
+        let legend = format!("|x{}   |t{}   |s{}{turn}", word(212), word(161), lang::text("More"));
         self.window.text_box(vui, r, &wide(&legend), 30, 15, width - 60, 1, UI_COLORS[0], 0);
         if self.options.visible {
             self.options.draw(vui, r);
@@ -679,5 +695,17 @@ pub(crate) mod tests {
         w.draw(&vui, &mut r, &f, 0, &mut cues);
         assert!(w.options.visible);
         assert_eq!(w.point([5.0, 5.0]), [key::TRIANGLE], "off the popup");
+    }
+
+    /// In a language: the status is its own sentences, and what players wrote
+    /// (a guild named as one of the client's strings is, its message) stays as
+    /// it is. The control: English is as it was.
+    #[test]
+    fn a_language_has_whole_sentences_and_players_their_words() {
+        let f = Finder { head: Head { standing: OFFICER | IN_GUILD, own: "Bank".into(), message: "Bank".into(), closed: false }, guilds: vec![guild(1, "Bank", false)], applicants: vec![applicant(7, "Ann")], ..Default::default() };
+        let mut w = FinderWnd::default();
+        assert_eq!(w.status(&f), "1 guild takes applications. Applicants to Bank: 1");
+        let _l = lang::testing("xx", "u\tBank\tBanco\nu\tApplicants to {}: {}\tPiden entrar en {}: {}\nu\tGuilds taking applications: {}\tGremios: {}\n");
+        assert_eq!(w.status(&f), "Gremios: 1. Piden entrar en Bank: 1");
     }
 }

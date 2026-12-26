@@ -493,7 +493,7 @@ impl BuffWnd {
         }
         let l = &lines[i];
         let fh = vui.font_height(r);
-        let name = wide(&if l.whose == ON_PET { format!("{} (pet)", l.name) } else { l.name.clone() });
+        let name = wide(&if l.whose == ON_PET { lang::fill("{} (pet)", &[&lang::text(&l.name)]) } else { l.name.clone() });
         let left = wide(&time_text(l.left_ms));
         let hint = wide(if l.id == BLOOD_ID && !focused { BLOOD_HINT } else { hint(focused, info, l.removable, self.finger && framed) });
         let mut win = Window::default();

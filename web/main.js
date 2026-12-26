@@ -7,7 +7,7 @@
 // (window.eqoaNotices). gpuguard.js first: WebGPU's calls on a lost device
 // give what the spec says, not Safari's InvalidStateError.
 import './gpuguard.js';
-import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, field_up, field_text, chat_copy_text, chat_copied, field_cut, field_paste, lose_device, gpu_threw, event_loop_stuck, event_loop_stuck_in, alloc_refused, alloc_refused_heap } from './eqoa.js';
+import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, field_up, field_text, chat_copy_text, chat_copied, field_cut, field_paste, field_letters, field_compose, field_caret, lose_device, gpu_threw, event_loop_stuck, event_loop_stuck_in, alloc_refused, alloc_refused_heap } from './eqoa.js';
 import { canRemember, keptHandle, keepHandle, forgetHandle } from './discstore.js';
 
 const $ = (id) => document.getElementById(id);
@@ -397,9 +397,56 @@ const typedRest = () => {
   typedLast = TYPED_REST;
   try { typed.setSelectionRange(TYPED_REST.length, TYPED_REST.length); } catch { /* not focused */ }
 };
+// Letters past ASCII on a computer: the canvas gives winit its keys one by one,
+// so an accent put on by a dead key and everything an input method makes
+// (Japanese, Korean, Chinese) never reaches the game. While an edit box that
+// takes such letters is up, the hidden input has the keys instead, for a player
+// whose browser or keyboard has another language than English (or once such a
+// key is pressed); an English one's keys stay the canvas's, as ever.
+let otherLetters = !(navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en']).every((l) => /^en\b/i.test(l))
+  || !/^(en)?$/i.test(new URLSearchParams(location.search).get('lang') || '');
+let letterKeys = false; // the input has the keys for this
+let composing = false;
+const takeLetterKeys = (tries = 20) => {
+  if (!wantText || lastTouch || controllerChat || !otherLetters || letterKeys) return;
+  // (the box says what it takes as it is drawn, a frame or two after it opened)
+  if (!field_letters()) {
+    if (tries > 0) requestAnimationFrame(() => takeLetterKeys(tries - 1));
+    return;
+  }
+  letterKeys = true;
+  typeHere();
+};
+const dropLetterKeys = () => {
+  if (composing) field_compose('');
+  composing = false;
+  letterKeys = false;
+};
+// the input at the box's caret, where the method's own window opens beside it
+const typedAtCaret = () => {
+  const at = field_caret();
+  if (!at || at.length < 4) return;
+  const c = $('eqoa');
+  const r = c.getBoundingClientRect();
+  const k = c.width ? r.width / c.width : 1;
+  typed.style.left = `${Math.round(r.left + at[0] * k)}px`;
+  typed.style.top = `${Math.round(r.top + at[1] * k)}px`;
+  typed.style.height = `${Math.max(1, Math.round(at[3] * k))}px`;
+};
+typed.addEventListener('compositionstart', () => {
+  if (!letterKeys) return;
+  composing = true;
+  typedAtCaret();
+});
 typed.addEventListener('input', (e) => {
+  // being put together: shown at the box's caret, and typed once it is done
+  if (composing) {
+    field_compose(typed.value.trimStart());
+    return;
+  }
   // what changed since the last: characters taken away (Backspace each), then the ones put in
-  const v = typed.value;
+  // (without those no edit box takes, or a Backspace would be one too many)
+  const v = typed.value.replace(/[\u{10000}-\u{10ffff}]/gu, '');
   let same = 0;
   while (same < v.length && same < typedLast.length && v[same] === typedLast[same]) same++;
   for (let k = same; k < typedLast.length; k++) keyTo('Backspace');
@@ -408,8 +455,38 @@ typed.addEventListener('input', (e) => {
   // a word still being put together by the keyboard is left alone until it is done
   if (!e.isComposing) typedRest();
 });
-typed.addEventListener('compositionend', typedRest);
+typed.addEventListener('compositionend', (e) => {
+  if (composing) {
+    composing = false;
+    field_compose('');
+    for (const ch of e.data || '') keyTo(ch);
+  }
+  typedRest();
+});
+// a key as it is, with what is held, for the canvas (`letterKeys`)
+const passKey = (e) => {
+  $('eqoa').dispatchEvent(new KeyboardEvent(e.type, {
+    key: e.key, code: e.code, repeat: e.repeat, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, cancelable: true,
+  }));
+};
+typed.addEventListener('keyup', (e) => {
+  // a key held as the box opened is let go here
+  if (letterKeys && !['Process', 'Dead', 'Unidentified'].includes(e.key)) passKey(e);
+});
 typed.addEventListener('keydown', (e) => {
+  // an input method's key (Enter takes its text, Escape drops it, the arrows
+  // choose): not the game's. A phone's keyboard puts every plain word together
+  // too, and its Enter in one sends the line
+  if ((e.isComposing || e.keyCode === 229) && (letterKeys || /[^ -~]/.test(typed.value))) return;
+  if (letterKeys) {
+    // what types comes as the input's text, and Backspace with nothing in it
+    // is the box's; the rest as it is
+    if (e.key === 'Backspace' || (e.key.length > 1 && !['Dead', 'Process', 'Unidentified', 'Delete'].includes(e.key))) {
+      if (!['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'].includes(e.key)) e.preventDefault();
+      passKey(e);
+    }
+    return;
+  }
   // a keyboard's keys that put nothing in the input: as they are
   if (['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
     e.preventDefault();
@@ -440,6 +517,14 @@ const pasteDone = () => {
   pasteBack = null;
 };
 addEventListener('keydown', (e) => {
+  // a dead key or an input method's on the canvas: from here on the page's input
+  // has the keys (`takeLetterKeys`), this one the first
+  if (clientReady && wantText && !letterKeys && !lastTouch && e.target !== typed && (e.key === 'Dead' || e.key === 'Process' || e.keyCode === 229) && field_letters()) {
+    otherLetters = true;
+    takeLetterKeys(0);
+    e.stopImmediatePropagation();
+    return;
+  }
   // its repeats are the copy's too, Ctrl let go first or not
   if (e.repeat && e.code === copyKey) {
     e.stopImmediatePropagation();
@@ -532,12 +617,14 @@ window.eqoaWantText = (on, fromController) => {
   controllerChat = wantText && !!fromController;
   if (controllerChat) lastTouch = false;
   if (!wantText || controllerChat) {
+    dropLetterKeys();
     if (document.activeElement === typed) $('eqoa').focus();
     return;
   }
   // the touch that opened the box still the user's gesture: the keyboard up at once
   // (where a browser allows it; else at the next touch)
   if (lastTouch && navigator.userActivation?.isActive) typeHere();
+  takeLetterKeys();
 };
 window.eqoaFocusTouchText = () => {
   if (controllerChat) typeHere();
@@ -555,7 +642,12 @@ for (const type of ['pointerdown', 'pointerup']) {
 }
 onCanvas('pointerdown', (e) => {
   lastTouch = e.pointerType === 'touch';
+  if (lastTouch) dropLetterKeys();
   $('eqoa').focus();
+});
+// a click on the game while the page's input has the keys: it has them again
+onCanvas('focus', () => {
+  if (letterKeys) setTimeout(() => { if (letterKeys) typeHere(); });
 });
 // The mouse's side buttons (3 Back, 4 Forward) on the canvas, while a row or a
 // macro of the Controls is on one (window.eqoaMouseSidesBound, the game's:

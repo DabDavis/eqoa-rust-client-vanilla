@@ -291,7 +291,7 @@ impl ChatText {
 
     /// `LFG_HINT` the first line kept (`on`), or gone.
     fn set_hint(&mut self, on: bool, now: u32, measure: &impl Fn(&[u16]) -> i32) {
-        let hint = crate::ui::wide(LFG_HINT);
+        let hint = crate::ui::wide(&lang::text(LFG_HINT));
         self.messages.retain(|m| m.channel != Kind::Lfg || m.text != hint);
         if on {
             let time = self.messages.front().map_or(now, |m| m.time);
@@ -301,6 +301,7 @@ impl ChatText {
     }
 
     fn wrap(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>, channel: Kind) {
+        let _keep = lang::keep();
         self.src.clear();
         self.name = name;
         self.spans = links
@@ -340,7 +341,16 @@ impl ChatText {
             if at(s, pos) == 0 {
                 break;
             }
-            if self.lines[self.tail].text.get(n - 1) != Some(&(b' ' as u16)) && space > 0 {
+            // (the client's: text that has no spaces, Japanese's and Chinese's,
+            // breaks between its letters, not back at the last space before it;
+            // no other line has such a place)
+            let row = &self.lines[self.tail].text;
+            let letter = (space + 1..=n.min(row.len())).rev().find(|&k| k > 1 && lang::breaks(row[k - 1], row.get(k).copied().unwrap_or(at(s, pos))));
+            if let Some(k) = letter {
+                self.lines[self.tail].text.truncate(k);
+                self.src.truncate(k);
+                pos -= n - k;
+            } else if self.lines[self.tail].text.get(n - 1) != Some(&(b' ' as u16)) && space > 0 {
                 self.lines[self.tail].text.truncate(space);
                 self.src.truncate(space);
                 pos -= n - space - 1;
@@ -807,7 +817,7 @@ fn untagged(s: &str) -> usize {
 /// Whether `name` could be a player's: an optional other shard's mark ("v.",
 /// `shardchat.Realm.Name`) and 3 to 15 letters (the server's creation rule,
 /// `isValidName`).
-fn player_name(name: &str) -> bool {
+pub fn player_name(name: &str) -> bool {
     let own = match name.split_once('.') {
         Some((realm, own)) => {
             if realm.is_empty() || realm.len() > 7 || !realm.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -1269,8 +1279,17 @@ impl WndChat {
 
     /// `add_line` with the line's speaker's name (`speaker`), a click on which
     /// opens a tell to it.
+    #[cfg(test)]
     pub fn add_line_named(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
-        let kind = kind_of(text, c);
+        self.add_line_as(text, text, c, now, width, links, name);
+    }
+
+    /// `add_line_named` for a line shown as `text` and told by `english`, the
+    /// client's own before it was put in the player's language: its kind, and
+    /// so its tab, is the English one's (`kind_of` reads English).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_line_as(&mut self, text: &str, english: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+        let kind = kind_of(english, c);
         let t = self.tabs.routes[kind.index()] as usize;
         let wide: Vec<u16> = text.encode_utf16().collect();
         if t > 0 && let Some(pane) = self.panes[t - 1].as_mut() {
@@ -1292,7 +1311,7 @@ impl WndChat {
             let ring = self.tabs.parked[t].get_or_insert_with(|| ChatText::new(self.size.wrap_width()));
             ring.add_channel(&wide, c, now, width, links, name, kind);
             self.tabs.unread[t] = true;
-            if kind == Kind::Tells && tell_to_player(text) {
+            if kind == Kind::Tells && tell_to_player(english) {
                 self.tabs.told[t] = true;
             }
         }
@@ -1307,13 +1326,20 @@ impl WndChat {
     /// (`Play::group_changed`, Heirloom petition 4282: R2 Channel Switch did
     /// "nothing" with tabs on, its word sent to Say's tab, and under R2's
     /// held view out of sight until R2 was let go).
+    #[cfg(test)]
     pub fn add_line_here(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+        self.add_line_here_as(text, text, c, now, width, links, name);
+    }
+
+    /// `add_line_here`, its kind `english`'s (`add_line_as`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_line_here_as(&mut self, text: &str, english: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let here = self.history_mut();
         here.activity(now);
         let follow = here.scroll == 1 && here.rows_below() <= here.arrived;
         let seq = here.text.seq;
-        here.text.add_channel(&wide, c, now, width, links, name, kind_of(text, c));
+        here.text.add_channel(&wide, c, now, width, links, name, kind_of(english, c));
         if follow && !here.selecting() {
             here.set_scroll(1);
         } else if here.scroll == 1 {
@@ -1334,6 +1360,18 @@ impl WndChat {
     /// The tab shown (0 Main).
     pub fn tab(&self) -> usize {
         self.tabs.active
+    }
+
+    /// The lines tab `t` holds, as wrapped.
+    #[cfg(test)]
+    pub fn testing_lines(&self, t: usize) -> Vec<String> {
+        let Some(ring) = (if t == self.tabs.active { Some(&self.text) } else { self.tabs.parked[t].as_ref() }) else { return Vec::new() };
+        let (mut out, mut i) = (Vec::new(), ring.first());
+        while i != ring.end() {
+            out.push(ring.line(i).map_or_else(String::new, |l| String::from_utf16_lossy(&l.text).trim_end_matches('\0').to_string()));
+            i = ChatText::next(i);
+        }
+        out
     }
 
     /// The tabs there and their names, Main first, and whether each has lines unread.
@@ -1496,9 +1534,23 @@ impl WndChat {
         // The chat uses frame set 3, painted from logical top-left + 10: the
         // PC strip meets it; Controller keeps its tabs as they were.
         let (mut x, y) = if self.pc_tabs { (tl[0] + 14, tl[1] + 13 - h) } else { (tl[0] + 25, tl[1] - h + 2) };
-        let names: Vec<_> = shown.iter().map(|&t| crate::ui::wide(&self.tabs.name(t))).collect();
-        let widths: Vec<i32> = names.iter().map(|n| vui.string_width(ui, n)).collect();
-        let (gap, most) = tab_room(&widths, self.window.bottom_right()[0] - x);
+        let mut names: Vec<_> = shown.iter().map(|&t| crate::ui::wide(&self.tabs.name(t))).collect();
+        let mut widths: Vec<i32> = names.iter().map(|n| vui.string_width(ui, n)).collect();
+        let room = self.window.bottom_right()[0] - x;
+        // a language's names as they are drawn, so that a cut one is a piece
+        // of the translation; its short ones where the whole do not fit
+        let _keep = lang::on().then(|| {
+            let short = tab_room(&widths, room).1 != i32::MAX;
+            for n in &mut names {
+                let name = String::from_utf16_lossy(n);
+                let cut = short.then(|| lang::exact(&format!("{name} (tab)"))).flatten();
+                *n = crate::ui::wide(&cut.unwrap_or_else(|| lang::text(&name).into_owned()));
+            }
+            let keep = lang::keep();
+            widths = names.iter().map(|n| vui.string_width(ui, n)).collect();
+            keep
+        });
+        let (gap, most) = tab_room(&widths, room);
         for ((t, mut name), mut w) in shown.into_iter().zip(names).zip(widths) {
             if w > most {
                 // letters alone: three dots would take the room of two
@@ -1775,6 +1827,8 @@ impl WndChat {
         let vision = crate::accessibility::current();
         let mut row = (self.lines - 1).max(0);
         let mut i = ChatText::prev(it);
+        // the lines are what was said: never translated, nor measured so
+        let keep = lang::keep();
         let stop = ChatText::prev(self.text.first());
         while i != stop && row >= 0 {
             if let Some(l) = self.text.line(i)
@@ -1816,6 +1870,7 @@ impl WndChat {
             }
             i = ChatText::prev(i);
         }
+        drop(keep);
         self.draw_tabs(vui, ui);
         self.drag_on(dt);
         self.tell_copy();
@@ -2490,6 +2545,22 @@ mod tests {
         assert!(c.set_detached(4, true));
         c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
         assert!(at(c.pane_mut(4).unwrap(), true).is_some(), "its detached pane");
+    }
+
+    /// Text without spaces fills its rows, and no row starts with what ends a
+    /// phrase; a line with spaces alone (the control, and Korean) breaks at
+    /// its last one as the game does. Nothing is lost.
+    #[test]
+    fn chinese_breaks_between_its_letters() {
+        let rows = |line: &str| {
+            let mut t = ChatText::new(30 + 100);
+            t.add_text(&crate::ui::wide(line), [1.0; 4], 0, |s| s.len() as i32 * 10);
+            (0..t.count()).map(|i| String::from_utf16_lossy(&t.line(i).unwrap().text)).collect::<Vec<_>>()
+        };
+        let line = "Wei: \u{4f60}\u{597d}\u{8c01}\u{60f3}\u{4e00}\u{3002}\u{8d77}\u{53bb}";
+        assert_eq!(rows(line), ["Wei: \u{4f60}\u{597d}\u{8c01}\u{60f3}", " \u{4e00}\u{3002}\u{8d77}\u{53bb}"]);
+        assert_eq!(rows("Bob: hello there you"), ["Bob:", " hello", " there you"]);
+        assert_eq!(rows("Min: \u{c548}\u{b155}\u{d558}\u{c138}\u{c694}\u{c548}\u{b155}"), ["Min:", " \u{c548}\u{b155}\u{d558}\u{c138}\u{c694}\u{c548}\u{b155}"]);
     }
 
     /// Ticket 1951: a kind sent to a tab goes there and not to Main; the tab

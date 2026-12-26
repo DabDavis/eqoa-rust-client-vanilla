@@ -655,7 +655,7 @@ impl SellWnd {
                 Some(it) => {
                     let w = |id: i32| vui.words.get(id, vui.language).to_string();
                     let qty = if f.qty().is_some() { format!("{}: {}\n", w(1853), self.qty) } else { String::new() };
-                    let text = format!("{}: {}\n{qty}{}: {} {}\n{}: {} {}\n{}", w(1723), it.item.name, w(1789), self.price, w(479), w(1726), if in_minutes() { self.duration } else { self.duration / 60 }, w(if in_minutes() { 1724 } else { 1725 }), w(1790));
+                    let text = format!("{}: {}\n{qty}{}: {} {}\n{}: {} {}\n{}", w(1723), lang::server(&it.item.name), w(1789), self.price, w(479), w(1726), if in_minutes() { self.duration } else { self.duration / 60 }, w(if in_minutes() { 1724 } else { 1725 }), w(1790));
                     self.mbox.prompt(&wide(&text), 1, 0, 0, now);
                     self.mbox.pos = [175, 115];
                     self.child = SellChild::MBox;
@@ -939,7 +939,7 @@ impl SellWnd {
         let s = &self.sell;
         let field = self.field;
         let row = |n: i32| n + 1;
-        Self::draw_row(s, vui, r, 1, Some(&w(1723)), cols[0], Some(&wide(&it.item.name)), cols[1], None, cols[2], field == 0, true);
+        Self::draw_row(s, vui, r, 1, Some(&w(1723)), cols[0], Some(&wide(&lang::server(&it.item.name))), cols[1], None, cols[2], field == 0, true);
         if let Some(q) = f.qty() {
             Self::draw_row(s, vui, r, row(q), Some(&w(1853)), cols[0], Some(&wide(&self.qty.to_string())), cols[1], None, cols[2], field == q, true);
         }

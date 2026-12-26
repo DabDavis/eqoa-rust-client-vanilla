@@ -14,6 +14,8 @@ iso = { path = "crates/iso" }
 esf = { path = "crates/esf" }
 render = { path = "crates/render" }
 vi = { path = "crates/vi" }
+lang = { path = "crates/lang" }
+sysfont = { path = "crates/sysfont" }
 drdp = { path = "crates/drdp" }
 net = { path = "crates/net" }
 snd = { path = "crates/snd" }

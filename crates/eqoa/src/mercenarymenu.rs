@@ -217,12 +217,14 @@ impl MercenaryMenu {
         }
         // Everything after the split stays over the preview, including choice boxes.
         r.mark_split();
-        for (glyph, x, label) in [(66, 80, "Select"), (65, 180, "Back"), (185, 278, ""), (187, 311, "Mercenary")] {
+        // Back clear of a language's longer Select
+        let back = if lang::on() { (80 + 24 + vui.string_width(r, &wide("Select")) + 8).max(180) } else { 180 };
+        for (glyph, x, label) in [(66, 80, "Select"), (65, back, "Back"), (185, 278, ""), (187, 311, "Mercenary")] {
             vui.blit_ex(r, glyph, [x, 382], 0, 1.0, 0);
             Self::text(vui, r, label, [x + if glyph == 187 { 36 } else { 24 }, 377], 140, false);
         }
         Self::text(vui, r, &format!("{} / 3", self.slot), [501, 377], 65, false);
-        self.hits.push([174, 369, 262, 397], BACK);
+        self.hits.push([back - 6, 369, back + 82, 397], BACK);
         if let Some((field, selected)) = &self.popup {
             let top = selected.saturating_sub(5);
             let visible = field.options.len().min(6);
@@ -235,7 +237,7 @@ impl MercenaryMenu {
             Self::text(vui, r, &field.label, [tl[0] + 25, tl[1] + 15], 280, false);
             for (row, option) in field.options.iter().enumerate().skip(top).take(visible) {
                 let y = tl[1] + 40 + (row - top) as i32 * (vui.font_height(r) - 4);
-                let s = format!("{}{}", if row == *selected { "> " } else { "  " }, option);
+                let s = format!("{}{}", if row == *selected { "> " } else { "  " }, lang::text(option));
                 Self::text(vui, r, &s, [tl[0] + 25, y], 280, row == *selected);
                 self.hits.push([tl[0] + 12, y - 3, tl[0] + 317, y + vui.font_height(r) - 4], row as i32);
             }

@@ -637,7 +637,7 @@ pub fn draw_names(ui: &mut Ui, white: usize, font: usize, placed: &[(usize, [f32
     }
     for &(i, r) in placed {
         if let Some(n) = names.get(i) {
-            ui.text_scaled(font, r[0] + pad[0], r[1] + pad[1], t, NAME, &vi::ui::wide(n));
+            lang::plain(|| ui.text_scaled(font, r[0] + pad[0], r[1] + pad[1], t, NAME, &vi::ui::wide(n)));
         }
     }
 }

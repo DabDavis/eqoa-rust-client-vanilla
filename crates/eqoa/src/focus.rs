@@ -115,7 +115,13 @@ pub struct Shown {
 
 /// How far a focus `d` away reads: whole units.
 pub fn distance_text(d: f32) -> String {
-    format!("{} away", d.max(0.0).round() as i64)
+    away(&(d.max(0.0).round() as i64).to_string())
+}
+
+/// "12 away", in a language by an entry of its own: "{} away" would be
+/// matched in a "Go away" too.
+pub fn away(d: &str) -> String {
+    if lang::on() { lang::fill("Distance: {}", &[d]) } else { format!("{d} away") }
 }
 
 /// The window's top left in the HUD's frame (left, `Vertical::Bottom`: above
@@ -207,11 +213,13 @@ pub fn draw(ui: &mut UiRaster, s: &Shown) {
         }
         // the name, cut to the window's width
         let label = vision.target(s.con, &s.name);
+        let keep = lang::keep();
         let mut name: Vec<char> = label.as_deref().unwrap_or(&s.name).chars().collect();
         while !name.is_empty() && width(ui, &wide(&name.iter().collect::<String>())) > (WIDTH - 8) as f32 {
             name.pop();
         }
         text(ui, r[0] + 4.0, ty(1), con_color(s.con), &name.iter().collect::<String>());
+        drop(keep);
         let pct = crate::hud::health_text(s.hp);
         let w = width(ui, &wide(&pct));
         text(ui, r[2] - 4.0 - w, b[1] - 1.0, WHITE, &pct);

@@ -91,7 +91,7 @@ pub fn fallen_lines(h: &net::hardcore::Char, counts: bool) -> Vec<String> {
         out.push(format!("Slain by {}", f.killer));
     }
     if !f.place.is_empty() {
-        out.push(format!("In {}", f.place));
+        out.push(lang::fill("In {}", &[&f.place]));
     }
     out
 }
@@ -542,7 +542,7 @@ impl CharSelect {
                         t.extend(std::iter::repeat_n(b'.' as u16, (self.dots + 1) as usize));
                         vui.blit_bar3(r, &t, colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
                     } else {
-                        vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
+                        lang::plain(|| vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true));
                     }
                 }
                 None => vui.blit_bar3(r, &word(219), if slot == self.sel { yellow } else { grey }, pen, l, m, rr, 320, 0, 1.0, 1, true),

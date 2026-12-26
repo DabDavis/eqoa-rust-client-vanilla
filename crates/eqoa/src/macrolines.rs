@@ -290,7 +290,7 @@ pub fn read_all(text: &[u16]) -> Result<Vec<Line>, String> {
     let (mut casts, mut waited) = (0, true);
     let mut said = false;
     for (k, l) in s.lines().map(str::trim).enumerate().filter(|(_, l)| !l.is_empty()) {
-        let bad = |e: String| format!("Line {}: {e}", k + 1);
+        let bad = |e: String| format!("Line {}: {}", k + 1, lang::text(&e));
         let line = read(l).map_err(bad)?;
         if line.says() && std::mem::replace(&mut said, true) {
             return Err(bad("1 chat message at most in a macro".to_string()));

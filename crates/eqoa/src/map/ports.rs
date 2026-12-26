@@ -53,7 +53,7 @@ impl Port {
         [("Wizard", self.wizard), ("Druid", self.druid)]
             .into_iter()
             .filter(|(_, s)| !s.is_empty())
-            .map(|(class, s)| format!("{class}: {}", s.iter().map(|(n, l)| format!("{n} ({l})")).collect::<Vec<_>>().join(", ")))
+            .map(|(class, s)| format!("{}: {}", lang::text(class), s.iter().map(|(n, l)| format!("{n} ({l})")).collect::<Vec<_>>().join(", ")))
             .collect()
     }
 
