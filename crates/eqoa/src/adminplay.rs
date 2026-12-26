@@ -806,7 +806,8 @@ mod tests {
                 let label = d.menus.labels.get(&(e.msg, e.id));
                 if e.msg == crate::admin::TRIGGER_ENTRY {
                     assert_eq!(label.map(|l| String::from_utf16_lossy(&l.text)), Some(format!("T{}", e.id)));
-                } else {
+                } else if e.msg != crate::chat::MSG_LFG {
+                    // the LFG entry carries its own label (startmenu.rs)
                     assert!(label.is_none(), "the control: {:08X} {} has none", e.msg, e.id);
                 }
             }
