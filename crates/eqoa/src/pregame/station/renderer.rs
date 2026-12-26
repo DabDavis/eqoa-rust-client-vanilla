@@ -74,6 +74,14 @@ const CREATE2_HELP: &str = "Enter your e-mail address: we send a link to it to v
 /// Create Account with no e-mail address.
 const EMAIL_NEEDED: &str = "Enter your e-mail address. We send a link to it to verify your account.";
 
+/// The client's own, the login page's help: the login's password goes out
+/// under the original game's fixed keys (`net::auth`), which every copy of the
+/// client holds. The page's own words are cut short for it: the panel holds
+/// 14 rows, 11 of them theirs. Not in a page, whose login goes through its
+/// relay (wss from an https page). To go once the login has TLS.
+#[cfg(not(target_arch = "wasm32"))]
+const LOGIN_HELP: &str = "Enter your user name and password, or select Create User Name or Forgot Password.\n\nThis login is not securely encrypted. Use a password you don't use anywhere else.";
+
 pub struct Renderer {
     pub focus: Focus,
     /// `m_editor`: the editor the pages' texts open
@@ -365,6 +373,8 @@ impl Renderer {
         if has("login") {
             self.password_typed = false;
             let p = self.page_mut().unwrap();
+            #[cfg(not(target_arch = "wasm32"))]
+            p.set_wrapped_text(LOGIN_HELP);
             if save {
                 p.set_text("StationName", &login);
                 p.set_text("StationPassword", &password);
@@ -1870,6 +1880,20 @@ mod tests {
         t.key(132);
         assert_eq!(t.page(), "data/ui/login.xml", "Triangle goes back");
         crate::settings::testing::reset(false);
+    }
+
+    /// The login page says its login is not securely encrypted, again after a
+    /// page over it. The control: Create User Name's help does not.
+    #[test]
+    fn the_login_page_warns_of_its_encryption() {
+        let Some(d) = disc() else { return };
+        let warns = |t: &T| t.r.page().unwrap().objs.iter().filter(|o| o.text.as_deref() == Some(LOGIN_HELP)).count();
+        let mut t = T::new(&d, ("", "", false));
+        assert_eq!(warns(&t), 1);
+        t.r.load_page("data/ui/IDCreate.xml");
+        assert_eq!(warns(&t), 0, "the control");
+        t.r.load_page("data/ui/login.xml");
+        assert_eq!(warns(&t), 1);
     }
 
     /// Save Account: ticked, a login keeps the account in game.opt three of

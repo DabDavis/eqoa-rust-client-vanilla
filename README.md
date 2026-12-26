@@ -1761,13 +1761,17 @@ game starts as the console does: the loading screens, the legal screen and the
 licence, then the title. On the title, **Network Setup** takes the server's
 address (a host name or an IPv4 address, kept for the next time); **Play**
 brings Station's login screen (your account and password; Save Account keeps
-both, the password in plain text, as the memory card kept them), the server's
+both, the password in plain text, as the memory card kept them; on Linux and
+macOS only your own user can read that file), the server's
 news, the server list, character select (with creation on an empty slot) and
 the world. Quitting from the start menu goes back to the server list, as on a
 PS2. `eqoa boot <server>` starts with that server instead of the kept one, and
 `eqoa play <server> <account>` (password in `EQOA_PASSWORD`, `EQOA_CHAR=<name>`)
-goes straight into the world, for scripts. The game's options, the keys, the
-server and the disc image's place (`disc.opt`, its path alone) are kept in
+goes straight into the world, for scripts. **The login is not securely
+encrypted**: it goes out as the original game sends it, under keys every copy of
+the client holds, so someone who can watch your connection (on shared Wi-Fi, say)
+can read your password. Use a password you don't use anywhere else. The game's
+options, the keys, the server and the disc image's place (`disc.opt`, its path alone) are kept in
 `eqoa-rs` in the config directory (`~/.config/eqoa-rs`, `~/Library/Application
 Support/eqoa-rs`, `%APPDATA%\eqoa-rs`). Several windows open at once each read
 their own controller (the first window the first; the Extended page's Controller
