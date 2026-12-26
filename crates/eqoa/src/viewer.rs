@@ -2468,6 +2468,23 @@ impl Gfx {
         let Some(surface) = &self.surface else { return Ok(None) };
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // natively, an acquire from a surface never configured panics, with no
+        // handler to tell (`surface::is_unconfigured`): caught, the device
+        // taken as lost, and its recovery makes the new device and surface
+        #[cfg(not(target_arch = "wasm32"))]
+        let got = match crate::logfile::caught(|| surface.get_current_texture()) {
+            Ok(got) => got,
+            Err(m) if crate::surface::is_unconfigured(&m) => {
+                let _ = pollster::block_on(scope.pop());
+                crate::gpulost::mark("the window's surface was never configured: the device failed its configure unsaid");
+                self.surface_state = State::Remake;
+                self.surface_retry = Some(Instant::now() + crate::surface::RETRY);
+                self.queue.submit(std::iter::empty());
+                return Err(true);
+            }
+            Err(m) => panic!("{m}"),
+        };
+        #[cfg(target_arch = "wasm32")]
         let got = surface.get_current_texture();
         #[cfg(not(target_arch = "wasm32"))]
         let refused = pollster::block_on(scope.pop());
