@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · A graphics reset that cannot be recovered from says so instead of crashing
+
+- **A graphics reset no longer ends in a crash when the new graphics device will not make something.** After a
+  reset (a phone or a driver can do this at any time), the game rebuilds its graphics; if the new device refused part
+  of that, the game crashed at the first frame. Now it stops with its usual message: reload the page, or on a
+  computer the game starts itself again.
+
 ## 2026-12-26 · Emotes in ratwere and golem form on Slagbreath
 
 - **The ratwere and golem forms now wave, bow, point and cheer on Slagbreath too.** The last build did it only on

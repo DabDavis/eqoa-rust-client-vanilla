@@ -4569,8 +4569,7 @@ impl App {
     /// the next), a page says so and keeps WebGL2 for its next load
     /// (`web::give_up`). Whether the frame goes on.
     fn recover(&mut self, el: &ActiveEventLoop) -> bool {
-        if let Some(r) = crate::gpulost::refused() {
-            self.give_up_gfx(el, &format!("the new graphics device refused what was made on it ({r})"));
+        if !self.made_again(el) {
             return false;
         }
         if !crate::gpulost::lost() || self.gfx.is_none() {
@@ -4610,7 +4609,7 @@ impl App {
                     None
                 };
                 self.reattach(window, Some(p.surface), p.config, p.device, p.queue, p.ps2_sums, Vec::new());
-                true
+                self.made_again(el)
             }
             Some(Err(e)) => {
                 self.give_up_gfx(el, &e);
@@ -4628,7 +4627,7 @@ impl App {
                 Ok((surface, config, device, queue, ps2_sums, modes)) => {
                     self.reattach(None, surface, config, device, queue, ps2_sums, modes);
                     retry.done();
-                    return true;
+                    return self.made_again(el);
                 }
                 Err(e) => {
                     crate::say(&format!("graphics: Vulkan's device for Ray Tracing could not be made ({e}): made again on the API before"));
@@ -4641,13 +4640,22 @@ impl App {
         match self.remake() {
             Ok((surface, config, device, queue, ps2_sums, modes)) => {
                 self.reattach(None, surface, config, device, queue, ps2_sums, modes);
-                true
+                self.made_again(el)
             }
             Err(e) => {
                 self.give_up_gfx(el, &format!("no new graphics device ({e})"));
                 false
             }
         }
+    }
+
+    /// A new device that would not make something made on it
+    /// (`gpulost::refused`) draws nothing more: the game stops cleanly
+    /// (`give_up_gfx`). Whether the frame goes on.
+    fn made_again(&mut self, el: &ActiveEventLoop) -> bool {
+        let Some(r) = crate::gpulost::refused() else { return true };
+        self.give_up_gfx(el, &format!("the new graphics device refused what was made on it ({r})"));
+        false
     }
 
     /// `recover` could not: natively the window closes for the game to start

@@ -55,6 +55,10 @@ static RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// object of the lost device's left in use, so its frames would draw
 /// nothing; the recovery has failed.
 static REFUSED: Mutex<Option<String>> = Mutex::new(None);
+/// A recovery's new device having everything made on it again (`watch` until
+/// `recovered`): the loss not over yet (`lost`), what the device will not make
+/// then is left invalid, and a bundle that draws it panics.
+static REBUILDING: AtomicBool = AtomicBool::new(false);
 
 /// The device the client draws on now, counted from 1 (`watch`): what a
 /// creature's model was built on is kept with it (`play`'s `Puppet`), and one
@@ -81,6 +85,9 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
     let me = DEVICE.fetch_add(1, Ordering::SeqCst) + 1;
     let since = Instant::now();
     DEVICE_KEY.store(render::device_key(device), Ordering::SeqCst);
+    if recovered {
+        REBUILDING.store(true, Ordering::SeqCst);
+    }
     // a page's new device, on an instance of its own, can carry the lost
     // one's number: it was taken for the lost one until `recovered`, so every
     // bundle the recovery made was refused (`render::finish_bundle`) and the
@@ -96,7 +103,17 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
         }
     });
     device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
-        if DEVICE.load(Ordering::SeqCst) != me || lost() {
+        if DEVICE.load(Ordering::SeqCst) != me {
+            return;
+        }
+        if lost() {
+            // while the new device's things are made (`viewer`'s `reattach`)
+            // the loss goes on: one it will not make is the recovery failed
+            // (an Android page's panic of 2026-12-26, "the 'layer' pipeline
+            // uses attachments with formats []": refused unheard, then drawn)
+            if recovered && REBUILDING.load(Ordering::SeqCst) && not_made(&e) {
+                refuse(&e.to_string());
+            }
             return;
         }
         // a call refused because the device is lost ("Parent device is
@@ -136,15 +153,7 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             return;
         }
         match refusal(recovered, since.elapsed(), cfg!(target_arch = "wasm32")) {
-            Refusal::Recovery => {
-                let text = e.to_string();
-                if let Ok(mut r) = REFUSED.lock()
-                    && r.is_none()
-                {
-                    crate::say(&format!("graphics: the new device refused something: {}", one_line(&text, LOG_CHARS)));
-                    *r = Some(one_line(&text, WHY_CHARS));
-                }
-            }
+            Refusal::Recovery => refuse(&e.to_string()),
             // in a browser, anything else taken as the device lost and made
             // again, never a panic that stops the page: the browser's WebGPU
             // names no cause, and a refusal there comes as the device goes
@@ -161,6 +170,24 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             Refusal::Panic => panic!("wgpu error: {e}\n"),
         }
     }));
+}
+
+/// Whether an error is of something the device did not make, left invalid.
+fn not_made(e: &wgpu::Error) -> bool {
+    matches!(e, wgpu::Error::OutOfMemory { .. }) || e.to_string().contains("In Device::create_")
+}
+
+/// The new device refused something: the recovery failed (`refused`), and no
+/// bundle is made on it from now (`render::finish_bundle`), one that draws
+/// what it refused panicking.
+fn refuse(text: &str) {
+    render::set_lost_device(DEVICE_KEY.load(Ordering::SeqCst));
+    if let Ok(mut r) = REFUSED.lock()
+        && r.is_none()
+    {
+        crate::say(&format!("graphics: the new device refused something: {}", one_line(text, LOG_CHARS)));
+        *r = Some(one_line(text, WHY_CHARS));
+    }
 }
 
 /// What a refused call nothing else takes is (`watch`'s handler).
@@ -377,8 +404,10 @@ pub fn again_soon(webgl: bool) -> bool {
 }
 
 /// A new device is in place of the lost one: the loss is over, its time kept
-/// for `again_soon`.
+/// for `again_soon`. What it refused as it was made (`refused`) stays, and no
+/// bundle is made on it: `viewer`'s `made_again` stops the game.
 pub fn recovered() {
+    REBUILDING.store(false, Ordering::SeqCst);
     let n = RECOVERIES.fetch_add(1, Ordering::SeqCst) + 1;
     // one made on purpose is not a loss to count the next one from
     if !PLANNED.swap(false, Ordering::SeqCst)
@@ -388,14 +417,13 @@ pub fn recovered() {
         QUICK_BEFORE.store(r.is_some_and(|t| lost.saturating_duration_since(t) < REPEAT), Ordering::SeqCst);
         *r = Some(Instant::now());
     }
-    if let Ok(mut r) = REFUSED.lock() {
-        *r = None;
+    if refused().is_none() {
+        crate::say(&format!("graphics: a new device in place of the lost one ({}), the game went on (recovery {n} this run)", why()));
+        render::set_lost_device(0);
     }
-    crate::say(&format!("graphics: a new device in place of the lost one ({}), the game went on (recovery {n} this run)", why()));
     if let Ok(mut w) = WHY.lock() {
         w.clear();
     }
-    render::set_lost_device(0);
     LOST.store(false, Ordering::SeqCst);
 }
 
@@ -632,11 +660,88 @@ mod tests {
     use super::*;
     use render::wgpu::Backend;
 
+    /// The tests that watch devices or touch the statics, one at a time.
+    static STATICS: Mutex<()> = Mutex::new(());
+
+    fn reset() {
+        *RECOVERED.lock().unwrap() = None;
+        *LOST_AT.lock().unwrap() = None;
+        *REFUSED.lock().unwrap() = None;
+        WHY.lock().unwrap().clear();
+        RECOVERIES.store(0, Ordering::SeqCst);
+        for flag in [&LOST, &QUICK_BEFORE, &PLANNED, &REBUILDING] {
+            flag.store(false, Ordering::SeqCst);
+        }
+        render::set_lost_device(0);
+    }
+
+    /// A pipeline the new device will not make while everything is made again
+    /// on it (an Android page's of 2026-12-26) fails the recovery and no bundle
+    /// is made on it. The controls: the refusal stands after `recovered`, and
+    /// wgpu's own finish of such a bundle panics in the crash's words.
+    #[test]
+    fn a_pipeline_refused_while_made_again_fails_the_recovery() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = || {
+            let instance = render::wgpu::Instance::new(render::wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            pollster::block_on(adapter.request_device(&Default::default())).ok().map(|d| d.0)
+        };
+        let (Some(old), Some(new)) = (gpu(), gpu()) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        reset();
+        watch(&old, false);
+        mark("a test's loss");
+        watch(&new, true);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let module = new.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl("@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }".into()),
+        });
+        let pipeline = new.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("layer"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("missing"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        assert!(refused().is_some_and(|r| r.contains("In Device::create_render_pipeline")), "{:?}", refused());
+        let bundle = || {
+            let mut e = new.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                label: Some("test"),
+                color_formats: &[Some(format)],
+                depth_stencil: None,
+                sample_count: 1,
+                multiview: None,
+            });
+            e.set_pipeline(&pipeline);
+            e
+        };
+        assert!(render::finish_bundle(&new, bundle(), "test").is_none());
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bundle().finish(&Default::default());
+        }))
+        .err()
+        .and_then(|e| e.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+        assert!(said.contains("uses attachments with formats []"), "the control: {said}");
+        recovered();
+        assert!(refused().is_some() && render::device_lost(&new), "kept for `recover`");
+        reset();
+    }
+
     /// A page's new device is on an instance of its own and can carry the
     /// lost one's number: it is not the lost one once it is watched, so the
     /// recovery's bundles (the world) are made on it.
     #[test]
     fn a_new_device_with_the_lost_ones_number_draws() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
         let gpu = || {
             let instance = render::wgpu::Instance::new(render::wgpu::InstanceDescriptor::new_without_display_handle());
             let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
@@ -709,6 +814,8 @@ mod tests {
     /// control). The only test that touches the statics.
     #[test]
     fn a_loss_soon_after_a_recovery_falls_back() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
         assert!(!lost() && !again_soon(false), "nothing lost, nothing recovered yet");
         mark("one");
         assert!(lost() && why() == "one");
