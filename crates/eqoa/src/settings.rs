@@ -853,14 +853,14 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 52] = [
+    pub const GRAPHICS_KEYS: [&str; 53] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
         "terrain_blending", "procedural_grass", "wet_surfaces",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
-        "entity_slots", "entity_view", "shadows", "feet_on_slopes", "footprints",
+        "entity_slots", "entity_view", "shadows", "feet_on_slopes", "footprints", "were_form_armor",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
 
@@ -894,7 +894,7 @@ pub mod transfer {
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
-                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes, footprints: d.footprints,
+                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes, footprints: d.footprints, were_form_armor: d.were_form_armor,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
             }
@@ -1866,6 +1866,10 @@ pub struct ClientOptions {
     /// pressed again (0x0022's swap-back byte, `gear::use_message`). Off by
     /// default.
     pub weapon_swap_back: bool,
+    /// Were Form Armor (petition 7319): a were form drawn wearing the armour,
+    /// robe and cape its character wears; off, as the game is remembered to
+    /// draw it (Live petition 5988, `racebody::drawn_bare`).
+    pub were_form_armor: bool,
     /// Auto Weapon Swap (jibrish, 2026-12-07: "automatically equip a weapon of
     /// the type required by the ability, if its on one of their ... equipment
     /// hot bars"): an ability used asks the server to take up the first weapon
@@ -2704,6 +2708,7 @@ impl Default for ClientOptions {
             bank_sort: crate::bank::Sort::Bank,
             compare_gear: CompareGear::Bags,
             weapon_swap_back: false,
+            were_form_armor: false,
             auto_weapon_swap: false,
             auto_loot: false,
             attack_abilities: false,
@@ -3077,6 +3082,9 @@ impl ClientOptions {
         // Weapon Swap Back only when on
         if self.weapon_swap_back {
             s.push_str("weapon_swap_back=on\n");
+        }
+        if self.were_form_armor {
+            s.push_str("were_form_armor=on\n");
         }
         // Auto Weapon Swap only when on
         if self.auto_weapon_swap {
@@ -3644,6 +3652,8 @@ impl ClientOptions {
                 ("music_repeat", "off") => c.music_repeat = crate::jukebox::REPEAT_OFF,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
+                ("were_form_armor", "on") => c.were_form_armor = true,
+                ("were_form_armor", "off") => c.were_form_armor = false,
                 ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,
                 ("auto_weapon_swap", "off") => c.auto_weapon_swap = false,
                 ("auto_loot", "on") => c.auto_loot = true,
@@ -7798,6 +7808,20 @@ mod tests {
         assert!(!ClientOptions::from_text("weapon_swap_back=maybe").weapon_swap_back, "the default");
     }
 
+    /// Were Form Armor (petition 7319): off by default, written only when on,
+    /// read back.
+    #[test]
+    fn were_form_armor_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.were_form_armor, "off by default");
+        assert!(!d.to_text().contains("were_form_armor"));
+        let c = ClientOptions { were_form_armor: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("were_form_armor=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("were_form_armor=off").were_form_armor);
+    }
+
     /// Auto Weapon Swap: off by default, written only when on, read back, an
     /// unknown value left at the default.
     #[test]
@@ -8930,7 +8954,7 @@ mod tests {
             terrain_blending: true, procedural_grass: true, wet_surfaces: true,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
-            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true,
+            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true, were_form_armor: true,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d
         };

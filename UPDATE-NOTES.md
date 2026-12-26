@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Were form armor, and the second item bar
+
+- **New option: Were Form Armor** (Options > Extended > Graphics > Characters), off by default. Turn it on and were forms are
+  drawn wearing your armor, robe and cape.
+- **The second item bar works without Stacked Spell Bars.** It is a page of the carousel after your items.
+
 ## 2026-12-26 · An LFG channel, and a fourth chat tab
 
 - **New chat channel: LFG.** Type `/l` and your message (`/L` works too), and everyone hears it, as they do a shout.

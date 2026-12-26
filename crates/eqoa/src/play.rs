@@ -211,6 +211,9 @@ struct Puppet {
     /// Dressed as a player's character (`dressed_as_player`: a player's, or a
     /// server's mercenary's): a merc told after it was made is made anew.
     player: bool,
+    /// Made with nothing worn, a were form (`bare_were`): Were Form Armor
+    /// turned on or off makes it anew.
+    bare: bool,
     /// Feet on Slopes' fit of its legs to the ground (`feet`).
     plant: crate::feet::Plant,
     /// Whether it treads the ground as it was last posed, near the eye and its
@@ -2013,8 +2016,8 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
         return None;
     }
     // a player in a were form wears nothing (Live petition 5988): no armour,
-    // robe or helm drawn over the were's body (`racebody::were_form`)
-    let were = player && e.creature.as_ref().is_some_and(|c| crate::racebody::were_form(e.drawn_model, &c.name, races));
+    // robe or helm drawn over the were's body (`racebody::drawn_bare`)
+    let were = bare_were(e, player, races);
     // (the puppet keeps the look it was given, so the same look next time is
     // no change: `apply_view`'s `redo`)
     let given = look;
@@ -2145,7 +2148,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
                     p.set_casts();
                     Some(p)
                 })
@@ -2210,14 +2213,20 @@ fn wear_cape(lib: &Library, g: &mut Gpu, p: &mut Puppet, want: Option<net::cape:
     p.set_casts();
 }
 
+/// Whether `e`, a player's character (`player`), is drawn with nothing worn:
+/// a were form, Were Form Armor off (`racebody::drawn_bare`).
+fn bare_were(e: &net::entity::Entity, player: bool, races: Option<&net::creation::Creation>) -> bool {
+    player && e.creature.as_ref().is_some_and(|c| crate::racebody::drawn_bare(e.drawn_model, &c.name, races))
+}
+
 /// The cape `e` wears by what the server sent (`capes_in_view`): only a
 /// player's character, only while the session took capes.
 fn cape_of(session: &net::session::Session, e: &net::entity::Entity) -> Option<net::cape::Cape> {
     if !session.capes || !a_player(e) {
         return None;
     }
-    // a were form wears none (Live petition 5988, `racebody::were_form`)
-    if e.creature.as_ref().is_some_and(|c| crate::racebody::were_form(e.drawn_model, &c.name, session.creation.as_ref())) {
+    // a were form wears none (Live petition 5988, `racebody::drawn_bare`)
+    if e.creature.as_ref().is_some_and(|c| crate::racebody::drawn_bare(e.drawn_model, &c.name, session.creation.as_ref())) {
         return None;
     }
     session.capes_in_view.get(&e.id).copied()
@@ -2456,7 +2465,8 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
     // piece's aura (`aura::pieces`), or a merc told or no longer
     // (`dressed_as_player`): made anew
     let r = match p.as_ref() {
-        Some(p) if r != Redo::Build && (p.tint != tint_of(e) || p.petdye != petdye_of(e) || p.pieces != pieces_of(e) || p.player != player) => Redo::Build,
+        // or Were Form Armor turned on or off (`bare_were`)
+        Some(p) if r != Redo::Build && (p.tint != tint_of(e) || p.petdye != petdye_of(e) || p.pieces != pieces_of(e) || p.player != player || p.bare != bare_were(e, player, races)) => Redo::Build,
         _ => r,
     };
     // Spread rebuilds that only change the texture pack across frames.
@@ -2473,7 +2483,7 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
         Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted))),
         Redo::Items => {
             // a were form's helm stays off (`build_puppet_in`)
-            let bare = e.creature.as_ref().filter(|c| player && crate::racebody::were_form(e.drawn_model, &c.name, races)).map(|c| net::entity::Creature { armor: [0; 6], ..c.clone() });
+            let bare = e.creature.as_ref().filter(|_| bare_were(e, player, races)).map(|c| net::entity::Creature { armor: [0; 6], ..c.clone() });
             if let Some(p) = p.as_mut()
                 && let (Some(cs), Some(c)) = (&p.sprite, bare.as_ref().or(e.creature.as_ref()))
             {
