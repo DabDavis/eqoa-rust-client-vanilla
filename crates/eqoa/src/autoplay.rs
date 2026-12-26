@@ -860,7 +860,7 @@ mod tests {
             p.entities.slots[5] = Some(creature(0x300, 0, [8.0, 0.0, 0.0]));
             let identity = glam::Mat4::IDENTITY;
             for _ in 0..2 {
-                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, identity, identity);
+                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, identity, identity, &mut |_| true);
             }
             assert_eq!(targets(&mut p, &sent), vec![0x100, 0x200], "L1 selects the fallen member");
             p.auto_hit(0x300, 0x100);

@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Tab takes the nearest one on a hill again
+
+- **Tab and R1 no longer put creatures up or down a hill after farther ones.** The rule that takes creatures on your
+  own floor first now counts another floor only when the ground, a floor or a ceiling is between you and the
+  creature. Ones you can see up or down a slope are taken nearest first again.
+
 ## 2026-12-26 · A guild list you can apply from
 
 - **Community > Guild > Guild List** (or type `/guilds`) shows the guilds looking for members, how many are on, and

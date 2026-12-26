@@ -3650,6 +3650,28 @@ fn off_level(dy: f32) -> f32 {
     ((dy.abs() - SAME_LEVEL) / (OTHER_LEVEL - SAME_LEVEL)).clamp(0.0, 1.0)
 }
 
+/// `off_level`, but 0 for a creature at `at` with nothing of the world between it and the character (`between`): one
+/// up or down a hill, or seen down stairs, is not on another level (petition 7269).
+fn level_off(dy: f32, at: glam::Vec3, between: &mut dyn FnMut(glam::Vec3) -> bool) -> f32 {
+    let off = off_level(dy);
+    if off > 0.0 && between(at) { off } else { 0.0 }
+}
+
+/// Whether the world stands between a character with its feet at `me` and a creature with its feet at `it`: a floor,
+/// a ceiling or a hill's shoulder. Both lines from over the character's head, to the creature's knees and over its
+/// head, meet the world one way or the other (the game's collision is one-sided, `collide_ray_tri`).
+fn world_between(world: &mut vi::world::World<Ee>, me: glam::Vec3, it: glam::Vec3) -> bool {
+    let eye = me + glam::Vec3::Y * 1.8;
+    [0.7, 2.5].into_iter().all(|up| {
+        let at = it + glam::Vec3::Y * up;
+        [(eye, at), (at, eye)].into_iter().any(|(a, b)| {
+            let mut ray = vi::coll::CollRay::<Ee>::default();
+            ray.init(Vect3::of(a.x, a.y, a.z), Vect3::of(b.x, b.y, b.z));
+            world.collide_ray(&mut ray, &mut vi::scene::Filter::new(vi::scene::FilterKind::WalkCamera, -1))
+        })
+    })
+}
+
 /// Where Tab and R1 measure from: the camera (`CycleTarget`, the PS2's), with
 /// the height of the character's `feet`, or the drawn character (the PC
 /// interface's).
@@ -6974,25 +6996,27 @@ impl Play {
     /// a narrower one draws it at the game's (Vert+).
     ///
     /// Not the PS2's: a creature on another level than the character's
-    /// `feet` (`off_level`) comes after those on it, so a press does not
-    /// take one through the floor first.
-    pub fn cycle_target(&mut self, group: bool, eye: glam::Vec3, dir: glam::Vec3, feet: f32, game: glam::Mat4, view_proj: glam::Mat4) {
-        self.cycle_target_with(group, CycleFrom::Camera { eye, dir, feet }, game, view_proj);
+    /// `feet` (`off_level`) with the world `between` them comes after those
+    /// on it, so a press does not take one through the floor first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cycle_target(&mut self, group: bool, eye: glam::Vec3, dir: glam::Vec3, feet: f32, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
+        self.cycle_target_with(group, CycleFrom::Camera { eye, dir, feet }, game, view_proj, between);
     }
 
     /// The PC interface's Tab and R1 (PR #23): ahead of the character along
     /// the camera's centre ray, so the camera's zoom does not change the
     /// pick. Measured from the drawn character, not the camera: a creature
     /// between the camera and the character, or behind the character, is
-    /// passed over. One on another level (`off_level`) comes after those on
-    /// the character's, and only its height off the centre line counts (y
-    /// squared): a camera tilted down looks through the floor, and must not
-    /// put those under it before those ahead. L1 is `cycle_target`'s.
-    pub fn cycle_target_from_character(&mut self, group: bool, body: &WalkPhysics<Ee>, game: glam::Mat4, view_proj: glam::Mat4) {
-        self.cycle_target_with(group, CycleFrom::Character(body), game, view_proj);
+    /// passed over. One on another level (`off_level`, the world `between`)
+    /// comes after those on the character's, and only its height off the
+    /// centre line counts (y squared): a camera tilted down looks through the
+    /// floor, and must not put those under it before those ahead. L1 is
+    /// `cycle_target`'s.
+    pub fn cycle_target_from_character(&mut self, group: bool, body: &WalkPhysics<Ee>, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
+        self.cycle_target_with(group, CycleFrom::Character(body), game, view_proj, between);
     }
 
-    fn cycle_target_with(&mut self, group: bool, from: CycleFrom, game: glam::Mat4, view_proj: glam::Mat4) {
+    fn cycle_target_with(&mut self, group: bool, from: CycleFrom, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
         let me = self.self_id32();
         let mut members: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
         // a raid group's others the client can see (the Raid List). With
@@ -7071,7 +7095,7 @@ impl Play {
                         d2.sqrt() / 50.0 * 0.35
                     } else {
                         d2.sqrt() / 50.0 * 0.35 + x * x
-                    } + off_level(pos.y - feet) * OTHER_LEVEL_SCORE;
+                    } + level_off(pos.y - feet, pos, between) * OTHER_LEVEL_SCORE;
                     cand.push((score + if dead { 2.0 } else { 0.0 }, e.id));
                     continue;
                 }
@@ -7095,7 +7119,7 @@ impl Play {
             if !near && !inside {
                 continue;
             }
-            let off = off_level(offset.y);
+            let off = level_off(offset.y, pos, between);
             let score = if near {
                 0.0
             } else if d2 < 25.0 {
@@ -7137,22 +7161,25 @@ impl Play {
     /// drawn (`walker.view(aspect)`). The PC interface measures from the
     /// character instead (`cycle_target_from_character`); the Controller
     /// interface keeps the PS2's camera.
-    pub fn cycle_target_from(&mut self, group: bool, walker: &Walker, aspect: f32) {
+    pub fn cycle_target_from(&mut self, group: bool, walker: &mut Walker, aspect: f32) {
         let (drawn, view) = walker.view(aspect);
         let (game, _) = walker.game_view(4.0 / 3.0);
+        let eye = walker.eye_position();
+        let dir = glam::Vec3::from(walker.eye.direction.to_array());
+        let me = glam::Vec3::from(walker.cam.walk.phys.smooth_location().to_array());
+        let world = &mut walker.scene;
+        let mut between = |it: glam::Vec3| world_between(world, me, it);
         if crate::settings::pc_mode() {
-            self.cycle_target_from_character(group, &walker.cam.walk.phys, game * view, drawn * view);
+            self.cycle_target_from_character(group, &walker.cam.walk.phys, game * view, drawn * view, &mut between);
         } else {
-            let dir = glam::Vec3::from(walker.eye.direction.to_array());
-            let feet = walker.cam.walk.phys.smooth_location().to_array()[1];
-            self.cycle_target(group, walker.eye_position(), dir, feet, game * view, drawn * view);
+            self.cycle_target(group, eye, dir, me.y, game * view, drawn * view, &mut between);
         }
     }
 
     /// `VIWndGame::OnKeyDown`'s L1 and R1 in play (` and Tab on the
     /// keyboard): the cycle and the hold begun (`m_p03C`, `m_p040`): still
     /// held 300 ms on, the manual camera (`manual_frame`).
-    pub fn target_key(&mut self, group: bool, walker: &Walker, aspect: f32) {
+    pub fn target_key(&mut self, group: bool, walker: &mut Walker, aspect: f32) {
         self.cycle_target_from(group, walker, aspect);
         self.aim_hold = true;
         self.aim_at = self.session.now();
@@ -16594,9 +16621,9 @@ mod commands {
         p.entities.slots[1] = Some(creature(0x0010_1076, 0, [0.0, 0.0, -10.0], "Ice Statue"));
         let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
         let vp = proj * glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, glam::Vec3::NEG_Z, glam::Vec3::Y);
-        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp);
+        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
         assert_eq!(p.target, 0x0010_1076, "R1: the statue");
-        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp);
+        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
         assert_eq!(p.target, 0x0010_1076, "R1 again: still the only one with an actor");
         // a click a unit up its upright
         let c = vp * glam::Vec4::new(0.0, 1.0, -10.0, 1.0);
@@ -17096,7 +17123,7 @@ mod commands {
         let cycle = |p: &mut Play, group: bool| -> Vec<u32> {
             (0..6)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17186,7 +17213,7 @@ mod commands {
             p.target = u32::MAX;
             (0..4)
                 .map(|_| {
-                    p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, game, drawn);
+                    p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, game, drawn, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17241,12 +17268,12 @@ mod commands {
             p.select_target(1);
             assert_eq!(p.target, 0x100, "start on self");
             for id in expected {
-                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn);
+                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn, &mut |_| true);
                 assert_eq!(p.target, id, "heading {heading}, camera orbit {orbit}, distance {zoom}");
             }
             if orbit == 0.0 {
                 p.entities.slots[1] = None;
-                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn);
+                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn, &mut |_| true);
                 assert_eq!(p.target, u32::MAX, "no eligible target ahead of the player");
             }
         }
@@ -17332,11 +17359,11 @@ mod commands {
         p.entities.slots[1] = Some(cycle_creature(player_ray, (origin + forward * 20.0).to_array(), true));
         // Below and just behind the character on a slope, yet in front of the camera.
         p.entities.slots[2] = Some(cycle_creature(0x303, (origin + Vec3::new(0.0, -2.0, -0.3)).to_array(), true));
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, player_ray);
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, camera_ray, "the off-axis target is still in the cycle");
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, player_ray, "the target downhill behind the player stays out of the cycle");
     }
 
@@ -17379,9 +17406,9 @@ mod commands {
                     .iter()
                     .map(|_| {
                         if pc {
-                            p.cycle_target_from_character(false, &body, vp, vp);
+                            p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
                         } else {
-                            p.cycle_target(false, eye, forward, origin.y, vp, vp);
+                            p.cycle_target(false, eye, forward, origin.y, vp, vp, &mut |_| true);
                         }
                         p.target
                     })
@@ -17396,6 +17423,36 @@ mod commands {
             }
         }
         assert_eq!([0.0, 3.0, -4.5, 6.0, -40.0].map(off_level), [0.0, 0.0, 0.5, 1.0, 1.0]);
+    }
+
+    /// Petition 7269: one up a hill, nothing of the world between, is not on
+    /// another floor: the nearest is taken first. The control: the same
+    /// creature with the world between comes after the farther one.
+    #[test]
+    fn tab_and_r1_take_the_nearest_up_a_hill() {
+        use glam::Vec3;
+        let origin = Vec3::new(10.0, 20.0, 30.0);
+        let body = WalkPhysics { position: v3(origin.to_array()), ..Default::default() };
+        let (uphill, level) = (0x401, 0x402);
+        let all = [(uphill, [0.0, 8.0, 16.0]), (level, [0.0, 0.0, 30.0])];
+        let forward = Vec3::Z;
+        let eye = origin + Vec3::Y * 1.5 - forward * 12.0;
+        let view = glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Y);
+        let vp = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
+        for pc in [true, false] {
+            for (hidden, first) in [(false, uphill), (true, level)] {
+                let mut p = play();
+                for (slot, (id, at)) in all.into_iter().enumerate() {
+                    p.entities.slots[slot] = Some(cycle_creature(id, (origin + Vec3::from(at)).to_array(), true));
+                }
+                if pc {
+                    p.cycle_target_from_character(false, &body, vp, vp, &mut |_| hidden);
+                } else {
+                    p.cycle_target(false, eye, forward, origin.y, vp, vp, &mut |_| hidden);
+                }
+                assert_eq!(p.target, first, "PC {pc}, hidden {hidden}");
+            }
+        }
     }
 
     /// The raid list's: the wholeness of the roster, what a click may target, L1's
@@ -17428,7 +17485,7 @@ mod commands {
             let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
             (0..7)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17485,7 +17542,7 @@ mod commands {
         let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
         let reached: Vec<u32> = (0..4)
             .map(|_| {
-                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                 p.target
             })
             .collect();
@@ -17531,7 +17588,7 @@ mod commands {
         let cycle = |p: &mut Play, group: bool| -> Vec<u32> {
             (0..10)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17576,7 +17633,7 @@ mod commands {
             } else {
                 for _ in 0..2 {
                     let m = glam::Mat4::IDENTITY;
-                    p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                 }
             }
             assert_eq!(p.target, 0x200);

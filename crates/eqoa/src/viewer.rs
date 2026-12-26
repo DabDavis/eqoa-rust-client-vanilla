@@ -918,7 +918,7 @@ pub fn shot_with(
                     crate::hideui::toggle();
                 }
                 if t == at && tab {
-                    p.cycle_target_from(false, &walker, aspect);
+                    p.cycle_target_from(false, &mut walker, aspect);
                 }
                 // `EQOA_BOX=text|option|...`: a dialog box then; `EQOA_BOX_KEYS`
                 // (u, d, e, x) pressed one a frame after it.
@@ -5965,7 +5965,7 @@ impl App {
                 // held is one press)
                 (None, Key::Character(c)) if p.mode == 0 && (c.as_str() == "`" || c.as_str() == "~") => {
                     if !event.repeat
-                        && let (Some(w), Some(g)) = (self.walker.as_ref(), self.gfx.as_ref())
+                        && let (Some(w), Some(g)) = (self.walker.as_mut(), self.gfx.as_ref())
                     {
                         p.target_key(true, w, g.config.width as f32 / g.config.height as f32);
                     }
@@ -6243,7 +6243,7 @@ impl App {
         // camera (`Play::target_key`; its repeat is nothing, as `).
         if event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Tab)
-            && let (Some(p), Some(w), Some(g)) = (self.play.as_mut(), self.walker.as_ref(), self.gfx.as_ref())
+            && let (Some(p), Some(w), Some(g)) = (self.play.as_mut(), self.walker.as_mut(), self.gfx.as_ref())
             && p.mode == 0
         {
             if !event.repeat {
