@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Spell descriptions on the spell bar, emotes in ratwere form, a graphics crash
+
+- **Rest the mouse on a spell on the spell bars to read it**: what the spell book says of it, with its whole
+  description, shown above the bar.
+- **The ratwere and the clay golem now wave, bow, point and cheer.** Their bodies have no emotes of their own, so
+  they stood still.
+- **The game no longer stops with "Surface is not configured for presentation"** (seen on Windows with an AMD card
+  and Vulkan). It now makes a new graphics device and carries on.
+
 ## 2026-12-25 · Web page: less memory while reading the disc
 
 - **The page needs less memory while it reads your disc**, so it is less likely to stop on the way into the world.
