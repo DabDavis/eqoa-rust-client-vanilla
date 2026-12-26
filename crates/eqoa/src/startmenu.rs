@@ -1072,6 +1072,26 @@ impl StartData {
         }
     }
 
+    /// Community > Guild > Guild List (`guildfinder`), the client's own entry,
+    /// put last in every Guild menu (title word 512) or taken out. Its words are
+    /// set at run time (`Menus::labels`): the game has none. The client shows it
+    /// while the server offers the list (`guildfinderplay`).
+    pub fn set_guild_list(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::guildfinder::MSG_GUILD_LIST;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::guildfinder::TITLE), ..Default::default() });
+        for m in self.menus.list.iter_mut().filter(|m| m.x04 == 512) {
+            let at = m.entries.iter().position(|e| e.msg == msg);
+            match (on, at) {
+                (true, None) => m.entries.push(MenuEntry { msg, id: 0, ..Default::default() }),
+                (false, Some(k)) => {
+                    m.entries.remove(k);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Character > Bestiary (`bestiary`), the client's own entry, put last in every
     /// Character menu (title word 415), after Combat Record when it is there, or taken
     /// out. Its words are set at run time (`Menus::labels`): the game has none. The
@@ -1651,6 +1671,42 @@ pub(crate) mod tests {
         for (i, original) in roots.iter().zip(originals) {
             assert_eq!(d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>(), original);
         }
+    }
+
+    /// Community > Guild gains Guild List at its end while `set_guild_list` is
+    /// on, reached from the root's Community; taken out again. Needs
+    /// `run/client.bin` (SKIPs without).
+    #[test]
+    fn the_guild_list_entry_goes_in_guild() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let guild = |d: &StartData| -> Vec<Vec<(i32, u32)>> {
+            d.menus.list.iter().filter(|m| m.x04 == 512).map(|m| m.entries.iter().map(|e| (e.word, e.msg)).collect()).collect()
+        };
+        let disc = guild(&d);
+        assert!(!disc.is_empty() && disc.iter().all(|m| !m.is_empty()), "the control: the disc's Guild menu: {disc:?}");
+        d.set_guild_list(true);
+        d.set_guild_list(true);
+        let msg = crate::guildfinder::MSG_GUILD_LIST;
+        for (m, before) in guild(&d).iter().zip(&disc) {
+            assert_eq!(m.len(), before.len() + 1, "once");
+            assert_eq!(m[..before.len()], before[..]);
+            assert_eq!(*m.last().unwrap(), (-1, msg), "last");
+        }
+        assert_eq!(d.menus.labels.get(&(msg, 0)).map(|l| String::from_utf16_lossy(&l.text)), Some("Guild List".into()));
+        for (bank, x) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+            d.pick(bank, x);
+            let root = &d.menus.list[d.menu.main.menu];
+            let community = root.entries.iter().find(|e| e.word == 420).and_then(|e| e.sub).expect("Community in the root");
+            let guild = d.menus.list[community].entries.iter().find(|e| e.sub.is_some_and(|s| d.menus.list[s].x04 == 512)).and_then(|e| e.sub).expect("Guild in Community");
+            assert_eq!(d.menus.list[guild].entries.last().map(|e| e.msg), Some(msg), "reached from table {bank} {x}");
+        }
+        d.set_guild_list(false);
+        assert_eq!(guild(&d), disc, "taken out");
     }
 
     /// Character > Combat Record: put last in the Character menu on every table

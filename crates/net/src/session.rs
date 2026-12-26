@@ -509,6 +509,15 @@ pub const OP_NOCLIP: u16 = 0x7E7A;
 pub const OP_COMBAT_RECORD: u16 = 0x7E20;
 /// The record: this client's ask (a u32 1), the server's rows (`record::read`).
 pub const OP_COMBAT_RECORD_DATA: u16 = 0x7E21;
+/// go-eqoa-server's own, no retail message either: the guild list and its
+/// applications (`guildfinder`), a u32 after the opcode. The server offers it
+/// (1) once the player is in the world; this client answers 1 at once and shows
+/// Community > Guild > Guild List. A PS2 ignores the offer (it has the chat
+/// commands); a server that never makes one gets no answer and no entry shows.
+pub const OP_GUILD_FINDER: u16 = 0x7E7C;
+/// The list and its asks: this client's (a u8 of which, its words), the
+/// server's parts (`guildfinder::Finder::recv`).
+pub const OP_GUILD_FINDER_DATA: u16 = 0x7E7D;
 /// go-eqoa-server's own, no retail message either: the character's bestiary, the
 /// creatures it met by zone (`bestiary`), a u32 after the opcode, both ways. The
 /// server offers it (1) once the player is in the world, where its quality-of-life
@@ -2079,6 +2088,9 @@ pub struct Session {
     /// The server offered the combat record ([`OP_COMBAT_RECORD`]) and this
     /// client took it: Character > Combat Record. Kept for the session.
     pub combat_record: bool,
+    /// The server offered the guild list ([`OP_GUILD_FINDER`]) and this client
+    /// took it: Community > Guild > Guild List. Kept for the session.
+    pub guild_list: bool,
     /// The server offered the bestiary ([`OP_BESTIARY`]) and this client took
     /// it: Character > Bestiary. Kept for the session.
     pub bestiary: bool,
@@ -2421,6 +2433,7 @@ impl Session {
             raid_roster_groups: false,
             raid_roster_kinds: false,
             combat_record: false,
+            guild_list: false,
             bestiary: false,
             capes: false,
             item_lists: [ITEM_LIST_DISC; 2],
@@ -3817,6 +3830,13 @@ impl Session {
                 if r.u32() != 0 && !r.error {
                     self.combat_record = true;
                     self.send_op_int(OP_COMBAT_RECORD, 1);
+                }
+            }
+            // the guild list offered: taken (`guildfinder`, Community > Guild)
+            OP_GUILD_FINDER => {
+                if r.u32() != 0 && !r.error {
+                    self.guild_list = true;
+                    self.send_op_int(OP_GUILD_FINDER, 1);
                 }
             }
             // the bestiary offered: taken (`bestiary`, Character > Bestiary)

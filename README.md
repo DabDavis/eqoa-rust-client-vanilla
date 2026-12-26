@@ -1058,6 +1058,13 @@ or a browser (each described where it lives below):
   all of it, as the live game had them at its end. The auction search's equip
   types also have CRAFTING, the tradeskill gems (this client's own, on a server
   whose offer, 0x7E0B, has bit 2).
+- **A guild list to apply from** (a player's request, ticket 7153; `guildfinder.rs`,
+  `guildfinderplay.rs`), on a server that offers it (go-eqoa-server's 0x7E7C): Community > Guild >
+  Guild List, or `/guilds`, shows the guilds taking applications, with their members, how many are
+  on, their leader and message; ✕ on one applies or takes the application back. An officer's ○
+  turns to the applicants (✕ accepts or declines) and □ sets the guild's message or takes it off
+  the list. A PS2 does the same by typing `#guilds`, `#apply <guild>`, and officers `#applications`,
+  `#gaccept`, `#gdecline` and `#guildad`.
 - **Duels as the live game had them**, on a server that has them (its
   feature word, 0x07F5, with the duel bit: go-eqoa-server's; the reference server and
   eqoa.live have none): Community > Duel > Invite and Surrender, the live

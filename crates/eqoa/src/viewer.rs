@@ -1017,6 +1017,8 @@ pub fn shot_with(
                             p.search_key(k, down);
                         } else if p.lfg_owns() {
                             p.lfg_key(k, down);
+                        } else if p.guild_list_owns() {
+                            p.guild_list_key(k, down);
                         } else if p.bank_owns() {
                             p.bank_key(k, down);
                         } else if p.npcw_owns() {

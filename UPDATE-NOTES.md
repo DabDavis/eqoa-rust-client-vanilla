@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · A guild list you can apply from
+
+- **Community > Guild > Guild List** (or type `/guilds`) shows the guilds looking for members, how many are on, and
+  their message. Pick one to apply. Guild officers see who has applied, accept or decline them, and write the
+  guild's message there. A PS2 types `#guilds` and `#apply <guild>`.
+- It works on Heirloom now and on Slagbreath from the 3 AM Central update on December 27.
+
 ## 2026-12-26 · The d-pad no longer goes two ways at once on the spell bars
 
 - **A d-pad press that lands off-centre no longer also moves across.** On an Xbox pad, up with a little left could
