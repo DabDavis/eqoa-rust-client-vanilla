@@ -2799,7 +2799,7 @@ impl WndOptions {
                 pc_cursor::ARROW => Some("The blue menu arrow, pointing up and left".to_string()),
                 CURSOR_SIZE if crate::settings::client().pc_cursor.is_system() => Some("Size applies to custom cursors".to_string()),
                 SPELL_BAR_SIZE => Some("Also adjustable by dragging in Move HUD".to_string()),
-                ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Shown with Stacked Spell Bars".to_string()),
+                ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Unstacked, a page after the items".to_string()),
                 _ => None,
             },
             Note::ChatTabs => Some("Name a tab in chat: /tabname 1 Loot".to_string()),

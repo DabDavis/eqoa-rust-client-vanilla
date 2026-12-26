@@ -12127,8 +12127,10 @@ impl Play {
         }
     }
 
+    /// The second item quickbar (petition 7313): a second column beside the
+    /// items with Stacked Spell Bars, else a page of the carousel after them.
     fn second_item_bar_shown(&self) -> bool {
-        crate::settings::client().second_item_bar && self.stacked_bars()
+        crate::settings::client().second_item_bar
     }
 
     fn second_item_slots(&self) -> Option<[Option<usize>; crate::itemquickbar::SLOTS]> {
@@ -18574,6 +18576,9 @@ mod commands {
         assert_eq!(op(sends(&mut p, sets, 4), 0x22), Some(vec![0x22, 0x00, 4]), "bare hands taken up");
 
         let second = crate::hudmenu::SECOND_ITEMS_BAR;
+        // without Stacked Spell Bars the second item bar is in the carousel (petition 7313)
+        crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: false, second_item_bar: true, ..crate::settings::client() });
+        assert!(p.hud_bars().second_item_bar && p.second_item_slots().is_some());
         crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: true, second_item_bar: true, ..crate::settings::client() });
         let original_potion = p.dump.inventory.items[0].clone();
         let mut p = fresh();

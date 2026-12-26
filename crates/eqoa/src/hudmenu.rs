@@ -525,7 +525,7 @@ impl HudMenu {
         self.text.window.open(true);
         self.text.on = (self.alpha > 0.35) as i32;
         match self.index as usize {
-            ITEMS => self.draw_stack(vui, r, menu, name, live),
+            ITEMS | SECOND_ITEMS => self.draw_stack(vui, r, menu, name, live),
             GEAR => self.draw_gear(vui, r, menu, name),
             _ => self.draw_list(vui, r, menu, name, auto, cd, macros),
         }
@@ -1602,7 +1602,7 @@ impl HudMenus {
         // the carousel from the selection down: a list's (a bar's) rows 31
         // apart from (+163, -4), the stack's slots and the sets 32 apart from
         // (+169, +3)
-        let (x0, y0, w, step) = if matches!(k, ITEMS | GEAR) { (at[0] + 169, at[1] + 3, 28, 32) } else { (at[0] + 163, at[1] - 4, 36, 31) };
+        let (x0, y0, w, step) = if matches!(k, ITEMS | SECOND_ITEMS | GEAR) { (at[0] + 169, at[1] + 3, 28, 32) } else { (at[0] + 163, at[1] - 4, 36, 31) };
         let row = (y - y0).div_euclid(step);
         if count <= 0 || !(x0..x0 + w).contains(&x) || !(0..count).contains(&row) {
             return None;
@@ -2445,6 +2445,78 @@ mod tests {
         assert_eq!(h.point_utility(hudlayout::local_point(piece, second_before, b)), None);
         let click = h.point_utility(hudlayout::local_point(piece, move_by(second_before), b)).unwrap();
         assert_eq!(h.key(click, 0, bars, false, &mut Vec::new()), Some((crate::itemquickbar::USE, 0)));
+    }
+
+    /// Without Stacked Spell Bars the second item bar (petition 7313) is a
+    /// page of the carousel after the items, drawn as the stack of the items
+    /// is and its slots used by a key, the pad or a pointer. Without it the
+    /// carousel is the disc's.
+    #[test]
+    fn the_second_item_bar_is_a_page_of_the_carousel() {
+        use crate::pointer::testing::vui;
+
+        #[derive(Default)]
+        struct Counting(u32);
+        impl crate::ui::Layout for Counting {}
+        impl Raster for Counting {
+            fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+            fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+            fn string_width(&self, s: &[u16]) -> i32 {
+                s.len() as i32 * 8
+            }
+            fn point_size(&self) -> i32 {
+                16
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 640, 448]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+
+        crate::settings::testing::reset(false);
+        let two = Bars { second_item_bar: true, ..DISC };
+        let walk = |bars: Bars| {
+            let mut h = HudMenus::default();
+            (0..5)
+                .map(|_| {
+                    h.key(Key::Right, 0, bars, true, &mut Vec::new());
+                    h.sel as usize
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(walk(two), [1, ITEMS, SECOND_ITEMS, 0, 1]);
+        assert_eq!(walk(DISC), [1, ITEMS, 0, 1, ITEMS], "the control: without it, the disc's");
+
+        let mut h = HudMenus::default();
+        let inv = ItemList { items: vec![net::dump::NetItem::default()], ..Default::default() };
+        h.set_second_item_entries(&inv, [None, Some(0), None, None], 0);
+        h.sel = SECOND_ITEMS as i32;
+        let vui = vui();
+        let drawn = |h: &mut HudMenus, k: usize| {
+            h.sel = k as i32;
+            let mut r = Counting::default();
+            h.draw(&vui, &mut r, 0, &|_, _| Vec::new());
+            r.0
+        };
+        let (items, second) = (drawn(&mut h, ITEMS), drawn(&mut h, SECOND_ITEMS));
+        assert_eq!(second, items, "drawn as the items' stack is");
+        assert_ne!(drawn(&mut h, 0), items, "the control: a bar's list draws otherwise");
+        h.sel = SECOND_ITEMS as i32;
+        let at = h.menus[SECOND_ITEMS].pos;
+        // the stack's second row
+        assert_eq!(h.point([(at[0] + 180) as f32, (at[1] + 3 + 32 + 4) as f32]), Some(Key::Use));
+        assert_eq!(h.menus[SECOND_ITEMS].sel, 1);
+        assert_eq!(h.key(Key::Use, 0, two, false, &mut Vec::new()), Some((crate::itemquickbar::USE, 1)));
     }
 
     /// An item's art on a slot (petition 2956): taller than a spell icon's 22
