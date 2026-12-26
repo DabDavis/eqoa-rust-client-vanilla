@@ -9,7 +9,7 @@
 //! close; or a branch, whose set opens in a menu of its own over this one,
 //! which dims (three deep at most). Held for 16 of the game's frames, the
 //! direction opens the editor: rename the choice, make it a line (a text,
-//! or one of the 34 commands from a list that glides a row at a time) or a
+//! or one of the 35 commands from a list that glides a row at a time) or a
 //! branch, or back; Done sends the change (0x006C the choice, 0x006A a new
 //! branch's empty set, 0x006B each set a branch made a line drops) for the
 //! server to keep for the next world entry. The tree is `vi::textset`'s,
@@ -32,7 +32,7 @@ use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
 
 /// `VIWndMenu4::OnKeyUp`'s quick commands: `|n` is entry n, the message the
 /// game window acts on (`DoAction`) and its argument.
-pub const COMMANDS: [(u32, i32); 34] = [
+pub const COMMANDS: [(u32, i32); 35] = [
     (0x0601_0000, 0),
     (0x0602_0000, 0),
     (0x0603_0000, 0),
@@ -67,10 +67,24 @@ pub const COMMANDS: [(u32, i32); 34] = [
     (0x0B0E_0007, 0),
     (0x0B0E_0008, 0),
     (0x0B0E_0009, 0),
+    // the client's own: LFG the channel plain text goes to (`chat::MSG_LFG`),
+    // after the game's, whose numbers the server keeps
+    (crate::chat::MSG_LFG, 0),
 ];
+/// The list's last entry.
+const LAST: i32 = COMMANDS.len() as i32 - 1;
 
 /// `sCommandWords`: each command's name in WORDS.TXT (Wave, Bow, ... Alarm).
 const COMMAND_WORDS: [i32; 34] = [41, 991, 992, 31, 86, 993, 994, 995, 996, 997, 998, 999, 1008, 1009, 106, 107, 108, 512, 534, 425, 522, 1000, 1010, 737, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1194, 1197, 1198];
+
+/// Command `n`'s name: its word, or for the client's own LFG, which WORDS.TXT
+/// has none for, its name.
+fn command_name(vui: &Vui, n: i32) -> Option<Vec<u16>> {
+    if n == LAST {
+        return Some(wide("LFG"));
+    }
+    COMMAND_WORDS.get(usize::try_from(n).ok()?).map(|&w| word(vui, w))
+}
 
 /// What the menus ask of the game.
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +173,7 @@ fn gem_name(vui: &Vui, label: &[u16], line: &[u16]) -> Vec<u16> {
         return shown;
     }
     match command(line).and(command_number(line)) {
-        Some(n) => COMMAND_WORDS.get(n as usize).map_or_else(|| line.to_vec(), |&w| word(vui, w)),
+        Some(n) => command_name(vui, n).unwrap_or_else(|| line.to_vec()),
         None => macrolines::split(line)[0].clone(),
     }
 }
@@ -435,7 +449,7 @@ pub struct Menu4Edit {
     macro_icon: usize,
     cmd_window: Window,
     cmd_center: [i32; 2],
-    /// the command list's entry, 0..33 (a line's own number when it opens)
+    /// the command list's entry, 0..`LAST` (a line's own number when it opens)
     pub cmd: i32,
     scroll: f32,
     scroll_dir: i32,
@@ -550,17 +564,17 @@ impl Menu4Edit {
                     }
                 }
                 20 | 139 => {
-                    if self.cmd < 33 {
+                    if self.cmd < LAST {
                         cues.push(11);
-                        if self.cmd == 32 && ee::eq(self.scroll, 0.0) && self.scroll_dir == 0 {
+                        if self.cmd == LAST - 1 && ee::eq(self.scroll, 0.0) && self.scroll_dir == 0 {
                             self.scroll = 0.0;
                             self.scroll_dir = 1;
-                        } else if self.cmd == 32 && ee::lt(0.0, self.scroll) && self.scroll_dir == 1 {
+                        } else if self.cmd == LAST - 1 && ee::lt(0.0, self.scroll) && self.scroll_dir == 1 {
                             self.scroll = 0.0;
-                            self.cmd = 33;
+                            self.cmd = LAST;
                             self.scroll_dir = 0;
                         }
-                        if self.cmd < 32 {
+                        if self.cmd < LAST - 1 {
                             if self.scroll_dir == 1 {
                                 self.cmd += 1;
                             }
@@ -1001,7 +1015,7 @@ impl Menu4Edit {
         let h = (vui.font_height(r) - 4) / 2;
         // the entries from three before the current, a row each
         for (i, k) in (0..7).zip(self.cmd - 3..) {
-            if (k as u32) < 34 {
+            if (0..=LAST).contains(&k) {
                 let mut p = rc[i as usize + 1];
                 p[0] += 5;
                 p[1] -= glide * self.scroll_dir;
@@ -1012,7 +1026,7 @@ impl Menu4Edit {
                     let t = ee::div(num as f32, den as f32);
                     [0.0, 0.0, 0.0, ee::mul(t, t)]
                 };
-                let s = word(vui, COMMAND_WORDS[k as usize]);
+                let s = command_name(vui, k).unwrap_or_default();
                 r.draw_centered_string(p, c, &s, 0);
                 // the rows faded out to nothing take no click
                 if c[3] > 0.0 {
@@ -1026,7 +1040,7 @@ impl Menu4Edit {
                 let cmd = self.cmd + self.scroll_dir;
                 self.scroll_dir = 0;
                 self.scroll = 0.0;
-                self.cmd = cmd.clamp(0, 33);
+                self.cmd = cmd.clamp(0, LAST);
             }
         }
     }
@@ -1412,6 +1426,17 @@ impl QuickChat {
         self.root.editor = Some(Box::new(e));
     }
 
+    /// The editor's command list on entry `n` (a picture's).
+    #[cfg(test)]
+    pub(crate) fn testing_command(&mut self, n: i32) {
+        self.testing_macro(None, false);
+        let e = self.root.editor.as_mut().unwrap();
+        e.kind_open = false;
+        e.cmd_open = true;
+        e.cmd = n;
+        e.cmd_window.open(false);
+    }
+
     /// `VIWndGame::OnKeyDown` L2 (Z) in play: the root's set, shown, with
     /// the keys. False when it was up already.
     pub fn open(&mut self) -> bool {
@@ -1719,7 +1744,7 @@ mod tests {
 
     /// A tap on a line says it and closes; on a command, the command's
     /// message; on a branch, its set in a menu over this one, which dims; a
-    /// number past the 34 commands does nothing (and stays open).
+    /// number past the commands does nothing (and stays open).
     #[test]
     fn a_tap_runs_a_line_or_opens_a_branch() {
         let mut q = chat();
@@ -2137,11 +2162,13 @@ mod tests {
     }
 
     /// A `|n` line's command, as a tap runs it; none for a text or a number
-    /// past the 34.
+    /// past the last.
     #[test]
     fn a_lines_command() {
         assert_eq!(command(&w("|31")), Some((0x0B0E_0007, 0)));
         assert_eq!(command(&w("| 11")), Some((0x0B03_0003, 1)));
+        assert_eq!(command(&w("|34")), Some((crate::chat::MSG_LFG, 0)));
+        assert_eq!(command(&w("|35")), None);
         assert_eq!(command(&w("|99")), None);
         assert_eq!(command(&w("31")), None);
         assert_eq!(command(&w("")), None);
@@ -2205,7 +2232,7 @@ mod tests {
 
     /// The command list glides: a press starts a row's step, a second while
     /// it is under way finishes the first and starts its own; the list stops
-    /// at 0 and 33.
+    /// at 0 and its last, LFG.
     #[test]
     fn the_command_list_glides() {
         let mut e = Menu4Edit::new();
@@ -2227,7 +2254,15 @@ mod tests {
         assert_eq!((e.cmd, e.scroll_dir), (7, 0), "six frames a row");
         // control: the host's adder would make it five
         assert!((0..5).fold(0.0f32, |a, _| a + 0.2) >= 1.0);
-        e.cmd = 33;
+        e.cmd = 32;
+        for want in [33, 34] {
+            e.key_down(key::DOWN, &mut ctx);
+            for _ in 0..6 {
+                e.draw_commands(&mut r, &v);
+            }
+            assert_eq!((e.cmd, e.scroll_dir), (want, 0));
+        }
+        assert_eq!(command_name(&v, e.cmd), Some(w("LFG")));
         e.key_down(key::DOWN, &mut ctx);
         assert_eq!(e.scroll_dir, 0, "the end");
         e.cmd = 1;

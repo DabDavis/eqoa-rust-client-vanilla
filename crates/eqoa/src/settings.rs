@@ -1521,7 +1521,7 @@ pub struct ClientOptions {
     pub pc_action_rows: u8,
     /// The pointer for this window's PC layout, independent of HUD scaling.
     pub pc_cursor: crate::pc_cursor::Choice,
-    /// Routed chat tabs 1–3 displayed in independent PC windows.
+    /// Routed chat tabs 1–4 displayed in independent PC windows.
     pub chat_detached: [bool; crate::chat::TABS],
     /// Detached panes inherit the main chat size until individually resized.
     pub chat_pane_sizes: [Option<[u8; 2]>; crate::chat::TABS],
@@ -2019,8 +2019,9 @@ pub struct ClientOptions {
     pub utility_layout: crate::hudmenu::UtilityLayout,
     /// Chat Tabs (a player's ticket 1951): which of the chat box's tabs each
     /// kind of line goes to (`chat::Kind`, by its index): 0 the box's own,
-    /// Main; 1 to 3 a tab of its own, which exists while a kind goes to it and
-    /// whose lines Main no longer shows. Every kind Main's by default: no tabs.
+    /// Main; 1 to 4 a tab of its own, which exists while a kind goes to it and
+    /// whose lines Main no longer shows. Every kind Main's by default but LFG,
+    /// tab 4's (`chat::ROUTES`), which alone may be closed (`chat::LFG_CLOSED`).
     pub chat_tabs: [u8; crate::chat::KINDS],
     /// The tabs' names (`/tabname`), eight characters at most, NUL past the
     /// end; none, the tab is called after the first kind that goes to it.
@@ -2736,7 +2737,7 @@ impl Default for ClientOptions {
             spell_bar_opacity: 100,
             spell_bar_layout: crate::hudmenu::Layout::Stacked,
             utility_layout: crate::hudmenu::UtilityLayout::UpperLeft,
-            chat_tabs: [0; crate::chat::KINDS],
+            chat_tabs: crate::chat::ROUTES,
             chat_tab_names: [['\0'; crate::chat::TAB_NAME_MOST]; crate::chat::TABS],
             pets_pass: true,
             players_pass: false,
@@ -3175,8 +3176,9 @@ impl ClientOptions {
             s.push_str(&format!("utility_bars={}\n", self.utility_layout.opt()));
         }
         for (k, &t) in self.chat_tabs.iter().enumerate() {
-            if t != 0 {
-                s.push_str(&format!("chat_tab.{}={t}\n", crate::chat::Kind::ALL[k].key()));
+            if t != crate::chat::ROUTES[k] {
+                let to = if t == crate::chat::LFG_CLOSED { "closed".to_string() } else { t.to_string() };
+                s.push_str(&format!("chat_tab.{}={to}\n", crate::chat::Kind::ALL[k].key()));
             }
         }
         for (n, name) in self.chat_tab_names.iter().enumerate() {
@@ -3724,8 +3726,10 @@ impl ClientOptions {
                 ("auto_save_options", "off") => c.auto_save = false,
                 (k, v) if k.starts_with("chat_tab.") => {
                     let kind = crate::chat::Kind::ALL.iter().position(|x| Some(x.key()) == k.strip_prefix("chat_tab."));
-                    if let (Some(kind), Some(t)) = (kind, v.parse::<u8>().ok().filter(|t| (1..=crate::chat::TABS as u8).contains(t))) {
+                    if let (Some(kind), Some(t)) = (kind, v.parse::<u8>().ok().filter(|&t| t <= crate::chat::TABS as u8)) {
                         c.chat_tabs[kind] = t;
+                    } else if k == "chat_tab.lfg" && v == "closed" {
+                        c.chat_tabs[crate::chat::Kind::Lfg.index()] = crate::chat::LFG_CLOSED;
                     }
                 }
                 (k, v) if k.starts_with("chat_tab_name.") => {
@@ -4071,7 +4075,9 @@ impl ClientOptions {
 
     fn first_pc(self) -> Self {
         let mut routes = self.chat_tabs;
-        if routes == [0; crate::chat::KINDS] {
+        // LFG's tab is there from the start, and is no choice of tabs
+        let lfg = crate::chat::Kind::Lfg.index();
+        if (0..crate::chat::KINDS).all(|k| k == lfg || routes[k] == 0) {
             use crate::chat::Kind;
             for (kind, tab) in [(Kind::Tells, 1), (Kind::Combat, 2), (Kind::System, 3)] {
                 routes[kind.index()] = tab;
@@ -4115,7 +4121,13 @@ pub fn set_ui_mode(pc: bool) -> Result<(), String> {
         None if pc => current.first_pc(),
         None => ClientOptions::default(),
     };
-    let profile = ClientOptions { pc_mode: pc, ..profile };
+    let mut profile = ClientOptions { pc_mode: pc, ..profile };
+    // LFG closed or open is the player's, not one interface's
+    let lfg = crate::chat::Kind::Lfg.index();
+    let closed = |c: &ClientOptions| c.chat_tabs[lfg] == crate::chat::LFG_CLOSED;
+    if closed(&profile) != closed(&current) {
+        profile.chat_tabs[lfg] = if closed(&current) { crate::chat::LFG_CLOSED } else { crate::chat::LFG_TAB };
+    }
     write_client(read_client().with_interface(profile))?;
     CLIENT.with(|c| c.set(Some((cache_key(), current.with_interface(profile)))));
     #[cfg(target_arch = "wasm32")]
@@ -4137,6 +4149,24 @@ pub fn set_chat_detached(tab: usize, detached: bool) -> Result<(), String> {
     live.chat_detached[i] = detached;
     CLIENT.with(|c| c.set(Some((cache_key(), live))));
     Ok(())
+}
+
+/// Whether the LFG channel is open (`chat::LFG_CLOSED`).
+pub fn lfg_open() -> bool {
+    client().chat_tabs[crate::chat::Kind::Lfg.index()] != crate::chat::LFG_CLOSED
+}
+
+/// The LFG channel closed, or opened in its own tab, and kept at once (as a
+/// detached pane is). One already open stays in the tab it is in.
+pub fn set_lfg_open(open: bool) -> Result<(), String> {
+    use crate::chat::{Kind, LFG_CLOSED, LFG_TAB};
+    if open == lfg_open() { return Ok(()); }
+    let to = if open { LFG_TAB } else { LFG_CLOSED };
+    let (mut live, mut saved) = (kept_client(), read_client());
+    live.chat_tabs[Kind::Lfg.index()] = to;
+    saved.chat_tabs[Kind::Lfg.index()] = to;
+    CLIENT.with(|c| c.set(Some((cache_key(), live))));
+    write_client(saved)
 }
 
 pub(crate) fn hud_cache_key() -> (usize, bool) { (cache_key(), pc_mode()) }
@@ -5256,7 +5286,7 @@ pub fn set_art(art: esf::Era) -> Result<(), String> {
     save_client()
 }
 
-/// Chat tab `n`'s name (1 to 3; `/tabname`), kept at once as F9's Art is (a
+/// Chat tab `n`'s name (1 to 4; `/tabname`), kept at once as F9's Art is (a
 /// typed command, no page's row that Save Changes keeps).
 pub fn set_chat_tab_name(n: usize, name: &str) -> Result<(), String> {
     let mut c = client();
@@ -6908,7 +6938,7 @@ mod tests {
         assert_eq!(client().camera_distance, 14);
         set_ui_mode(true).unwrap();
         CLIENT.with(|c| c.set(None));
-        assert_eq!((client().chat_rows, client().chat_width, client().chat_detached), (8, 85, [false, true, false]));
+        assert_eq!((client().chat_rows, client().chat_width, client().chat_detached), (8, 85, [false, true, false, false]));
         assert_eq!((chat_pane_size(0), chat_pane_size(1), chat_pane_size(2)), ((85, 8), (85, 8), (55, 4)));
         assert!(pc_mode());
         testing::reset(true);
@@ -7689,7 +7719,7 @@ mod tests {
     #[test]
     fn the_tickets_rows_of_2026_11_13_are_kept_only_when_changed() {
         let d = ClientOptions::default();
-        assert!(d.pets_pass && !d.shared_shortcuts && d.spell_bar_opacity == 100 && d.chat_tabs == [0; crate::chat::KINDS], "the defaults");
+        assert!(d.pets_pass && !d.shared_shortcuts && d.spell_bar_opacity == 100 && d.chat_tabs == crate::chat::ROUTES, "the defaults");
         let t = d.to_text();
         for k in ["pets_pass", "shared_shortcuts", "spell_bar_opacity", "chat_tab"] {
             assert!(!t.contains(k), "{k} not kept at its default: {t}");
@@ -7707,8 +7737,36 @@ mod tests {
         assert_eq!(old.chat_tabs[crate::chat::Kind::System.index()], 2);
         assert_eq!(old.chat_tabs[crate::chat::Kind::Raid.index()], 0, "Raid defaults to Main");
         // out of range: left at the default
-        let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=4\nchat_tab.nonsense=1\nchat_tab_name.4=x");
+        let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=5\nchat_tab.loot=closed\nchat_tab.nonsense=1\nchat_tab_name.5=x");
         assert_eq!(bad, d);
+    }
+
+    /// LFG's tab: the fourth by default and not written, Main and closed kept
+    /// and read back, only LFG closes; closed and opened at once.
+    #[test]
+    fn lfg_closed_is_kept() {
+        use crate::chat::{Kind, LFG_CLOSED, LFG_TAB};
+        let k = Kind::Lfg.index();
+        assert_eq!(ClientOptions::from_text("").chat_tabs[k], LFG_TAB, "an older file has LFG open");
+        for (to, line) in [(LFG_CLOSED, "chat_tab.lfg=closed\n"), (0, "chat_tab.lfg=0\n"), (2, "chat_tab.lfg=2\n")] {
+            let mut c = ClientOptions::default();
+            c.chat_tabs[k] = to;
+            assert!(c.to_text().contains(line), "{line}");
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        }
+        testing::reset(false);
+        set_lfg_open(false).unwrap();
+        assert!(!lfg_open() && client().chat_tabs[k] == LFG_CLOSED);
+        // kept through a switch of interface, each way, and opened in both
+        for pc in [true, false, true] {
+            set_ui_mode(pc).unwrap();
+            assert!(!lfg_open(), "closed still, pc {pc}");
+        }
+        set_lfg_open(true).unwrap();
+        set_ui_mode(false).unwrap();
+        assert!(lfg_open(), "open in the other too");
+        assert!(lfg_open() && client().chat_tabs[k] == LFG_TAB);
+        testing::reset(false);
     }
 
     /// Weapon Swap Back (work board 1581): off by default, written only when

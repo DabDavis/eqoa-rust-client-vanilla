@@ -61,6 +61,7 @@ pub enum Piece {
     Chat1,
     Chat2,
     Chat3,
+    Chat4,
     Settings,
     /// the breath gauge, under water
     Breath,
@@ -100,9 +101,9 @@ pub enum Piece {
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 28] = [
+pub const PIECES: [Piece; 29] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
-    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
     Piece::HitRow, Piece::TakenRow, Piece::Mail,
@@ -157,6 +158,7 @@ impl Piece {
             Piece::Chat1 => Some(1),
             Piece::Chat2 => Some(2),
             Piece::Chat3 => Some(3),
+            Piece::Chat4 => Some(4),
             _ => None,
         }
     }
@@ -188,6 +190,7 @@ impl Piece {
             Piece::Chat1 => "chat1",
             Piece::Chat2 => "chat2",
             Piece::Chat3 => "chat3",
+            Piece::Chat4 => "chat4",
             Piece::Settings => "settings",
             Piece::Breath => "breath",
             Piece::QuickMenus => "quickbars",
@@ -222,6 +225,7 @@ impl Piece {
             Piece::Chat1 => "Chat Tab 1",
             Piece::Chat2 => "Chat Tab 2",
             Piece::Chat3 => "Chat Tab 3",
+            Piece::Chat4 => "Chat Tab 4",
             Piece::Settings => "Settings",
             Piece::Breath => "Breath",
             Piece::QuickMenus => "Quick Bars",
@@ -248,7 +252,7 @@ impl Piece {
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
             Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
-            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
+            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Chat4 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
             Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
@@ -629,9 +633,9 @@ pub fn stack_pet(down: i32, pet: [i32; 4], group: [f32; 4], b: Beyond) {
 
 /// What the mail icon keeps off: the pieces that stand in play. Not the ones
 /// that come and go over them (a window, a tooltip, Combat Text's numbers).
-const MAIL_KEEPS_OFF: [Piece; 21] = [
+const MAIL_KEEPS_OFF: [Piece; 22] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
-    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::Stats,
 ];
@@ -703,7 +707,7 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         None => return [0.0; 2],
     };
     match s.natural[piece.index()] {
-        Some(n) if s.read_for.is_some_and(|(_, pc)| pc) && s.layout.get(piece).is_none() && matches!(piece, Piece::Chat1 | Piece::Chat2 | Piece::Chat3) => {
+        Some(n) if s.read_for.is_some_and(|(_, pc)| pc) && s.layout.get(piece).is_none() && matches!(piece, Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Chat4) => {
             place_detached(s, piece, b, n, raw)
         }
         Some(n) => clamp(raw, n, b),
@@ -716,7 +720,7 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
 /// priority so two panes never keep stepping around each other across frames.
 fn place_detached(s: &State, piece: Piece, b: Beyond, n: [f32; 4], preferred: [f32; 2]) -> [f32; 2] {
     let mut obstacles = s.drawn;
-    for p in [Piece::Chat1, Piece::Chat2, Piece::Chat3] {
+    for p in [Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4] {
         if p == piece || (p.index() > piece.index() && s.layout.get(p).is_none()) {
             obstacles[p.index()] = None;
         }
@@ -769,6 +773,7 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
     // a chat row: Chat Text Size less 4 (17 at the game's)
     let row = f32::from(c.chat_text_size.clamp(crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX)) - 4.0;
     let pane_height = (c.chat_rows as f32 * row + 76.0) * chat;
+    let tab_height = |i: usize, p| (c.chat_pane_sizes[i].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(p);
     let gear_lift = if 171.0 * factor(Piece::EquipmentBar) + 8.0 > side_room { (spell_height - 40.0 * k).max(0.0) } else { 0.0 };
     let right_y = -122.0 * k - gear_lift;
     Some(match piece {
@@ -797,7 +802,8 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
             [left + dx, main_y - pane_height]
         }
         Piece::Chat2 => [-8.0, right_y],
-        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(Piece::Chat2)],
+        Piece::Chat3 => [-8.0, right_y - tab_height(1, Piece::Chat2)],
+        Piece::Chat4 => [-8.0, right_y - tab_height(1, Piece::Chat2) - tab_height(2, Piece::Chat3)],
         Piece::EquipmentBar => [-8.0, 94.0 * factor(piece) - gear_lift],
         Piece::UtilityBars if c.utility_layout == crate::hudmenu::UtilityLayout::Below => [-8.0, 94.0 * factor(piece) - gear_lift],
         _ => return None,
