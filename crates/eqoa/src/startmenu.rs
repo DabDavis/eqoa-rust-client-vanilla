@@ -998,6 +998,22 @@ fn recipe_book_tailoring(menus: &mut Menus) {
     }
 }
 
+/// Community > Chat Modes (word 530) with LFG last (`chat::MSG_LFG`), the
+/// client's own entry, its words set at run time: the game has none. A menu
+/// both Community menus open is given it once.
+fn chat_modes_lfg(menus: &mut Menus) {
+    use crate::client_image::{Label, MenuEntry};
+    let msg = crate::chat::MSG_LFG;
+    menus.labels.insert((msg, 0), Label { text: vi::ui::wide("LFG"), ..Default::default() });
+    let modes: Vec<usize> = menus.list.iter().flat_map(|m| &m.entries).filter(|e| e.word == 530).filter_map(|e| e.sub).collect();
+    for k in modes {
+        let entries = &mut menus.list[k].entries;
+        if entries.iter().all(|e| e.msg != msg) {
+            entries.push(MenuEntry { msg, id: 0, ..Default::default() });
+        }
+    }
+}
+
 impl StartData {
     pub fn from_image(img: &crate::client_image::ClientImage) -> Self {
         let mut menus = Menus::default();
@@ -1017,6 +1033,7 @@ impl StartData {
         let buddy_menu = menus.def(img, 0x00CD03B0);
         let ignore_menu = menus.def(img, 0x00CD0340);
         recipe_book_tailoring(&mut menus);
+        chat_modes_lfg(&mut menus);
         StartData { menus, tables, tables_test, bounds, world_words, item_counts, attack_words, slot_words, buddy_menu, ignore_menu, menu, duel_menu: None, raid_menu: None, raid_groups_menu: None }
     }
 

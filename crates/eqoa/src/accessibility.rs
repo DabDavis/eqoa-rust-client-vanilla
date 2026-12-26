@@ -51,6 +51,8 @@ pub fn channel(kind: crate::chat::Kind) -> Ink {
         Kind::Guild => Ink::Guild, Kind::Shouts => Ink::Shout, Kind::Combat => Ink::Combat,
         Kind::Loot => Ink::Loot, Kind::Rolls => Ink::Roll, Kind::Experience => Ink::Xp,
         Kind::System => Ink::System, Kind::Raid => Ink::Raid,
+        // heard as a shout is, and set with it
+        Kind::Lfg => Ink::Shout,
     }
 }
 

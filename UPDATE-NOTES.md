@@ -5,6 +5,18 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · An LFG channel, and a fourth chat tab
+
+- **New chat channel: LFG.** Type `/l` and your message (`/L` works too), and everyone hears it, as they do a shout.
+  It has its own tab, LFG, in the chat box.
+- **You can make it the channel you talk in**, as you can Say, Group, Shout and Guild: type `/l` alone, or pick LFG in
+  Community > Chat Modes. It is also a quick chat command (Edit Action > Command > LFG), so it can go on a spell gem or
+  in a macro, and R2 Changes Channel steps to it.
+- **You can close it.** With LFG's tab shown, click [Close LFG] (PC interface), or type `/l off` in either interface.
+  `/l on` opens it again. Options has it too: Extended > Chat > Chat Tabs > LFG.
+- **There are now four chat tabs besides Main**, up from three. Any kind of line can go to any of them.
+- **The tabs' names have a divider between them.**
+
 ## 2026-12-26 · Guild and buddy menus keep their person
 
 - **Promote, demote, kick, message, mail and remove now act on the person whose menu you opened.** If the list changed

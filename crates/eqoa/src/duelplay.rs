@@ -578,6 +578,8 @@ mod tests {
         let live = community(&p);
         assert_eq!(live.len(), 12);
         assert_eq!(disc[4].0, 530, "Chat Modes fifth");
+        let modes = disc[4].1.as_ref().unwrap();
+        assert_eq!(modes.iter().map(|m| m.1).collect::<Vec<_>>(), [0x0B01_0000, 0x0B03_0000, 0x0B03_0001, 0x0B03_0002, crate::chat::MSG_LFG], "the game's four, then LFG, once");
         assert_eq!(live[5], (1864, Some(vec![(86, crate::duel::MSG_INVITE), (1865, crate::duel::MSG_SURRENDER)])), "Duel sixth");
         assert_eq!([&live[..5], &live[6..]].concat(), disc, "the rest as the disc's");
         let s = p.start.as_mut().unwrap();

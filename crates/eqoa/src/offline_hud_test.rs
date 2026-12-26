@@ -164,6 +164,35 @@ fn offline_pc_and_controller_hud_png() {
     }
 }
 
+/// The chat box with LFG's tab beside Main, unread and shown, and detached, in
+/// both interfaces.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_lfg_tab_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (pc, shown, detached, name) in [(false, 0, false, "lfg-controller-main"), (false, 4, false, "lfg-controller"), (true, 0, false, "lfg-pc-main"), (true, 4, false, "lfg-pc"), (true, 0, true, "lfg-pc-detached"), (true, 4, false, "lfg-pc-narrow"), (true, 0, true, "lfg-pc-detached-narrow")] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { chat_always: true, ..crate::settings::client() });
+        if detached { crate::settings::set_chat_detached(4, true).unwrap(); }
+        if name.ends_with("narrow") {
+            for t in [0, 4] { crate::settings::keep_chat_pane_size(t, 50, 5); }
+            crate::settings::set_chat_tab_name(4, "Grouping").unwrap();
+        }
+        let mut p = fixture_play();
+        // a box with its tab chosen, which the first frame keeps
+        let opts = crate::settings::client();
+        let mut chat = crate::chat::WndChat::new();
+        chat.set_tabs(opts.chat_tabs, opts.chat_tab_names);
+        chat.show_tab(shown);
+        p.wnd_chat = Some(chat);
+        p.add_chat("Friend tells LFG: Cleric and tank for Guk, level 30".into(), crate::chat::LFG_COLOR);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 720), output.join(format!("{name}.png")).to_str().unwrap(), Some(p)).expect("LFG tab capture");
+    }
+    crate::settings::testing::reset(false);
+}
+
 #[test]
 #[ignore = "offline touch editor visual check with a local disc and output directory"]
 fn offline_touch_layout_editor_png() {
@@ -228,6 +257,7 @@ fn offline_macro_window_png() {
         ("macro-window-bad.png", false, Some("/target a very long name that goes past the end of the window's own row\n/autocast on")),
         ("macro-window-empty.png", true, Some("")),
         ("macro-kind.png", true, None),
+        ("command-lfg.png", true, None),
     ] {
         crate::settings::testing::reset(false);
         crate::settings::set_ui_mode(pc).unwrap();
@@ -248,7 +278,10 @@ fn offline_macro_window_png() {
             p.mode = 30;
             p.keyboard = pc;
             crate::editbox::keyboard_pressed();
-            p.quick.testing_macro(text, name.contains("edit"));
+            if !name.contains("command") { p.quick.testing_macro(text, name.contains("edit")); }
+            if name.contains("command") {
+                p.quick.testing_command(34);
+            }
         }
         let path = output.join(name);
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");

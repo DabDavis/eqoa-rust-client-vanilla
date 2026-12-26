@@ -1719,12 +1719,16 @@ impl WndOptions {
                     // back (`WndOptions::keep`)
                     AUTO_SAVE => c.auto_save = !c.auto_save,
                     // the Chat Tabs rows (ticket 1951): the kind's lines to
-                    // Main or a tab, round Main and the three, from the next
+                    // Main or a tab, round Main and the four (LFG's closed too,
+                    // after the last), from the next
                     // line (`chat::WndChat::set_tabs`)
                     item if chat_tab_kind(item).is_some() => {
                         let k = chat_tab_kind(item).unwrap_or(0);
-                        let n = crate::chat::TABS as i32 + 1;
-                        c.chat_tabs[k] = (c.chat_tabs[k] as i32 + if d < 0 { n - 1 } else { 1 }).rem_euclid(n) as u8;
+                        let closed = crate::chat::TABS as i32 + 1;
+                        let n = closed + i32::from(item == CHAT_TAB_LFG);
+                        let at = if c.chat_tabs[k] == crate::chat::LFG_CLOSED { closed } else { c.chat_tabs[k] as i32 };
+                        let to = (at + if d < 0 { n - 1 } else { 1 }).rem_euclid(n);
+                        c.chat_tabs[k] = if to == closed { crate::chat::LFG_CLOSED } else { to as u8 };
                     }
                     // Auto-Cast and Auto Target (`autocast`): from the next
                     // game frame
@@ -3211,6 +3215,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (RESET_TOUCH, "Reset Touch Layout"),
     (TOUCH_LAYOUT, "Button Layout"),
     (CHAT_TAB_RAID, "Raid"),
+    (CHAT_TAB_LFG, "LFG"),
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
@@ -3349,8 +3354,9 @@ const OFF_HERE: &str = "Off on this server";
 const DEFAULT_OFF_HERE: &str = "Off by default on this server";
 
 const CHAT_TAB_RAID: i32 = 109;
+const CHAT_TAB_LFG: i32 = 510;
 /// One Chat Tabs row for each kind, in `chat::Kind::ALL`'s order.
-const CHAT_TAB_ITEMS: [i32; crate::chat::KINDS] = [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, CHAT_TAB_RAID];
+const CHAT_TAB_ITEMS: [i32; crate::chat::KINDS] = [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, CHAT_TAB_RAID, CHAT_TAB_LFG];
 
 /// The kind (`chat::Kind::ALL`'s index) a Chat Tabs row sends to a tab.
 fn chat_tab_kind(item: i32) -> Option<usize> {
@@ -4437,6 +4443,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             let t = c.chat_tabs[chat_tab_kind(item).unwrap_or(0)] as usize;
             if t == 0 {
                 wide("Main")
+            } else if t == crate::chat::LFG_CLOSED as usize {
+                wide("Closed")
             } else {
                 let own = crate::chat::tab_name_text(&c.chat_tab_names[t - 1]);
                 wide(&if own.is_empty() { format!("Tab {t}") } else { format!("{t}: {own}") })
@@ -7168,7 +7176,7 @@ mod tests {
     /// page has no Texture Packs nor Display Mode and Multi-boxing a row
     /// less): sorted by what the player looks at, no
     /// folder lists more than `FOLDER_MOST` and no page more than nine rows
-    /// but Chat Tabs' eleven.
+    /// but Chat Tabs' twelve.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn each_folder_holds_its_kind() {
@@ -7233,7 +7241,7 @@ mod tests {
             };
             assert_eq!(
                 of(&["Chat"]),
-                vec![("Chat Window", chat), ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid"])],
+                vec![("Chat Window", chat), ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid", "LFG"])],
                 "Chat, pc={pc}"
             );
             assert_eq!(
