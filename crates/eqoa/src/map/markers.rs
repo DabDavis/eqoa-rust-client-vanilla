@@ -279,6 +279,25 @@ pub fn same_name(area: &str, town: &str) -> bool {
     area.eq_ignore_ascii_case(town) || area.eq_ignore_ascii_case(base)
 }
 
+/// The colour the map's own name `area` takes in world `world` (Town Names
+/// on) when it names a town: the town's side's, so a town the map names itself
+/// in close keeps its colour (petition 7288). None when it names no town, or
+/// towns of different sides (the two Hazinaks), which keep their own labels.
+pub fn area_color(world: i32, area: &str) -> Option<[f32; 4]> {
+    let mut sides = towns_of(world).filter(|(_, t)| same_name(area, t.name)).map(|(_, t)| t.side);
+    let side = sides.next()?;
+    sides.all(|s| s == side).then(|| side_color(side))
+}
+
+/// A town name's colour, by its side.
+fn side_color(side: Side) -> [f32; 4] {
+    match side {
+        Side::Good => GOOD,
+        Side::Evil => EVIL,
+        Side::Neutral => NEUTRAL,
+    }
+}
+
 /// Segment `a`..`b` (window points) cut to `clip` (x0, y0, x1, y1) in
 /// dashes `on` long with `off` between, counted from `a` so that they keep
 /// their places on the ground as the map pans; one piece when `off` is 0.
@@ -511,12 +530,7 @@ pub fn draw_towns(ui: &mut Ui, white: usize, font: usize, placed: &[(usize, [f32
     }
     for &(i, r) in placed {
         let town = &TOWNS[i];
-        let color = match town.side {
-            Side::Good => GOOD,
-            Side::Evil => EVIL,
-            Side::Neutral => NEUTRAL,
-        };
-        ui.text_scaled(font, r[0] + pad[0], r[1] + pad[1], t, color, &vi::ui::wide(town.name));
+        ui.text_scaled(font, r[0] + pad[0], r[1] + pad[1], t, side_color(town.side), &vi::ui::wide(town.name));
     }
 }
 
@@ -784,6 +798,19 @@ mod tests {
         assert_eq!(dashes([-100.0, 50.0], [300.0, 50.0], clip, 8.0, 0.0), vec![([0.0, 50.0], [200.0, 50.0])], "lit: whole");
         assert!(dashes([-100.0, 150.0], [300.0, 150.0], clip, 8.0, 4.0).is_empty(), "the control: below the window");
         assert!(dashes([250.0, -10.0], [250.0, 90.0], clip, 8.0, 4.0).is_empty(), "the control: right of it");
+    }
+
+    /// The map's own name of a town takes the town's side's colour, case
+    /// aside (petition 7288); two towns of different sides (the Hazinaks),
+    /// another world's town and no town at all keep the map's.
+    #[test]
+    fn a_town_the_map_names_keeps_its_colour() {
+        assert_eq!(area_color(0, "qeynos"), Some(GOOD));
+        assert_eq!(area_color(0, "Neriak"), Some(EVIL));
+        assert_eq!(area_color(0, "Freeport"), Some(NEUTRAL));
+        assert_eq!(area_color(0, "Hazinak"), None, "its two towns differ");
+        assert_eq!(area_color(2, "Neriak"), None, "another world's");
+        assert_eq!(area_color(0, "Nowhere"), None);
     }
 
     /// A town's name goes above its place, else below; the second at one

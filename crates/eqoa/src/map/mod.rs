@@ -2225,7 +2225,7 @@ impl Map {
         // where the chrome will go, for what keeps clear of it
         let footprint = chrome::footprint(&l.assets.raster(ui), vui, &c);
         // the names, then the group and the player over them, then the rest
-        chrome::names(&mut l.assets.raster(ui), vui, &c);
+        chrome::names(&mut l.assets.raster(ui), vui, &c, crate::settings::map_towns().then_some(w.index));
         // the markers (`markers`): the coach routes, the coaches' horseshoes,
         // then the camps' badges over them, under the group and the player
         if crate::settings::map_markers() {
@@ -2290,8 +2290,10 @@ impl Map {
                 let e = (r + o) * k * 1.25;
                 obstacles.push([at[0] - e, at[1] - e, at[0] + e, at[1] + e]);
             }
+            // a town the map names itself is left to that name, in its colour
+            // (`markers::area_color`)
             let cands: Vec<(usize, [f32; 2], [f32; 2])> = markers::towns_of(w.index)
-                .filter(|(_, town)| shows(town.at) && !c.names.iter().any(|(_, n)| markers::same_name(n, town.name)))
+                .filter(|(_, town)| shows(town.at) && !c.names.iter().any(|(_, n)| markers::same_name(n, town.name) && markers::area_color(w.index, n).is_some()))
                 .map(|(i, town)| {
                     let width = ui.fonts[fo].string_width(&vi::ui::wide(town.name)).max(0) as f32 * t;
                     (i, f(v.to_window(size, town.at)), [width + pad[0] * 2.0, h * t + pad[1] * 2.0])

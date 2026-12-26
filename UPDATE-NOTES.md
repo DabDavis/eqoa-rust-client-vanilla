@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · Town colours stay as you zoom the map
+
+- **A town keeps its colour when you zoom the map in close.** Where the map wrote the area's own name over the
+  town, it came out white. It now takes the town's colour: blue for good, red for evil.
+
 ## 2026-12-26 · One keyboard for chat on Android
 
 - **On Android, chat no longer shows the phone's keyboard and the game's on top of each other.** While the phone's
