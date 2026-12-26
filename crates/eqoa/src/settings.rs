@@ -5659,6 +5659,41 @@ mod store {
     }
 }
 
+/// Writes `name` in `d` whole beside the file, then moves it over: a run cut
+/// off mid-write leaves the old one. On Unix the file is its owner's alone
+/// (0600) before a byte is in it: game.opt can hold Save Account's password.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_owned(d: &std::path::Path, name: &str, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(d)?;
+    let tmp = d.join(format!("{name}.new"));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(&tmp)?;
+    // one a cut-off run left keeps its old mode
+    owner_only(&tmp);
+    f.write_all(b)?;
+    drop(f);
+    std::fs::rename(&tmp, d.join(name))
+}
+
+/// On Unix, takes a file's access from all but its owner. A disk that keeps no
+/// modes (FAT) is left as it is: the settings are still kept there.
+#[cfg(not(target_arch = "wasm32"))]
+fn owner_only(_path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(_path)
+            && m.permissions().mode() & 0o077 != 0
+        {
+            let _ = std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
 /// Natively: files in the config directory.
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 mod store {
@@ -5693,20 +5728,17 @@ mod store {
     }
 
     pub fn read(name: &str) -> Option<Vec<u8>> {
-        std::fs::read(dir()?.join(name)).ok()
+        let path = dir()?.join(name);
+        // a saved login (`own_file("game", _)`) an older build left for all to read
+        if name.starts_with("game") {
+            super::owner_only(&path);
+        }
+        std::fs::read(path).ok()
     }
 
-    /// Written whole beside the file, then moved over it: a run cut off
-    /// mid-write leaves the old one.
     pub fn write(name: &str, b: &[u8]) -> Result<(), String> {
         let Some(d) = dir() else { return Ok(()) };
-        let go = || -> std::io::Result<()> {
-            std::fs::create_dir_all(&d)?;
-            let tmp = d.join(format!("{name}.new"));
-            std::fs::write(&tmp, b)?;
-            std::fs::rename(&tmp, d.join(name))
-        };
-        go().map_err(|e| format!("{}: {e}", d.join(name).display()))
+        super::write_owned(&d, name, b).map_err(|e| format!("{}: {e}", d.join(name).display()))
     }
 
     /// When `name` was last written (ns since 1970).
@@ -8673,6 +8705,37 @@ mod tests {
         store::write(GAME_FILE, &bad).unwrap();
         assert_eq!(home_shard(), None);
         testing::reset(false);
+    }
+
+    /// A settings file on disk: written whole over the old one with nothing
+    /// left beside it; on Unix its owner's alone, over an old file and a
+    /// cut-off run's that all could read. The control: those two could be.
+    #[test]
+    fn a_settings_file_is_its_owners_alone() {
+        let d = std::env::temp_dir().join(format!("eqoa-owned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (file, tmp) = (d.join("game.opt"), d.join("game.opt.new"));
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::write(&tmp, b"a longer run's, cut off").unwrap();
+        #[cfg(unix)]
+        let mode = |p: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777;
+        #[cfg(unix)]
+        for p in [&file, &tmp] {
+            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+            assert_eq!(mode(p), 0o644, "the control");
+        }
+        write_owned(&d, "game.opt", b"new").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(!tmp.exists());
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&file), 0o600);
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+            owner_only(&file);
+            assert_eq!(mode(&file), 0o600, "an older build's");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// STATION's Save Account: the login at +0x10 and +0x50 (63 characters

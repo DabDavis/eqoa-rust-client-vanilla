@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · A warning on the login screen
+
+- **The login screen now says that the login is not securely encrypted.** It is the original game's own login, and
+  someone who can watch your connection could read your password. **Use a password you don't use anywhere else.**
+- **Linux and Mac: the settings files, which hold your password if you tick Save Account, can now be read only by
+  your own user.** A saved login from before is closed to others the next time the game reads it.
+
 ## 2026-12-26 · Emotes in ratwere and golem form on Slagbreath
 
 - **The ratwere and golem forms now wave, bow, point and cheer on Slagbreath too.** The last build did it only on
