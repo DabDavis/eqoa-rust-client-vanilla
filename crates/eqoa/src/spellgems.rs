@@ -354,6 +354,32 @@ impl Play {
         }
     }
 
+    /// The spell gem the mouse rests on, and where.
+    fn described_gem(&self, size: (u32, u32)) -> Option<(&Ability, [f32; 2])> {
+        if !self.spell_gems_active() || self.touched || self.pc_gems.left.is_some() || self.carried_gem().is_some()
+            || self.macro_gems.held.is_some()
+        {
+            return None;
+        }
+        let at = self.pc_gems.cursor?;
+        Some((self.pc_gem_at(at, size).and_then(|slot| self.gem_in_slot(slot))?, at))
+    }
+
+    /// The spell gem the mouse rests on, described by it (petition 7142:
+    /// "tooltips on spells when hovering over them on spellbar so i dont have
+    /// to open ability tab"): none while one is pressed or held, nor after a
+    /// finger.
+    pub(super) fn draw_gem_tooltip(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
+        let Some((gem, at)) = self.described_gem(size) else { return };
+        let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+        (r.ui.anchor, r.ui.vertical) = (Anchor::Middle, Vertical::Middle);
+        // over the whole spell bar, not only the gem's row
+        let [x, y] = frame_from_window(size, at);
+        let [top, foot] = hudlayout::drawn(Piece::SpellBars).map_or([y - 24.0, y + 24.0], |[_, y0, _, y1]| [y0, y1]);
+        crate::spellbook::draw_ability_tip(vui, r, gem, [x - 18.0, top, 36.0, foot - top], Beyond::of(size).screen());
+        (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+    }
+
     pub(super) fn draw_cursor_gem(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
         // a macro gem held (`macrogems`): by the pointer, as a carried gem
         if let Some(held) = self.macro_gems.held.as_ref() {
@@ -426,6 +452,28 @@ mod tests {
     fn click(play: &mut Play, at: [f32; 2], now: u32) {
         assert!(play.spell_gem_press(at, SIZE, now));
         assert!(play.spell_gem_release(at, SIZE, now, Some(glam::Mat4::IDENTITY)));
+    }
+
+    #[test]
+    fn the_gem_under_the_mouse_is_described() {
+        let mut play = fixture();
+        let start = play.session.now();
+        let source = pointer(167.0, 433.0);
+        let empty = pointer(201.0, 433.0);
+        let described = |play: &Play| play.described_gem(SIZE).map(|(a, _)| a.id);
+        play.gem_pointer(Some(source), SIZE);
+        assert_eq!(described(&play), Some(10));
+        play.touched = true;
+        assert_eq!(described(&play), None, "a finger's");
+        play.touched = false;
+        play.gem_pointer(Some(empty), SIZE);
+        assert_eq!(described(&play), None, "an empty slot");
+        play.spell_gem_leave();
+        assert_eq!(described(&play), None, "the pointer gone");
+        assert!(play.spell_gem_press(source, SIZE, start));
+        assert_eq!(described(&play), None, "pressed");
+        assert!(play.spell_gem_release(source, SIZE, start + PICKUP_MS, None));
+        assert_eq!(described(&play), None, "carried");
     }
 
     fn pick_first(play: &mut Play, start: u32) {

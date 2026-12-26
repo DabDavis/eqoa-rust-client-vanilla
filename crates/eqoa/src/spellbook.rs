@@ -38,7 +38,7 @@ use crate::wndlist::{ListUp, MiniMenu};
 use net::dump::Ability;
 use render::ui::Anchor;
 use std::collections::BTreeMap;
-use vi::ui::{FrameParam, Raster, Vui, Window, wide};
+use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
 
 /// `sClassIcons`: a class's crest.
 const CLASS_ICONS: [(i32, i32); 15] = [(0, 23), (1, 19), (2, 18), (3, 21), (4, 16), (5, 11), (6, 20), (7, 13), (8, 22), (9, 12), (10, 15), (11, 17), (12, 14), (13, 24), (14, 251)];
@@ -340,41 +340,7 @@ impl SpellBook {
         self.desc.clear();
         self.whole.clear();
         let Some(a) = self.rows.get(self.sel.max(0) as usize).filter(|_| self.sel >= 0).and_then(|r| abilities.get(&r.id)) else { return };
-        let word = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut s = format!("{}\n", a.name);
-        // AddScope
-        let scope = TARGET_WORDS.iter().rev().find(|t| t.1 == a.scope).map_or_else(|| a.scope.to_string(), |t| word(t.0));
-        s += &format!("{}: {scope} ", word(465));
-        s += &format!("{}: {} ", word(463), a.cast_time);
-        s += "\n";
-        s += &format!("{}: {} ", word(464), a.cooldown);
-        s += &format!("{}: {} ", word(466), a.power_cost);
-        s += "\n";
-        // AddEquipReq
-        s += &format!("{}: ", word(467));
-        if a.equip_req == 0 {
-            s += &format!("{} ", word(302));
-        } else if a.equip_req & 0xFF == 255 {
-            s += &format!("{} ", word(471));
-        } else {
-            for i in 0..8 {
-                if (a.equip_req >> i) & 1 != 0
-                    && let Some(w) = WEAPON_WORDS.iter().rev().find(|w| w.1 == i)
-                {
-                    s += &format!("{} ", word(w.0));
-                }
-            }
-        }
-        s += "\n";
-        s += &format!("{}: {} ", word(503), a.level);
-        s += &format!("{}: {:.1}", word(457), a.range);
-        s += "\n";
-        // AddRecords
-        if !a.parts.is_empty() {
-            s += &format!("{}: ", word(468));
-            s += &a.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
-        }
-        self.text = wide(&s);
+        self.text = wide(&ability_header(vui, a));
         self.desc = wide(&a.desc);
         self.whole = format!("{}\n \n{}", a.name, a.desc);
     }
@@ -1006,6 +972,98 @@ const MIDDLE: [i32; 2] = [39, 294];
 /// frame is): the middle frame's bottom edge and the side panels' rails.
 const BOTTOM_RAIL: i32 = 315;
 
+/// An ability's name and what the book says of it over its description:
+/// target, cast and recast times, power, weapon, level, range and parts.
+pub(crate) fn ability_header(vui: &Vui, a: &Ability) -> String {
+    let word = |id: i32| vui.words.get(id, vui.language).to_string();
+    let mut s = format!("{}\n", a.name);
+    // AddScope
+    let scope = TARGET_WORDS.iter().rev().find(|t| t.1 == a.scope).map_or_else(|| a.scope.to_string(), |t| word(t.0));
+    s += &format!("{}: {scope} ", word(465));
+    s += &format!("{}: {} ", word(463), a.cast_time);
+    s += "\n";
+    s += &format!("{}: {} ", word(464), a.cooldown);
+    s += &format!("{}: {} ", word(466), a.power_cost);
+    s += "\n";
+    // AddEquipReq
+    s += &format!("{}: ", word(467));
+    if a.equip_req == 0 {
+        s += &format!("{} ", word(302));
+    } else if a.equip_req & 0xFF == 255 {
+        s += &format!("{} ", word(471));
+    } else {
+        for i in 0..8 {
+            if (a.equip_req >> i) & 1 != 0
+                && let Some(w) = WEAPON_WORDS.iter().rev().find(|w| w.1 == i)
+            {
+                s += &format!("{} ", word(w.0));
+            }
+        }
+    }
+    s += "\n";
+    s += &format!("{}: {} ", word(503), a.level);
+    s += &format!("{}: {:.1}", word(457), a.range);
+    s += "\n";
+    // AddRecords
+    if !a.parts.is_empty() {
+        s += &format!("{}: ", word(468));
+        s += &a.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+    }
+    s
+}
+
+/// The widest a tooltip's text runs before it wraps, frame pixels.
+const TIP_WRAP: i32 = 300;
+
+/// `a`'s tooltip by `cell` (x, y, w, h in frame points: across from the
+/// pointer, up and down the bar it is on), under it, else over it where the
+/// screen ends first, within `screen` (left, top, right, bottom): what the
+/// book says of it and its whole description, in the box that names a buff
+/// (`buffwnd`).
+pub(crate) fn draw_ability_tip(vui: &Vui, r: &mut dyn Raster, a: &Ability, cell: [f32; 4], screen: [f32; 4]) {
+    let header = ability_header(vui, a);
+    let head = wrap(vui, r, header.trim_end(), TIP_WRAP);
+    let desc = if a.desc.trim().is_empty() { Vec::new() } else { wrap(vui, r, a.desc.trim_end(), TIP_WRAP) };
+    let fh = vui.font_height(r);
+    let gap = if desc.is_empty() { 0 } else { fh / 2 };
+    let w = head.iter().chain(&desc).map(|l| vui.string_width(r, l)).max().unwrap_or(0) + 20;
+    let h = (head.len() + desc.len()) as i32 * fh + gap + 10;
+    let at = crate::buffwnd::info_at(cell, [w, h], screen.map(|v| v as i32));
+    r.blit(icon_id("black"), 0, at, [0, 0], [w, h], 3, 0.85);
+    let fp = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
+    vui.blit_frame(r, at, [w, h], &fp, 3, 1.0, true);
+    let mut y = at[1] + 5;
+    for (k, line) in head.iter().enumerate() {
+        let colour = if k == 0 { [1.0, 1.0, 0.0, 1.0] } else { [0.75, 0.85, 1.0, 1.0] };
+        vui.draw_string_ex(r, line, at[0] + 10, y, colour, true);
+        y += fh;
+    }
+    y += gap;
+    for line in &desc {
+        vui.draw_string_ex(r, line, at[0] + 10, y, [1.0; 4], true);
+        y += fh;
+    }
+}
+
+/// `text`'s lines no wider than `w`: broken at spaces, its own newlines
+/// kept, a word wider than `w` on a line of its own.
+fn wrap(vui: &Vui, r: &dyn Raster, text: &str, w: i32) -> Vec<Vec<u16>> {
+    let mut lines = Vec::new();
+    for part in text.split('\n') {
+        let mut line = String::new();
+        for word in part.split_whitespace() {
+            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if !line.is_empty() && vui.string_width(r, &wide(&next)) > w {
+                lines.push(wide(&std::mem::replace(&mut line, word.to_string())));
+            } else {
+                line = next;
+            }
+        }
+        lines.push(wide(&line));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,6 +1129,19 @@ mod tests {
         let mut b = SpellBook { visible: true, tab_count: 6, ..Default::default() };
         b.build(&map);
         (b, map)
+    }
+
+    #[test]
+    fn a_long_description_is_shown_whole_in_the_tooltip() {
+        let words: Vec<String> = (0..30).map(|k| format!("word{k}")).collect();
+        let a = Ability { name: "Frost Orb".into(), desc: words.join(" "), ..Ability::default() };
+        let mut said = crate::pointer::testing::Said::default();
+        draw_ability_tip(&crate::pointer::testing::vui(), &mut said, &a, [302.0, 396.0, 36.0, 48.0], [0.0, 0.0, 640.0, 448.0]);
+        assert_eq!(said.0[0], "Frost Orb");
+        let all = said.0.join(" ");
+        assert!(words.iter().all(|w| all.split_whitespace().any(|s| s == w)), "{all}");
+        // no line wider than the wrap (8 px a character in this font)
+        assert!(said.0.iter().all(|l| l.chars().count() * 8 <= TIP_WRAP as usize), "{:?}", said.0);
     }
 
     /// `Shown` and `CompareSpells`: this tab's levels, items (252 up) and

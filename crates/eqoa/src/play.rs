@@ -13933,6 +13933,7 @@ impl Play {
             } else {
                 crate::hudlayout::set_buttons(Vec::new());
             }
+            self.draw_gem_tooltip(vui, &mut r, size);
             self.draw_cursor_gem(vui, &mut r, size);
             self.hud_cursor.draw(&mut r);
             // `EQOA_GLYPHS=1`: the button glyphs drawn, whenever they change
