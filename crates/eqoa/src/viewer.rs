@@ -8317,6 +8317,8 @@ impl App {
                 // Include texture polling in the frame's timing. The game
                 // clock still samples the frame once preparations are done.
                 let redraw_start = Instant::now();
+                // (what came before is not this frame's: `stall`)
+                crate::freeze::longest();
                 self.poll_textures();
                 let texture_time = redraw_start.elapsed().as_secs_f64();
                 // Display (the Extended page): what the row asked carried
@@ -8408,6 +8410,7 @@ impl App {
                 }
                 if let Some(r) = gave_up.or_else(|| self.entering.as_ref().and_then(|e| e.2.borrow_mut().take())) {
                     let (file, at, _, _) = self.entering.take().unwrap();
+                    crate::freeze::doing("another world entered");
                     match r.map_err(Error::from).and_then(|o| self.enter_world(&file, o, at)) {
                         Ok(()) => {
                             crate::say(&format!("entered {file} at {:?}", at.pos));
@@ -8439,6 +8442,7 @@ impl App {
                     }
                 }
                 // Zones whose bytes have come: into the library and the collision world.
+                crate::freeze::doing("the zones read");
                 if let (Some(s), Some(w)) = (self.streamer.as_mut(), self.walker.as_mut())
                     && let Some(first) = s.install(&mut self.lib, &mut w.scene)
                     && let Some(p) = self.particles.as_mut()
@@ -8767,6 +8771,7 @@ impl App {
                         || g.renderer.traced_reflections_set() != reflect
                     {
                         let set_up = Instant::now();
+                        crate::freeze::doing("the lighting's drawing programs made");
                         g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
@@ -8842,6 +8847,7 @@ impl App {
                     let water = crate::settings::client().improved_water && !crate::vr::on();
                     if g.renderer.water() != water && !(water && g.renderer.water_refused()) {
                         let made = Instant::now();
+                        crate::freeze::doing("the water's drawing programs made");
                         g.renderer.set_water(&g.device, &g.queue, water);
                         for r in g.renderer.refusals() {
                             crate::say(&format!("water refused by the browser's WebGL2: {r}"));
@@ -8855,8 +8861,11 @@ impl App {
                         // under the loading screen all at once.
                         let at = Vec3::from(world_at.to_array());
                         let gpu = stream::Gpu { renderer: &mut g.renderer, device: &g.device, queue: &g.queue };
+                        crate::freeze::doing("the zones near");
                         s.update(at, &mut w.scene, lib, gpu, if loading { None } else { Some(1) });
+                        crate::freeze::doing("the zones' moving props posed");
                         s.animate(&mut w.scene, &g.renderer, &g.queue);
+                        crate::freeze::doing("the zones near");
                     }
                     // Character Reflections as the options have it (with
                     // Improved Water: its mirror target made at the next
@@ -9018,6 +9027,7 @@ impl App {
                     // options' Shadows off or under the loading screen
                     mark(perf, 8);
                     g.renderer.particles_end = batches.len();
+                    crate::freeze::doing("the creatures' sounds kept for those in view");
                     // the creatures' sound triggers kept as the console trips
                     // them, for the ones it rasters (`keep_rastered_trips`)
                     if let Some(p) = play.as_mut()
@@ -9028,11 +9038,13 @@ impl App {
                     if unseen {
                         // nothing drawn: the shadows as they were
                     } else if crate::settings::client().shadows && !loading {
+                        crate::freeze::doing("the characters' shadows laid on the ground");
                         let casters = match play.as_ref() {
                             Some(p) => p.shadow_casters(w, lib),
                             None => crate::shadows::walker_caster(w, lib, None).into_iter().collect(),
                         };
                         shadows.frame(&mut w.scene, lib, &casters, &crate::lod::eye(&w.cam, &w.eye.position), proj * v, lights.0.eye);
+                        crate::freeze::doing("the characters' shadows given to the graphics card");
                         shadows.upload(&mut g.renderer, &g.device, &g.queue, lib, &proj);
                     } else {
                         shadows.clear(&mut g.renderer, &g.device, &g.queue, lib);
@@ -9040,6 +9052,7 @@ impl App {
                     // Extended's Footprints: each foot that has come down on
                     // sand or snow, in the poses drawn (`footprints`)
                     let at = Vec3::from(w.cam.walk.phys.position.to_array());
+                    crate::freeze::doing("the footprints");
                     if unseen {
                         // nothing drawn: the prints as they were
                     } else if loading || !streamer.as_ref().is_some_and(|s| footprints.begin(lib, &w.scene, s.file(), at, now)) {
@@ -9123,7 +9136,7 @@ impl App {
                         if covered {
                             self.stall.away();
                         } else if let Some(p) = &self.perf {
-                            self.stall.end(redraw_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()), g.renderer.stand_in_uploads());
+                            self.stall.end(redraw_start, Instant::now(), p.frame_phases(), self.play.as_ref().is_some_and(|p| p.loading()), g.renderer.stand_in_uploads(), crate::freeze::longest());
                         }
                         if let Some(p) = &mut self.perf {
                             p.away();
@@ -9463,7 +9476,7 @@ impl App {
                     p.upload_peak.1 = p.upload_peak.1.max(elapsed.as_secs_f64());
                     let phases = p.frame_phases();
                     p.end(redraw_start);
-                    self.stall.end(redraw_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()), (bytes, elapsed));
+                    self.stall.end(redraw_start, Instant::now(), phases, self.play.as_ref().is_some_and(|p| p.loading()), (bytes, elapsed), crate::freeze::longest());
                 }
             }
             _ => {}

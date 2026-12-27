@@ -1,6 +1,7 @@
 //! Stalls: a frame drawn a second or more after the one before it. Each is
 //! said in one line of the log, with where the time went: in the frame, by its longest phases
-//! (`viewer::Perf`'s, from stream and pads to gpu wait), or outside it, as the
+//! (`viewer::Perf`'s, from stream and pads to gpu wait) and the longest it was
+//! at one thing in them (`freeze::longest`), or outside it, as the
 //! client's own handling of the window's other events (the longest named) or
 //! with no call from the event loop at all; how long the game's thread waited
 //! meanwhile for the sound's driver (`audio::game_waits`: the output's
@@ -26,6 +27,7 @@
 //! duplicates (the server sending again what went unacknowledged); nothing
 //! said where a frame's time had gone.
 
+use crate::freeze::At;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -58,6 +60,8 @@ struct Frame {
     /// its phases, by name, in seconds
     phases: Vec<(&'static str, f64)>,
     texture_uploads: (u64, Duration),
+    /// the longest it was at one thing (`freeze::longest`)
+    at: Option<At>,
     /// drawn under the loading screen (a world entered, its zones read at
     /// once): a stall there is a load's, said so and kept apart
     loading: bool,
@@ -74,6 +78,8 @@ struct Stall {
     frame: Duration,
     phases: Vec<(&'static str, f64)>,
     texture_uploads: (u64, Duration),
+    /// and the longest it was at one thing: a phase is many
+    at: Option<At>,
     loading: bool,
     /// from its end to this one's start, and the client's own handling in
     /// that: its time, its calls, the longest one
@@ -111,6 +117,9 @@ impl Stall {
         if !named.is_empty() {
             s += &format!(" ({})", named.join(", "));
         }
+        if let Some(at) = self.at.filter(|a| a.took >= NAMED) {
+            s += &format!(", the longest at one thing: {at}");
+        }
         let (bytes, time) = self.texture_uploads;
         if bytes != 0 || time >= NAMED {
             s += &format!(", HD uploads {:.1} MiB in {} ms", bytes as f64 / (1 << 20) as f64, ms(time));
@@ -144,8 +153,9 @@ impl Stall {
 
     /// The stall in short, for a bug report's note (`bugnote`, a thousand
     /// bytes in all): its length and when it ended, the frame's two longest
-    /// phases, the time after the frame, the disc's read, the sound's wait
-    /// and how long the game server had been quiet, each when worth naming.
+    /// phases and the longest it was at one thing, the time after the frame,
+    /// the disc's read, the sound's wait and how long the game server had
+    /// been quiet, each when worth naming.
     /// The server is quiet only with nothing waiting for the next frame
     /// (`waiting`, as `words` takes it): datagrams waiting were sent while
     /// the client stood still, the stall the client's own.
@@ -156,6 +166,9 @@ impl Stall {
         let named: Vec<String> = phases.iter().take(2).map(|(n, t)| format!("{n} {:.0} ms", t * 1000.0)).collect();
         if !named.is_empty() {
             s += &format!(" ({})", named.join(", "));
+        }
+        if let Some(at) = self.at.filter(|a| a.took >= NAMED) {
+            s += &format!(", at {at}");
         }
         let (bytes, time) = self.texture_uploads;
         if bytes != 0 || time >= NAMED {
@@ -296,6 +309,7 @@ impl Watch {
                     frame: f.end.saturating_duration_since(f.start),
                     phases: f.phases,
                     texture_uploads: f.texture_uploads,
+                    at: f.at,
                     loading: f.loading,
                     outside: now.saturating_duration_since(f.end),
                     own: self.own,
@@ -316,9 +330,9 @@ impl Watch {
     }
 
     /// The frame begun at `start` ends at `end`, its phases as measured,
-    /// under the loading screen or not.
-    pub fn end(&mut self, start: Instant, end: Instant, phases: Vec<(&'static str, f64)>, loading: bool, texture_uploads: (u64, Duration)) {
-        self.last = Some(Frame { start, end, phases, loading, texture_uploads });
+    /// under the loading screen or not; `at` the longest it was at one thing.
+    pub fn end(&mut self, start: Instant, end: Instant, phases: Vec<(&'static str, f64)>, loading: bool, texture_uploads: (u64, Duration), at: Option<At>) {
+        self.last = Some(Frame { start, end, phases, loading, texture_uploads, at });
         self.own = Duration::ZERO;
         self.calls = 0;
         self.longest = None;
@@ -485,6 +499,7 @@ pub mod disc {
 mod tests {
     use super::disc::{Read, Reads};
     use super::*;
+    use crate::freeze::Of;
 
     fn at(t0: Instant, ms: u64) -> Instant {
         t0 + Duration::from_millis(ms)
@@ -498,7 +513,7 @@ mod tests {
             w.enter(at(t0, t));
             w.begin(at(t0, t), Duration::ZERO, None);
             assert_eq!(w.after_pump(None, at(t0, t + 5)), None);
-            w.end(at(t0, t), at(t0, t + 10), vec![("play", 0.010)], false, Default::default());
+            w.end(at(t0, t), at(t0, t + 10), vec![("play", 0.010)], false, Default::default(), None);
             w.leave("a redraw", at(t0, t + 11));
             t += 16;
         }
@@ -518,7 +533,7 @@ mod tests {
         w.enter(at(t0, t));
         w.begin(at(t0, t), Duration::ZERO, Some(Heard { count: 1000, last: Some(at(t0, t - 10)) }));
         assert_eq!(w.after_pump(Some(Heard { count: 1001, last: Some(at(t0, t + 2)) }), at(t0, t + 3)), None);
-        w.end(at(t0, t), at(t0, t + 8395), vec![("play", 0.030), ("sound", 8.355), ("hud", 0.010)], false, Default::default());
+        w.end(at(t0, t), at(t0, t + 8395), vec![("play", 0.030), ("sound", 8.355), ("hud", 0.010)], false, Default::default(), None);
         w.leave("a redraw", at(t0, t + 8396));
         // the next frame: the gap found, said once the datagrams are read
         let next = t + 8412;
@@ -530,7 +545,7 @@ mod tests {
         assert!(line.contains("; the game's thread waited 8350 ms for the sound's driver"), "{line}");
         assert!(line.ends_with("; the game server's last datagram had come 8402 ms before the stall's end, and 143 were waiting"), "{line}");
         assert!(!line.contains("play 30"), "a phase under 50 ms is not named: {line}");
-        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default());
+        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default(), None);
         w.leave("a redraw", at(t0, next + 11));
         // the controls: a frame 999 ms after the last is none
         let t = frames(&mut w, t0, next + 16, 5);
@@ -562,7 +577,7 @@ mod tests {
         assert!(line.contains("5016 ms from one frame to the next"), "{line}");
         assert!(line.contains("the frame itself took 10 ms, then 5006 ms to the next: 3 ms the client's own in 4 calls (the longest a key, 2 ms), 5003 ms no call from the event loop"), "{line}");
         assert!(!line.contains("server"), "no game server, nothing said of one: {line}");
-        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default());
+        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default(), None);
         w.leave("a redraw", at(t0, next + 11));
         // the control: the loop's turn taking 4 s is the client's own
         let t = frames(&mut w, t0, next + 16, 1);
@@ -584,7 +599,7 @@ mod tests {
     }
 
     /// A stall in short, as a report's note names it: its length and when,
-    /// the frame's two longest phases, the disc's read and the game server's
+    /// the frame's two longest phases, the longest it was at one thing, the disc's read and the game server's
     /// quiet (nothing waiting for the frame). The controls: what is under
     /// 50 ms (a phase) and a server heard within the second are not named,
     /// the time after the frame, its longest call and the sound's wait are
@@ -598,6 +613,7 @@ mod tests {
             frame: d(1820),
             phases: vec![("play", 1.700), ("encode", 0.090), ("hud", 0.060), ("sound", 0.010)],
             texture_uploads: (6 << 20, d(528)),
+            at: Some(At::test(d(1500), "a zone given to the graphics card, zone", Of::Index(1530))),
             loading: false,
             outside: d(20),
             own: d(20),
@@ -610,9 +626,9 @@ mod tests {
             utc: "03:12:05".into(),
             run: "0:10:00".into(),
         };
-        assert_eq!(s.brief(Some(0)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), HD 6.0 MiB/528 ms, disc a zone 300 ms, server quiet 1900 ms");
-        assert_eq!(s.brief(Some(12)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), HD 6.0 MiB/528 ms, disc a zone 300 ms", "the control: 12 waiting, not quiet");
-        let c = Stall { phases: vec![("play", 0.030)], texture_uploads: Default::default(), loading: true, outside: d(1200), longest: Some((d(1100), "a key")), waited: d(400), disc: None, since_heard: Some(d(100)), ..s };
+        assert_eq!(s.brief(Some(0)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), at a zone given to the graphics card, zone 1530 1500 ms, HD 6.0 MiB/528 ms, disc a zone 300 ms, server quiet 1900 ms");
+        assert_eq!(s.brief(Some(12)), "1840 ms at 03:12:05 UTC: frame 1820 ms (play 1700 ms, encode 90 ms), at a zone given to the graphics card, zone 1530 1500 ms, HD 6.0 MiB/528 ms, disc a zone 300 ms", "the control: 12 waiting, not quiet");
+        let c = Stall { phases: vec![("play", 0.030)], texture_uploads: Default::default(), at: Some(At::test(d(49), "the footprints", Of::Nothing)), loading: true, outside: d(1200), longest: Some((d(1100), "a key")), waited: d(400), disc: None, since_heard: Some(d(100)), ..s };
         assert_eq!(c.brief(Some(0)), "1840 ms at 03:12:05 UTC loading: frame 1820 ms, 1200 ms after it (a key 1100 ms), sound 400 ms", "the control");
     }
 
@@ -647,7 +663,7 @@ mod tests {
             if let Some(l) = w.after_pump(None, at(t0, next + 1)) {
                 said.push(l);
             }
-            w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default());
+            w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default(), None);
             w.leave("a redraw", at(t0, next + 11));
             t = frames(&mut w, t0, next + 16, (pause / 16) as u64);
         }
@@ -672,7 +688,7 @@ mod tests {
             if let Some(l) = w.after_pump(None, at(t0, t + 1)) {
                 said.push((k, l));
             }
-            w.end(at(t0, t), at(t0, t + 10), vec![], false, Default::default());
+            w.end(at(t0, t), at(t0, t + 10), vec![], false, Default::default(), None);
             w.leave("a redraw", at(t0, t + 11));
         }
         let ks: Vec<u64> = said.iter().map(|s| s.0).collect();
@@ -692,14 +708,14 @@ mod tests {
         w.enter(at(t0, t));
         w.begin(at(t0, t), Duration::ZERO, None);
         assert_eq!(w.after_pump(None, at(t0, t + 1)), None);
-        w.end(at(t0, t), at(t0, t + 6000), vec![("zones", 5.9)], true, Default::default());
+        w.end(at(t0, t), at(t0, t + 6000), vec![("zones", 5.9)], true, Default::default(), Some(At::test(Duration::from_millis(5800), "the lighting's drawing programs made", Of::Nothing)));
         w.leave("a redraw", at(t0, t + 6001));
         let next = t + 6016;
         w.enter(at(t0, next));
         w.begin(at(t0, next), Duration::ZERO, None);
         let line = w.after_pump(None, at(t0, next + 1)).expect("said");
-        assert!(line.contains(" into the run), under the loading screen: the frame itself took 6000 ms (zones 5900 ms)"), "{line}");
-        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default());
+        assert!(line.contains(" into the run), under the loading screen: the frame itself took 6000 ms (zones 5900 ms), the longest at one thing: the lighting's drawing programs made 5800 ms"), "{line}");
+        w.end(at(t0, next), at(t0, next + 10), vec![], false, Default::default(), None);
         w.leave("a redraw", at(t0, next + 11));
         // one of 2 s in play, more than 10 s on (said)
         let t = frames(&mut w, t0, next + 16, 700);

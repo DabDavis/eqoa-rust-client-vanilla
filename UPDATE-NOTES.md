@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Reports name the step behind a long stop
+
+- **If the game stands still for a second or more, your bug report now names the one step that took longest.** Until now
+  it only said which part of the frame the time went in, and each part is many steps. A player's web page stood still for
+  14 seconds and that was all we had to go on. If the game stops on you like that, please send a report (F3) afterwards.
+
 ## 2026-12-27 · A frozen game starts again by itself on Windows
 
 - **When your graphics driver stops answering, the game now closes and starts again by itself after a minute** (Windows).

@@ -35,6 +35,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+use web_time::Instant;
 
 /// Looks, a second apart, at one call before it is taken as frozen. A player
 /// closes a window that does not answer within a few seconds of it.
@@ -79,6 +80,8 @@ pub enum Of {
     Nothing,
     /// a message's opcode, a model's id
     Number(u32),
+    /// a zone's place in its world
+    Index(usize),
     /// a name's first letters, zeros after it
     Name([u8; 24]),
 }
@@ -99,6 +102,7 @@ impl std::fmt::Display for Of {
         match self {
             Of::Nothing => Ok(()),
             Of::Number(n) => write!(f, " {n:#06x}"),
+            Of::Index(n) => write!(f, " {n}"),
             Of::Name(n) => write!(f, " {}", String::from_utf8_lossy(n).trim_end_matches('\0')),
         }
     }
@@ -125,6 +129,8 @@ fn first_word(d: &dyn std::fmt::Debug) -> [u8; 24] {
 /// The calls so far, begun and ended: odd while one is under way.
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static PLACE: Mutex<Place> = Mutex::new(Place { call: "", passed: "", doing: "", of: Of::Nothing });
+/// How long the game's thread has been at things ([`longest`]).
+static SPENT: Mutex<Spent> = Mutex::new(Spent { since: None, most: None });
 /// The game's thread, by the system's number (`stackof`); 0 before its first
 /// call.
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -137,6 +143,57 @@ fn place() -> std::sync::MutexGuard<'static, Place> {
     PLACE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One thing the game's thread was at (`doing`), and for how long.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct At {
+    pub took: Duration,
+    doing: &'static str,
+    of: Of,
+}
+
+impl At {
+    #[cfg(test)]
+    pub fn test(took: Duration, doing: &'static str, of: Of) -> At {
+        At { took, doing, of }
+    }
+}
+
+impl std::fmt::Display for At {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}{} {} ms", self.doing, self.of, self.took.as_millis())
+    }
+}
+
+struct Spent {
+    /// when what it is at began
+    since: Option<Instant>,
+    /// the longest of those over
+    most: Option<At>,
+}
+
+/// What `p` says the game's thread is at is over, and the next begins.
+fn over(p: &Place) {
+    let now = Instant::now();
+    let mut s = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(took) = s.since.replace(now).map(|t| now.saturating_duration_since(t))
+        && !p.doing.is_empty()
+        && s.most.is_none_or(|m| took > m.took)
+    {
+        s.most = Some(At { took, doing: p.doing, of: p.of });
+    }
+}
+
+/// The longest the game's thread was at one thing since this was last asked:
+/// a frame asks as it begins and as it ends, and a stall's line says it
+/// (`stall`). The stall names the part of the frame its time went in, and a
+/// part is many things; a page has no thread to look at the game's from, so
+/// there this is all that is known of a freeze (Live 7603: 13.8 s in a part
+/// that lays the characters' shadows, their footprints and gives both to the
+/// graphics card).
+pub fn longest() -> Option<At> {
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).most.take()
+}
+
 /// A call from the event loop begins.
 pub fn enter(call: &'static str) {
     if THREAD.load(Ordering::Relaxed) == 0
@@ -145,11 +202,14 @@ pub fn enter(call: &'static str) {
         THREAD.store(t.0, Ordering::Relaxed);
     }
     *place() = Place { call, ..Place::default() };
+    // (the wait for this call was the loop's, not the last thing's)
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).since = Some(Instant::now());
     CALLS.fetch_or(1, Ordering::Relaxed);
 }
 
 /// The call ends.
 pub fn leave() {
+    over(&place());
     let n = CALLS.load(Ordering::Relaxed);
     CALLS.store((n | 1) + 1, Ordering::Relaxed);
 }
@@ -157,6 +217,7 @@ pub fn leave() {
 /// The frame under way finished `phase`.
 pub fn passed(phase: &'static str) {
     let mut p = place();
+    over(&p);
     *p = Place { call: p.call, passed: phase, ..Place::default() };
 }
 
@@ -170,6 +231,7 @@ pub fn doing(what: &'static str) {
 /// [`doing`], and which one of them.
 pub fn doing_one(what: &'static str, of: Of) {
     let mut p = place();
+    over(&p);
     (p.doing, p.of) = (what, of);
 }
 
@@ -544,10 +606,49 @@ mod tests {
         assert_eq!(l.look(206, true), Seen::Nothing);
     }
 
+    /// The tests that say where the game's thread is, one at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// The longest at one thing in a frame: of the things it was at, the one
+    /// that took longest, with which one, until asked. The controls: the time
+    /// between two calls is the loop's and no thing's, a phase's time past its
+    /// last thing is none's, and it is asked once.
+    #[test]
+    fn the_longest_thing_of_a_frame_is_kept() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+        // (another test's frame may say where it is at the same time: tried
+        // again then)
+        let tried = (0..20).any(|_| {
+            longest();
+            enter("a test");
+            doing("the lamps lit");
+            nap(5);
+            doing_one("a zone built, zone", Of::Index(1530));
+            nap(40);
+            passed("zones");
+            // the phase's own time, at nothing named
+            nap(120);
+            doing("the lamps lit");
+            leave();
+            // the loop's wait
+            nap(120);
+            enter("a test");
+            let at = longest();
+            leave();
+            at.is_some_and(|a| {
+                let ms = a.took.as_millis();
+                (40..120).contains(&ms) && a.to_string() == format!("a zone built, zone 1530 {ms} ms") && longest().is_none()
+            })
+        });
+        assert!(tried);
+    }
+
     /// The count is odd inside a call and even outside, one call after another,
     /// and a call never entered (`leave` alone) leaves it even.
     #[test]
     fn calls_count_in_and_out() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let n = CALLS.load(Ordering::Relaxed);
         enter("a test");
         let inside = CALLS.load(Ordering::Relaxed);
