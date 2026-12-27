@@ -258,6 +258,7 @@ pub const ROWS: &[Row] = &[
     row("settings", "Settings", &["f10"], Pad::None, "Opens Settings from play."),
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
     row("freecam", "Freecam", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 56 away (31 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /freecam, brings the camera back; a notice at the top says so, which H hides."),
+    row("vr_recentre", "VR: recentre", &["."], Pad::None, "In a VR headset (Windows, Extended > System > VR (Early Alpha)): where you look now becomes straight ahead, for the world and the HUD together, level with the ground. The headset's own recentring does it too."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
     row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
     row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
@@ -1316,7 +1317,15 @@ impl Binds {
                 if v.is_empty() {
                     b.clear_key(r);
                 } else if valid_name(v) {
-                    b.bind_key(r, v);
+                    // a file from before `vr_recentre` gives its key to
+                    // another row: as then, nothing is given back for it
+                    // (a macro's trigger may be on that row's old key)
+                    let new = row_named("vr_recentre").filter(|&o| !b.moved(o));
+                    if let Moved::Swapped(o) = b.bind_key(r, v)
+                        && Some(o) == new
+                    {
+                        b.clear_key(o);
+                    }
                 }
             } else if let Some(f) = k.strip_prefix("pad.")
                 && let (Some(f), Some(p)) = (button(f), button(v))
@@ -2209,6 +2218,22 @@ mod tests {
         b.bind_row_button(tgt, bit::L3.trailing_zeros() as u8);
         let back = Binds::from_text(&b.to_text());
         assert_eq!(back.row_of_button(bit::L3.trailing_zeros() as u8), Some(tgt));
+    }
+
+    /// A file kept before the VR recentre row had `.`: a row moved there and
+    /// a macro on the key it left both load, and VR: recentre has none. The
+    /// control: a file kept since, the keys swapped, loads as it was kept.
+    #[test]
+    fn a_file_from_before_the_vr_recentre_row_loads_whole() {
+        let (set, vr) = (row_named("focus_set").unwrap(), row_named("vr_recentre").unwrap());
+        let b = Binds::from_text("key.focus_set=.\nmacro.1.trigger=key:[\n");
+        assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("")));
+        assert_eq!((b.alias("."), b.alias("[")), (Alias::To("["), Alias::Macro), "the trigger kept");
+        assert_eq!(Binds::from_text(&b.to_text()), b);
+        let mut b = Binds::default();
+        assert!(matches!(b.bind_key(set, "."), Moved::Swapped(o) if o == vr));
+        assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("[")), "the control");
+        assert_eq!(Binds::from_text(&b.to_text()), b, "the control");
     }
 
     /// The default table is today's layout: every key the client's keyboard

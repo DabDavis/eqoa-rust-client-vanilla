@@ -1077,6 +1077,9 @@ pub(crate) struct Rt {
     /// lights inside a model's box (`Uniform::lamps`' y), for Traced Light's
     /// lamps' shadows (`rtgi`)
     pub(crate) lamps: Cell<(bool, u32)>,
+    /// how often `update` ran
+    #[cfg(test)]
+    updates: Cell<u32>,
 }
 
 impl Rt {
@@ -1160,6 +1163,8 @@ impl Rt {
             traced: Default::default(),
             gi: (gi().is_some() && look().is_none()).then(|| crate::rtgi::GiGpu::new(device)),
             lamps: Default::default(),
+            #[cfg(test)]
+            updates: Default::default(),
         })
     }
 
@@ -1348,6 +1353,8 @@ impl Rt {
     /// origin, for the receivers' uniform.
     pub(crate) fn update(&self, r: &Renderer, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &View, items: &[Draw]) -> [f32; 3] {
         let start = web_time::Instant::now();
+        #[cfg(test)]
+        self.updates.set(self.updates.get() + 1);
         if let Ok(mut p) = self.pools.lock() {
             for (pool, at, bytes) in p.writes.drain(..) {
                 queue.write_buffer([&self.geo, &self.uv, &self.mask][pool as usize], at, &bytes);
@@ -1883,6 +1890,92 @@ mod tests {
         assert!(!culls_faces(Metal) && culls_faces(Vulkan) && culls_faces(Dx12));
         assert!(NO_FACES >= 1 << (crate::lit::MAX_LIGHTS + 1), "over the lights' bits and near_personal's");
         assert!(include_str!("sunrt.wgsl").contains(&format!("RT_NO_FACES: u32 = {NO_FACES:#x}u")));
+    }
+
+    /// Two eyes of one frame (`Renderer::set_eye`): the structure is brought
+    /// up to it once, with the first, and each eye, its camera to one side,
+    /// sees the sun's and a lamp's traced shadows where they fall, over a
+    /// model and a group, by day and by night. The controls: the same two
+    /// views as frames of their own take two updates and give the same
+    /// pictures; the open floor is lit. Needs an adapter that traces rays;
+    /// without one it says so and passes.
+    #[test]
+    fn the_structure_is_updated_once_for_two_eyes() {
+        const SIZE: u32 = 128;
+        const HALF: f32 = 20.0;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        if !supported(&adapter) {
+            eprintln!("SKIP: {} does not trace rays", adapter.get_info().name);
+            return;
+        }
+        set_wanted(true);
+        let (device, queue) = pollster::block_on(adapter.request_device(&crate::packed::device_descriptor(&adapter))).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        r.set_dynamic_lighting(&device, true);
+        r.set_sun_shadows(&device, true);
+        r.set_ray_tracing(&device, true);
+        r.set_light_shadows(&device, true);
+        assert!(r.ray_tracing() && r.lamps_traced());
+        // a level square facing up
+        let square = |[x, y, z]: [f32; 3], h: f32| esf::Model {
+            pos: vec![[x - h, y, z - h], [x - h, y, z + h], [x + h, y, z + h], [x + h, y, z - h]],
+            uv: vec![[0.0; 2]; 4],
+            normal: vec![[0.0, 1.0, 0.0]; 4],
+            color: vec![[0.0, 0.0, 0.0, 1.0]; 4],
+            batches: vec![esf::Batch {
+                material: 0,
+                layers: vec![esf::Layer { flags: 0, texture: 0, wrap: 1, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] }],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                lod: None,
+            }],
+            ..Default::default()
+        };
+        let none = |_: i32| None;
+        let floor = r.upload(&device, &queue, &square([0.0; 3], HALF), &[crate::IDENTITY], &none);
+        let under_sun = r.upload(&device, &queue, &square([0.0, 3.0, 0.0], 1.0), &[crate::IDENTITY], &none);
+        let under_lamp = square([-10.0, 2.0, -10.0], 0.9);
+        let group = r.upload_group(&device, &queue, &[crate::GroupPart { model: &under_lamp, instances: &[crate::IDENTITY], statics: &[], moves: false, baked: false }], &none);
+        let items = [Draw::Model(&floor), Draw::Model(&under_sun), Draw::Group(&group)];
+        let lamp = crate::PointLight { at: glam::Vec3::new(-10.0, 4.0, -10.0), range: 16.0, color: glam::Vec3::Y, fixed: false, over_bake: false, key: 7 };
+        let eye = glam::Vec3::new(0.0, HALF, 0.0);
+        let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+        // the frame's view through a camera `side` to the right of its eye
+        let view = |side: f32, sun_dir: glam::Vec3| {
+            let at = eye + glam::Vec3::X * side;
+            let v = glam::camera::rh::view::look_at_mat4(at, at - glam::Vec3::Y, glam::Vec3::NEG_Z);
+            View { eye, camera: Some((proj, v)), sun: glam::Vec3::X, sun_dir: sun_dir.normalize(), ambient: glam::Vec3::splat(0.1), clear: glam::Vec3::ZERO, lights: Some(crate::Lights::new(&[lamp])), ..View::daylight(proj * v) }
+        };
+        let updates = |r: &Renderer| r.sun.as_ref().unwrap().rt.as_ref().unwrap().updates.get();
+        const SIDES: [f32; 2] = [-2.0, 2.0];
+        for (day, sun_dir) in [(true, glam::Vec3::new(1.0, -1.0, 0.0)), (false, glam::Vec3::new(1.0, 1.0, 0.0))] {
+            let mut two = |eyes: [(u32, u32); 2]| {
+                let before = updates(&r);
+                let px = [0, 1].map(|k| {
+                    r.set_eye(eyes[k].0, eyes[k].1, None);
+                    crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view(SIDES[k], sun_dir), &items, None)
+                });
+                r.set_eye(0, 1, None);
+                (px, updates(&r) - before)
+            };
+            let (eyes, once) = two([(0, 2), (1, 2)]);
+            let (frames, twice) = two([(0, 1), (0, 1)]);
+            assert_eq!((once, twice), (1, 2), "one update for both eyes; the control, one a frame");
+            assert!(eyes == frames, "each eye as a frame of its own (day {day})");
+            for (px, side) in eyes.iter().zip(SIDES) {
+                let at = |x: f32, z: f32, c: usize| {
+                    let p = |v: f32| ((v / HALF * 0.5 + 0.5) * SIZE as f32) as usize;
+                    px[(p(z) * SIZE as usize + p(x - side)) * 4 + c] as f32 / 255.0
+                };
+                assert!((at(3.0, 0.0, 0) - 0.1).abs() < 0.01, "the sun's shadow from {side}: {}", at(3.0, 0.0, 0));
+                assert_eq!(at(8.0, 8.0, 0) > 0.7, day, "the open floor from {side}: {}", at(8.0, 8.0, 0));
+                assert!((at(-9.0, -9.0, 1) - 0.1).abs() < 0.01, "the lamp's shadow from {side}: {}", at(-9.0, -9.0, 1));
+                assert!(at(-10.0, -6.0, 1) > 0.3, "the floor by the lamp from {side}: {}", at(-10.0, -6.0, 1));
+            }
+        }
     }
 
     /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's

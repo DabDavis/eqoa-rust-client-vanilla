@@ -246,6 +246,41 @@ pub fn set_heading(cam: &mut WalkCamera<Ee>, h: F<Ee>) {
     w.update_directions();
 }
 
+/// The camera stick's push that turns the view to the right in camera `mode`:
+/// 1, or -1 in the orbits, where the game's push to the right swings the
+/// camera that way round and so the view to the left (the Camera Pitch Axis
+/// turned round, `inverted`, turns that round too).
+pub fn rightward(mode: i32, inverted: bool) -> f32 {
+    if matches!(mode, 1 | 3) && !inverted { -1.0 } else { 1.0 }
+}
+
+/// The pad's camera stick, `x` to the side, as the camera takes it: in a
+/// `headset` right is right in every camera (`rightward`; Jibrish, December
+/// 26, 2026), a gamepad's and the motion controllers' alike. On a screen it is
+/// the game's, and so is the look of the manual camera and Freecam (`looks`),
+/// which goes to the right already.
+pub fn pad_turn(x: f32, headset: bool, looks: bool, mode: i32, inverted: bool) -> f32 {
+    if headset && !looks { x * rightward(mode, inverted) } else { x }
+}
+
+/// A turn to the right by `angle` at once, for a step of the headset's Snap
+/// Turn (`vr::snap`): what the right stick or its keys turn, their way
+/// (`UpdateControls`), set as the mouse's look sets it: the orbits swing
+/// round, first person and the follow camera turn the body.
+pub fn turn_right(cam: &mut WalkCamera<Ee>, angle: F<Ee>, inverted: bool) {
+    match cam.camera_mode {
+        1 | 3 => {
+            let a = cam.cur.orbit.x;
+            cam.set_orbit_angle(if inverted { a - angle } else { a + angle });
+        }
+        0 | 2 => {
+            let h = cam.walk.phys.angles.x;
+            set_heading(cam, h - angle);
+        }
+        _ => {}
+    }
+}
+
 /// The level axes a body facing `h` (rolled `r`) walks along, as
 /// `UpdateDirections` makes them: Forward and Right.
 fn axes(h: F<Ee>, r: F<Ee>) -> (Vect3<Ee>, Vect3<Ee>) {

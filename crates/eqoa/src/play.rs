@@ -539,6 +539,11 @@ pub struct Play {
     /// `DrawReticle`'s static `s_reticleAlpha`: 1 as the target changes,
     /// then 0.05 less a frame of the game's, down to 0.5.
     reticle_alpha: F<Ee>,
+    /// The reticle for two eyes (`reticle_probe`): its place in the world
+    /// while the manual camera aims, and its alpha since the last of the
+    /// game's frames.
+    reticle_at: Option<glam::Vec3>,
+    reticle_shown: Option<f32>,
     /// `m_p50318`: the pad's mode last frame (1 a DualShock read).
     pad_mode: i32,
     /// `CycleTarget`'s static `lastGroup`.
@@ -2792,24 +2797,29 @@ fn labels_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: im
     // PS2's 448 lines is 2 / 448 high)
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     let mut out = Vec::new();
-    for (w, ndc, p, fade) in kept_plates(plates, view, to_clip, width, height) {
-        let up = if p.tag.is_some() { line } else { 0.0 };
-        let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-        out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
-        if let Some(t) = &p.tag {
-            out.push(render::text::Label { at: ndc.to_array(), color, text: t.clone(), size: tag_size(height) });
-        }
-        // the quest mark over the name: its centre half the name's line and
-        // half its own above the name's, and a little more
-        if let Some(sign) = p.mark.and_then(net::headmarks::sign) {
-            let size = mark_size(w);
-            let at = ndc.y + up + line * (0.5 + 0.5 * size + 0.15);
-            let mut color = MARK_COLOR;
-            color[3] *= fade;
-            out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
-        }
+    for kept in kept_plates(plates, view, to_clip, width, height) {
+        plate_labels(kept, line, height, &mut out);
     }
     out
+}
+
+/// One kept plate's labels (`labels_by`), its font's lines `line` high.
+fn plate_labels((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, height: u32, out: &mut Vec<render::text::Label>) {
+    let up = if p.tag.is_some() { line } else { 0.0 };
+    let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
+    out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
+    if let Some(t) = &p.tag {
+        out.push(render::text::Label { at: ndc.to_array(), color, text: t.clone(), size: tag_size(height) });
+    }
+    // the quest mark over the name: its centre half the name's line and
+    // half its own above the name's, and a little more
+    if let Some(sign) = p.mark.and_then(net::headmarks::sign) {
+        let size = mark_size(w);
+        let at = ndc.y + up + line * (0.5 + 0.5 * size + 0.15);
+        let mut color = MARK_COLOR;
+        color[3] *= fade;
+        out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
+    }
 }
 
 /// One plate's Debuff Icons (petition 2997) where `debuff_marks` placed them:
@@ -2840,12 +2850,15 @@ fn debuff_marks_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, wid
     kept_plates(plates, view, to_clip, width, height)
         .into_iter()
         .filter(|(_, _, p, _)| !p.debuffs.is_empty())
-        .map(|(_, ndc, p, fade)| {
-            // the lowest line's foot: the name's, or the tag's (a smaller line at the name's place)
-            let half = if p.tag.is_some() { 0.5 * line * tag_size(height) } else { 0.5 * line };
-            DebuffMark { at: [ndc.x, ndc.y - half], scale: view.scale, fade, icons: p.debuffs.clone() }
-        })
+        .map(|kept| debuff_mark(kept, line, view.scale, height))
         .collect()
+}
+
+/// One kept plate's (`debuff_marks_by`).
+fn debuff_mark((_, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32, height: u32) -> DebuffMark {
+    // the lowest line's foot: the name's, or the tag's (a smaller line at the name's place)
+    let half = if p.tag.is_some() { 0.5 * line * tag_size(height) } else { 0.5 * line };
+    DebuffMark { at: [ndc.x, ndc.y - half], scale, fade, icons: p.debuffs.clone() }
 }
 
 /// One plate's icon over its head (`Plate::over`) where `head_icons` placed
@@ -2874,18 +2887,53 @@ fn head_icons_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     kept_plates(plates, view, to_clip, width, height)
         .into_iter()
-        .filter_map(|(w, ndc, p, fade)| {
-            let (kind, icon) = p.over?;
-            let up = if p.tag.is_some() { line } else { 0.0 };
-            // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
-            let top = match p.mark.and_then(net::headmarks::sign) {
-                Some(_) => ndc.y + up + line * (0.5 + mark_size(w) + 0.15),
-                None => ndc.y + up + 0.5 * line,
-            };
-            Some(HeadIcon { at: [ndc.x, top + 0.15 * line], scale: view.scale, fade, kind, icon })
+        .filter_map(|kept| head_icon(kept, line, view.scale))
+        .collect()
+}
+
+/// One kept plate's (`head_icons_by`).
+fn head_icon((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32) -> Option<HeadIcon> {
+    let (kind, icon) = p.over?;
+    let up = if p.tag.is_some() { line } else { 0.0 };
+    // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
+    let top = match p.mark.and_then(net::headmarks::sign) {
+        Some(_) => ndc.y + up + line * (0.5 + mark_size(w) + 0.15),
+        None => ndc.y + up + 0.5 * line,
+    };
+    Some(HeadIcon { at: [ndc.x, top + 0.15 * line], scale, fade, kind, icon })
+}
+
+/// `labels` for a picture of two eyes: each plate kept (by `rules`, one
+/// camera's for both) once, its labels in the PS2's pixels right and down from
+/// where it stands, with the place and the plate's own `kept` tuple's depth and
+/// fade for what goes with it.
+fn standing_plates<'a>(plates: &'a [Plate], view: &PlateView, rules: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<(f32, &'a Plate, f32, Vec<render::text::Label>)> {
+    let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
+    kept_plates(plates, view, rules, width, height)
+        .into_iter()
+        .map(|(w, _, p, fade)| {
+            let mut labels = Vec::new();
+            plate_labels((w, glam::Vec3::ZERO, p, fade), line, height, &mut labels);
+            for l in &mut labels {
+                l.at = [l.at[0], -l.at[1] * 0.5 * render::text::SCREEN_H, 0.0];
+                l.size *= view.scale;
+            }
+            (w, p, fade, labels)
         })
         .collect()
 }
+
+/// Quads laid out round the middle of the frame (`STAND_FRAME`), as pixels
+/// right and down from it.
+fn from_middle(mut quads: Vec<render::ui::Quad>) -> Vec<render::ui::Quad> {
+    for p in quads.iter_mut().flat_map(|q| &mut q.pos) {
+        *p = [p[0] - 0.5 * render::ui::SCREEN_W, p[1] - 0.5 * render::ui::SCREEN_H];
+    }
+    quads
+}
+
+/// A target the frame fills, to lay out round its middle in.
+const STAND_FRAME: (u32, u32) = (640, 480);
 
 /// An icon over the head's height at the plates' size 1 (the HUD's frame's
 /// pixels); an item's icon is twice as wide as high, a spell's square.
@@ -3822,6 +3870,26 @@ fn reticle_step(alpha: F<Ee>, flash: bool) -> (F<Ee>, F<Ee>) {
     (a, if next < F::new(0.5) { F::new(0.5) } else { next })
 }
 
+/// How far off the reticle stands for two eyes with nothing before it (past
+/// some 30 the eyes tell no more), and the nearest it comes.
+const RETICLE_FAR: f32 = 50.0;
+const RETICLE_NEAR: f32 = 0.5;
+/// How far off the look the target's middle may be for the reticle to be on it.
+const RETICLE_BODY: f32 = 1.0;
+
+/// Where the reticle stands for two eyes: on the game's own look (`dir`, a
+/// length of 1, from its camera at `eye`), however the head is turned, as far
+/// as what it points at: the first thing `solid` along it, or the target
+/// where the look goes through it; else far off.
+fn reticle_place(eye: glam::Vec3, dir: glam::Vec3, solid: Option<f32>, target: Option<glam::Vec3>) -> glam::Vec3 {
+    let on = target.and_then(|t| {
+        let along = (t - eye).dot(dir);
+        (along > 0.0 && (t - eye - dir * along).length() < RETICLE_BODY).then_some(along)
+    });
+    let far = [solid, on].into_iter().flatten().fold(RETICLE_FAR, f32::min);
+    eye + dir * far.max(RETICLE_NEAR)
+}
+
 /// `DrawFade`: black over the whole screen at the fade's alpha `a` (the
 /// game's spans the wide edges; here past the 4:3 frame's sides), nothing
 /// at 0.
@@ -4058,6 +4126,29 @@ mod name_plates {
         let p = [plate([0.0, 0.0, 10.0], "Ab")];
         assert_eq!(names(&PlateView::game(near), &p), ["Ab"]);
         assert!(names(&PlateView::game(camera), &p).is_empty(), "the control must fail");
+    }
+
+    /// For two eyes the names kept, their order, their size and where each line
+    /// goes round its place are the flat game's: every line that is over or
+    /// under another there is by as much here. The controls: a name that meets
+    /// a nearer one is not kept, and the lines are not all in one place.
+    #[test]
+    fn two_eyes_keep_the_flat_games_names() {
+        let mut merc = plate([0.1, 0.2, 0.3], "Ralthas");
+        merc.tag = Some("<Lonewulf's Mercenary>".into());
+        merc.mark = Some(net::headmarks::TAKE);
+        let plates = [plate([-0.7, 0.2, 0.5], "Ab"), merc, plate([-0.7, 0.21, 0.6], "Met"), plate([0.5, -0.6, 0.1], "Cd")];
+        let view = PlateView { scale: 0.8, ..PlateView::game(Vec3::ZERO) };
+        let flat = labels_by(&plates, &view, DMat4::IDENTITY, width, 12);
+        let two: Vec<_> = standing_plates(&plates, &view, DMat4::IDENTITY, width, 12).into_iter().flat_map(|(_, p, _, l)| l.into_iter().map(move |l| (p.at, l))).collect();
+        let texts: Vec<_> = flat.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, two.iter().map(|(_, l)| l.text.as_str()).collect::<Vec<_>>());
+        assert!(!texts.contains(&"Met") && texts.len() == 5, "the control: {texts:?}");
+        for (f, (at, t)) in flat.iter().zip(&two) {
+            assert!((f.at[1] - at[1] + t.at[1] / 224.0).abs() < 1e-5 && (f.at[0] - at[0]).abs() < 1e-6 && t.at[0] == 0.0, "{f:?} {t:?}");
+            assert!((t.size - f.size * view.scale).abs() < 1e-6 && t.color == f.color);
+        }
+        assert!(two.iter().any(|(_, l)| l.at[1] < -5.0), "the control: a line above its place");
     }
 
     /// The walker's view of them (`PlateView::of`): in the follow orbit 50
@@ -4922,7 +5013,7 @@ impl Play {
         // from here the settings are this character's (`settings`)
         crate::settings::set_character(player.server_id, &dump.player.name);
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), reticle_at: None, reticle_shown: None, pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -6796,10 +6887,15 @@ impl Play {
     /// them the rings are placed again for the view as they are.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_rings(&mut self, r: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, walker: &Walker, view_proj: glam::Mat4, lib: &Library, step: bool) {
+        let tris = self.ring_tris(walker, view_proj, lib, step);
+        r.set_overlay(device, queue, view_proj, &tris, &render::library_textures(lib));
+    }
+
+    /// `draw_rings`' triangles, the rings stepped: once a frame.
+    pub fn ring_tris(&mut self, walker: &Walker, view_proj: glam::Mat4, lib: &Library, step: bool) -> Vec<render::overlay::Tri> {
         // no scene under the loading screen
         if self.loading.up() {
-            r.set_overlay(device, queue, view_proj, &[], &render::library_textures(lib));
-            return;
+            return Vec::new();
         }
         let me = self.self_id32();
         let target = (self.target != u32::MAX).then_some(self.target);
@@ -6817,8 +6913,7 @@ impl Play {
         let valid = self.target_info.is_some() && !self.entities.slots.iter().flatten().any(|e| Some(e.id) == target && e.p19 == 0);
         let tris = self.rings.frame(lib, walker, aim, me, valid, self.cam_inside, self.mode == 38, view_proj, step);
         // Hide UI (`hideui`): the rings go on easing, none drawn
-        let tris = if crate::hideui::hidden() { Vec::new() } else { tris };
-        r.set_overlay(device, queue, view_proj, &tris, &render::library_textures(lib));
+        if crate::hideui::hidden() { Vec::new() } else { tris }
     }
 
     /// A creature's name's colour: `NameColors[ApplyLook's pick]` (an NPC's
@@ -6939,6 +7034,34 @@ impl Play {
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
         let quads = debuff_quads(ui, assets, marks, size, crate::settings::buff_timers());
         ui.quads.splice(0..0, quads);
+    }
+
+    /// What floats over the world this frame, for two eyes to see (`vr::standing`):
+    /// the names kept of `plates` and seen by `view` (`labels`), and the quads
+    /// under the HUD in the flat game's order, over heads' icons, Debuff Icons,
+    /// the damage numbers and the rime and cinder marks. Nothing is stepped.
+    pub(crate) fn standing(&self, ui: &mut render::ui::Ui, text: &render::text::Text, plates: &[Plate], view: &PlateView, head: &crate::vr::standing::Head) -> (Vec<(render::text::Stand, render::text::Label)>, Vec<(render::text::Stand, Vec<render::ui::Quad>)>) {
+        let height = text.height();
+        let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
+        let (mut names, mut icons, mut quads) = (Vec::new(), Vec::new(), Vec::new());
+        for (w, p, fade, labels) in standing_plates(plates, view, head.rules(), |s| text.width(s), height) {
+            let stand = head.stand(glam::Vec3::from(p.at));
+            names.extend(labels.into_iter().map(|l| (stand, l)));
+            let Some((_, assets, _)) = self.hud.as_ref() else { continue };
+            let kept = (w, glam::Vec3::ZERO, p, fade);
+            if let Some(m) = head_icon(kept, line, view.scale) {
+                icons.push((stand, from_middle(head_icon_quads(assets, &[m], STAND_FRAME))));
+            }
+            if !p.debuffs.is_empty() {
+                let m = debuff_mark(kept, line, view.scale, height);
+                quads.push((stand, from_middle(debuff_quads(ui, assets, &[m], STAND_FRAME, crate::settings::buff_timers()))));
+            }
+        }
+        icons.append(&mut quads);
+        icons.extend(self.damage.standing(|id| self.drawn_at(id)).map(|(at, q)| (head.stand(at), q.to_vec())));
+        icons.extend(self.rime_standing(ui).into_iter().map(|(at, q)| (head.stand(at), q)));
+        icons.extend(self.reticle_standing(ui).map(|(at, q)| (head.stand(at), q)));
+        (names, icons)
     }
 
     /// The icons over creatures' heads for this frame's kept plates
@@ -7455,6 +7578,33 @@ impl Play {
             .collect();
         let choice = centre_choice(&seen, self.self_id32(), self.pet_id, proj * view, view_proj);
         self.centre_target(choice)
+    }
+
+    /// Before `hud`, each frame drawn for `two_eyes`: where the reticle stands
+    /// while the manual camera is all the way in (`reticle_place`). Drawn for
+    /// one eye it stays in the middle of the frame.
+    pub fn reticle_probe(&mut self, walker: &mut Walker, two_eyes: bool) {
+        self.reticle_at = None;
+        if !two_eyes || self.mode != 38 || walker.cam.effect.manual_terp != F::ONE {
+            self.reticle_shown = None;
+            return;
+        }
+        let (eye, dir) = (walker.eye_position(), glam::Vec3::from(walker.eye.direction.to_array()).normalize_or(glam::Vec3::Z));
+        let solid = crate::walker::solid_along(&mut walker.scene, eye, dir, RETICLE_FAR, walker.cam.walk.parm64);
+        let target = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == self.target));
+        let target = target.and_then(|k| self.slot4_of(k)).or_else(|| self.actor_pos(self.target));
+        self.reticle_at = Some(reticle_place(eye, dir, solid, target.map(glam::Vec3::from)));
+    }
+
+    /// The reticle for two eyes: its place and its quad round it.
+    fn reticle_standing(&self, ui: &render::ui::Ui) -> Option<(glam::Vec3, Vec<render::ui::Quad>)> {
+        let (at, alpha) = self.reticle_at.zip(self.reticle_shown)?;
+        let tex = self.hud.as_ref()?.1.surface(vi::ui::icon_id("AT_Reticle"))?;
+        let (w, h) = ui.texture_size(tex);
+        // as `DrawReticle` lays it, from the middle
+        let (x0, y0) = (-16.0, -16.0);
+        let (x1, y1) = (x0 + w as f32, y0 + h as f32);
+        Some((at, vec![render::ui::Quad { tex, blend: 3, pos: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color: [1.0, 1.0, 1.0, alpha], clip: None }]))
     }
 
     /// `TargetCentre`'s choice made the target: a change stops the attack,
@@ -9808,6 +9958,7 @@ impl Play {
             keys: [0.0; 8],
             // the mouse steering the body: the viewer's (`Mouse::steer`)
             steer: false,
+            view_kept: crate::vr::on(),
             // the view the walk keeps: the viewer's (`Mouse::walk_view`)
             walk_view: None,
             // the two buttons' run turned off the view: the viewer's
@@ -13843,8 +13994,13 @@ impl Play {
                 let id = vi::ui::icon_id("AT_Reticle");
                 if r.has(id) {
                     let (a, next) = reticle_step(self.reticle_alpha, flash);
-                    r.ui.anchor = Anchor::Middle;
-                    r.blit_full(id, 4, [320 - 16, 224 - 16], 3, a.0);
+                    if self.reticle_at.is_some() {
+                        // for two eyes, in the world (`reticle_standing`)
+                        self.reticle_shown = Some(a.0);
+                    } else {
+                        r.ui.anchor = Anchor::Middle;
+                        r.blit_full(id, 4, [320 - 16, 224 - 16], 3, a.0);
+                    }
                     self.reticle_alpha = next;
                 }
             }
@@ -14409,7 +14565,31 @@ impl Play {
     }
 
     /// An entity's actor position, while it has an actor (`in_scene`).
-    fn actor_pos(&self, id: u32) -> Option<[f32; 3]> {
+    /// The creature in the middle of `sight`, what a hand in the headset points
+    /// at (`vr::pointer::Ray::sight`): as a click finds it, but not told as
+    /// one in a bug report, which keeps the last click's.
+    pub(crate) fn creature_pointed_at(&self, sight: glam::Mat4) -> Option<u32> {
+        let size = crate::vr::panel::SIZE;
+        let told = LAST_PICK.with_borrow_mut(std::mem::take);
+        let id = self.creature_at_for((size.0 as f64 / 2.0, size.1 as f64 / 2.0), size, sight, true);
+        LAST_PICK.with_borrow_mut(|s| *s = told);
+        id
+    }
+
+    /// Nothing up that takes the pad: the world, or the manual camera.
+    pub(crate) fn in_the_world(&mut self) -> bool {
+        matches!(self.mode, 0 | 38) && !self.map.open && !self.search.open && !self.cutscene.active() && !self.keyboard_typing()
+    }
+
+    /// How big the body drawn for an entity is, corner to corner of its box; 0
+    /// with none.
+    pub(crate) fn body_size(&self, id: u32) -> f32 {
+        let slot = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == id));
+        let b = slot.and_then(|s| self.puppets.get(s)).and_then(|p| p.as_ref()).and_then(|p| p.pick_box);
+        b.map_or(0.0, |(lo, hi)| (glam::Vec3::from(hi) - glam::Vec3::from(lo)).length())
+    }
+
+    pub(crate) fn actor_pos(&self, id: u32) -> Option<[f32; 3]> {
         self.entities.slots.iter().flatten().find(|e| e.id == id).filter(|e| self.in_scene(e)).map(|e| e.actor_pos)
     }
 
@@ -18386,6 +18566,64 @@ mod commands {
         assert_eq!((p.target, p.auto_attack, p.target_info), (6, false, None));
         assert!(p.centre_target(None), "none is a change too");
         assert_eq!(p.target, u32::MAX);
+    }
+
+    /// For two eyes the reticle lies on the game's look, however that is
+    /// pitched and the head turned, tilted or moved, as far off as what it
+    /// points at: by where each eye sees its middle, and by its shift between
+    /// them. The controls: on the panel's middle it would be 2 metres off and
+    /// not on the look; a target the look passes by, or one behind, is not
+    /// what it points at.
+    #[test]
+    fn for_two_eyes_the_reticle_is_on_the_look_at_its_things_depth() {
+        use crate::vr::{Rig, eyes::Eye, standing::{Head, Standing}};
+        use glam::{Quat, Vec3};
+        let at = Vec3::new(25_302.0, 74.0, 15_556.0);
+        let dir = Vec3::new(0.3, 0.35, -1.0).normalize();
+        let aside = dir.cross(Vec3::Y).normalize();
+        let game = (crate::walker::projection(1.0), glam::camera::rh::view::look_to_mat4(at, dir, Vec3::Y));
+        let quad = render::ui::Quad { tex: 0, blend: 3, pos: [[-16.0, -16.0], [16.0, -16.0], [16.0, 16.0], [-16.0, 16.0]], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        for (turn, moved) in [(Quat::IDENTITY, Vec3::ZERO), (Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.2) * Quat::from_rotation_z(0.3), Vec3::new(0.2, -0.1, 0.1))] {
+            let eyes = [-0.032f32, 0.032].map(|x| Eye { tan: [-1.2, 1.2, 1.2, -1.2], offset: moved + turn * Vec3::new(x, 0.0, 0.0), turn });
+            let rig = Rig::new(eyes, game, at);
+            let head = Head::of(&rig);
+            // the point both eyes' lines of sight to its middle meet at
+            let seen = |place: Vec3| {
+                let s = Standing { quads: vec![(head.stand(place), vec![quad])], rings: vec![] };
+                let lines = [0, 1].map(|k| {
+                    let c = rig.camera(k);
+                    let frame = render::View { eye: at, ..render::View::daylight(glam::Mat4::IDENTITY) };
+                    let p = s.seen(&c.view_of(&frame).world_to_clip(), (1200, 900))[0].pos;
+                    let ndc = |i: usize| [p[i][0] / 320.0 - 1.0, 1.0 - p[i][1] / 224.0];
+                    // the diagonals' crossing
+                    let (a, b, c2, d) = (ndc(0), ndc(2), ndc(1), ndc(3));
+                    let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c2[0], d[1] - c2[1]]);
+                    let t = ((c2[0] - a[0]) * v[1] - (c2[1] - a[1]) * v[0]) / (u[0] * v[1] - u[1] * v[0]);
+                    let inv = (c.lens.as_dmat4() * glam::DMat4::from_mat3(glam::DMat3::from_mat4(c.view.as_dmat4()))).inverse();
+                    let way = inv.project_point3(glam::DVec3::new((a[0] + u[0] * t) as f64, (a[1] + u[1] * t) as f64, 0.5)).normalize();
+                    (rig.base.inverse().transform_point3(eyes[k].offset.as_dvec3()) - at.as_dvec3(), way)
+                });
+                let [(p, u), (q, v)] = lines;
+                let (w, b) = (p - q, u.dot(v));
+                let s = (b * v.dot(w) - u.dot(w)) / (1.0 - b * b);
+                (p + u * s).as_vec3()
+            };
+            for (solid, target, want) in [
+                (Some(9.0), None, 9.0),
+                (Some(20.0), Some(dir * 5.0 + aside * 0.6), 5.0),
+                (Some(4.0), Some(dir * 5.0), 4.0),
+                (Some(20.0), Some(dir * 5.0 + aside * 2.0), 20.0),
+                (Some(20.0), Some(dir * -5.0), 20.0),
+            ] {
+                let place = reticle_place(at, dir, solid, target.map(|t| at + t));
+                let found = seen(place);
+                assert!((found.length() / want - 1.0).abs() < 0.03, "{want}: {found}");
+                assert!(found.normalize().dot(dir) > 0.99999, "on the look: {found}");
+            }
+            assert!(((reticle_place(at, dir, None, None) - at).length() - RETICLE_FAR).abs() < 0.01, "nothing there");
+            let panel = seen(at + rig.base.inverse().transform_vector3(crate::vr::panel::middle().as_dvec3()).as_vec3());
+            assert!((panel.length() - 2.0).abs() < 0.05 && panel.normalize().dot(dir) < 0.97, "the control: {panel}");
+        }
     }
 
     /// `DrawReticle`'s alpha, a frame of the game's: full on a new target,

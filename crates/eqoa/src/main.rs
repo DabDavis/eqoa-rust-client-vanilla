@@ -290,6 +290,7 @@ mod update;
 #[cfg(not(target_arch = "wasm32"))]
 mod updatewnd;
 mod viewer;
+mod vr;
 mod wndlist;
 mod walker;
 mod water_surfaces;

@@ -213,9 +213,18 @@ or a browser (each described where it lives below):
   Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
   screen is used, `touch::used`), **Accessibility** (Color Vision and five Custom pages)
   and **System** (Updates & Loading, Saving & Sharing with
-  Settings Transfer's rows, Multi-boxing); Master Volume, Playback Device and Sound in Background on the game's
+  Settings Transfer's rows, Multi-boxing, VR (Early Alpha) on Windows); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
+- **VR Headset** (Extended > System > VR (Early Alpha), Windows only, Off by default, a warning on its page and a second press to turn it on; `vr/`): the game in a PC headset through OpenXR
+  (`vr/xr.rs`), from its next start; with no runtime or headset it starts on the screen as ever. Vulkan first (the
+  only one that traces rays), DirectX 12 where that fails. The world is drawn once an eye from one frame's game
+  (`draw_eyes`), the 2D layer on a panel before the seat (`vr/panel.rs`), names, numbers, marks and rings where they
+  stand (`vr/standing.rs`). Traced Light, Traced Reflections, Ambient Occlusion, Glow, Edge Smoothing, Improved
+  Water and Character Reflections keep one view's history or size and are off in it. Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
+  only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). One window has the headset, the first
+  (`multibox`). Scripted: `EQOA_VR=1|0` over the row, `EQOA_VR_API=vulkan|dx12`, `EQOA_STEREO=<eyes apart in m>[,<fov>]`
+  (two eyes side by side with no headset), `EQOA_VR_HANDS` (`vr::hands::Script`). `vr/fake.rs` is a runtime for the tests.
 - **Color vision** (Extended > Accessibility, `accessibility.rs`). Colorblind Mode
   offers Off, Protanopia, Deuteranopia, Tritanopia and Custom. High Contrast
   adds brighter HUD colors and dark backings to combat numbers and chat.

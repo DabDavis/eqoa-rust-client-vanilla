@@ -48,6 +48,10 @@ pub struct MapLayer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
+    /// `pipeline` into a layer of its own (`ui::covering`), made when first
+    /// drawn there.
+    cover: std::sync::OnceLock<wgpu::RenderPipeline>,
+    format: wgpu::TextureFormat,
     textures: Vec<Option<Tex>>,
     pub quads: Vec<MapQuad>,
 }
@@ -74,6 +78,44 @@ pub fn half(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
 /// How many mip levels a `w` x `h` texture has down to one texel.
 pub fn full_chain(w: u32, h: u32) -> u32 {
     32 - w.max(h).max(1).leading_zeros()
+}
+
+/// The quads' pipeline, over the frame or (`cover`) into a layer of its own.
+fn pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, cover: bool) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::include_wgsl!("map.wgsl"));
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("map"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("map"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            // over the frame, colour only: the target's alpha stays the clear's 1
+            targets: &[Some(crate::flat_target(format, 3, cover))],
+        }),
+        multiview_mask: None,
+        cache: crate::pipecache::of(device).as_ref(),
+    })
 }
 
 impl MapLayer {
@@ -111,41 +153,8 @@ impl MapLayer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("map.wgsl"));
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("map"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("map"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                // colour only: the target's alpha stays the clear's 1
-                targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(3), write_mask: wgpu::ColorWrites::COLOR })],
-            }),
-            multiview_mask: None,
-            cache: crate::pipecache::of(device).as_ref(),
-        });
-        MapLayer { layout, sampler, pipeline, textures: Vec::new(), quads: Vec::new() }
+        let pipeline = pipeline(device, &layout, format, false);
+        MapLayer { layout, sampler, pipeline, cover: Default::default(), format, textures: Vec::new(), quads: Vec::new() }
     }
 
     /// A `w` x `h` RGBA8 texture with `levels` mip levels, all of it
@@ -250,7 +259,10 @@ impl MapLayer {
             v.extend([p(0), p(1), p(2), p(0), p(2), p(3)]);
         }
         let buf = device.buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("map"), contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(match crate::ui::is_covering() {
+            false => &self.pipeline,
+            true => self.cover.get_or_init(|| pipeline(device, &self.layout, self.format, true)),
+        });
         pass.set_vertex_buffer(0, buf.slice(..));
         let mut i = 0;
         while i < quads.len() {

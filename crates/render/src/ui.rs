@@ -112,6 +112,77 @@ pub enum TextFilter {
     Smooth,
 }
 
+thread_local! {
+    static COVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `draw`, with the 2D layers it draws (`Ui`, the labels, the map) made for a
+/// target of their own, cleared to nothing: colours multiplied by their alpha,
+/// and in the alpha how much of what is behind they hide (`cover_state`), to be
+/// laid over a picture after. Off, they draw straight over the frame.
+pub fn covering<R>(draw: impl FnOnce() -> R) -> R {
+    let before = COVERING.replace(true);
+    let r = draw();
+    COVERING.set(before);
+    r
+}
+
+pub(crate) fn is_covering() -> bool {
+    COVERING.get()
+}
+
+/// How `ui.wgsl` takes a quad's texel, by filter, in the order of
+/// `Ui::covers`: `pipelines`, `sharp`, `smooth`, `art_sharp`.
+const TEXELS: [&str; 4] = ["textureSample(tex, samp, own(i))", "textureSample(tex, samp, sharp(i))", "textureSample(tex, samp, i.uv)", "mix_clear(art_sharp(i))"];
+
+/// `ui.wgsl` with the fragments of `covering` whose alpha is not the texel's:
+/// `cover<filter>_<mode>` for modes 0, 2 and 4 (`cover_state`).
+fn cover_wgsl() -> String {
+    let mut s = String::from(include_str!("ui.wgsl"));
+    for (k, texel) in TEXELS.iter().enumerate() {
+        let entry = |mode: usize, body: &str| format!("@fragment fn cover{k}_{mode}(i: VsOut) -> @location(0) vec4<f32> {{ let c = {texel} * i.color; {body} }}\n");
+        s += &entry(0, "if (c.a < 0.5) { discard; } return vec4<f32>(c.rgb, 1.0);");
+        s += &entry(2, "let s = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * clamp(c.a, 0.0, 1.0); return vec4<f32>(s, dot(s, vec3<f32>(1.0 / 3.0)));");
+        s += &entry(4, "return vec4<f32>(0.0, 0.0, 0.0, 1.0 - c.a);");
+    }
+    s
+}
+
+/// A quad's pipeline through `module`'s fragment `entry`.
+fn quad_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, entry: &str, depth: wgpu::TextureFormat, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: crate::pipecache::of(device).as_ref(),
+    })
+}
+
 /// A font's glyphs packed into rows of a `width`-wide RGBA8 atlas, each
 /// with a ring of clear texels of its own round all four sides, so a glyph's quad filtered
 /// (`TextFilter`) mixes in only clear texels past its edges, never another
@@ -222,7 +293,8 @@ impl TextFilter {
     }
 }
 
-/// A font's quad (an upright rectangle, its uvs running with its corners)
+/// A font's quad (an upright rectangle, its uvs running with its corners; or
+/// one leaning, as an eye sees it)
 /// drawn one texel wider all round, onto the clear ring round its glyph
 /// (`pack`): a mix at the glyph's edge (`TextFilter`) reaches half a pixel or
 /// more past it, and drawn only to its edge an edge column lost that light.
@@ -232,6 +304,17 @@ fn ringed(q: &Quad, w: u32, h: u32) -> Quad {
     let (dx, dy) = (q.pos[1][0] - q.pos[0][0], q.pos[3][1] - q.pos[0][1]);
     let (du, dv) = (q.uv[1][0] - q.uv[0][0], q.uv[3][1] - q.uv[0][1]);
     if dx == 0.0 || dy == 0.0 || du == 0.0 || dv == 0.0 {
+        return r;
+    }
+    if q.pos[0][1] != q.pos[1][1] || q.pos[0][0] != q.pos[3][0] {
+        // a texel along its top and down its side
+        let (tw, th) = ((du * w as f32).abs(), (dv * h as f32).abs());
+        let along = [dx / tw, (q.pos[1][1] - q.pos[0][1]) / tw];
+        let down = [(q.pos[3][0] - q.pos[0][0]) / th, dy / th];
+        for (i, (a, b)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+            r.pos[i] = [q.pos[i][0] + a * along[0] + b * down[0], q.pos[i][1] + a * along[1] + b * down[1]];
+            r.uv[i] = [q.uv[i][0] + a * du.signum() / w as f32, q.uv[i][1] + b * dv.signum() / h as f32];
+        }
         return r;
     }
     // a texel across and down in frame pixels, and which way the uvs run
@@ -872,6 +955,12 @@ pub struct Ui {
     smooth: Vec<wgpu::RenderPipeline>,
     /// The other textures' quads by blend mode under `HudFilter::Sharp`.
     art_sharp: Vec<wgpu::RenderPipeline>,
+    /// The four sets above, five modes each, into a layer of their own
+    /// (`covering`), each made when first drawn there, and their shader.
+    covers: [std::sync::OnceLock<wgpu::RenderPipeline>; 20],
+    cover_module: std::sync::OnceLock<wgpu::ShaderModule>,
+    /// The target's format and its depth's.
+    formats: [wgpu::TextureFormat; 2],
     textures: Vec<Texture>,
     pub fonts: Vec<Font>,
     pub quads: Vec<Quad>,
@@ -967,46 +1056,28 @@ impl Ui {
         // others through `main`.
         let set = |label: &str, tested: &str, main: &str| -> Vec<wgpu::RenderPipeline> {
             (0..5)
-                .map(|mode| {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&pl),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs_main"),
-                            compilation_options: Default::default(),
-                            buffers: &[Some(wgpu::VertexBufferLayout {
-                                array_stride: std::mem::size_of::<Vertex>() as u64,
-                                step_mode: wgpu::VertexStepMode::Vertex,
-                                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
-                            })],
-                        },
-                        primitive: Default::default(),
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: depth,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(wgpu::CompareFunction::Always),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: Default::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(if mode == 0 { tested } else { main }),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(mode), write_mask: wgpu::ColorWrites::COLOR })],
-                        }),
-                        multiview_mask: None,
-                        cache: crate::pipecache::of(device).as_ref(),
-                    })
-                })
+                .map(|mode| quad_pipeline(device, &pl, &shader, label, if mode == 0 { tested } else { main }, depth, crate::flat_target(format, mode, false)))
                 .collect()
         };
         let pipelines = set("ui", "fs_tested", "fs_main");
         let sharp = set("ui sharp text", "fs_sharp_tested", "fs_sharp");
         let smooth = set("ui smooth text", "fs_smooth_tested", "fs_smooth");
         let art_sharp = set("ui sharp", "fs_art_sharp_tested", "fs_art_sharp");
-        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+    }
+
+    /// The pipeline of `filter` (`TEXELS`) and blend `mode` under `covering`.
+    fn cover(&self, device: &wgpu::Device, filter: usize, mode: usize) -> &wgpu::RenderPipeline {
+        self.covers[filter * 5 + mode].get_or_init(|| {
+            let module = self.cover_module.get_or_init(|| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ui cover"), source: wgpu::ShaderSource::Wgsl(cover_wgsl().into()) }));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[Some(&self.layout)], immediate_size: 0 });
+            let entry = match mode {
+                1 | 3 => ["fs_main", "fs_sharp", "fs_smooth", "fs_art_sharp"][filter].to_string(),
+                _ => format!("cover{filter}_{mode}"),
+            };
+            let [format, depth] = self.formats;
+            quad_pipeline(device, &layout, module, "ui cover", &entry, depth, crate::flat_target(format, mode, true))
+        })
     }
 
     /// A new frame's quads, for a `size` target: none yet, and those made
@@ -1321,10 +1392,14 @@ impl Ui {
     /// `draw`, for the quads in `range` only (around a window's 3D, `split`).
     pub fn draw_range<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32), range: std::ops::Range<usize>) {
         let range = range.start.min(self.quads.len())..range.end.min(self.quads.len());
-        if range.is_empty() {
+        self.draw_quads(device, pass, size, &self.quads[range]);
+    }
+
+    /// `draw`, for `quads`, already placed, in this layer's textures.
+    pub fn draw_quads<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32), quads: &[Quad]) {
+        if quads.is_empty() {
             return;
         }
-        let quads = &self.quads[range];
         let (tw, th) = (size.0 as f32, size.1 as f32);
         let (ox, oy, sx, sy) = frame(size);
         let hud = hud_filter();
@@ -1371,13 +1446,17 @@ impl Ui {
             pass.set_scissor_rect(a, b, c - a, d - b);
             // a font's quads through its filter, the rest through the HUD's
             let t = &self.textures[tex];
-            let (pipelines, bg) = match (t.font, text_filter(), hud) {
-                (true, TextFilter::Sharp, _) => (&self.sharp, &t.filtered),
-                (true, TextFilter::Smooth, _) => (&self.smooth, &t.filtered),
-                (false, _, HudFilter::Sharp) => (&self.art_sharp, &t.filtered),
-                (false, _, HudFilter::Nearest) => (&self.pipelines, &t.bg),
+            let (pipelines, bg, filter) = match (t.font, text_filter(), hud) {
+                (true, TextFilter::Sharp, _) => (&self.sharp, &t.filtered, 1),
+                (true, TextFilter::Smooth, _) => (&self.smooth, &t.filtered, 2),
+                (false, _, HudFilter::Sharp) => (&self.art_sharp, &t.filtered, 3),
+                (false, _, HudFilter::Nearest) => (&self.pipelines, &t.bg, 0),
             };
-            pass.set_pipeline(&pipelines[blend.min(4) as usize]);
+            let mode = blend.min(4) as usize;
+            pass.set_pipeline(match is_covering() {
+                false => &pipelines[mode],
+                true => self.cover(device, filter, mode),
+            });
             pass.set_bind_group(0, bg, &[]);
             pass.draw((i * 6) as u32..(j * 6) as u32, 0..1);
             i = j;
@@ -1388,7 +1467,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::{Anchor, HudScale, Quad, Vertical, WHOLE, note, pack, place, rise, rose, settle, settle_along, shift, side, top, viewport_of};
+    use super::{Anchor, HudFilter, HudScale, Quad, TextFilter, Ui, Vertical, WHOLE, note, pack, place, rise, rose, settle, settle_along, shift, side, top, viewport_of};
 
     /// A glyph `w` wide and 3 tall: every texel ink of colour `c` but its
     /// middle row's first, clear.
@@ -1407,6 +1486,131 @@ mod tests {
     fn ring_clear(atlas: &[u8], width: u32, r: [u32; 4]) -> bool {
         let a = |x: u32, y: u32| atlas[((y * width + x) * 4 + 3) as usize];
         (r[0] - 1..=r[2]).all(|x| a(x, r[1] - 1) == 0 && a(x, r[3]) == 0) && (r[1] - 1..=r[3]).all(|y| a(r[0] - 1, y) == 0 && a(r[2], y) == 0)
+    }
+
+    /// What `draw` leaves in a 32x32 target cleared to `clear`.
+    fn drawn<'a>(device: &wgpu::Device, queue: &wgpu::Queue, clear: [f64; 4], draw: impl FnOnce(&mut wgpu::RenderPass<'a>)) -> Vec<u8> {
+        let size = wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: crate::TARGET_FORMAT, usage, view_formats: &[] });
+        let depth = crate::depth_view(device, 32, 32);
+        let mut enc = device.create_command_encoder(&Default::default());
+        let [r, g, b, a] = clear;
+        let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            ..Default::default()
+        });
+        let mut pass: wgpu::RenderPass<'a> = pass.forget_lifetime();
+        draw(&mut pass);
+        drop(pass);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32 * 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(32) } }, size);
+        queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        crate::read_mapped(&buffer).expect("mapped").chunks(256).flat_map(|row| row[..128].to_vec()).collect()
+    }
+
+    /// The most a colour of `draw`'s differs, in 1/255s, drawn into a layer of
+    /// its own (`covering`, or as over a frame) and laid over `behind` after,
+    /// from drawn straight over it.
+    fn apart<'a>(device: &wgpu::Device, queue: &wgpu::Queue, behind: [f64; 3], covering: bool, draw: &dyn Fn(&mut wgpu::RenderPass<'a>)) -> f64 {
+        let [r, g, b] = behind;
+        let straight = drawn(device, queue, [r, g, b, 1.0], |p| draw(p));
+        let layer = drawn(device, queue, [0.0; 4], |p| if covering { super::covering(|| draw(p)) } else { draw(p) });
+        assert!(behind == [0.0; 3] || straight.chunks(4).any(|p| (0..3).any(|k| (p[k] as f64 - behind[k] * 255.0).abs() > 20.0)), "nothing drawn");
+        straight.chunks(4).zip(layer.chunks(4)).flat_map(|(s, l)| (0..3).map(move |k| (s[k] as f64 - (l[k] as f64 + (255.0 - l[3] as f64) * behind[k]).min(255.0).round()).abs())).fold(0.0, f64::max)
+    }
+
+    /// Every blend mode under every filter, the labels and the map: drawn into
+    /// a layer of its own and laid over a picture after, it is what drawing
+    /// straight over the picture gives, whatever the picture. Subtract (2) is
+    /// that only over what the layer itself hides whole, or a grey over white;
+    /// over the rest it dims by its strength instead. The control: the layer
+    /// drawn as over a frame, its alpha never written, is far off in each.
+    /// Needs a graphics adapter; without one it says so and passes.
+    #[test]
+    fn a_layer_drawn_apart_covers_what_it_would_straight() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut ui = Ui::new(&device, crate::TARGET_FORMAT, crate::DEPTH_FORMAT);
+        // sixteen colours and alphas, clear to whole; greys of the same
+        let px = |grey: bool| (0..16u8).flat_map(|i| if grey { [i * 9, i * 9, i * 9, i * 17] } else { [255 - i * 16, i * 15, i * 71 % 200, i * 17] }).collect::<Vec<u8>>();
+        let art = ui.add_texture(&device, &queue, 4, 4, &px(false));
+        let greys = ui.add_texture(&device, &queue, 4, 4, &px(true));
+        let font = esf::font::Font { id: 0, height: 3, glyphs: vec![glyph(65, 3, [250, 120, 30])] };
+        let letters = ui.add_font(&device, &queue, &font);
+        let letters = ui.fonts[letters].tex;
+        let quad = |tex, blend, x: [f32; 2], color| Quad { tex, blend, pos: [[x[0], 0.0], [x[1], 0.0], [x[1], 448.0], [x[0], 448.0]], uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color, clip: None };
+        let behinds = [[0.0; 3], [1.0; 3], [0.2, 0.7, 0.45]];
+        let worst = |ui: &Ui, behinds: &[[f64; 3]], covering| behinds.iter().map(|&b| apart(&device, &queue, b, covering, &|p| ui.draw(&device, p, (32, 32)))).fold(0.0, f64::max);
+        // half of it over a part-clear backdrop, itself drawn over an opaque strip
+        let tint = [1.0, 0.9, 0.8, 0.95];
+        let (hud, text) = (super::hud_filter(), super::text_filter());
+        for (tex, sharp) in [(art, false), (art, true), (letters, false), (letters, true)] {
+            super::set_hud_filter(if sharp { HudFilter::Sharp } else { HudFilter::Nearest });
+            super::set_text_filter(if sharp { TextFilter::Sharp } else { TextFilter::Smooth });
+            let what = |mode: u8| format!("mode {mode}, texture {tex}, sharp {sharp}");
+            for mode in [0, 1, 3, 4] {
+                ui.quads = vec![quad(art, 0, [0.0, 200.0], [1.0; 4]), quad(art, 3, [100.0, 420.0], [0.4, 0.4, 0.4, 0.8]), quad(tex, mode, [0.0, 640.0], tint)];
+                // (an added light past white over the picture is lost there
+                // alike, but not the backdrop's half of it: a darker add)
+                if mode == 1 {
+                    ui.quads[2].color = [0.3, 0.3, 0.3, 0.5];
+                }
+                let (off, control) = (worst(&ui, &behinds, true), worst(&ui, &behinds, false));
+                assert!(off <= 2.0, "{}: {off}", what(mode));
+                assert!(control > 20.0, "the control, {}: {control}", what(mode));
+            }
+            // subtract: over the layer's own opaque part, whatever is behind
+            let solid = quad(ui_white(&mut ui, &device, &queue), 0, [0.0, 640.0], [0.8, 0.9, 0.7, 1.0]);
+            ui.quads = vec![solid, quad(tex, 2, [0.0, 640.0], tint)];
+            assert!(worst(&ui, &behinds, true) <= 2.0, "{}: {}", what(2), worst(&ui, &behinds, true));
+            assert!(worst(&ui, &behinds, false) > 20.0, "the control, {}", what(2));
+        }
+        super::set_hud_filter(HudFilter::Nearest);
+        // and a grey over nothing before white; before a darker picture it
+        // takes too little, never too much
+        ui.quads = vec![quad(greys, 2, [0.0, 640.0], [1.0; 4])];
+        assert!(worst(&ui, &behinds[1..2], true) <= 2.0);
+        assert!(worst(&ui, &behinds[1..2], false) > 20.0, "the control, a subtract over white");
+        assert!(worst(&ui, &behinds[2..], true) > 20.0, "the exception is one");
+        super::set_hud_filter(hud);
+        super::set_text_filter(text);
+
+        let mut labels = crate::text::Text::new(&device, &queue, crate::TARGET_FORMAT, crate::DEPTH_FORMAT, &font);
+        let label = |x: f32, color| crate::text::Label { at: [x, 0.0, 0.0], color, text: "AAA".into(), size: 60.0 };
+        labels.labels = vec![label(-0.2, [0.9, 0.5, 0.3, 0.6]), label(0.2, [0.2, 1.0, 0.6, 0.7])];
+        let mut map = crate::map::MapLayer::new(&device, crate::TARGET_FORMAT);
+        let tex = map.texture(&device, 4, 4, 1);
+        map.write(&queue, tex, [0, 0], 4, 4, &px(false));
+        map.quads = [[0.0, 0.0, 24.0, 24.0], [8.0, 8.0, 32.0, 32.0]].map(|r| crate::map::MapQuad::rect(tex, r, [0.0, 0.0, 1.0, 1.0], [1.0, 0.8, 0.9, 0.9])).to_vec();
+        for behind in behinds {
+            for what in ["labels", "map"] {
+                let draw: &dyn Fn(&mut _) = if what == "labels" { &|p| labels.draw(&device, p, (32, 32)) } else { &|p| map.draw(&device, p, (32, 32)) };
+                let off = apart(&device, &queue, behind, true, draw);
+                assert!(off <= 2.0, "{what}: {off}");
+                if behind != [0.0; 3] {
+                    let control = apart(&device, &queue, behind, false, draw);
+                    assert!(control > 20.0, "the control, {what}: {control}");
+                }
+            }
+        }
+    }
+
+    /// A white texel's texture.
+    fn ui_white(ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        ui.add_texture(device, queue, 1, 1, &[255; 4])
     }
 
     /// Each glyph is its own texels, at its rectangle, inside a clear ring

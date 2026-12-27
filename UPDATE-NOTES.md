@@ -34,6 +34,32 @@ is put on the page by `.github/workflows/notes.yml`.
 - **These are first translations.** Mistakes are likely: tell us the line. What the server says in a fight, and most
   spell descriptions, are still in English.
 
+## 2026-12-26 · VR headsets on Windows (early alpha)
+
+- **New: play in a PC VR headset.** In Options, open **Extended > System > VR (Early Alpha)**, read the
+  warning, press twice on **VR Headset** to accept it and turn it on, and choose **Save Changes**. Close the game, start
+  your headset's PC software (Quest Link, Virtual Desktop or SteamVR), then start the game. It is Off to start with.
+- **This is an early alpha: use with care.** It has only been tested in a simulated headset, not yet in a real one,
+  and may have bugs, freezes or flicker. It may cause nausea, dizziness or eye strain: stop at once if you feel
+  unwell. You can't see the room around you: clear your play area and be aware of your surroundings. Tell us what
+  works and what doesn't, with your headset's name.
+- **You sit in the world**, with your HUD on a clear panel in front of you, and names, damage numbers and target rings
+  at each creature's own distance. Login, loading screens and cutscenes show on a flat screen in front of you.
+- **Motion controllers.** Point with your main hand. The trigger targets what you point at, or clicks a window. The other
+  hand's stick walks and your main hand's stick turns. **Motion Controllers** picks the hand that points, or turns
+  them off. A gamepad, or the mouse and keyboard, still works.
+- **A gamepad's right stick** turns the view the way you push it in every camera while you're in the headset.
+- **Snap Turn** turns you 30 degrees at a time. Choose 45, or Smooth.
+- **VR: recentre** (the . key, or hold the menu button on Quest controllers) makes where you are looking straight
+  ahead. Index controllers have no menu button here, so use the . key or SteamVR's own recentre.
+- In the headset, fights don't turn your view for you in first person or with the follow camera.
+- **Shadows are ray traced in the headset** where your graphics card can, if you have Dynamic Lighting on with Sun
+  Shadows or Light Shadows.
+- Off in the headset for now: Improved Water, Character Reflections, Ambient Occlusion, Glow, Edge Smoothing, Traced
+  Light and Traced Reflections.
+- Only your first game window uses the headset.
+- Button prompts still show the PlayStation's symbols.
+
 ## 2026-12-26 · Were form armor, and the second item bar
 
 - **New option: Were Form Armor** (Options > Extended > Graphics > Characters), off by default. Turn it on and were forms are
