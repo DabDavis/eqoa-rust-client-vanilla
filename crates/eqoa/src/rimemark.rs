@@ -35,20 +35,46 @@ impl Play {
         p.name_at
     }
 
-    pub(super) fn draw_rime_marks(&self, ui: &mut Ui, view_proj: Mat4, size: (u32, u32)) {
+    /// The marks now: whose, the time left, which, and the solid texture and
+    /// the font they are drawn with.
+    fn rime_shown(&self) -> Option<(&[u32], Duration, MarkKind, usize, Option<usize>)> {
         let now = Instant::now();
         #[cfg(test)]
         let now = tests::SHOT_TIME.get().unwrap_or(now);
-        let Some((ids, left, kind)) = self.rime.marks(self.player.world, now) else { return };
-        let Some((_, assets, _)) = &self.hud else { return };
-        let Some(tex) = assets.white else { return };
+        let (ids, left, kind) = self.rime.marks(self.player.world, now)?;
+        let (_, assets, _) = self.hud.as_ref()?;
+        Some((ids, left, kind, assets.white?, assets.font))
+    }
+
+    /// Where `id`'s mark goes in the world.
+    fn rime_at(&self, id: u32) -> Option<[f32; 3]> {
+        let mut at = self.rime_head(id)?;
+        // The plate normally sits 0.6 above the name node. Use the
+        // space below it when the player has their own name hidden.
+        if id == 0 && !crate::settings::own_plate() { at[1] -= 0.36; }
+        Some(at)
+    }
+
+    /// The warning alone: for a HUD apart from the world.
+    pub(crate) fn draw_rime_warning(&self, ui: &mut Ui) {
+        let Some((ids, left, kind, tex, font)) = self.rime_shown() else { return };
+        if ids.contains(&0) && self.death.is_none() {
+            warning(ui, tex, font, kind, left, warning_top(&[]));
+        }
+    }
+
+    /// The marks over heads alone: each place, and its quads round it.
+    pub(super) fn rime_standing(&self, ui: &mut Ui) -> Vec<(Vec3, Vec<Quad>)> {
+        let Some((ids, _, kind, tex, _)) = self.rime_shown() else { return Vec::new() };
+        ids.iter().filter_map(|&id| self.rime_at(id)).map(|at| (Vec3::from(at), round_mark(ui, tex, kind))).collect()
+    }
+
+    pub(super) fn draw_rime_marks(&self, ui: &mut Ui, view_proj: Mat4, size: (u32, u32)) {
+        let Some((ids, left, kind, tex, font)) = self.rime_shown() else { return };
         let mut heads = [Vec2::ZERO; 4];
         let mut n = 0;
         for &id in ids {
-            let Some(mut at) = self.rime_head(id) else { continue };
-            // The plate normally sits 0.6 above the name node. Use the
-            // space below it when the player has their own name hidden.
-            if id == 0 && !crate::settings::own_plate() { at[1] -= 0.36; }
+            let Some(at) = self.rime_at(id) else { continue };
             if let Some(center) = project(at, view_proj, size) {
                 heads[n] = center;
                 n += 1;
@@ -59,13 +85,16 @@ impl Play {
         tests::HEADS.set(heads.len());
         // Still readable in first person or with Own Name Plate off.
         if ids.contains(&0) && self.death.is_none() {
-            warning(ui, tex, assets.font, kind, left, warning_top(heads));
+            warning(ui, tex, font, kind, left, warning_top(heads));
         }
         for &at in heads {
             mark_icon(ui, tex, at, kind, true);
         }
     }
 }
+
+/// How far a mark's middle is over its head, in the frame's pixels.
+const ABOVE: f32 = 31.0;
 
 fn project(at: [f32; 3], view_proj: Mat4, size: (u32, u32)) -> Option<Vec2> {
     let clip = (view_proj.as_dmat4() * Vec3::from(at).as_dvec3().extend(1.0)).as_vec4();
@@ -75,7 +104,7 @@ fn project(at: [f32; 3], view_proj: Mat4, size: (u32, u32)) -> Option<Vec2> {
     }
     let [x, y] = frame_from_ndc(size, [clip.x / clip.w, clip.y / clip.w]);
     // Leave the name line clear. The point sits just above it.
-    Some(Vec2::new(x, y - 31.0))
+    Some(Vec2::new(x, y - ABOVE))
 }
 
 fn quad(ui: &mut Ui, tex: usize, color: Color, pos: [[f32; 2]; 4]) {
@@ -118,6 +147,13 @@ fn mark_icon(ui: &mut Ui, tex: usize, at: Vec2, kind: MarkKind, pointer: bool) {
             stroke(at + ray * 4.0, at + ray * 6.7 + ray.perp() * (sign * 2.9), 1.5);
         }
     }
+}
+
+/// A mark's quads round its head, in the frame's pixels; `ui` is left as it was.
+fn round_mark(ui: &mut Ui, tex: usize, kind: MarkKind) -> Vec<Quad> {
+    let from = ui.quads.len();
+    mark_icon(ui, tex, Vec2::new(0.0, -ABOVE), kind, true);
+    ui.quads.split_off(from)
 }
 
 fn seconds(left: Duration) -> u64 {
@@ -272,6 +308,65 @@ mod tests {
         assert!(p.rime_head(0).is_none());
         for point in [[0.0, 0.0, -1.0], [2.0, 0.0, 0.5], [f32::NAN, 0.0, 0.5]] {
             assert!(project(point, Mat4::IDENTITY, (640, 480)).is_none());
+        }
+    }
+
+    /// A mark made round its head is the flat game's moved there, and the HUD
+    /// it is made beside is as it was. The control: elsewhere it is not.
+    #[test]
+    fn a_mark_round_its_head_is_the_flat_one() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        for kind in [MarkKind::Rime, MarkKind::Cinder] {
+            ui.begin((640, 480));
+            quad(&mut ui, 0, INK, [[1.0; 2]; 4]);
+            let round = round_mark(&mut ui, 0, kind);
+            assert_eq!(ui.quads.len(), 1);
+            let at = project([0.25, 0.1, 0.5], Mat4::IDENTITY, (640, 480)).unwrap();
+            mark_icon(&mut ui, 0, at, kind, true);
+            let flat = &ui.quads[1..];
+            assert_eq!(flat.len(), round.len());
+            let off = |by: Vec2| flat.iter().zip(&round).flat_map(|(f, r)| f.pos.into_iter().zip(r.pos)).map(|(f, r)| (Vec2::from(f) - Vec2::from(r) - by).length()).fold(0.0, f32::max);
+            assert!(off(at + Vec2::Y * ABOVE) < 1e-3, "{}", off(at + Vec2::Y * ABOVE));
+            assert!(off(at) > 30.0, "the control");
+        }
+    }
+
+    /// With the HUD on its panel: the warning on it and the mark over the head
+    /// apart, in the world. The control: another player's mark warns nobody.
+    #[test]
+    #[ignore = "offline GPU fixture requires a local disc and output directory"]
+    fn offline_warning_is_the_panels_and_the_mark_the_worlds() {
+        use crate::play::offline_hud_test::{fixture_play, offline_assets};
+        use render::wgpu;
+        let (lib, _, _) = offline_assets();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).unwrap();
+        let mut renderer = render::Renderer::new(&device, &queue, render::TARGET_FORMAT);
+        let mut p = fixture_play();
+        p.session.conn = None;
+        p.take_modules(None);
+        p.attach_ui(&mut renderer, &device, &queue, render::TARGET_FORMAT, &lib);
+        p.self_shown = true;
+        p.self_name_at = Some([3.0, 2.0, 1.0]);
+        let ui = renderer.ui.as_mut().unwrap();
+        for (id, warned) in [(0, true), (123456, false)] {
+            let now = Instant::now();
+            p.rime.receive(&packet(p.player.world as u8, 1, 5000, &[id]), now);
+            ui.begin(crate::vr::panel::SIZE);
+            p.draw_rime_warning(ui);
+            assert_eq!(!ui.quads.is_empty(), warned);
+            assert!(ui.quads.iter().flat_map(|q| q.pos).all(|[x, y]| (230.0..410.0).contains(&x) && (100.0..150.0).contains(&y)), "in the frame's middle");
+            let n = ui.quads.len();
+            let marks = p.rime_standing(ui);
+            assert_eq!((marks.len(), ui.quads.len()), (usize::from(warned), n));
+            if warned {
+                assert_eq!(marks[0].0, Vec3::from(p.rime_at(0).unwrap()));
+            }
         }
     }
 

@@ -116,6 +116,12 @@ pub struct Client {
     pub keys: [f32; 8],
     /// the client's own (the module's doc): the mouse steers the body
     pub steer: bool,
+    /// the client's own: first person and the follow camera are a headset's
+    /// eyes, so a fight does not turn the body to the target (an attack asks
+    /// for its range alone, as with the mouse steering): the view swinging
+    /// round by itself is what sickens. Nor does a wall swing the follow
+    /// orbit's camera to another angle: it comes in (`camreach`)
+    pub view_kept: bool,
     /// the client's own (the module's doc): the view the follow orbit's walk
     /// keeps while the mouse's left button looks round on the move
     pub walk_view: Option<WalkView>,
@@ -152,7 +158,7 @@ pub struct Client {
 
 impl Default for Client {
     fn default() -> Self {
-        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, walk_view: None, lean: 0.0, follow: Follow::Off, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, step: true }
+        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, step: true }
     }
 }
 
@@ -298,7 +304,9 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
     }
     let mut face = None;
     // (`!c.steer`: the client's own, the mouse's heading wins)
-    if !c.steer && ((orbit == Fe::ZERO && c.swung) || c.auto_attack) {
+    // (nor in a headset where the body's turn is the eyes', `view_kept`)
+    let kept = c.view_kept && matches!(mode, 0 | 2);
+    if !c.steer && !kept && ((orbit == Fe::ZERO && c.swung) || c.auto_attack) {
         if let Some((t, s)) = c.target {
             let mut d = Vect3::<Ee>::of(t[0], t[1], t[2]);
             d -= Vect3::of(s[0], s[1], s[2]);
@@ -728,6 +736,26 @@ mod tests {
         assert_eq!(orbit(1.0707964, member(2.5, 0.0)), ["vmove 0 0", "heading 1.571", "in -0", "right -0"]);
         // the control: not following, nothing turns
         assert_eq!(orbit(1.0707964, Client::default()), ["vmove 0 0", "in -0", "right -0"]);
+    }
+
+    /// In a headset a fight turns neither first person's body nor the follow
+    /// camera's, the eyes being its; the stick still turns it, a follow still
+    /// steers, and the orbits, whose camera is not the body's, turn as ever.
+    /// The control: on the screen the fight turns it.
+    #[test]
+    fn a_fight_turns_no_headsets_view() {
+        let me = [0.0; 3];
+        let fight = |view_kept| Client { auto_attack: true, target: Some(([10.0, 0.0, 0.0], me)), view_kept, ..Client::default() };
+        let turn = |mode: i32, keys: [f32; 4], c: Client| run(mode, keys, c).0.into_iter().find(|c| c.starts_with("turn")).unwrap();
+        for mode in [0, 2] {
+            assert_eq!(turn(mode, [0.0; 4], fight(false)), "turn 1", "the control, mode {mode}");
+            assert_ne!(turn(mode, [0.0; 4], fight(true)), "turn 1", "mode {mode}");
+            assert_eq!(turn(mode, [-1.0, 0.0, 0.0, 0.0], fight(true)), "turn 1", "the stick's, mode {mode}");
+        }
+        for mode in [1, 3] {
+            assert_eq!(run(mode, [0.0; 4], fight(true)), run(mode, [0.0; 4], fight(false)), "mode {mode}");
+        }
+        assert_eq!(run(0, [0.0; 4], Client { view_kept: true, ..member(10.0, 0.0) }), run(0, [0.0; 4], member(10.0, 0.0)));
     }
 
     /// The attack ends a follow, and the stick pushed past 0.7 (not with
