@@ -1044,6 +1044,27 @@ fn the_quests_list_takes_a_filter() {
     crate::settings::testing::reset(false);
 }
 
+/// With the Quest Helper off (its key pressed by mistake) the map keeps an
+/// unlit Quests button, and it (R3, J) turns the helper on with its marks, on a
+/// server that takes filters and one that does not; the next press is the
+/// button's own again (Live petitions 7409, 7443, 7445).
+#[test]
+fn the_quests_button_turns_the_helper_on() {
+    crate::settings::testing::reset(false);
+    for filters in [false, true] {
+        crate::settings::set_client(crate::settings::ClientOptions { quest_helper: false, quest_markers: false, ..Default::default() });
+        let mut m = up((1280, 720));
+        m.quest_filters = filters;
+        assert!(m.key(key::R3, true));
+        assert!(crate::settings::quest_helper() && crate::settings::quest_markers(), "on, its marks shown (filters {filters})");
+        assert!(!m.quest_list.open, "no list with it");
+        assert!(m.key(key::R3, true));
+        assert_eq!((m.quest_list.open, crate::settings::quest_markers()), (filters, filters), "then the button's own");
+        assert!(crate::settings::quest_helper(), "which leaves the helper on");
+    }
+    crate::settings::testing::reset(false);
+}
+
 /// The map names the world's place under the pointer (x and z, as the game
 /// counts them), and under a pad's cross once the map is panned off the
 /// player; the controls: following the player with no pointer it names none,

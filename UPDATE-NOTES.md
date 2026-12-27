@@ -5,6 +5,21 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Stick drift, keys for menus, and the Quest Helper
+
+- **New option: Stick Dead Zone** (Options > Extended > Gameplay > Movement & Travel). If a worn controller stick moves you
+  or the camera by itself, raise it until that stops.
+- **A key can open one menu.** Edit Keys has new rows for Inventory, Ability, Quest, Class Mastery, Factions, Character
+  Summary and Mail. None has a key until you give it one. Press it again to close the menu.
+- **New option: Slot Highlight** (Options > Extended > Accessibility > Color Vision): the color of the outline around the
+  chosen slot on the stacked spell bars and the utility bars. Gold is hard to see for some players; there are eleven more to pick.
+- **The Quest Helper is easy to get back.** Its key (U) hid the quest marks and the tracker without a word. It now says so
+  in the chat, and the map keeps its Quests button: click it and they are back.
+- **`/mastery` works in the chat line.** Type a mastery's name after it to buy its next ranks at once; the game asks first.
+- **A frozen game leaves a note.** If the game stops answering for 8 seconds, it writes down what it was doing and sends
+  that with the crash reports at your next login. A few of you freeze on the bridge in Neriak: this should help us find out
+  why.
+
 ## 2026-12-26 · The game in ten languages
 
 - **You can play in another language.** Options > Extended > System > Language: Spanish, Brazilian Portuguese, French,

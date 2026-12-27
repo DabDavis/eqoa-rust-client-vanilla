@@ -71,12 +71,22 @@ pub fn set_heard(on: bool) {
 /// 20261029-025532: a callback once mixing for 8,363 ms).
 static GAME_WAITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GAME_WAIT_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// For a freeze's report (`freeze`): the game's thread waits for the lock
+/// now, how often it has asked for it; the driver mixes now, the steps it has
+/// made.
+static GAME_AT_LOCK: AtomicBool = AtomicBool::new(false);
+static GAME_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MIXING: AtomicBool = AtomicBool::new(false);
+static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The driver's lock as the game's thread takes it (the sound device's
 /// calls through `AudioLink`, the output's watch), its wait counted.
 fn game_lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     let t = web_time::Instant::now();
+    GAME_ASKED.fetch_add(1, Ordering::Relaxed);
+    GAME_AT_LOCK.store(true, Ordering::Relaxed);
     let g = m.lock().unwrap();
+    GAME_AT_LOCK.store(false, Ordering::Relaxed);
     let us = t.elapsed().as_micros() as u64;
     GAME_WAITED.fetch_add(us, Ordering::Relaxed);
     GAME_WAIT_MOST.fetch_max(us, Ordering::Relaxed);
@@ -86,6 +96,18 @@ fn game_lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
 /// How long the game's thread has waited for the driver's lock in all.
 pub fn game_waits() -> Duration {
     Duration::from_micros(GAME_WAITED.load(Ordering::Relaxed))
+}
+
+/// The driver and the game's thread at its lock, as a freeze's report says
+/// them (`freeze`): read without the lock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sound_now() -> crate::freeze::Sound {
+    crate::freeze::Sound {
+        waiting: GAME_AT_LOCK.load(Ordering::Relaxed),
+        asked: GAME_ASKED.load(Ordering::Relaxed),
+        mixing: MIXING.load(Ordering::Relaxed),
+        steps: STEPS.load(Ordering::Relaxed),
+    }
 }
 
 /// Master Volume (`settings::master_gain`) as f32 bits: 1.0 until set.
@@ -233,10 +255,13 @@ impl Shared {
     fn pump(&mut self, frames: u64) {
         let until = self.drv.now + frames;
         let from = self.pcm.len();
+        MIXING.store(true, Ordering::Relaxed);
         while self.drv.now < until {
             self.drv.step(until, &mut self.pcm);
             self.take_answer();
+            STEPS.fetch_add(1, Ordering::Relaxed);
         }
+        MIXING.store(false, Ordering::Relaxed);
         self.wind.mix(&mut self.pcm[from..]);
         crate::finale::soundtrack(&mut self.pcm[from..]);
     }

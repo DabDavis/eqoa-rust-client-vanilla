@@ -2508,8 +2508,12 @@ impl Gfx {
                 self.queue.submit(std::iter::empty());
                 return Err(true);
             }
-            Step::Remake => self.remake_surface(),
+            Step::Remake => {
+                crate::freeze::doing("the window's surface made again");
+                self.remake_surface()
+            }
             Step::Configure => {
+                crate::freeze::doing("the window's surface configured");
                 self.configure_surface();
             }
             Step::Acquire => {}
@@ -2519,6 +2523,7 @@ impl Gfx {
             return Err(true);
         }
         let Some(surface) = &self.surface else { return Ok(None) };
+        crate::freeze::doing("the window's next picture");
         #[cfg(not(target_arch = "wasm32"))]
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         // natively, an acquire from a surface never configured panics, with no
@@ -2845,6 +2850,7 @@ impl Perf {
 
     /// The time since the last mark goes to phase `i`.
     fn mark(&mut self, i: usize) {
+        crate::freeze::passed(Perf::NAMES[i]);
         let now = Instant::now();
         let t = (now - self.mark).as_secs_f64();
         self.total[i] += t;
@@ -2867,6 +2873,7 @@ impl Perf {
     }
 
     fn end(&mut self, frame_start: Instant) {
+        crate::freeze::in_world();
         self.frames += 1;
         let took = frame_start.elapsed().as_secs_f64();
         self.worst = self.worst.max(took);
@@ -3835,8 +3842,8 @@ impl App {
                     let now = self.clock.elapsed().as_secs_f64() * 1000.0;
                     crate::settings::with_binds(|b| self.macro_run.key(&name, false, now, b));
                 }
-                // a bar's slot acts on its press alone
-                Sent::Slot(..) => {}
+                // a bar's slot, a menu: each acts on its press alone
+                Sent::Slot(..) | Sent::Open(..) => {}
             }
         }
         // a toggled macro does not run on behind a window that lost the keys
@@ -4691,6 +4698,7 @@ impl App {
         if !crate::gpulost::lost() || self.gfx.is_none() {
             return true;
         }
+        crate::freeze::doing("the graphics made again after a loss");
         // Android, in the back: no window to make a device's surface on until
         // `resumed`, and nothing drawn until then
         #[cfg(target_os = "android")]
@@ -6121,9 +6129,9 @@ impl App {
                 // U: Extended's Quest Helper turned, kept (the client's own,
                 // `settings::toggle_quest_helper`; free in the game's keyboard
                 // table), in play and the manual camera: the quests' marks and
-                // the quest tracker shown or hidden at once
+                // the quest tracker shown or hidden at once, said in the chat
                 (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.eq_ignore_ascii_case("u") && !event.repeat => {
-                    crate::settings::toggle_quest_helper();
+                    p.toggle_quest_helper();
                     return;
                 }
                 // F4: the Stat Window shown or hidden, kept (the client's
@@ -6673,6 +6681,7 @@ impl ApplicationHandler for App {
     /// The mouse's own motion: the look while it holds the pointer.
     fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
         self.stall.enter(Instant::now());
+        crate::freeze::enter("a device's event");
         let what = if let winit::event::DeviceEvent::MouseMotion { delta } = event {
             // none in an [OG] account's world (`pointer_shut`)
             if !(self.play.is_some() && crate::settings::qol::off(crate::settings::qol::NO_MOUSE)) {
@@ -6682,12 +6691,15 @@ impl ApplicationHandler for App {
         } else {
             "a device's event"
         };
+        crate::freeze::leave();
         self.stall.leave(what, Instant::now());
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.stall.enter(Instant::now());
+        crate::freeze::enter("the loop's turn");
         self.turn(el);
+        crate::freeze::leave();
         self.stall.leave("the loop's turn", Instant::now());
     }
 
@@ -6696,7 +6708,9 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let what = crate::stall::event_name(&event);
         self.stall.enter(Instant::now());
+        crate::freeze::enter(if matches!(event, WindowEvent::RedrawRequested) { "a frame" } else { what });
         self.handle_window_event(el, id, event);
+        crate::freeze::leave();
         self.stall.leave(what, Instant::now());
     }
 }
@@ -7108,6 +7122,7 @@ impl App {
                 self.keys_edge.space_attacks = self.play.as_ref().is_some_and(|p| !(p.mode == 0 && p.session.jumps) && !p.map.open);
                 self.keys_edge.pc_mode = crate::binds::pc_shortcuts()
                     && self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
+                self.keys_edge.pc_menus = crate::binds::pc_shortcuts() && self.play.as_ref().is_some_and(|p| !p.map.open);
                 match crate::settings::with_binds(|b| self.keys_edge.key(&name, down, event.repeat, typing, b)) {
                     Some(Sent::Key(to)) => event.bound(&name, &to, typing),
                     Some(Sent::Button(b)) => {
@@ -7137,6 +7152,14 @@ impl App {
                     Some(Sent::Slot(bar, slot)) => {
                         if let Some(p) = self.play.as_mut() {
                             p.keyboard_slot_edge(bar, slot, down, event.repeat);
+                        }
+                        return;
+                    }
+                    // a start menu window's key (`binds::menu_of`)
+                    Some(Sent::Open(msg)) => {
+                        if down && !event.repeat && let Some(p) = self.play.as_mut() {
+                            p.menu_key(msg);
+                            p.keyboard = true;
                         }
                         return;
                     }
@@ -8639,12 +8662,14 @@ impl App {
                 }
                 g.renderer.scale.resolve(&mut enc, &target);
                 mark(&mut self.perf, 11);
+                crate::freeze::doing("the frame's work given to the graphics card");
                 let sent = g.queue.submit([enc.finish()]);
                 if !self.shots.is_empty() {
                     let what = self.play.as_ref().map_or_else(|| "viewer".to_string(), |p| format!("play as {}", p.player.name));
                     shoot(&mut self.shots, g, self.clock.elapsed().as_millis() as i64, &what);
                 }
                 mark(&mut self.perf, 12);
+                crate::freeze::doing("the frame shown");
                 match frame {
                     Some(f) => g.queue.present(f),
                     None => {

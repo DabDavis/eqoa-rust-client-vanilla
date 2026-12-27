@@ -115,6 +115,9 @@ mod mailattach;
 mod mailicon;
 mod hideui;
 mod freecam;
+// the game's thread gone into a call and not come back, kept as a report
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod freeze;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
 mod feet;
@@ -832,6 +835,7 @@ fn run(args: &[String]) -> Result<()> {
                 // a crash kept for the server, as the game's own run keeps one
                 #[cfg(not(target_arch = "wasm32"))]
                 logfile::keep_crashes();
+                freeze::start();
             }
             // the disc: `$EQOA_ISO`, the one picked last, `run/eqoa.iso`
             discs::boot_disc(None).ok_or("no disc image: start eqoa once to choose it, or set EQOA_ISO")?;
@@ -887,6 +891,8 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
         logfile::start();
         // the crashes kept from earlier runs, to the report server
         crashfile::post_to_board();
+        // and a call the game does not come back from, kept as one
+        freeze::start();
         gpulost::begin();
         // a window in the back kept at its pace by the system too (multiboxing)
         nothrottle::keep_pace();

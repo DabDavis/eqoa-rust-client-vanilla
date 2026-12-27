@@ -448,11 +448,16 @@ mod tests {
             begun(ui.serial()) == Some(0)
         }));
         let own = |ui: &mut Ui, s: &str| drawn(ui, at, s).iter().map(|q| q.1).collect::<Vec<_>>();
-        if own(&mut ui, "Bank") == [true, true] {
-            eprintln!("no Korean font here: skipped");
-            return;
+        let first = own(&mut ui, "Bank");
+        if first.is_empty() {
+            // where no font has them they are asked for once, then the plain '?'
+            pump(&mut ui, at, &device, &queue);
+            if own(&mut ui, "Bank") == [true, true] {
+                eprintln!("no Korean font here: skipped");
+                return;
+            }
         }
-        assert_eq!(own(&mut ui, "Bank"), [false, false], "on their page at the first drawing");
+        assert_eq!(first, [false, false], "on their page at the first drawing");
         assert!(own(&mut ui, "a wolf").is_empty(), "the control: the server's, on its way");
         let (mut again, _) = new();
         pump(&mut again, at, &device, &queue);

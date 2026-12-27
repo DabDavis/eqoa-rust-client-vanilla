@@ -120,7 +120,7 @@ impl ControlsPage {
     fn bindable(row: i32, col: i32) -> bool {
         match entry(row) {
             Entry::Row(r) => {
-                let slot = binds::bar_slot(r).is_some();
+                let slot = binds::bar_slot(r).is_some() || binds::menu_of(r).is_some();
                 let r = &ROWS[r];
                 let button = matches!(r.pad, Pad::Button(_));
                 if col == 0 { !r.keys.is_empty() || button || slot } else { !matches!(r.pad, Pad::Stick(..) | Pad::KeysOnly) }

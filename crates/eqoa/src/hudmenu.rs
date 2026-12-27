@@ -758,6 +758,16 @@ fn outline(r: &mut dyn Raster, c: [i32; 4], color: [f32; 4]) {
     }
 }
 
+/// The chosen slot's outline on the Stacked Spell Bars and the Utility Bars
+/// until Slot Highlight picks another colour.
+const SLOT_GOLD: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
+
+/// The outline's colour: Slot Highlight's (petition 7366), the gold at
+/// Default.
+fn slot_highlight() -> [f32; 4] {
+    crate::numcolor::swatch(crate::settings::client().slot_highlight).unwrap_or(SLOT_GOLD)
+}
+
 /// The menus and which is up (`m_hudSel`), and whether the items' stack
 /// is drawn with the live client's slot icons (the layout `build` saw);
 /// the abilities the player made auto (`autocast`), marked as drawn.
@@ -1236,7 +1246,7 @@ impl HudMenus {
                 }
                 if menu < MENUS && menu == up && n == self.menus[menu].sel {
                     let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
-                    outline(r, rect, [1.0, 0.85, 0.3, 1.0]);
+                    outline(r, rect, slot_highlight());
                 }
                 if pc && self.hover == Some((menu, n)) {
                     outline(r, [x, y, x + cw - 1, y + ch - 1], [1.0, 1.0, 1.0, 1.0]);
@@ -1430,7 +1440,7 @@ impl HudMenus {
             }
             draw_count(r, &e, c, 1.0);
             if menu == up && n == self.menus[menu].sel {
-                outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], [1.0, 0.85, 0.3, 1.0]);
+                outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], slot_highlight());
             }
         }
         if equipment { self.equipment_hits = cells; } else { self.utility_hits = cells; }
@@ -2296,6 +2306,56 @@ mod tests {
         h.draw_stacked(&vui, &mut r, 320, 216, four, Layout::Columns);
         let frames: Vec<f32> = r.0.iter().filter(|&&(_, size, _)| size == [cw, ch]).map(|f| f.2).collect();
         assert!(frames.len() == 20 && frames.iter().all(|&a| a == 0.0), "{frames:?}");
+        crate::settings::testing::reset(false);
+    }
+
+    /// Slot Highlight (petition 7366): the chosen slot of the stacked bars and
+    /// of the Utility Bars is outlined in the colour picked, one outline of
+    /// four strips each; the gold until one is.
+    #[test]
+    fn the_chosen_slot_is_outlined_in_the_colour_picked() {
+        struct Rec(Vec<[f32; 4]>);
+        impl Raster for Rec {
+            fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn fill_fan(&mut self, c: [f32; 4], _: [[i32; 2]; 4]) {
+                self.0.push(c);
+            }
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+            fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+            fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+            fn string_width(&self, s: &[u16]) -> i32 {
+                s.len() as i32 * 8
+            }
+            fn point_size(&self) -> i32 {
+                16
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 640, 448]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+        crate::settings::testing::reset(false);
+        let vui = crate::pointer::testing::vui();
+        let bars = Bars { abilities: 1, gear: false, second_item_bar: false };
+        let mut h = HudMenus::default();
+        h.defs[0] = MenuDef { count: 5, entries: Vec::new() };
+        h.defs[ITEMS] = MenuDef { count: 4, entries: Vec::new() };
+        let drawn = |h: &mut HudMenus, menu: usize| {
+            h.sel = menu as i32;
+            let mut r = Rec(Vec::new());
+            if menu == ITEMS {
+                h.draw_utility(&vui, &mut r, bars, UtilityLayout::Below, [216, 320]);
+            } else {
+                h.draw_stacked(&vui, &mut r, 320, 216, bars, Layout::Stacked);
+            }
+            r.0
+        };
+        assert_eq!((drawn(&mut h, 0), drawn(&mut h, ITEMS)), (vec![SLOT_GOLD; 4], vec![SLOT_GOLD; 4]), "the gold");
+        let cyan = crate::numcolor::from_key("cyan").unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { slot_highlight: cyan, ..crate::settings::client() });
+        let c = crate::numcolor::swatch(cyan).unwrap();
+        assert_eq!((drawn(&mut h, 0), drawn(&mut h, ITEMS)), (vec![c; 4], vec![c; 4]), "the colour picked");
         crate::settings::testing::reset(false);
     }
 

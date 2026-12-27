@@ -237,13 +237,35 @@ impl RunHold {
 /// middle.
 const SETTLED: f32 = 0.25;
 
-/// [`STICK_DEAD_ZONE`], or the player's.
+/// Extended > Gameplay > Movement & Travel's Stick Dead Zone choices after
+/// Default, in percent of a stick's travel.
+pub const DEAD_ZONES: [u8; 12] = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
+
+/// The next choice `d` along from `now` (0 is Default), round.
+pub fn step_dead_zone(now: u8, d: i32) -> u8 {
+    let at = DEAD_ZONES.iter().position(|&p| p == now).map_or(0, |i| i + 1) as i32;
+    let n = DEAD_ZONES.len() as i32 + 1;
+    match (at + d.signum()).rem_euclid(n) {
+        0 => 0,
+        i => DEAD_ZONES[i as usize - 1],
+    }
+}
+
+/// The player's dead zone: `?deadzone=<0..0.9>` in a page, `EQOA_DEADZONE`
+/// natively, else the Stick Dead Zone row's, else [`STICK_DEAD_ZONE`].
 pub fn dead_zone() -> f32 {
-    #[cfg(target_arch = "wasm32")]
-    let v = crate::web::page_value("deadzone");
-    #[cfg(not(target_arch = "wasm32"))]
-    let v = std::env::var("EQOA_DEADZONE").ok();
-    v.and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=0.9).contains(v)).unwrap_or(STICK_DEAD_ZONE)
+    static ASKED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        let v = crate::web::page_value("deadzone");
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = std::env::var("EQOA_DEADZONE").ok();
+        v.and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=0.9).contains(v))
+    });
+    asked.unwrap_or_else(|| match crate::settings::client().stick_dead_zone {
+        0 => STICK_DEAD_ZONE,
+        p => p as f32 / 100.0,
+    })
 }
 
 /// The buttons a controller pressed since a window last read it
@@ -1033,6 +1055,8 @@ impl Gamepads {
     /// and the client's other windows open) as one report; whether it reads
     /// one (else the pad reads as unplugged), and whether one can rumble.
     pub fn poll(&mut self) -> (Report, bool, bool) {
+        // the row's, as it is set now
+        self.dead_zone = dead_zone();
         let mut pads = self.read();
         settle_all(&mut self.settled, &mut pads);
         let focus = crate::settings::focus();

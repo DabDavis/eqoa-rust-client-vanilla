@@ -466,6 +466,14 @@ pub mod disc {
         out
     }
 
+    /// The read longest under way now, and for how long; None too when the
+    /// record is held (`freeze`'s watch waits on nothing the game may hold).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn going() -> Option<(Read, Duration)> {
+        let now = Instant::now();
+        READS.try_lock().ok()?.going.iter().map(|&(_, what, at)| (what, now.saturating_duration_since(at))).max_by_key(|r| r.1)
+    }
+
     /// The slowest read from `from` to `now` (`Reads::during`).
     pub fn during(from: Instant, now: Instant) -> Option<(Read, Duration, bool)> {
         lock().during(from, now)

@@ -747,6 +747,9 @@ pub struct Play {
     /// Start-menu work waiting for the HUD's raster (the font): an open
     /// (with its reset) and keys (code, down).
     start_open: Option<bool>,
+    /// A start menu window's key pressed (`menu_key`): its entry's message,
+    /// done once the menu has been shown.
+    menu_asked: Option<u32>,
     /// `VIWndSpellBook` (mode 5): the book, whether it waits to be opened
     /// (with the HUD's raster), and its keys.
     pub book: crate::spellbook::SpellBook,
@@ -1021,11 +1024,16 @@ fn coachman_near(entities: &Entities, at: [f32; 3], from: u32) -> Option<u32> {
         .map(|(id, _)| id)
 }
 
+/// The Quest Helper's key in the chat (`Play::toggle_quest_helper`).
+const HELPER_ON: &str = "Quest Helper on: quest marks and the tracker are shown.";
+const HELPER_OFF: &str = "Quest Helper off: quest marks and the tracker are hidden. Press the same key again to show them.";
+
 /// The quest marks for the map and the minimap: the guide's while it is on
 /// (`guide_on`), else the server's while it offers them, none of either with
-/// Quest Markers off; `None` (no Quests button) with neither, or with the
-/// Quest Helper off. Of the fields, not of `Play`, so the map borrows beside
-/// it.
+/// Quest Markers off; `None` with neither (no Quests button), or with the
+/// Quest Helper off (the map's button is there unlit and turns it on:
+/// `Map::toggle_quests`). Of the fields, not of `Play`, so the map borrows
+/// beside it.
 fn quest_marks_of<'a>(session: &'a Session, guide: &'a crate::questguide::Guide, guide_on: bool) -> Option<&'a [net::session::QuestMark]> {
     if !crate::settings::quest_helper() {
         return None;
@@ -4914,7 +4922,7 @@ impl Play {
         // from here the settings are this character's (`settings`)
         crate::settings::set_character(player.server_id, &dump.player.name);
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -8954,7 +8962,9 @@ impl Play {
             "/follow" => self.do_action(0x0B0E_0007, 0),
             // DoText while the GM's channel is on, else nothing (`adminplay`)
             "/create" => self.admin_slash(0xA111_1000, &rest),
-            "/mastery" => self.admin_slash(0xA136_0000, &rest),
+            // a GM's (`DoText`); a player's is go-eqoa-server's list of masteries,
+            // sent as typed (it was taken and nothing was said)
+            "/mastery" if self.admin.part.commands() => self.admin_slash(0xA136_0000, &rest),
             "/tradelvl" => self.admin_slash(0xA137_0000, &rest),
             // SOE's final live client's GM commands (its ChatLine, 0x012C88D0)
             "/servdown" => self.admin_slash(0xA138_0000, &rest),
@@ -10387,6 +10397,33 @@ impl Play {
         }
     }
 
+    /// A key bound to one of the start menu's windows (`binds::menu_of`,
+    /// petition 7361: "i → inventory"): that window opened straight from
+    /// play, or closed if it is up; from another of them, that one closed
+    /// first. Anything else up (a box, a trade, a corpse) keeps the screen.
+    pub fn menu_key(&mut self, msg: u32) {
+        let up = match msg {
+            0x0200_0000 => self.mode == 13 && self.items.visible,
+            0x0801_0000 => self.mode == 5,
+            0x0B0A_0000 => self.mode == 22,
+            0x0208_0000 => self.mode == 40,
+            0xAA00_0001 => self.mode == 41,
+            0x0302_0000 => self.mode == 12,
+            0x0B0B_0002 => self.mode == 24,
+            _ => false,
+        };
+        if up {
+            self.set_mode_zero();
+            return;
+        }
+        if !matches!(self.mode, 0 | 5 | 12 | 13 | 22 | 24 | 40 | 41) || self.start.is_none() {
+            return;
+        }
+        self.set_mode_zero();
+        self.open_start_menu(false);
+        self.menu_asked = Some(msg);
+    }
+
     /// `CloseStartMenu(mode)`: the play camera put back
     /// (`ApplyDefaultCamera`, `start_menu_camera`), `mode`, and the menu down
     /// (an open not shown yet is not shown: the game's is shown at once).
@@ -10534,6 +10571,17 @@ impl Play {
             // an inventory the menu was closed over never opens with it
             self.items.visible = false;
             s.menu.show_main(vui, r, reset, now, loc);
+        }
+        // a window's key (`menu_key`): as its entry chosen on the menu shown
+        if let Some(msg) = self.menu_asked.take() {
+            if msg == 0x0200_0000 {
+                // ShowItems, as the Inventory entry chosen
+                self.items.open(vui, r);
+                self.waiting = false;
+            } else {
+                s.menu.visible = false;
+                actions.push((msg, 0));
+            }
         }
         let mut cues = Vec::new();
         for (key, down) in std::mem::take(&mut self.start_keys) {
@@ -13310,6 +13358,15 @@ impl Play {
             // less the quests the player untracked (petition 3013)
             self.quests.untracked.filter(self.session.quest_progress.clone())
         }
+    }
+
+    /// U (`binds`' "quest_helper"): the Quest Helper shown or hidden, kept, and
+    /// said in the chat with the way back: pressed by mistake it took the
+    /// quests' marks, the tracker and the map's Quests button away with no word
+    /// (Live petitions 7409, 7443, 7445).
+    pub fn toggle_quest_helper(&mut self) {
+        crate::settings::toggle_quest_helper();
+        self.add_chat(if crate::settings::quest_helper() { HELPER_ON } else { HELPER_OFF }.into(), [1.0; 4]);
     }
 
     /// The quest marks for the map and the minimap now (`quest_marks_of`).
@@ -16128,8 +16185,7 @@ mod commands {
         q.loading.wait = None;
         q.guide_wait(0);
         assert_eq!(npcs(q.quest_marks(GUIDE_WAIT_MS)), Some(Vec::new()), "off: the button, no marks");
-        // the Quest Helper off: no guide, no marks, no Quests button, a
-        // server's offer or not
+        // the Quest Helper off: no guide, no marks, a server's offer or not
         crate::settings::set_client(crate::settings::ClientOptions { quest_helper: false, ..Default::default() });
         let mut h = play();
         h.guide.estimate.marks = vec![mark("Commander Nothard (guide)")];
@@ -16149,6 +16205,24 @@ mod commands {
         r.loading.wait = None;
         r.guide_wait(0);
         assert!(r.guide_on(GUIDE_WAIT_MS));
+    }
+
+    /// The Quest Helper's key says in the chat what it did and the way back
+    /// (Live petitions 7409, 7443, 7445), and it is kept.
+    #[test]
+    fn the_quest_helpers_key_says_so() {
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        let last = |p: &Play| p.chat_pending.last().unwrap().0.clone();
+        assert!(crate::settings::quest_helper(), "on from the start");
+        p.toggle_quest_helper();
+        assert!(!crate::settings::quest_helper());
+        assert_eq!(last(&p), super::HELPER_OFF);
+        p.toggle_quest_helper();
+        assert!(crate::settings::quest_helper());
+        assert_eq!(last(&p), super::HELPER_ON);
+        assert!(super::HELPER_OFF.len() <= 217 && super::HELPER_ON.len() <= 217);
+        crate::settings::testing::reset(false);
     }
 
     /// What the Quest Helper asks of a server that offered quest marks and
@@ -20399,6 +20473,9 @@ mod commands {
     /// are not.
     #[test]
     fn only_the_clients_own_chat_lines_are_translated() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
         let _l = lang::testing("xx", "u\tAuto-cast is on.\tLanzar solo: si.\nu\t{} wears nothing.\t{} no lleva nada.\n");
         let mut p = offline_hud_test::fixture_play();
         let last = |p: &Play| p.chat_pending.last().unwrap().0.clone();
@@ -20419,6 +20496,9 @@ mod commands {
     /// for the line's tab.
     #[test]
     fn a_servers_line_names_things_in_the_language() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
         use net::itemlink::ChatLink;
         let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", lang::hash(en));
         let _l = lang::testing("xx", &(g("a gnoll", "un gnoll") + &g("a gnoll guard", "un guardia") + &g("Rest now.", "Descansa.") + &g("Tavin", "Tavino") + &g("Rusty Sword", "Espada")));
@@ -20469,6 +20549,9 @@ mod commands {
     /// from the server are not translated; a translation's colon names nobody.
     #[test]
     fn a_translated_line_keeps_its_englishs_tab() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
         use crate::chat::{Kind, kind_of};
         let _l = lang::testing("xx", "u\tYou need more experience.\tTe falta: practica\nu\tYou are out of range.\tEstas lejos\n");
         let mut p = offline_hud_test::fixture_play();

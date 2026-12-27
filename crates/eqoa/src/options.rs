@@ -1401,6 +1401,9 @@ impl WndOptions {
                     // Strafe Speed: Retail or Match Forward, the walk's from
                     // the next frame (`walker::move_stick_matched`)
                     STRAFE_SPEED => c.strafe_match = !c.strafe_match,
+                    // Stick Dead Zone: Default, then 5% to 60%, round; the
+                    // pads' from the next frame (`input::Gamepads::poll`)
+                    STICK_DEAD_ZONE_ROW => c.stick_dead_zone = crate::input::step_dead_zone(c.stick_dead_zone, d),
                     // Foliage Density: Retail, 2x, 3x round (the swatches
                     // grown again at the next frame, `flora::Flora::frame`)
                     FOLIAGE_DENSITY => {
@@ -1710,6 +1713,9 @@ impl WndOptions {
                     // Spell Bar Opacity (ticket 1953): the stacked bars' frames
                     // from the next frame (`hudmenu::HudMenus::draw_stacked`)
                     SPELL_BAR_OPACITY => slide(&mut c.spell_bar_opacity, 0, 100, 10),
+                    // Slot Highlight (petition 7366): the chosen slot's outline
+                    // from the next frame (`hudmenu::slot_highlight`)
+                    SLOT_HIGHLIGHT => c.slot_highlight = crate::numcolor::step(c.slot_highlight, d),
                     // Spell Bar Layout (2026-11-18): Stacked or 2 Columns, the
                     // stacked bars from the next frame
                     // (`hudmenu::HudMenus::draw_stacked`)
@@ -2744,7 +2750,11 @@ impl WndOptions {
             .to_string());
         }
         match CATEGORIES[c].note {
-            Note::Movement => (self.item == PLAYERS_PASS).then(|| "Always on in Heroic Raids".to_string()),
+            Note::Movement => match self.item {
+                PLAYERS_PASS => Some("Always on in Heroic Raids".to_string()),
+                STICK_DEAD_ZONE_ROW => Some("Raise it if a stick drifts".to_string()),
+                _ => None,
+            },
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
             Note::Scale => match self.item {
@@ -2827,7 +2837,7 @@ impl WndOptions {
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
                 item => transfer_row(item).map(|row| self.transfer.note(row)),
             },
-            Note::ColorVision => Some("Auto follows mode or contrast".to_string()),
+            Note::ColorVision => Some(if self.item == SLOT_HIGHLIGHT { "The chosen slot on the bars" } else { "Auto follows mode or contrast" }.to_string()),
             Note::CustomColors => Some("Editing enables Custom".to_string()),
             Note::None => None,
             Note::Language => Some(crate::language::note(crate::settings::language())),
@@ -3228,6 +3238,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (100, "Experience"),
     (101, "System"),
     (SPELL_BAR_OPACITY, "Spell Bar Opacity"),
+    (SLOT_HIGHLIGHT, "Slot Highlight"),
     (PETS_PASS, "Walk Through Pets"),
     (PLAYERS_PASS, "Walk Through Players"),
     (SHARED_SHORTCUTS, "Shared Shortcuts"),
@@ -3295,6 +3306,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (OWN_PLATE, "Own Name Plate"),
     (COACH_TALK, "Coach Talk on Arrival"),
     (STRAFE_SPEED, "Strafe Speed"),
+    (STICK_DEAD_ZONE_ROW, "Stick Dead Zone"),
     (TARGET_OF_TARGET, "Target of Target"),
     (300, crate::minimapcolor::LABELS[0]),
     (301, crate::minimapcolor::LABELS[1]),
@@ -3387,6 +3399,8 @@ fn chat_tab_kind(item: i32) -> Option<usize> {
 
 /// Spell Bar Opacity's item (a player's ticket 1953).
 const SPELL_BAR_OPACITY: i32 = 102;
+/// Slot Highlight's (petition 7366).
+const SLOT_HIGHLIGHT: i32 = 296;
 /// Pets Pass Through's item (Thorinoak's ticket 1977).
 const PETS_PASS: i32 = 103;
 const PLAYERS_PASS: i32 = 441;
@@ -3575,6 +3589,8 @@ const MERC_RAID: i32 = 472;
 /// `qol::AUTO_CAST` turns them off with the automation.
 pub(crate) const COACH_TALK: i32 = 292;
 pub(crate) const STRAFE_SPEED: i32 = 293;
+/// Stick Dead Zone (petition 7358): `input::step_dead_zone`.
+const STICK_DEAD_ZONE_ROW: i32 = 295;
 pub(crate) const TARGET_OF_TARGET: i32 = 294;
 /// Foliage's rows (Heirloom petition 3197, 2026-11-26): Foliage Density
 /// (Retail, 2x, 3x: `vi::flora::System::density`) and Foliage Reacts (Off,
@@ -3947,7 +3963,7 @@ const ALL_CATEGORIES: [Category; 49] = [
     // Gameplay
     // First Person Body (Heirloom ticket 4021) under Screen Shake
     Category { name: "Camera", items: &[15, THIRD_PERSON_TURN, FIRST_PERSON_TURN, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
-    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
+    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, STICK_DEAD_ZONE_ROW, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
     // the Music Player (2026-12-19): the disc's music in the zone's place
     Category { name: "Music Player", items: &[MUSIC_PLAYER, MUSIC_TRACK, MUSIC_SHUFFLE, MUSIC_REPEAT], note: Note::None, folder: F_GAMEPLAY },
@@ -3971,7 +3987,8 @@ const ALL_CATEGORIES: [Category; 49] = [
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
-    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608], note: Note::ColorVision, folder: F_ACCESS },
+    // Slot Highlight (petition 7366) with the colours, though no mode moves it
+    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608, SLOT_HIGHLIGHT], note: Note::ColorVision, folder: F_ACCESS },
     Category { name: "Name Tags", items: &[646, 647, 648, 649, 650], note: Note::ColorVision, folder: F_ACCESS },
     Category { name: "Custom Con Colors", items: &[610, 611, 612, 613, 614, 615], note: Note::CustomColors, folder: F_ACCESS },
     Category { name: "Custom Combat", items: &[616, 617, 618, 619, 620, 621, 622], note: Note::CustomColors, folder: F_ACCESS },
@@ -4423,6 +4440,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         MERC_NUMBERS => on_off(c.merc_numbers),
         COACH_TALK => on_off(c.coach_talk),
         STRAFE_SPEED => wide(if c.strafe_match { "Match Forward" } else { "Retail" }),
+        STICK_DEAD_ZONE_ROW => wide(&match c.stick_dead_zone {
+            0 => "Default".to_string(),
+            p => format!("{p}%"),
+        }),
         MASTER_VOLUME => wide(&format!("{}%", c.master_volume.min(100))),
         FOLIAGE_DENSITY => wide(match c.foliage_density {
             2 => "2x",
@@ -4533,6 +4554,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
         HOLD_SCROLL => on_off(c.hold_scroll),
+        SLOT_HIGHLIGHT => wide(crate::numcolor::name(c.slot_highlight)),
         52 => on_off(c.dynamic_lighting),
         PERSONAL_LIGHT => on_off(c.personal_light),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
@@ -4551,7 +4573,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
 }
 
 /// The colour an Extended row's value is drawn in, none for the windows'
-/// own: a Number Colors row's colour (Default none).
+/// own: a Number Colors row's colour (Default none), Slot Highlight's.
 fn value_paint(item: i32) -> Option<[f32; 4]> {
     if crate::accessibility::Vision::item(item) {
         return crate::accessibility::current().swatch(item);
@@ -4559,6 +4581,9 @@ fn value_paint(item: i32) -> Option<[f32; 4]> {
     // a Minimap Colors row's too (petition 3092)
     if let Some(row) = crate::minimapcolor::row_of_item(item) {
         return crate::numcolor::swatch(crate::settings::client().minimap_colors[row]);
+    }
+    if item == SLOT_HIGHLIGHT {
+        return crate::numcolor::swatch(crate::settings::client().slot_highlight);
     }
     let row = crate::numcolor::row_of_item(item)?;
     crate::numcolor::swatch(crate::settings::client().number_colors[row])
@@ -7385,7 +7410,7 @@ mod tests {
                 of(&["Gameplay"]),
                 vec![
                     ("Camera", vec!["Camera Distance", "3rd Person Turn Speed", "1st Person Turn Speed", "Screen Shake", "First Person Body"]),
-                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
+                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Stick Dead Zone", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
                     ("Music Player", vec!["Music Player", "Track", "Shuffle", "Repeat"]),
                 ],

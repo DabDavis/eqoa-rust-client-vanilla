@@ -110,7 +110,7 @@ pub enum Pad {
     /// a stick's way (the right stick when set); not rebound
     Stick(bool, Dir),
     /// none, and none may be given: a row of the keyboard's alone (an ability
-    /// bar's slot, `bar_slot`)
+    /// bar's slot, `bar_slot`, or a start menu window, `menu_of`)
     KeysOnly,
 }
 
@@ -222,6 +222,13 @@ pub const ROWS: &[Row] = &[
     row("chat", "{424}", &["enter"], b(bit::R3), "In a window Enter is |x {212}; in a trade, its chat line (/, T and R too). Over the quick chat, the chat line. On the map: |x."),
     row("start_menu", "Start menu", &["escape"], b(bit::START), "In a window Escape is |t {217}. Escape also cancels a key being chosen here."),
     row("camera_style", "Camera style", &["p"], b(bit::SELECT), "First person, and back."),
+    row("menu_inventory", "Open {416}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_abilities", "Open {417}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_quests", "Open {419}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_cm", "Open {1652}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_factions", "Open {1770}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_summary", "Open {415}: {1772}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_mail", "Open {515}", &[], Pad::KeysOnly, MENU_HELP),
     row("back", "{217} (in a window)", &["backspace"], Pad::None, "In a window it is |t {217}. On the map it closes it."),
     row("command", "{927}: /", &["/"], Pad::None, "Opens the chat line with / begun."),
     row("reply", "{534}", &["r"], Pad::None, "Opens the chat line with /reply to the last tell."),
@@ -260,6 +267,23 @@ pub const ROWS: &[Row] = &[
 /// What a key on an ability bar's slot row does (`bar_slot`).
 const BAR_HELP: &str = "Uses the equipped spell in this slot. PC mode defaults 1 through 0 to Bar 1. Bind other gems to keys or combinations such as Shift+1 or Ctrl+2. Spell Bar Rows controls the PC rows.";
 const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it in the spell book and wait for server confirmation. Bind a key or combination such as Shift+1 or Ctrl+2 here.";
+
+/// What a start menu window's row does (`menu_of`).
+const MENU_HELP: &str = "Opens this window straight from play, past the Start menu, and closes it again. No key until you give it one.";
+
+/// The start menu window a row opens: the message its menu entry sends.
+pub fn menu_of(row: usize) -> Option<u32> {
+    Some(match ROWS.get(row)?.id {
+        "menu_inventory" => 0x0200_0000,
+        "menu_abilities" => 0x0801_0000,
+        "menu_quests" => 0x0B0A_0000,
+        "menu_cm" => 0x0208_0000,
+        "menu_factions" => 0xAA00_0001,
+        "menu_summary" => 0x0302_0000,
+        "menu_mail" => 0x0B0B_0002,
+        _ => return None,
+    })
+}
 
 /// What a key on an item quick slot's row does (`bar_slot`).
 const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > HUD > Action Bars > Stacked Spell Bars shows them). No key until you give it one.";
@@ -389,6 +413,8 @@ pub enum Alias {
     Macro,
     /// an ability bar's slot row put on it (`bar_slot`): the bar and slot
     Slot(usize, usize),
+    /// a start menu window's row put on it (`menu_of`): its message
+    Open(u32),
 }
 
 /// A field whose button went to a row of the client's keys (`Binds::button`).
@@ -696,6 +722,7 @@ impl Binds {
         if self.pc_keys.iter().all(|k| k.as_deref() != Some(name)) && self.key_in_macros(name) { return Alias::Macro; }
         if let Some(r) = self.profile_row_on(name, true) {
             if let Some((bar, slot)) = bar_slot(r) { return Alias::Slot(bar, slot); }
+            if let Some(msg) = menu_of(r) { return Alias::Open(msg); }
             return match (ROWS[r].keys.first(), ROWS[r].pad) {
                 (Some(k), _) if *k == name => Alias::Same,
                 (Some(k), _) => Alias::To(k),
@@ -777,7 +804,7 @@ impl Binds {
             return match (ROWS[r].keys.first(), ROWS[r].pad) {
                 (Some(k), _) => Alias::To(k),
                 (None, Pad::Button(b)) => Alias::Button(b),
-                (None, _) => bar_slot(r).map_or(Alias::Nothing, |(bar, slot)| Alias::Slot(bar, slot)),
+                (None, _) => bar_slot(r).map(|(bar, slot)| Alias::Slot(bar, slot)).or_else(|| menu_of(r).map(Alias::Open)).unwrap_or(Alias::Nothing),
             };
         }
         match default_row(name) {
@@ -791,7 +818,7 @@ impl Binds {
     /// key); else that key is free.
     pub fn bind_key(&mut self, row: usize, name: &str) -> Moved {
         let old = self.key(row).map(str::to_string);
-        if old.as_deref() == Some(name) || (ROWS[row].keys.is_empty() && !matches!(ROWS[row].pad, Pad::Button(_)) && bar_slot(row).is_none()) {
+        if old.as_deref() == Some(name) || (ROWS[row].keys.is_empty() && !matches!(ROWS[row].pad, Pad::Button(_)) && bar_slot(row).is_none() && menu_of(row).is_none()) {
             return Moved::Already;
         }
         // the macros' triggers with the key give it up: the row takes it
@@ -1533,6 +1560,9 @@ pub enum Sent {
     /// a key on an ability bar's slot row: the bar and the slot, to play
     /// (`Play::bar_slot_key`)
     Slot(usize, usize),
+    /// a key on a start menu window's row: its message, to play
+    /// (`Play::menu_key`)
+    Open(u32),
 }
 
 /// The keys from press to release through the bindings: what each key
@@ -1548,6 +1578,9 @@ pub struct KeyEdge {
     pub space_attacks: bool,
     /// Apply the computer profile's number-row defaults.
     pub pc_mode: bool,
+    /// The computer profile is the player's: its menu keys (`menu_of`) work
+    /// in windows too, where `pc_mode` is off.
+    pub pc_menus: bool,
 }
 
 impl KeyEdge {
@@ -1557,13 +1590,18 @@ impl KeyEdge {
     pub fn key(&mut self, name: &str, down: bool, repeat: bool, typing: bool, b: &Binds) -> Option<Sent> {
         let same = |name: &str| Some(Sent::Key(name.to_string()));
         let pc = self.pc_mode;
-        let now = |name: &str| match b.profile_alias(name, pc) {
+        let menu_pc = self.pc_menus && !pc;
+        let now = |name: &str| match menu_pc.then(|| b.profile_alias(name, true)) {
+            Some(Alias::Open(msg)) => Some(Sent::Open(msg)),
+            _ => match b.profile_alias(name, pc) {
             Alias::Same => same(name),
             Alias::To(k) => same(k),
             Alias::Button(k) => Some(Sent::Button(k)),
             Alias::Macro => Some(Sent::Macro(name.to_string())),
             Alias::Slot(bar, slot) => Some(Sent::Slot(bar, slot)),
+            Alias::Open(msg) => Some(Sent::Open(msg)),
             Alias::Nothing => None,
+            },
         };
         if !down {
             return self.pressed.remove(name).unwrap_or_else(|| if typing { same(name) } else { now(name) });
@@ -2380,7 +2418,33 @@ mod tests {
         assert_eq!(t.key(use_), Some("y"));
         // a stick's row has keys; no row without keys or a button exists to
         // refuse but the bars' slots, which take a key
-        assert!(ROWS.iter().enumerate().all(|(k, r)| !r.keys.is_empty() || matches!(r.pad, Pad::Button(_)) || bar_slot(k).is_some()));
+        assert!(ROWS.iter().enumerate().all(|(k, r)| !r.keys.is_empty() || matches!(r.pad, Pad::Button(_)) || bar_slot(k).is_some() || menu_of(k).is_some()));
+    }
+
+    /// A start menu window's row (petition 7361): no key until given one;
+    /// the key put on it sends the window's message (and Camera up, whose key
+    /// it was, takes none), in the computer profile too where a window is up
+    /// (`pc_menus` without `pc_mode`).
+    #[test]
+    fn a_menu_takes_a_key() {
+        let inv = row_named("menu_inventory").unwrap();
+        let up = row_named("look_up").unwrap();
+        let mut b = Binds::default();
+        assert_eq!((b.key(inv), b.alias("i")), (None, Alias::Same));
+        assert_eq!(b.bind_key(inv, "i"), Moved::Swapped(up));
+        assert_eq!((b.key(inv), b.key(up)), (Some("i"), Some("")));
+        assert_eq!(b.alias("i"), Alias::Open(0x0200_0000));
+        assert_eq!(KeyEdge::default().key("i", true, false, false, &b), Some(Sent::Open(0x0200_0000)));
+        assert_eq!(Binds::from_text(&b.to_text()), b);
+        let mut pc = Binds::default();
+        assert_eq!(pc.bind_key_profile(inv, "i", true), Moved::Swapped(up));
+        assert_eq!(Binds::from_text(&pc.to_text()), pc);
+        let mut in_window = KeyEdge { pc_menus: true, ..Default::default() };
+        assert_eq!(in_window.key("i", true, false, false, &pc), Some(Sent::Open(0x0200_0000)));
+        assert_eq!(KeyEdge::default().key("i", true, false, false, &pc), Some(Sent::Key("i".into())), "the controller profile's i is Camera up still");
+        for r in ["menu_inventory", "menu_abilities", "menu_quests", "menu_cm", "menu_factions", "menu_summary", "menu_mail"] {
+            assert!(menu_of(row_named(r).unwrap()).is_some(), "{r}");
+        }
     }
 
     /// The bars' slots (ticket 1913; bars 3 and 4, the server owner's of

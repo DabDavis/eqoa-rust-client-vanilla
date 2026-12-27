@@ -1930,6 +1930,10 @@ pub struct ClientOptions {
     /// forward would go (`walker::move_stick_matched`). Off by default; the
     /// server's `qol::AUTO_CAST` turns it off with the automation.
     pub strafe_match: bool,
+    /// Stick Dead Zone (petition 7358, a stick that drifts): the percent of a
+    /// controller stick's travel ignored, one of `input::DEAD_ZONES`; 0 the
+    /// client's own (`input::STICK_DEAD_ZONE`).
+    pub stick_dead_zone: u8,
     /// Minimap Colors (Heirloom petition 3092, `minimapcolor`): each role's
     /// square colour, `numcolor::PALETTE`'s place from 1, 0 the name's
     /// colour; `minimapcolor::DEFAULTS` until chosen.
@@ -2009,6 +2013,11 @@ pub struct ClientOptions {
     /// icons always whole (`hudmenu::HudMenus::draw_stacked`). 100 by default,
     /// the frames as before.
     pub spell_bar_opacity: u8,
+    /// Slot Highlight (petition 7366, "Yellow is kinda hard to see
+    /// sometimes"): the colour of the outline round the chosen slot of the
+    /// Stacked Spell Bars and the Utility Bars, `numcolor::PALETTE`'s place
+    /// from 1, 0 the gold it always was (`hudmenu::SLOT_GOLD`).
+    pub slot_highlight: crate::numcolor::Choice,
     /// Spell Bar Layout (the server owner, 2026-11-18: "When players turn on
     /// 4 they need to be able to stack 4 spell bars, or 2 columns of 2, side
     /// by side"): with Ability Bars at 3 or 4, the stacked bars in one column
@@ -2726,6 +2735,7 @@ impl Default for ClientOptions {
             merc_raid: true,
             coach_talk: false,
             strafe_match: false,
+            stick_dead_zone: 0,
             minimap_colors: crate::minimapcolor::DEFAULTS,
             minimap_spells_mine: false,
             hud_scale: 100,
@@ -2746,6 +2756,7 @@ impl Default for ClientOptions {
             stacked_bars: false,
             second_item_bar: false,
             spell_bar_opacity: 100,
+            slot_highlight: 0,
             spell_bar_layout: crate::hudmenu::Layout::Stacked,
             utility_layout: crate::hudmenu::UtilityLayout::UpperLeft,
             chat_tabs: crate::chat::ROUTES,
@@ -3147,6 +3158,9 @@ impl ClientOptions {
         if self.strafe_match {
             s.push_str("strafe_speed=forward\n");
         }
+        if self.stick_dead_zone != 0 {
+            s.push_str(&format!("stick_dead_zone={}\n", self.stick_dead_zone));
+        }
         if self.minimap_spells_mine {
             s.push_str("minimap_spells=mine\n");
         }
@@ -3182,6 +3196,9 @@ impl ClientOptions {
         }
         if self.spell_bar_opacity != 100 {
             s.push_str(&format!("spell_bar_opacity={}\n", self.spell_bar_opacity));
+        }
+        if let Some(p) = crate::numcolor::paint(self.slot_highlight) {
+            s.push_str(&format!("slot_highlight={}\n", p.key));
         }
         // Spell Bar Layout only when not Stacked
         if self.spell_bar_layout != crate::hudmenu::Layout::Stacked {
@@ -3688,6 +3705,7 @@ impl ClientOptions {
                 ("merc_raid", v @ ("shown" | "hidden")) => c.merc_raid = v == "shown",
                 ("coach_talk", v) => c.coach_talk = v == "on",
                 ("strafe_speed", v) => c.strafe_match = v == "forward",
+                ("stick_dead_zone", v) => c.stick_dead_zone = v.parse().ok().filter(|p| crate::input::DEAD_ZONES.contains(p)).unwrap_or(0),
                 ("minimap_spells", v) => c.minimap_spells_mine = v == "mine",
                 (k, v) if k.starts_with("minimap_color.") => {
                     let row = crate::minimapcolor::KEYS.iter().position(|&r| r == &k["minimap_color.".len()..]);
@@ -3729,6 +3747,7 @@ impl ClientOptions {
                 ("stacked_bars", "off") => c.stacked_bars = false,
                 ("second_item_bar", "on") => c.second_item_bar = true,
                 ("second_item_bar", "off") => c.second_item_bar = false,
+                ("slot_highlight", v) => c.slot_highlight = crate::numcolor::from_key(v).unwrap_or(0),
                 ("spell_bar_opacity", v) => {
                     if let Some(o) = v.parse::<u8>().ok().filter(|o| *o <= 100 && o % 10 == 0) {
                         c.spell_bar_opacity = o;
@@ -7715,6 +7734,20 @@ mod tests {
         assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
     }
 
+    /// Slot Highlight (petition 7366): the gold and not written until a colour
+    /// is picked, then kept by its name; one not understood reads as the gold.
+    #[test]
+    fn slot_highlight_is_kept_by_its_colours_name() {
+        let d = ClientOptions::default();
+        assert_eq!(d.slot_highlight, 0, "the gold");
+        assert!(!d.to_text().contains("slot_highlight"));
+        let cyan = crate::numcolor::from_key("cyan").unwrap();
+        let t = ClientOptions { slot_highlight: cyan, ..Default::default() }.to_text();
+        assert!(t.contains("slot_highlight=cyan\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t).slot_highlight, cyan, "round trip");
+        assert_eq!(ClientOptions::from_text("slot_highlight=plaid").slot_highlight, 0);
+    }
+
     /// Hold to Scroll (petition 4830): off by default, written only when on.
     #[test]
     fn hold_scroll_is_kept_only_when_on() {
@@ -8050,9 +8083,14 @@ mod tests {
         let back = ClientOptions::from_text(&t);
         assert!(back.own_plate && back.coach_talk && back.strafe_match && back.minimap_spells_mine);
         assert_eq!(back.minimap_colors, c.minimap_colors);
-        let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp");
+        let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp\nstick_dead_zone=33");
         assert_eq!(odd.minimap_colors, crate::minimapcolor::DEFAULTS);
-        assert!(!odd.strafe_match);
+        assert!(!odd.strafe_match && odd.stick_dead_zone == 0);
+        let mut c = d.clone();
+        assert!(!d.to_text().contains("stick_dead_zone"));
+        c.stick_dead_zone = 45;
+        assert!(c.to_text().contains("stick_dead_zone=45\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()).stick_dead_zone, 45);
     }
 
     /// Mercenary Names: Show by default and not written; Hide Others and

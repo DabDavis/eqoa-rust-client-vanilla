@@ -175,6 +175,33 @@ fn keep_crash(info: &std::panic::PanicHookInfo, thread: &str, bt: &std::backtrac
     }
 }
 
+/// A freeze (`freeze`) kept as a crash's report is: `what` its panic's line,
+/// `more` its own facts; written over `again`, its file from before. Its file.
+/// Nothing here waits on what the game may hold: the log is written only when
+/// it is free, and never through the pipe.
+pub fn keep_freeze(what: &str, more: &[(&'static str, String)], again: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let now = SystemTime::now();
+    let when = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut facts = crate::crashfile::facts(format!("{} UTC", stamp(now)));
+    facts.extend(more.iter().cloned());
+    let text = crate::crashfile::compose(&facts, what, "");
+    let file = match again {
+        Some(f) => std::fs::write(f, &text).ok().map(|()| f.to_path_buf()),
+        None => {
+            let window = WINDOW.load(Ordering::Relaxed);
+            let place = if window > 1 { format!("-w{window}") } else { String::new() };
+            crate::crashfile::write(&format!("{}{place}-{when}-freeze", stamp(now)), &text)
+        }
+    };
+    if let Ok(mut l) = LOG.try_lock() {
+        push_line(&mut l, &format!("[eqoa] freeze: {what} ({})", more.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ")));
+        if let Some(f) = l.file.as_mut() {
+            let _ = f.flush();
+        }
+    }
+    file
+}
+
 /// The panic hook of a run without the log (`eqoa play`, the scripts' way
 /// in): the crash kept as `start`'s keeps it (`crashfile`), then the
 /// default hook's message.

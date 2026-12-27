@@ -575,6 +575,29 @@ mod tests {
         r.into_iter().map(|(_, m)| m).filter(|m| m.len() >= 2 && (m[..2] == [1, 7] || m[..2] == [2, 7])).collect()
     }
 
+    /// `/mastery` typed by a player goes to the server as typed (go-eqoa-server's
+    /// list of masteries answers it); once the GM's channel is on it is the GM's
+    /// own command. The control: `/create`, no command of a player's, is taken
+    /// and nothing goes.
+    #[test]
+    fn a_players_mastery_goes_to_the_server() {
+        let all = |p: &mut Play| -> Vec<Vec<u8>> { p.session.record.replace(Vec::new()).unwrap_or_default().into_iter().map(|(_, m)| m).collect() };
+        let words: Vec<u8> = "/mastery fury".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let has = |m: &[Vec<u8>]| m.iter().any(|m| m.windows(words.len()).any(|w| w == words) || m.windows(13).any(|w| w == b"/mastery fury"));
+        let mut p = play();
+        p.chat_line("/create Sword");
+        assert!(all(&mut p).is_empty(), "the control: nothing of a GM's command");
+        p.chat_line("/mastery fury");
+        let sent = all(&mut p);
+        assert!(has(&sent), "as typed: {sent:?}");
+        assert!(p.admin_opcode(0x0700, &[35, 2]));
+        all(&mut p);
+        p.chat_line("/mastery fury");
+        let sent = all(&mut p);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0][..3], [1, 7, 54], "the GM's: DoText");
+    }
+
     /// The channel through `Play`: the slash commands take nothing until
     /// 0x0700 sub-op 35 turns it on; then the commands are sent as the
     /// decomp writes them, Buff PC's picker gives its number to sub-op 2,

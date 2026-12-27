@@ -1030,10 +1030,18 @@ impl Map {
 
     /// R3 (J on a keyboard, the Quests button): the quest marks shown or
     /// hidden, kept (the Quest Helper's own Quest Markers); hidden, the server
-    /// is told to send none (`Play`'s `agree_quests`). Nothing with the Quest
-    /// Helper off (no marks, no button).
+    /// is told to send none (`Play`'s `agree_quests`). With the Quest Helper
+    /// off the button is there unlit, and turns it on, its marks shown: a
+    /// player who hid it by its key (U) found no button here to bring the marks
+    /// back with (Live petitions 7409, 7443, 7445).
     fn toggle_quests(&mut self) {
         if !crate::settings::quest_helper() {
+            for (what, kept) in [("quest helper", crate::settings::set_quest_helper(true)), ("quest marks", crate::settings::set_quest_markers(true))] {
+                if let Err(e) = kept {
+                    crate::say(&format!("map: {what} shown, not kept: {e}"));
+                }
+            }
+            crate::say("map: the quest helper shown");
             return;
         }
         let on = !crate::settings::quest_markers();
@@ -2182,7 +2190,8 @@ impl Map {
             names,
             keyboard: cx.keyboard,
             progress: (built < of).then_some((built, of)),
-            quests: cx.quest_marks.map(|_| crate::settings::quest_markers()),
+            // the Quest Helper off: unlit, and it turns it on (`toggle_quests`)
+            quests: if crate::settings::quest_helper() { cx.quest_marks.map(|_| crate::settings::quest_markers()) } else { Some(false) },
             quest_filter: Some(crate::settings::quest_filter()).filter(|f| self.quest_filters && *f != quests::Filter::All).map(quests::Filter::label),
             quest_list: self.quest_list.open.then(|| {
                 let (shown, filter) = (crate::settings::quest_markers(), crate::settings::quest_filter());

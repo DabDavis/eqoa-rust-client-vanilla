@@ -77,6 +77,16 @@ pub(super) fn fixture_play() -> Play {
     p
 }
 
+/// Whether the disc `fixture_play`'s tables come from is here: a build
+/// machine has none, and a test that is not its own shot then skips.
+pub(super) fn has_disc() -> bool {
+    let here = crate::disc(None).is_ok();
+    if !here {
+        eprintln!("SKIP: no disc (EQOA_ISO)");
+    }
+    here
+}
+
 pub(super) fn offline_assets() -> (esf::Library, crate::viewer::Source, std::path::PathBuf) {
     let iso = std::env::var("EQOA_ISO").expect("absolute EQOA_ISO is required");
     let output = std::path::PathBuf::from(std::env::var_os("EQOA_OFFLINE_HUD_OUT").expect("EQOA_OFFLINE_HUD_OUT is required"));

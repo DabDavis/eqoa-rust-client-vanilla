@@ -162,6 +162,13 @@ fn write_in(d: &std::path::Path, stamp: &str, text: &str) -> Option<std::path::P
     Some(path)
 }
 
+/// A report taken back (a freeze the game came back from, `freeze`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn let_go(file: &std::path::Path) {
+    let _ = std::fs::remove_file(file.with_extension("posted"));
+    let _ = std::fs::remove_file(file);
+}
+
 /// The reports kept, newest first, at most [`SENT_A_LOGIN`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pending() -> Vec<Kept> {
