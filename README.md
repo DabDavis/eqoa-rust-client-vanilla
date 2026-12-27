@@ -90,8 +90,8 @@ or a browser (each described where it lives below):
   anywhere else still the camera.
 - **PC or Controller** is the first choice in Options. Press F10 on the keyboard
   or open Options from the title screen. In the world, PC also has a **Settings**
-  button, and Start on a controller opens Settings directly while PC is selected.
-  In Controller mode, use Start → Options. The client starts in Controller mode
+  button. Start on a controller opens the Start menu in both modes, and its
+  Options entry opens Settings. The client starts in Controller mode
   and remembers the mode and each layout.
 - **PC mouse cursor**. Open **Options → Extended → HUD → Mouse** and select
   **Qeynos Crest**, **Faydark Leaf**, **Neriak Fang** or **Menu Arrow**.

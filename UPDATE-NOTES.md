@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Start opens the Start menu in PC mode
+
+- **Start on a controller now opens the Start menu in PC mode**, as Escape does. It used to open Settings, even after you
+  moved the Start menu to another button in Options > Controls.
+- **Settings is still there**: press F10, click **Settings**, or use Start > Options. To open it with a controller button,
+  give the **Settings** row one in Options > Controls.
+
 ## 2026-12-27 · Controllers read twice on Windows
 
 - **Fixed: some controllers were read twice on Windows**, the second time with the sticks mixed up. Your character drifted

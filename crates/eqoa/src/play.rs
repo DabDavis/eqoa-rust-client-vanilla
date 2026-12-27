@@ -10200,7 +10200,6 @@ impl Play {
             return;
         }
         match key {
-            144 if crate::settings::pc_mode() => self.open_options(),
             144 => self.open_start_menu(true),
             145 => self.camera_style_key(walker),
             134 => self.attack_press(),
@@ -17867,6 +17866,85 @@ mod commands {
         let close = first_picks(&mut p, &mut walker);
         assert_eq!([wide, close], [[GRIMEFOD; 2]; 2], "first [Tab, R1] picks when zoomed out and in (PC interface)");
         crate::settings::set_client(crate::settings::ClientOptions { pc_mode: false, ..crate::settings::client() });
+    }
+
+    /// Start (144, whichever button the Start menu's row is on) opens the
+    /// Start menu from play in the PC interface, as in the Controller one and
+    /// as Escape does, and never Options (a player's report, 2026-12-27).
+    #[test]
+    fn start_opens_the_start_menu_in_both_interfaces() {
+        let Some(iso) = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP: set EQOA_ISO for the Start button's test");
+            return;
+        };
+        let image = crate::modules::load_now(crate::modules::Module::Client, &iso).expect("the disc's client");
+        let img = crate::client_image::ClientImage::from_bytes(image.as_ref().clone()).expect("its menus");
+        let mut lib = Library::new();
+        let tunaria = lib.add("TUNARIA.ESF", crate::stream::open_file(&iso, "TUNARIA.ESF").unwrap());
+        let scene = vi::world::World::load(&lib, tunaria).unwrap();
+        let mut walker = Walker::arrive(scene, crate::walker::Spawn { pos: [25275.0, 200.0, 15766.0], heading: 0.0, placing: crate::walker::Placing::AsGiven });
+        let kept = crate::settings::client();
+        for pc_mode in [false, true] {
+            crate::settings::set_client(crate::settings::ClientOptions { pc_mode, ..kept.clone() });
+            let mut p = play();
+            p.client_data(&img);
+            // the HUD up, so that Options could open
+            p.hud = Some((crate::ui::Vui::new(Default::default(), Default::default(), Vec::new()), crate::ui::UiAssets::default(), crate::hud::Hud::new()));
+            p.set_key(144, true, &mut walker, 16.0 / 9.0);
+            assert_eq!((p.mode, p.start_open), (13, Some(true)), "PC {pc_mode}: the Start menu");
+            p.set_key(144, false, &mut walker, 16.0 / 9.0);
+            // the control: Options opens from play, on its own mode
+            p.close_start_menu(0);
+            p.open_options();
+            assert_eq!(p.mode, 34, "PC {pc_mode}: Options, by its own way in");
+            // the whole way from the controller's own button, as the viewer's
+            // `poll_pad` takes it: the player's bindings, the d-pad's one
+            // axis, the game's pad, `PadKeys`, `SetKey`, the HUD's next frame
+            use crate::input::bit;
+            let index = |b: u16| crate::binds::bit_index(b).unwrap();
+            let (mut moved, stock) = (crate::binds::Binds::default(), crate::binds::Binds::default());
+            // Start menu put on L3 (Start takes L3's autorun), Settings on R3
+            moved.bind_button(index(bit::START), index(bit::L3));
+            let settings = crate::binds::row_named("settings").unwrap();
+            moved.bind_row_button(settings, index(bit::R3));
+            let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+            let loc = crate::startmenu::Location { world: 0, pos: [0.0; 3], cols: 1, rows: 1, cell: 1.0, origin: [0.0; 3], bounds: None };
+            for (binds, button, opens) in [(&stock, bit::START, true), (&moved, bit::L3, true), (&moved, bit::START, false), (&moved, bit::R3, false)] {
+                p.close_start_menu(0);
+                let (mut edge, mut axis, mut console) = (crate::binds::PadEdge::default(), crate::input::OneAxis::default(), crate::input::Console::new());
+                let mut rows = Vec::new();
+                let mut frame = |p: &mut Play, walker: &mut Walker, raw: u16| {
+                    let f = edge.frame(raw, false, binds);
+                    rows.extend(f.rows);
+                    let menus = matches!(p.mode, 0 | 38) && !p.map.open;
+                    let report = crate::input::Report { buttons: axis.frame(f.fields, menus), ..Default::default() };
+                    for (k, down) in console.poll(report, true, false, false) {
+                        p.set_key(k, down, walker, 16.0 / 9.0);
+                    }
+                    let out = p.run_start_menu(&vui, &mut r, &loc);
+                    p.start_actions(out);
+                };
+                // the pad made ready first
+                for _ in 0..10 {
+                    frame(&mut p, &mut walker, 0);
+                }
+                let up = |p: &Play| (p.mode, p.start.as_ref().unwrap().menu.visible);
+                let press = |p: &mut Play, walker: &mut Walker, frame: &mut dyn FnMut(&mut Play, &mut Walker, u16)| {
+                    for raw in [button, button, button, 0, 0] {
+                        frame(p, walker, raw);
+                    }
+                };
+                press(&mut p, &mut walker, &mut frame);
+                assert_eq!(up(&p), if opens { (13, true) } else { (0, false) }, "PC {pc_mode}, button {button:#x}: pressed and let go");
+                if opens {
+                    press(&mut p, &mut walker, &mut frame);
+                    assert_eq!(up(&p), (0, false), "PC {pc_mode}, button {button:#x}: again, it closes");
+                }
+                let want: &[(usize, bool)] = if button == bit::R3 { &[(settings, true), (settings, false)] } else { &[] };
+                assert_eq!(rows, want, "R3 is Settings' key (F10), pressed and let go");
+            }
+        }
+        crate::settings::set_client(kept);
     }
 
     #[test]
