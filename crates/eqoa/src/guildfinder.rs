@@ -481,7 +481,7 @@ impl FinderWnd {
             let c = UI_COLORS[(i == self.sel) as usize];
             let (cells, dim): (Vec<String>, bool) = if applicants {
                 let a = &f.applicants[i as usize];
-                (vec![a.name.clone(), a.level.to_string(), lang::text(&a.class).into_owned(), lang::text(&a.race).into_owned(), lang::text(&a.ago).into_owned()], !a.online)
+                (vec![a.name.clone(), a.level.to_string(), lang::text(&a.class).into_owned(), lang::text(&a.race).into_owned(), lang::server(&a.ago).into_owned()], !a.online)
             } else {
                 let g = &f.guilds[i as usize];
                 let name = if g.applied { lang::fill("{} (applied)", &[&g.name]) } else { g.name.clone() };
@@ -707,5 +707,16 @@ pub(crate) mod tests {
         assert_eq!(w.status(&f), "1 guild takes applications. Applicants to Bank: 1");
         let _l = lang::testing("xx", "u\tBank\tBanco\nu\tApplicants to {}: {}\tPiden entrar en {}: {}\nu\tGuilds taking applications: {}\tGremios: {}\n");
         assert_eq!(w.status(&f), "Gremios: 1. Piden entrar en Bank: 1");
+        // when one asked is the server's words, a pattern of its own
+        let (vui, mut said) = (vui(), crate::pointer::testing::Said::default());
+        w.open(&vui, &said);
+        w.applicants = true;
+        w.draw(&vui, &mut said, &f, 0, &mut Vec::new());
+        assert!(said.0.iter().any(|s| s == "2 days ago"));
+        drop(_l);
+        let _l = lang::testing("xx", "s\t{} days ago\thace {} d\u{ed}as\n");
+        said.0.clear();
+        w.draw(&vui, &mut said, &f, 0, &mut Vec::new());
+        assert!(said.0.iter().any(|s| s == "hace 2 d\u{ed}as"), "{:?}", said.0);
     }
 }

@@ -1385,7 +1385,10 @@ impl Renderer {
                 let start = b.iter().position(|&c| c != b'\t' && c != b'\n').unwrap_or(b.len());
                 let text: String = b[start..].iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
                 self.open(if EXPANSION & 2 != 0 { 1804 } else { 1260 }, Some("REALLYPlayEQOA"));
-                self.dialog.set_text8(&text);
+                match crate::language::notes(&text) {
+                    Some(t) => self.dialog.set_text(&wide(&t)),
+                    None => self.dialog.set_text8(&text),
+                }
                 self.news_active = false;
                 self.dialog.confirm = false;
                 self.news = None;

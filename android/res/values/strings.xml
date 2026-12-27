@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the activity says (EqoaActivity.java): the English; other languages are values-<language>/, taken by the phone's own -->
+<resources>
+    <string name="disc_kept_bad">The disc image chosen last time cannot be used (%1$s).</string>
+    <string name="disc_gone">it is not there any more</string>
+    <string name="disc_file">The file chosen</string>
+    <string name="disc_choose">Choose your EverQuest Online Adventures: Frontiers disc image (SLUS-20744), an .iso file on this device.</string>
+    <string name="choose">Choose</string>
+    <string name="quit">Quit</string>
+    <string name="no_picker">This device has no file picker (%1$s).</string>
+    <string name="disc_unopened">%1$s cannot be opened (%2$s).</string>
+    <string name="play_anyway">Play anyway</string>
+    <string name="choose_another">Choose another</string>
+    <string name="install_leave">To install its update, EQOA needs Android\'s leave to install apps. This is asked once: on the next screen turn on \"Allow from this source\", then come back to the game.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="settings_unopened">Android\'s setting cannot be opened (%1$s).</string>
+    <string name="not_now">Not now</string>
+    <string name="update_later">The update is not installed: the game offers it again later.</string>
+    <string name="update_refused">EQOA may not install apps, so the update is not installed: the game offers it again later.</string>
+    <string name="no_confirm">Android\'s installer gave no screen to confirm it on.</string>
+    <string name="update_failed">The update could not be installed. The game offers it again later; the newest APK is also on the project\'s release page.</string>
+    <string name="update_failed_why">The update could not be installed (%1$s). The game offers it again later; the newest APK is also on the project\'s release page.</string>
+    <string name="ok">OK</string>
+</resources>

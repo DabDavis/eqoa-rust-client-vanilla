@@ -438,6 +438,8 @@ impl RecipeWnd {
 
     /// `OnDrawSelf`, the children over it.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, part: &Craft, player: &str, now: i64, cues: &mut Vec<i32>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         self.list = part.select(self.skill, self.comp);
         if self.list.is_empty() {
             self.mode = 0;
@@ -460,7 +462,7 @@ impl RecipeWnd {
         let width = self.window.size[0];
         let cols = [35, 305, 345];
         let c0 = UI_COLORS[0];
-        let buf = printf16(&wide("Component: %S"), &[Arg::S(&self.component_name(vui, self.comp))], 256);
+        let buf = printf16(&wide(&lang::fill("Component: {}", &["%S"])), &[Arg::S(&self.component_name(vui, self.comp))], 256);
         self.window.text_box(vui, r, &buf, cols[0], 0, width - 60, 1, c0, 2);
         self.window.text_box(vui, r, &word(vui, 509), cols[0], 1, cols[1] - cols[0], 1, c0, 0);
         if self.sort == 1 {
@@ -784,6 +786,8 @@ impl ExperimentWnd {
     /// description, the four combine slots and their names, the legend, the
     /// menu; then the children.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, part: &Craft, info: &Info, icon: &dyn Fn(usize) -> i32, now: i64, cues: &mut Vec<i32>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let sel_row = (self.menu.list.sel, self.menu.list.top);
         self.refresh(part, icon);
         (self.menu.list.sel, self.menu.list.top) = sel_row;

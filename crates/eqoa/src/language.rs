@@ -148,8 +148,124 @@ pub fn wrap<N: PartialOrd>(text: &str, width: N, measure: impl Fn(&str) -> N) ->
     Some(rows)
 }
 
+/// The notes a server or a release writes (the patcher's Changes.txt, the
+/// station's news), in the language: None in English and where none of it has
+/// an entry, when they are shown as they came.
+///
+/// They are broken into rows by hand (about 56 characters), so they are looked
+/// up by the paragraph, its rows joined; one with no entry keeps its rows as
+/// they are. THE KEY, for a tool that makes the entries (`notes_parts` does
+/// it, step by step):
+///
+/// 1. The text is cut at every `\n`; a `\r` and spaces and tabs at a row's
+///    end are dropped. A row with no letter or digit in it (empty, "-----")
+///    is no paragraph's and ends the one before it.
+/// 2. A row starts with its lead: spaces and tabs, then, if there is one, a
+///    bullet (`-`, `*`, `+`, `>`, U+2022 or U+00B7, or digits and a `.` or
+///    `)`) with at least one space after it, and those spaces.
+/// 3. A row goes on with the paragraph before it when it has no bullet and
+///    either that paragraph has one and this row is indented (a lead of
+///    spaces), or the row before was full: its characters, trailing space
+///    dropped and lead counted, plus 1, plus those of this row's first word
+///    (up to its first space or tab) are 48 (`FULL_ROW`) or more. Else it
+///    starts a paragraph. Characters are Unicode scalar values.
+/// 4. The key is the paragraph's rows, each without its lead, joined by one
+///    space, every run of spaces and tabs one space: "Robes are in the shops."
+///    of "  - Robes are in\n    the shops.". It is a `g` entry (its FNV-1a);
+///    the translation is one line, without lead or bullet.
+///
+/// The update notes (UPDATE-NOTES.md, `update::sections`) are keyed the same
+/// way by a bullet or a paragraph: its rows joined by one space, without
+/// "- ", `**` and backticks; and a heading by all after "## ", or, where that
+/// has no entry, by what is after its " \u{b7} " (the date stays).
+pub fn notes(text: &str) -> Option<String> {
+    if !lang::on() {
+        return None;
+    }
+    let mut any = false;
+    let mut out = String::new();
+    for part in notes_parts(text) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        match part.key.as_deref().and_then(paragraph) {
+            Some(t) => {
+                any = true;
+                out.push_str(&part.lead);
+                out.push_str(&t);
+            }
+            None => out.push_str(&part.rows.join("\n")),
+        }
+    }
+    any.then_some(out)
+}
+
+/// A paragraph of the notes by its key: the server's entry, else a string of
+/// the client's own.
+pub fn paragraph(key: &str) -> Option<String> {
+    lang::said(key).or_else(|| lang::exact(key))
+}
+
+/// A row this long, with the next one's first word, was broken because it was
+/// full (`notes`).
+const FULL_ROW: usize = 48;
+
+/// A paragraph of the notes: its first row's lead, its rows as they came, its
+/// key (None: rows that are no text).
+#[derive(Debug, PartialEq)]
+struct Part<'a> {
+    lead: String,
+    rows: Vec<&'a str>,
+    key: Option<String>,
+}
+
+/// A row's lead (`notes`): its length in bytes, and whether a bullet is in it.
+fn lead_of(row: &str) -> (usize, bool) {
+    let blank = |c: char| c == ' ' || c == '\t';
+    let indent = row.len() - row.trim_start_matches(blank).len();
+    let rest = &row[indent..];
+    let number = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let mark = match rest[number..].chars().next() {
+        Some('.' | ')') if number > 0 => number + 1,
+        Some(c @ ('-' | '*' | '+' | '>' | '\u{2022}' | '\u{b7}')) if number == 0 => c.len_utf8(),
+        _ => return (indent, false),
+    };
+    let after = &rest[mark..];
+    let space = after.len() - after.trim_start_matches(blank).len();
+    if space == 0 { (indent, false) } else { (indent + mark + space, true) }
+}
+
+fn notes_parts(text: &str) -> Vec<Part<'_>> {
+    let mut out: Vec<Part> = Vec::new();
+    let mut bullet = false;
+    for row in text.split('\n') {
+        let row = row.trim_end_matches(['\r', ' ', '\t']);
+        if !row.contains(char::is_alphanumeric) {
+            out.push(Part { lead: String::new(), rows: vec![row], key: None });
+            continue;
+        }
+        let (lead, marked) = lead_of(row);
+        let words = row[lead..].split([' ', '\t']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        if let Some(Part { rows, key: Some(key), .. }) = out.last_mut()
+            && !marked
+        {
+            let first = words.split(' ').next().map_or(0, |w| w.chars().count());
+            let full = rows.last().map_or(0, |r| r.chars().count()) + 1 + first >= FULL_ROW;
+            if full || (bullet && lead > 0) {
+                key.push(' ');
+                key.push_str(&words);
+                rows.push(row);
+                continue;
+            }
+        }
+        bullet = marked;
+        out.push(Part { lead: row[..lead].to_string(), rows: vec![row], key: Some(words) });
+    }
+    out
+}
+
 /// A word cut where it may be broken.
-fn pieces(word: &str) -> Vec<String> {
+pub fn pieces(word: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut last = None;
     for c in word.chars() {
@@ -240,6 +356,40 @@ mod tests {
         assert_eq!(wrap("A tip to read", 50, ten).unwrap(), ["\u{3042}\u{3044}\u{3046}\u{3048}", "\u{304a}\u{3002}\u{304b}\u{304d}"]);
         assert_eq!(wrap("two words", 80, ten).unwrap(), ["dos", "palabras", "m\u{e1}s"], "and a row is not looked up again");
         assert_eq!(wrap("plain english words", 100, ten).unwrap(), crate::tips::wrap("plain english words", 100, ten));
+    }
+
+    /// The patcher's notes, broken by hand, by the paragraph: a bullet's rows
+    /// and a paragraph's are one, a short row ends its own, and one with no
+    /// entry keeps its rows. The controls: English, and notes with no entry.
+    #[test]
+    fn hand_broken_notes_are_looked_up_by_the_paragraph() {
+        let text = "Heirloom\r\nDecember 27, 2026\r\n\r\nThe gates of Freeport are open again, and the guards\r\nlet everyone in.\r\n-----\r\n- Robes are in the shops of every city now, for casters\r\n  of all levels.\r\n- Short one.\r\n  2) Another bullet\r\nOther words nobody has put in any language yet, on two\r\nrows.\n";
+        let keys: Vec<Option<String>> = notes_parts(text).into_iter().map(|p| p.key).collect();
+        let k = |s: &str| Some(s.to_string());
+        assert_eq!(
+            keys,
+            [
+                k("Heirloom"),
+                k("December 27, 2026"),
+                None,
+                k("The gates of Freeport are open again, and the guards let everyone in."),
+                None,
+                k("Robes are in the shops of every city now, for casters of all levels."),
+                k("Short one."),
+                k("Another bullet"),
+                k("Other words nobody has put in any language yet, on two rows."),
+                None,
+            ]
+        );
+        assert_eq!(notes(text), None, "English: as they came");
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", lang::hash(en));
+        let _l = lang::testing("xx", &(g("The gates of Freeport are open again, and the guards let everyone in.", "Las puertas est\u{e1}n abiertas.") + &g("Robes are in the shops of every city now, for casters of all levels.", "Hay t\u{fa}nicas.") + &g("Another bullet", "Otro")));
+        assert_eq!(
+            notes(text).unwrap(),
+            "Heirloom\nDecember 27, 2026\n\nLas puertas est\u{e1}n abiertas.\n-----\n- Hay t\u{fa}nicas.\n- Short one.\n  2) Otro\nOther words nobody has put in any language yet, on two\nrows.\n"
+        );
+        assert_eq!(notes("Nothing of this\nis known."), None);
+        assert_eq!((lead_of("-5 to all"), lead_of("  - a"), lead_of("10. a"), lead_of("2026 was")), ((0, false), (4, true), (4, true), (0, false)));
     }
 
     /// What the screen shows: `render::ui`'s fonts translate what they are

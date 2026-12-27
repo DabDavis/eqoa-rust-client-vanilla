@@ -910,7 +910,7 @@ impl SpellBook {
         if pc {
             let pages = (count + 9) / 10;
             if self.mode == 2 && pages > 1 {
-                self.window.text(vui, r, &wide("Bar"), 16, -1, [1.0; 4], 1);
+                self.window.text(vui, r, &wide(&lang::meaning("Bar", "spell bar")), 16, -1, [1.0; 4], 1);
                 for page in 0..pages {
                     let x = 52 + 31 * page;
                     let c = if page == first / 10 { [1.0, 1.0, 0.0, 1.0] } else { [1.0; 4] };

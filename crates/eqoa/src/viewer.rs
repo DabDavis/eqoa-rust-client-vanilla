@@ -7021,7 +7021,7 @@ impl ApplicationHandler for App {
         #[cfg(target_os = "android")]
         if self.host.is_some() && crate::discs::unsettled() && !self.android.disc_asked {
             self.android.disc_asked = true;
-            crate::android::pick_disc(crate::discs::note().as_deref());
+            crate::android::pick_disc(crate::discs::note().map(|n| crate::discs::shown(&n)).as_deref());
         }
         if let Some(p) = self.pending.take() {
             let window = Arc::new(el.create_window(p.attrs).expect("window"));
@@ -7493,11 +7493,11 @@ impl App {
             crate::discs::Verdict::Ask(line) => {
                 crate::say(&line);
                 self.android.disc_asking = Some(path);
-                crate::android::confirm_disc(&format!("{line}\n\nPlay with it anyway?"));
+                crate::android::confirm_disc(&crate::discs::shown(&format!("{line}\n\nPlay with it anyway?")));
             }
             crate::discs::Verdict::Refuse(line) => {
                 crate::say(&line);
-                crate::android::pick_disc(Some(&line));
+                crate::android::pick_disc(Some(&crate::discs::shown(&line)));
             }
         }
     }

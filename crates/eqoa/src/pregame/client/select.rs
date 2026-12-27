@@ -52,7 +52,7 @@ pub fn info_lines(c: &CharRecord, word: &dyn Fn(i32) -> Vec<u16>, race_name: &dy
     level.extend(wide(&format!(" {}", c.level as u32)));
     let mut out = vec![level];
     if let Some(info) = &c.info {
-        out.push(wide(&format!("{} CM{}", info.cms, if info.cms == 1 { "" } else { "s" })));
+        out.push(wide(&lang::fill(if info.cms == 1 { "{} CM" } else { "{} CMs" }, &[&info.cms.to_string()])));
         out.push(if info.race_name.is_empty() { race_name(info.race as i32) } else { wide(&info.race_name) });
     }
     // a class the game does not have, by the server's word for this name (`classlabel`)

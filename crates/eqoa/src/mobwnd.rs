@@ -211,6 +211,8 @@ impl MobWnd {
     /// The window at the band's middle (`side`: the frame pixels shown beyond
     /// each side, which widen the band), its place and its X noted.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, side: i32) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let Some(w) = self.wnd.as_mut() else { return };
         let (white, yellow) = ([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
         let step = vui.font_height(r) - 4;

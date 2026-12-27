@@ -52,7 +52,7 @@ NDKBIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 stage=$target_dir/android/$profile
 rm -rf "$stage"
-mkdir -p "$stage"/{lib,classes,dex,res,compiled}
+mkdir -p "$stage"/{lib,gen,classes,dex,res,compiled}
 
 # the version: the commit's place in master's history, and its name
 cd "$root"
@@ -83,14 +83,9 @@ for abi in ${abis//,/ }; do
     "$NDKBIN/llvm-strip" --strip-debug -o "$stage/lib/$abi/libeqoa_android.so" "$target_dir/$triple/$profile/examples/libeqoa_android.so"
 done
 
-# ---- the activity
-echo "== the activity"
-find "$here/java" -name '*.java' > "$stage/sources.txt"
-# (the lambdas' factory is not in android.jar: the build-tools' stubs have it, and d8 desugars it)
-javac -source 8 -target 8 -bootclasspath "$JAR:$BT/core-lambda-stubs.jar" -Xlint:-options -encoding UTF-8 -d "$stage/classes" @"$stage/sources.txt"
-"$BT/d8" $([ "$profile" = release ] && echo --release) --min-api "$MIN_SDK" --lib "$JAR" --output "$stage/dex" $(find "$stage/classes" -name '*.class')
-
-# ---- the resources: the manifest's, and the launcher icon drawn at each density
+# ---- the resources: the manifest's, what the activity says (res/values*/strings.xml, a
+# folder a language, the phone's own taken), and the launcher icon drawn at each density;
+# R.java, the activity's names for them, comes of it, so before the activity
 echo "== the resources"
 cargo run -q "${locked[@]}" --release -p webicons -- --android "$stage/res"
 "$BT/aapt2" compile --dir "$here/res" -o "$stage/compiled/res.zip"
@@ -101,7 +96,15 @@ debuggable=()
 "$BT/aapt2" link -o "$stage/base.apk" -I "$JAR" --manifest "$here/AndroidManifest.xml" "${debuggable[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$TARGET_SDK" \
     --version-code "$version_code" --version-name "$version_name" \
+    --java "$stage/gen" \
     "$stage/compiled/res.zip" "$stage/compiled/icons.zip"
+
+# ---- the activity
+echo "== the activity"
+find "$here/java" "$stage/gen" -name '*.java' > "$stage/sources.txt"
+# (the lambdas' factory is not in android.jar: the build-tools' stubs have it, and d8 desugars it)
+javac -source 8 -target 8 -bootclasspath "$JAR:$BT/core-lambda-stubs.jar" -Xlint:-options -encoding UTF-8 -d "$stage/classes" @"$stage/sources.txt"
+"$BT/d8" $([ "$profile" = release ] && echo --release) --min-api "$MIN_SDK" --lib "$JAR" --output "$stage/dex" $(find "$stage/classes" -name '*.class')
 
 # ---- the package: the code compressed, the libraries stored as they are
 # (the manifest's extractNativeLibs false: Android maps them out of the APK),

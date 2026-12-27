@@ -361,7 +361,8 @@ impl ReviewPage {
             self.window.open(false);
             self.window.draw(vui, r);
             let w = self.window.size[0];
-            let ask = ask.replacen("%s", &form.name, 1);
+            // (the question in the language first, then the name in it)
+            let ask = lang::text(ask).replacen("%s", &form.name, 1);
             self.window.text_box(vui, r, &vi::ui::wide(&ask), 30, 1, w - 60, rows, vi::ui::UI_COLORS[0], 0);
             let mut yes = vi::ui::wide("|x");
             yes.extend(vi::ui::wide(yes_word));

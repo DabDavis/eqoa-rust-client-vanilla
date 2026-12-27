@@ -123,13 +123,17 @@ pub fn read(file: &[u8]) -> Result<(String, Pack), Bad> {
 /// player's is, but hardly smaller than its text.
 #[doc(hidden)]
 pub fn write(code: &str, text: &str) -> Vec<u8> {
-    let (mut w, mut u, mut g) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut w, mut u, mut g, mut s) = (Vec::new(), Vec::new(), Vec::new(), String::new());
     for e in pack::entries(text) {
         match e {
             pack::Entry::Word(row, key, to) => w.push((row, key, to)),
             pack::Entry::Own(en, to) => u.push((en, to)),
             pack::Entry::Game(key, to) => g.push((to, key)),
+            pack::Entry::Server(en, to) => s += &pack::server_entry(&en, &to),
         }
+    }
+    if !s.is_empty() {
+        g.push((s, pack::key(pack::SERVER_PATTERNS)));
     }
     g.sort();
     let mut head = vec![code.len() as u8];
@@ -158,7 +162,7 @@ mod tests {
         assert_eq!(code, "xx");
         assert_eq!((p.word(2, "a"), p.word(2, "b"), p.word(3, "a")), (Some("un\na"), None, None));
         assert_eq!((p.exact("Bank"), p.exact("Nothing"), p.exact("bank")), (Some("Banco"), Some(""), None));
-        assert_eq!(p.text("Target: Bank", "", &|_| false).as_deref(), Some("Objetivo: Banco"));
+        assert_eq!(p.text("Target: Bank", "", &|_| false, false).as_deref(), Some("Objetivo: Banco"));
         assert_eq!((p.game("a", "", &|_| false), p.game("", "", &|_| false), p.game("b", "", &|_| false)), (Some("una".into()), Some("vac\u{ed}o".into()), None));
         let text: Vec<char> = Pack::parse(TEXT).characters().into_iter().collect();
         assert_eq!(p.characters().into_iter().collect::<Vec<_>>(), text, "as the text it was made of reads");
@@ -228,12 +232,18 @@ mod tests {
             assert_eq!(code, f[0]);
             let part = |name: &str| std::fs::read_to_string(dir.join(&code).join(name)).unwrap();
             let text = part("interface.txt") + &part("game.txt");
-            let (mut seen, mut owns, mut own) = (0, 0, std::collections::HashSet::new());
+            let sent = p.game.get(pack::key(pack::SERVER_PATTERNS));
+            let (mut seen, mut owns, mut own) = (sent.is_some() as usize, 0, std::collections::HashSet::new());
             for e in pack::entries(&text) {
                 seen += 1;
                 match e {
                     pack::Entry::Word(row, key, to) => assert_eq!(p.words.get(&row), Some(&(key, to))),
                     pack::Entry::Game(key, to) => assert_eq!(p.game.get(key), Some(&*to)),
+                    // (all of them in the one)
+                    pack::Entry::Server(en, to) => {
+                        seen -= 1;
+                        assert!(sent.unwrap().contains(&pack::server_entry(&en, &to)));
+                    }
                     // (the first of two; one with holes or left out is no `exact`)
                     pack::Entry::Own(en, to) => {
                         owns += 1;

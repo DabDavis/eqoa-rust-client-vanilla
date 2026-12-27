@@ -956,7 +956,7 @@ impl Menu4Edit {
         let bad = macrolines::read_all(&self.macro_lines.join(&(b'\n' as u16))).err();
         let left = macrolines::ROOM.saturating_sub(self.macro_lines.iter().map(Vec::len).sum());
         let (status, c) = match &bad {
-            _ if self.macro_sel == MACRO_ICON => (format!("Icon: {}", crate::macroicon::name(self.macro_icon)), UI_COLORS[0]),
+            _ if self.macro_sel == MACRO_ICON => (format!("Icon: {}", crate::macroicon::shown(self.macro_icon)), UI_COLORS[0]),
             Some(e) => (e.clone(), [0.7, 0.0, 0.0, 1.0]),
             None if self.macro_lines.iter().all(Vec::is_empty) => ("Try /cast a1, /cast u1, /wait 1 or /assist".to_string(), UI_COLORS[0]),
             None => (format!("{left} characters left"), UI_COLORS[0]),

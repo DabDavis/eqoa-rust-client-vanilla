@@ -140,6 +140,8 @@ impl MercenaryMenu {
     }
 
     pub fn draw<R: Layout>(&mut self, vui: &Vui, r: &mut R, data: Option<&Menu>, portrait: bool) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         self.hits.clear();
         self.window.init(vui, r, [320, 228], 544, 18, 0);
         self.window.size[1] = 340;

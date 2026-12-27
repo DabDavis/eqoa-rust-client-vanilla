@@ -11,6 +11,11 @@ import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, fiel
 import { canRemember, keptHandle, keepHandle, forgetHandle } from './discstore.js';
 
 const $ = (id) => document.getElementById(id);
+// the page's words in its language (index.html): what the page says is a
+// function giving it, so that it can be said again when the language changes
+const { T, put, game } = window.eqoaLang;
+// two sentences, one after the other (Chinese puts no space between them)
+const both = (first, then) => T('sentences', '{first} {then}', { first, then });
 // The page's own listeners on the game's canvas, kept so that a fresh canvas
 // put in its place gets them too: the client's fallback from WebGPU to WebGL2
 // after a lost device that WebGPU could not make again (crates/eqoa/src/web,
@@ -29,19 +34,22 @@ let clientGraphics = '';
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|lavapipe|software|basic render driver/i;
 let software = false; // the browser draws without the graphics card (noteSoftware)
 let softwareTold = false; // its notice was raised (once a page)
+// (`t`: the client's line, or a function giving the page's own)
 const status = (t) => {
-  if (t.startsWith('graphics: ')) {
+  if (typeof t === 'string' && t.startsWith('graphics: ')) {
     clientGraphics = t.slice(10);
     window.eqoaClientGraphics = clientGraphics; // a crash report's (notices.js)
     if (SOFTWARE.test(clientGraphics)) noteSoftware(/\(Gl\)$/.test(clientGraphics) ? 'WebGL2' : 'WebGPU');
   }
   // in the world the status line keeps saying it
-  $('status').textContent = software && t && document.body.classList.contains('playing') ? `${t} · drawn without the graphics card` : t;
+  const line = () => (typeof t === 'function' ? t() : game(t));
+  const slow = software && t && document.body.classList.contains('playing');
+  put($('status'), slow ? () => T('status.software', '{line} · drawn without the graphics card', { line: line() }) : t && line);
 };
 window.eqoaStatus = status;
 // notices.js's, when it loaded (it is a module of its own, before this one)
 const notices = window.eqoaNotices || null;
-const problem = (key, text) => (notices ? notices.problem(key, text) : console.warn(text));
+const problem = (key, text) => (notices ? notices.problem(key, text) : console.warn(text()));
 
 // ---- sound: an AudioContext at 48 kHz, made on the click that starts a
 // session (a page may only start sound from its user's gesture), playing
@@ -71,7 +79,7 @@ function startAudio() {
     node.port.onmessage = ({ data }) => { audio.stats = data; };
     node.connect(ctx.destination);
     audio.node = node;
-  }).catch((e) => problem('sound-worklet', `No sound: the page's sound worklet (sound.js) did not load (${e}).`));
+  }).catch((e) => problem('sound-worklet', () => T('sound.worklet', 'No sound: the page\'s sound worklet (sound.js) did not load ({why}).', { why: String(e) })));
 }
 
 window.eqoaAudio = {
@@ -274,8 +282,10 @@ function show(id) {
 }
 
 function error(where, text) {
-  $(where + '-error').textContent = text || '';
+  put($(where + '-error'), text);
 }
+// what an exception says, the client's or the page's
+const whyOf = (e) => () => game(String(e && e.message ? e.message : e));
 
 // ---- the gate: the disc image, then the game from its boot
 
@@ -300,7 +310,7 @@ $('gate').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   startAudio(); // in the gesture itself, before anything is awaited
   const file = $('iso').files[0];
-  if (!file) return error('gate', 'Pick your disc image first.');
+  if (!file) return error('gate', () => T('disc.first', 'Pick your disc image first.'));
   fullScreen(); // in the gesture too
   keepFields();
   started = true;
@@ -316,18 +326,34 @@ $('gate').addEventListener('submit', async (ev) => {
     // are not there yet ("Cannot read properties of undefined (reading
     // 'boot')", the owner 2026-11-29), so wait for it; a client that
     // failed to load throws here and the gate says why
-    if (!clientReady) status('loading the client...');
+    if (!clientReady) status(() => T('status.client', 'loading the client...'));
     await ready;
+    await languageReady();
     // resolves once the game is running on the canvas (window.eqoaBooted)
     await boot(file, { relay, server });
   } catch (e) {
     show('gate');
     busy(false);
-    error('gate', String(e && e.message ? e.message : e));
+    error('gate', whyOf(e));
   }
 });
 
+// A language picked on this page (index.html): its file is fetched before the
+// game starts, which else plays in English until the start after. Nothing is
+// asked for otherwise, and what goes wrong leaves it to the game (langpack.rs).
+async function languageReady() {
+  const code = window.eqoaLang.starting();
+  if (!code) return;
+  try {
+    status(() => T('status.language', 'getting the game\'s language...'));
+    await (await import('./langpick.js')).fetchLanguage(code);
+  } catch (e) {
+    console.log(`language: ${code}: ${e && e.message ? e.message : e}: left to the game`);
+  }
+}
+
 window.eqoaBooted = () => {
+  window.eqoaLang.started();
   show(null);
   $('eqoa').focus();
   // the status line goes right, clear of the HUD at the bottom left
@@ -337,7 +363,7 @@ window.eqoaBooted = () => {
 
 $('view').addEventListener('click', async () => {
   const file = $('iso').files[0];
-  if (!file) return error('gate', 'Pick your disc image first.');
+  if (!file) return error('gate', () => T('disc.first', 'Pick your disc image first.'));
   fullScreen();
   keepFields();
   started = true;
@@ -351,7 +377,7 @@ $('view').addEventListener('click', async () => {
   } catch (e) {
     show('gate');
     busy(false);
-    error('gate', String(e && e.message ? e.message : e));
+    error('gate', whyOf(e));
   }
 });
 
@@ -365,7 +391,7 @@ window.eqoaDisconnected = (text) => {
   const notice = session.get('notice');
   if (notice) {
     session.set('notice', '');
-    error('gate', notice);
+    error('gate', () => game(notice));
   }
 }
 
@@ -847,24 +873,25 @@ window.eqoaMapPrune = async (key) => {
 // A page cannot change a browser's flags or open chrome:// itself, so the
 // help copies each address for the player to paste.
 
-function el(tag, props, ...kids) {
+function el(tag, { say, ...props }, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
+  if (say) put(e, say);
   e.append(...kids);
   return e;
 }
 
 function flag(url) {
-  const copy = el('button', { type: 'button', className: 'small', textContent: 'Copy' });
+  const copy = el('button', { type: 'button', className: 'small', say: () => T('copy', 'Copy') });
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(url);
-      copy.textContent = 'Copied: paste it in the address bar';
+      put(copy, () => T('copy.done', 'Copied: paste it in the address bar'));
     } catch {
       const r = document.createRange();
       r.selectNodeContents(code);
       getSelection().removeAllRanges();
       getSelection().addRange(r);
-      copy.textContent = 'Selected: copy it with Ctrl+C';
+      put(copy, () => T('copy.selected', 'Selected: copy it with Ctrl+C'));
     }
   };
   const code = el('code', { textContent: url });
@@ -883,50 +910,55 @@ function browser() {
   };
 }
 
-function gfxHelp(b, why) {
+// a step of the help: what to do, and the address it is done at
+const step = (say, url) => (url ? el('li', {}, el('span', { say }), flag(url)) : el('li', { say }));
+const accelerationStep = () => step(() => T('gfx.acceleration', 'Open this and turn on "Use graphics acceleration when available":'), 'chrome://settings/system');
+const relaunchStep = () => step(() => T('gfx.relaunch', 'Relaunch the browser, then reload this page.'));
+const whyStep = () => step(() => T('gfx.why', 'Still not on? This page says why:'), 'chrome://gpu');
+
+function gfxHelp(b) {
+  const none = () => T('gfx.none', 'WebGPU is not available here.');
   const help = $('gfx-help');
   help.replaceChildren();
   if (b.chromium && b.linux) {
     help.append(
-      el('p', { textContent: why + ' Chromium-based browsers on Linux keep WebGPU behind two flags. To turn it on:' }),
+      el('p', { say: () => both(none(), T('gfx.linux', 'Chromium-based browsers on Linux keep WebGPU behind two flags. To turn it on:')) }),
       el('ol', {},
-        el('li', {}, 'Paste this in the address bar and set it to Enabled:', flag('chrome://flags/#enable-unsafe-webgpu')),
-        el('li', {}, 'The same for this one:', flag('chrome://flags/#enable-vulkan')),
-        el('li', { textContent: 'Press Relaunch at the bottom of the flags page, then reload this page.' })));
+        step(() => T('gfx.flag', 'Paste this in the address bar and set it to Enabled:'), 'chrome://flags/#enable-unsafe-webgpu'),
+        step(() => T('gfx.flag2', 'The same for this one:'), 'chrome://flags/#enable-vulkan'),
+        step(() => T('gfx.flags-relaunch', 'Press Relaunch at the bottom of the flags page, then reload this page.'))));
   } else if (b.chromium) {
     help.append(
-      el('p', { textContent: why + ' WebGPU is normally on in this browser, so graphics acceleration is probably off. To turn it on:' }),
+      el('p', { say: () => both(none(), T('gfx.off', 'WebGPU is normally on in this browser, so graphics acceleration is probably off. To turn it on:')) }),
       el('ol', {},
-        el('li', {}, 'Open this and turn on "Use graphics acceleration when available":', flag('chrome://settings/system')),
-        el('li', { textContent: 'Relaunch the browser, then reload this page.' }),
-        el('li', {}, 'Still not on? This page says why:', flag('chrome://gpu'))));
+        accelerationStep(), relaunchStep(), whyStep()));
   } else if (b.firefox) {
-    help.append(el('p', { textContent: why + ' Firefox offers WebGPU only on some systems (Windows, from Firefox 141); elsewhere it cannot be switched on. For WebGPU, open this page in a Chromium-based browser.' }));
+    help.append(el('p', { say: () => both(none(), T('gfx.firefox', 'Firefox offers WebGPU only on some systems (Windows, from Firefox 141); elsewhere it cannot be switched on. For WebGPU, open this page in a Chromium-based browser.')) }));
   } else if (b.safari) {
-    help.append(el('p', { textContent: why + ' Safari has WebGPU from Safari 26: update the system, or open this page in a Chromium-based browser.' }));
+    help.append(el('p', { say: () => both(none(), T('gfx.safari', 'Safari has WebGPU from Safari 26: update the system, or open this page in a Chromium-based browser.')) }));
   } else {
-    help.append(el('p', { textContent: why + ' For WebGPU, open this page in a Chromium-based browser.' }));
+    help.append(el('p', { say: () => both(none(), T('gfx.other', 'For WebGPU, open this page in a Chromium-based browser.')) }));
   }
 }
 
 async function checkGraphics() {
   const state = $('gfx-state');
   const b = browser();
-  const say = (cls, text) => { state.className = 'state ' + cls; state.textContent = text; };
+  const say = (cls, text) => { state.className = 'state ' + cls; put(state, text); };
   if (params.has('webgl')) {
-    say('meh', 'Graphics: WebGL2, chosen by ?webgl in the address.');
+    say('meh', () => T('gfx.chosen', 'Graphics: WebGL2, chosen by ?webgl in the address.'));
     return;
   }
   if (OLD_WEBGPU) {
-    say('meh', 'Graphics: WebGL2. This browser is too old for the faster WebGPU: updating it turns that on.');
+    say('meh', () => T('gfx.old', 'Graphics: WebGL2. This browser is too old for the faster WebGPU: updating it turns that on.'));
     return;
   }
   if (window.eqoaWebglKept()) {
     const when = store.get('webglKept').split(': ')[0];
-    say('meh', `Graphics: WebGL2, kept since WebGPU's graphics device was lost and could not be made again (${when}).`);
-    const again = el('button', { type: 'button', className: 'small', textContent: 'Try WebGPU again' });
+    say('meh', () => T('gfx.kept', 'Graphics: WebGL2, kept since WebGPU\'s graphics device was lost and could not be made again ({when}).', { when }));
+    const again = el('button', { type: 'button', className: 'small', say: () => T('gfx.again', 'Try WebGPU again') });
     again.onclick = () => { store.drop('webglKept'); location.reload(); };
-    $('gfx-help').replaceChildren(el('p', { textContent: 'WebGL2 costs about twice the CPU of WebGPU. If the graphics card has had its driver updated, or the crashes were one bad evening, WebGPU may hold now:' }), again);
+    $('gfx-help').replaceChildren(el('p', { say: () => T('gfx.kept-help', 'WebGL2 costs about twice the CPU of WebGPU. If the graphics card has had its driver updated, or the crashes were one bad evening, WebGPU may hold now:') }), again);
     return;
   }
   let adapter = null;
@@ -938,7 +970,7 @@ async function checkGraphics() {
     || SOFTWARE.test([info.vendor, info.architecture, info.device, info.description].join(' '));
   if (adapter && !fallback) {
     // a line the client's adapter may yet correct (noteSoftware)
-    if (!software) say('ok', 'Graphics: WebGPU' + (info.vendor ? ', on ' + info.vendor.toUpperCase() : '') + '. The fastest path.');
+    if (!software) say('ok', () => (info.vendor ? T('gfx.webgpu-on', 'Graphics: WebGPU, on {vendor}. The fastest path.', { vendor: info.vendor.toUpperCase() }) : T('gfx.webgpu', 'Graphics: WebGPU. The fastest path.')));
     return;
   }
   if (adapter) {
@@ -956,17 +988,17 @@ async function checkGraphics() {
     return;
   }
   if (software) return;
-  say('meh', 'Graphics: WebGL2. It works, but costs about twice the CPU of WebGPU.');
-  gfxHelp(b, 'WebGPU is not available here.');
+  say('meh', () => T('gfx.webgl', 'Graphics: WebGL2. It works, but costs about twice the CPU of WebGPU.'));
+  gfxHelp(b);
 }
 
 // What the player can do about a browser drawing without the graphics card,
 // in a few words for the notice: its graphics acceleration on, as its
 // browser names it, and the graphics card's driver brought up to date.
 function softwareFix(b) {
-  if (b.chromium) return 'Turn on graphics acceleration (Chrome or Edge: Settings > System > "Use graphics acceleration when available", then relaunch; chrome://gpu shows whether it is on) and update the graphics card\'s driver.';
-  if (b.firefox) return 'Turn on hardware acceleration (Settings > General > Performance: untick "Use recommended performance settings", tick "Use hardware acceleration when available", then restart Firefox) and update the graphics card\'s driver.';
-  return 'Turn on the browser\'s graphics acceleration in its settings, restart it, and update the graphics card\'s driver.';
+  if (b.chromium) return T('soft.chromium', 'Turn on graphics acceleration (Chrome or Edge: Settings > System > "Use graphics acceleration when available", then relaunch; chrome://gpu shows whether it is on) and update the graphics card\'s driver.');
+  if (b.firefox) return T('soft.firefox', 'Turn on hardware acceleration (Settings > General > Performance: untick "Use recommended performance settings", tick "Use hardware acceleration when available", then restart Firefox) and update the graphics card\'s driver.');
+  return T('soft.other', 'Turn on the browser\'s graphics acceleration in its settings, restart it, and update the graphics card\'s driver.');
 }
 
 // The browser draws without the graphics card, through `api` ('WebGPU' or
@@ -978,24 +1010,23 @@ function noteSoftware(api) {
   const b = browser();
   const state = $('gfx-state');
   state.className = 'state meh';
-  state.textContent = `Graphics: ${api}, drawn without the graphics card (software). The game will be slow.`;
+  put(state, () => T('gfx.software', 'Graphics: {api}, drawn without the graphics card (software). The game will be slow.', { api }));
+  const unused = () => T('gfx.unused', 'The browser is not using the graphics card.');
   const help = $('gfx-help');
   if (b.chromium) {
     help.replaceChildren(
-      el('p', { textContent: 'The browser is not using the graphics card. To turn graphics acceleration on:' }),
+      el('p', { say: () => both(unused(), T('gfx.unused-on', 'To turn graphics acceleration on:')) }),
       el('ol', {},
-        el('li', {}, 'Open this and turn on "Use graphics acceleration when available":', flag('chrome://settings/system')),
-        el('li', { textContent: 'Relaunch the browser, then reload this page.' }),
-        el('li', {}, 'Still not on? This page says why:', flag('chrome://gpu')),
-        el('li', { textContent: 'Update the graphics card\'s driver.' })));
+        accelerationStep(), relaunchStep(), whyStep(),
+        step(() => T('gfx.driver', 'Update the graphics card\'s driver.'))));
   } else {
-    help.replaceChildren(el('p', { textContent: 'The browser is not using the graphics card. ' + softwareFix(b) }));
+    help.replaceChildren(el('p', { say: () => both(unused(), softwareFix(b)) }));
   }
   if (softwareTold) return;
   softwareTold = true;
-  const text = `The browser is drawing without the graphics card, so the game will be slow. ${softwareFix(b)}`;
-  if (notices) notices.notice('software-graphics', '', text, [['Dismiss', () => notices.notice('software-graphics')]]);
-  else console.warn(text);
+  const text = () => both(T('soft', 'The browser is drawing without the graphics card, so the game will be slow.'), softwareFix(b));
+  if (notices) notices.notice('software-graphics', '', text, [[() => T('dismiss', 'Dismiss'), () => notices.notice('software-graphics')]]);
+  else console.warn(text());
 }
 
 // ---- the disc image: which disc it is, by the program it starts
@@ -1005,17 +1036,17 @@ function noteSoftware(api) {
 $('iso').addEventListener('change', async () => {
   const file = $('iso').files[0];
   const line = $('iso-what');
-  line.textContent = '';
+  put(line, '');
   line.className = 'note';
   if (!file) return;
   try {
     await ready;
     const [ok, text] = await disc_id(file);
     line.className = 'note ' + (ok ? 'ok' : 'warn');
-    line.textContent = text;
+    put(line, () => game(text));
   } catch (e) {
     line.className = 'note warn';
-    line.textContent = String(e && e.message ? e.message : e);
+    put(line, whyOf(e));
   }
 });
 
@@ -1041,24 +1072,24 @@ if (anyFile) for (const id of ['iso', 'iso2002']) $(id).removeAttribute('accept'
 $('iso2002').addEventListener('change', async () => {
   const file = $('iso2002').files[0] || null;
   const line = $('iso2002-what');
-  line.textContent = '';
+  put(line, '');
   line.className = 'note';
   try {
     await ready;
     const [ok, text] = await disc_2002(file);
     if (file) {
       line.className = 'note ' + (ok ? 'ok' : 'warn');
-      line.textContent = text;
+      put(line, () => game(text));
     }
     // in the game the gate is hidden: a refusal is a notice; a disc taken
     // clears F9's ask, and the swap it was pressed for goes on
     if (notices && started) {
       if (ok || !file) notices.notice('disc2002');
-      else notices.notice('disc2002', 'bad', text, [['Choose another', () => $('iso2002').click(), true], ['Close', () => notices.notice('disc2002')]]);
+      else notices.notice('disc2002', 'bad', () => game(text), [[() => T('choose.another', 'Choose another'), () => $('iso2002').click(), true], [() => T('close', 'Close'), () => notices.notice('disc2002')]]);
     }
   } catch (e) {
     line.className = 'note warn';
-    line.textContent = String(e && e.message ? e.message : e);
+    put(line, whyOf(e));
   }
   if (started) $('eqoa').focus();
 });
@@ -1076,9 +1107,9 @@ window.eqoaAsk2002 = () => {
     try { $('iso2002').click(); } catch { /* the notice's button does */ }
   }
   if (notices) {
-    notices.notice('disc2002', '', 'The 2002 art comes off your own EverQuest Online Adventures (USA) disc image, SLUS-20470: pick it, and F9 swaps the art.', [
-      ['Choose the disc', () => $('iso2002').click(), true],
-      ['Not now', () => notices.notice('disc2002')],
+    notices.notice('disc2002', '', () => T('disc2002.ask', 'The 2002 art comes off your own EverQuest Online Adventures (USA) disc image, SLUS-20470: pick it, and F9 swaps the art.'), [
+      [() => T('disc2002.choose', 'Choose the disc'), () => $('iso2002').click(), true],
+      [() => T('not-now', 'Not now'), () => notices.notice('disc2002')],
     ]);
   }
 };
@@ -1114,7 +1145,7 @@ function putFile(name, file, again) {
 function saySoft(name, text) {
   const line = $(name + '-what');
   line.className = 'note warn';
-  line.textContent = text;
+  put(line, text);
 }
 
 // The kept handle's file, read now: false when it cannot be (moved, deleted,
@@ -1131,7 +1162,7 @@ async function takeAgain(name, ask = true) {
     state = `refused (${e && e.name ? e.name : e})`;
   }
   if (state !== 'granted') {
-    if (ask) saySoft(name, `The browser did not allow reading ${r.name}: choose it again.`);
+    if (ask) saySoft(name, () => T('disc.refused', 'The browser did not allow reading {file}: choose it again.', { file: r.name }));
     return false;
   }
   try {
@@ -1142,7 +1173,7 @@ async function takeAgain(name, ask = true) {
     delete remembered[d.key];
     forgetHandle(d.key);
     $(name + '-again-row').hidden = true;
-    saySoft(name, `${r.name} is no longer where it was last time: choose it again.`);
+    saySoft(name, () => T('disc.moved', '{file} is no longer where it was last time: choose it again.', { file: r.name }));
     return false;
   }
 }
@@ -1153,14 +1184,14 @@ function offerAgain(name) {
   const r = remembered[discInputs[name].key];
   const b = $(name + '-again');
   b.dataset.mode = 'again';
-  b.textContent = `Use ${r.name} again`;
+  put(b, () => T('disc.again', 'Use {file} again', { file: r.name }));
   $(name + '-again-row').hidden = false;
   { const box = $(name + '-again-row').closest('details'); if (box) box.open = true; } // a remembered 2002 disc shows itself
   const line = $(name + '-what');
   line.className = 'note';
-  line.textContent = name === 'iso'
-    ? 'Remembered from your last visit: press Start or the button above to use it (the browser may ask you to allow it).'
-    : 'Remembered from your last visit: the button above uses it (the browser may ask you to allow it).';
+  put(line, () => (name === 'iso'
+    ? T('disc.kept', 'Remembered from your last visit: press Start or the button above to use it (the browser may ask you to allow it).')
+    : T('disc2002.kept', 'Remembered from your last visit: the button above uses it (the browser may ask you to allow it).')));
 }
 
 // A disc picked the browser's own way before Remember was ticked has no
@@ -1168,7 +1199,8 @@ function offerAgain(name) {
 function offerKeep(name) {
   const b = $(name + '-again');
   b.dataset.mode = 'keep';
-  b.textContent = `Remember ${$(name).files[0].name}: choose it once more`;
+  const file = $(name).files[0].name;
+  put(b, () => T('disc.keep', 'Remember {file}: choose it once more', { file }));
   $(name + '-again-row').hidden = false;
   { const box = $(name + '-again-row').closest('details'); if (box) box.open = true; } // a remembered 2002 disc shows itself
 }
@@ -1177,7 +1209,7 @@ function offerKeep(name) {
 // it opens where this picker last opened (its `id`).
 function pickRemembered(name) {
   const d = discInputs[name];
-  const opts = anyFile ? { id: d.id } : { id: d.id, types: [{ description: 'Disc image', accept: { 'application/octet-stream': ['.iso', '.bin', '.img'] } }] };
+  const opts = anyFile ? { id: d.id } : { id: d.id, types: [{ description: T('disc.type', 'Disc image'), accept: { 'application/octet-stream': ['.iso', '.bin', '.img'] } }] };
   const open = (o) => window.showOpenFilePicker(o).then(async ([handle]) => {
     const file = await handle.getFile();
     remembered[d.key] = { handle, name: file.name };
@@ -1190,7 +1222,7 @@ function pickRemembered(name) {
       if ($(name).files.length && !remembered[d.key]) offerKeep(name);
       return;
     }
-    saySoft(name, `The picker did not open (${e && e.message ? e.message : e}): click to choose it again, or untick Remember to use the browser's own.`);
+    saySoft(name, () => T('disc.picker', 'The picker did not open ({why}): click to choose it again, or untick Remember to use the browser\'s own.', { why: e && e.message ? e.message : e }));
     if ($(name).files.length && !remembered[d.key]) offerKeep(name);
   };
   // one call, in the click's own activation: a start in the kept image's
@@ -1390,22 +1422,22 @@ const asApp = navigator.standalone === true || matchMedia('(display-mode: fullsc
 
 function installWhat() {
   const b = browser();
-  let text = '';
+  let text = null;
   if (install.said === 'accepted' || install.said === 'installed') {
-    text = 'Installed: start EQOA from your Home Screen or your apps from now on.';
+    text = () => T('install.done', 'Installed: start EQOA from your Home Screen or your apps from now on.');
   } else if (install.prompt) {
-    text = 'Then it starts from your Home Screen or your apps, full screen, with nothing of the browser round it.';
+    text = () => T('install.offer', 'Then it starts from your Home Screen or your apps, full screen, with nothing of the browser round it.');
   } else if (onIOS) {
-    text = 'For full screen on an iPhone or iPad, install it: in the browser’s Share menu choose Add to Home Screen, then start EQOA from your Home Screen.';
+    text = () => T('install.ios', 'For full screen on an iPhone or iPad, install it: in the browser’s Share menu choose Add to Home Screen, then start EQOA from your Home Screen.');
   } else if (window.eqoaTouchFirst()) {
     text = b.firefox
-      ? 'To install it as an app (full screen, from your Home Screen), choose Install in Firefox’s menu.'
-      : 'To install it as an app (full screen, from your Home Screen), choose Install app or Add to Home screen in the browser’s menu.';
+      ? () => T('install.firefox', 'To install it as an app (full screen, from your Home Screen), choose Install in Firefox’s menu.')
+      : () => T('install.phone', 'To install it as an app (full screen, from your Home Screen), choose Install app or Add to Home screen in the browser’s menu.');
   } else if (b.safari) {
-    text = 'To install it as an app, choose File > Add to Dock in Safari.';
+    text = () => T('install.safari', 'To install it as an app, choose File > Add to Dock in Safari.');
   }
   $('install-go').hidden = !install.prompt;
-  $('install-what').textContent = text;
+  put($('install-what'), text);
   $('install').hidden = asApp || !text;
 }
 
@@ -1494,6 +1526,9 @@ async function whatsNew(b) {
   }
 }
 
+const whatsNewText = (news) => (news ? '\n\n' + T('update.news', 'What\'s new:') + '\n' + news : '');
+const LATER = () => T('later', 'Later');
+
 async function checkUpdate(force) {
   if (!BUILD) return null; // not a built page (no v/<build>/): nothing to compare
   if (!force && Date.now() - asked < 10000) return latest;
@@ -1514,7 +1549,8 @@ async function checkUpdate(force) {
   if (session.get('reloadedFor') === latest) {
     // reloaded for it once already and still this build: something between
     // here and the server keeps the old page
-    problem('stale-page', `This page is build ${BUILD}, and the server's is ${latest}; a reload did not bring it. Something between the browser and the server may be keeping the old page: try a hard reload (Ctrl+F5, or Ctrl+Shift+R).`);
+    const build = latest;
+    problem('stale-page', () => T('update.stale', 'This page is build {mine}, and the server\'s is {theirs}; a reload did not bring it. Something between the browser and the server may be keeping the old page: try a hard reload (Ctrl+F5, or Ctrl+Shift+R).', { mine: BUILD, theirs: build }));
     return latest;
   }
   if (untouched) {
@@ -1530,9 +1566,9 @@ async function checkUpdate(force) {
     const news = await whatsNew(latest);
     if (started) updateInGame(latest, news);
     else {
-      notices.notice('update', '', 'A new version of the client is out.' + (news ? `\n\nWhat's new:\n${news}` : ''), [
-        ['Reload', () => { session.set('reloadedFor', latest); location.reload(); }, true],
-        ['Later', () => { later = { build: latest, until: Date.now() + LATER_MS }; notices.notice('update'); }],
+      notices.notice('update', '', () => T('update', 'A new version of the client is out.') + whatsNewText(news), [
+        [() => T('reload', 'Reload'), () => { session.set('reloadedFor', latest); location.reload(); }, true],
+        [LATER, () => { later = { build: latest, until: Date.now() + LATER_MS }; notices.notice('update'); }],
       ]);
     }
   }
@@ -1544,18 +1580,21 @@ async function checkUpdate(force) {
 // is ready, to load when the player is ready; Reload asks once more before it
 // leaves the game, What's new opens the notes, Later puts it away.
 function updateInGame(b, news, open) {
-  const ready = 'A new version is ready \u2014 reload when you are ready.';
-  const later_ = ['Later', () => { later = { build: b, until: Date.now() + LATER_MS }; notices.notice('update'); }];
-  const reload = ['Reload\u2026', () => notices.notice('update', '', 'Reload now? It leaves the game, and you sign in again.', [
-    ['Reload now', () => { session.set('reloadedFor', b); location.reload(); }],
-    ['Not yet', () => updateInGame(b, news)],
+  const ready = () => T('update.ready', 'A new version is ready \u2014 reload when you are ready.');
+  const later_ = [LATER, () => { later = { build: b, until: Date.now() + LATER_MS }; notices.notice('update'); }];
+  const reload = [() => T('reload.ask', 'Reload\u2026'), () => notices.notice('update', '', () => T('update.sure', 'Reload now? It leaves the game, and you sign in again.'), [
+    [() => T('reload.now', 'Reload now'), () => { session.set('reloadedFor', b); location.reload(); }],
+    [() => T('not-yet', 'Not yet'), () => updateInGame(b, news)],
   ])];
-  const acts = news && !open ? [reload, ['What\u2019s new', () => updateInGame(b, news, true)], later_] : [reload, later_];
-  notices.notice('update', '', ready + (open && news ? `\n\nWhat's new:\n${news}` : ''), acts);
+  const acts = news && !open ? [reload, [() => T('update.show', 'What\u2019s new'), () => updateInGame(b, news, true)], later_] : [reload, later_];
+  notices.notice('update', '', () => ready() + (open ? whatsNewText(news) : ''), acts);
 }
 // Update Notices, as the client keeps them (on until the client is loaded,
 // or if it cannot say).
 function noticesOn() {
+  // (before the game starts, off its settings' file: asked then, the client
+  // would have read its settings before a language picked here is in them)
+  if (!started) return window.eqoaLang.option('update_notices') !== 'off';
   if (!clientReady) return true;
   try { return update_notices(); } catch { return true; }
 }
@@ -1596,13 +1635,13 @@ ready.then((wasm) => {
   wasmMemory = wasm && wasm.memory;
   clientReady = true;
   hiddenTicker();
-  status('ready');
+  status(() => T('status.ready', 'ready'));
 }).catch((e) => {
   if (!SIMD) {
-    status(`this browser cannot run the game: no WebAssembly${WASM ? ' SIMD' : ''}`);
-    problem(WASM ? 'simd' : 'wasm', WASM ? NO_SIMD : NO_WASM);
+    status(() => T('status.cannot', 'this browser cannot run the game: no {what}', { what: WASM ? 'WebAssembly SIMD' : 'WebAssembly' }));
+    problem(WASM ? 'simd' : 'wasm', () => game(WASM ? NO_SIMD : NO_WASM));
     return;
   }
-  status('could not load the client: ' + e);
-  problem('load', `The client did not load (${e}). Reload the page.`);
+  status(() => T('status.failed', 'could not load the client: {why}', { why: game(String(e)) }));
+  problem('load', () => T('load.client', 'The client did not load ({why}). Reload the page.', { why: game(String(e)) }));
 });

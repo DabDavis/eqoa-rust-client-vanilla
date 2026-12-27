@@ -183,6 +183,8 @@ pub fn height(ui: &UiRaster, quests: &[TrackedQuest]) -> i32 {
 /// `COLUMN`'s, or above the DPS meter's panel, `dpsmeter`); the frame
 /// rectangle its lines cover (for the pointer), or None when nothing was drawn.
 pub fn draw(ui: &mut UiRaster, quests: &[TrackedQuest], bottom: i32) -> Option<[i32; 4]> {
+    // (text the server sent: `lang::sent`)
+    let _sent = lang::sent();
     let font = ui.assets.font?;
     if quests.is_empty() {
         return None;

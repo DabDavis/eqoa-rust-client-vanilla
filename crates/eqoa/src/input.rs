@@ -1610,19 +1610,27 @@ fn note_text<'a>(pads: impl Iterator<Item = (&'a str, &'a str, &'a str)>, pick: 
 /// its place in the order; `captured` a Pad shared under Capture Controller,
 /// read while the window is in front. Short enough for the page's legend row.
 fn reads_text(pick: &Pick, names: &[&str], seat: &Seat, captured: bool) -> String {
-    let who = if seat.alone() { "Reads".to_string() } else { format!("Window {}:", seat.place + 1) };
-    match pick {
-        Pick::All => format!("{who} every controller"),
-        Pick::One(n) => match names.iter().position(|c| c == n) {
-            Some(k) if captured => format!("{who} controller {} in front", k + 1),
-            Some(k) => format!("{who} controller {}", k + 1),
-            None => format!("{who} none"),
+    // each a line of its own, whole, for the languages (`lang`)
+    let alone = seat.alone();
+    let me = seat.place + 1;
+    let one = names.iter().position(|c| matches!(pick, Pick::One(n) if c == n)).map(|k| k + 1);
+    match (pick, one) {
+        (Pick::All, _) if alone => "Reads every controller".to_string(),
+        (Pick::All, _) => format!("Window {me}: every controller"),
+        (Pick::One(_), Some(k)) => match (alone, captured) {
+            (true, true) => format!("Reads controller {k} in front"),
+            (true, false) => format!("Reads controller {k}"),
+            (false, true) => format!("Window {me}: controller {k} in front"),
+            (false, false) => format!("Window {me}: controller {k}"),
         },
-        Pick::Idle => match seat.front_other(None) {
-            Some(o) => format!("{who} none, window {} in front", o.place + 1),
-            None => format!("{who} none, not in front"),
+        (Pick::Idle, _) => match seat.front_other(None).map(|o| o.place + 1) {
+            Some(o) if alone => format!("Reads none, window {o} in front"),
+            Some(o) => format!("Window {me}: none, window {o} in front"),
+            None if alone => "Reads none, not in front".to_string(),
+            None => format!("Window {me}: none, not in front"),
         },
-        Pick::Nothing => format!("{who} none"),
+        _ if alone => "Reads none".to_string(),
+        _ => format!("Window {me}: none"),
     }
 }
 
