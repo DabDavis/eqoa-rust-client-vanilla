@@ -3963,7 +3963,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 49] = [
+const ALL_CATEGORIES: [Category; 50] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -8158,7 +8158,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 29 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 30 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
