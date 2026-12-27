@@ -255,10 +255,10 @@ impl ControlsPage {
         let moved = b.bind_key_profile(row, name, crate::binds::pc_shortcuts());
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::display(name));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::display(name));
         let mut note = match moved {
             Moved::Swapped(o) if b.profile_key(o, crate::binds::pc_shortcuts()).is_none_or(str::is_empty) => format!("{me} {} has no key now.", label(vui, o)),
-            Moved::Swapped(o) => format!("{me} {}: {}.", label(vui, o), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
+            Moved::Swapped(o) => format!("{me} {}: {}.", lang::text(&label(vui, o)), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
             Moved::Freed(Some(old)) if !old.is_empty() => format!("{me} {} does nothing now.", binds::display(&old)),
             _ => me,
         };
@@ -307,10 +307,10 @@ impl ControlsPage {
         };
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::glyph(phys));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::glyph(phys));
         // the other row, by what it has now: a button, or none
         let other = |or: usize, now: Option<u8>| match now {
-            Some(g) => format!("{me} {}: {}.", label(vui, or), binds::glyph(g)),
+            Some(g) => format!("{me} {}: {}.", lang::text(&label(vui, or)), binds::glyph(g)),
             None => format!("{me} {} has no button now.", label(vui, or)),
         };
         self.note = Some(match moved {
@@ -454,7 +454,7 @@ impl ControlsPage {
             if self.col == 1 && row.pad == Pad::None {
                 "A controller's button put here does what this key does, and no longer what it did in the game.".to_string()
             } else if let Some(chord) = selected_chord {
-                format!("{chord}. {}", expand(vui, row.help))
+                format!("{chord}. {}", lang::text(&expand(vui, row.help)))
             } else {
                 expand(vui, row.help)
             }
@@ -550,7 +550,7 @@ pub fn window_keys(b: &binds::Binds) -> String {
         if ids.contains(&"attack") && binds::space_is_jumps(b) {
             v.push(binds::display("space"));
         }
-        if v.is_empty() { "Unbound".into() } else { v.join(", ") }
+        if v.is_empty() { lang::text("Unbound").into_owned() } else { v.join(", ") }
     };
     format!(
         "In a window:  |x {}   |t {}   |s {}\n|c {}   |8 {}   |( {}",

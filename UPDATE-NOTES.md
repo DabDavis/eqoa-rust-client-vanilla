@@ -5,6 +5,20 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-26 · The game in ten languages
+
+- **You can play in another language.** Options > Extended > System > Language: Spanish, Brazilian Portuguese, French,
+  German, Russian, Japanese, Korean, Simplified Chinese, Polish or Turkish. Pick one, wait for the page to say it is
+  ready, and restart.
+- **It is optional.** A language is a download of about 1.5 MB, made only when you pick it. In English nothing is
+  downloaded and nothing changes.
+- **Auto Download**, under Language, keeps your language up to date when the game starts. Turn it off and only picking a
+  language downloads anything.
+- **You can type and read these languages in chat and mail**, with your own keyboard, the ones that make up a word as you
+  type (Japanese, Korean, Chinese) among them. Players on a PlayStation 2 see plain letters.
+- **These are first translations.** Mistakes are likely: tell us the line. What the server says in a fight, and most
+  spell descriptions, are still in English.
+
 ## 2026-12-26 · Were form armor, and the second item bar
 
 - **New option: Were Form Armor** (Options > Extended > Graphics > Characters), off by default. Turn it on and were forms are

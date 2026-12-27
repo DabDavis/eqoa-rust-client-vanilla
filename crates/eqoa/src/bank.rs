@@ -218,9 +218,10 @@ pub fn order(list: &ItemList, sort: Sort) -> Vec<usize> {
 }
 
 /// An item's name holds the search (`search` lowercased and trimmed by
-/// `set_search`; empty holds everything).
+/// `set_search`; empty holds everything), or the name it is shown by in the
+/// player's language does.
 pub fn matches(search: &str, it: &NetItem) -> bool {
-    search.is_empty() || it.item.name.to_lowercase().contains(search)
+    search.is_empty() || it.item.name.to_lowercase().contains(search) || lang::named(&it.item.name).is_some_and(|n| n.to_lowercase().contains(search))
 }
 
 /// The page that has the keys.
@@ -1133,7 +1134,7 @@ impl Bank {
         let sides = [(v.inv, "Inventory", crate::inventory::pack_cap(), true), (v.bank, "Bank", crate::inventory::bank_cap(), false)];
         for (s, (list, name, room, worn)) in sides.into_iter().enumerate() {
             let g = &GRIDS[s];
-            let head = if filtered { format!("{name}  {} of {}", it.shown[s].len(), list.items.len()) } else { format!("{name}  {}/{room}", list.items.len()) };
+            let head = if filtered { format!("{}  {}", lang::text(name), lang::fill("{} of {}", &[&it.shown[s].len().to_string(), &list.items.len().to_string()])) } else { format!("{}  {}/{room}", lang::text(name), list.items.len()) };
             let head = wide(&head);
             let x = if s == 0 { g.origin[0] } else { g.rect()[2] - vui.string_width(r, &head) };
             vui.draw_string_ex(r, &head, x, 34, if s == it.side { gold } else { dim }, true);
@@ -1247,6 +1248,21 @@ mod tests {
         b: Bank,
         cues: Vec<i32>,
         out: Vec<BankOut>,
+    }
+
+    /// The search finds an item by its English and by the name it is shown
+    /// by; the order goes by the English in any language. The control: the
+    /// shown name in English.
+    #[test]
+    fn the_search_finds_either_name() {
+        let named = |n: &str| NetItem { item: net::dump::Item { name: n.into(), ..Default::default() }, ..Default::default() };
+        let list = ItemList { items: vec![named("Rusty Sword"), named("Amber")], ..Default::default() };
+        let found = |s: &str| list.items.iter().map(|i| matches(s, i)).collect::<Vec<_>>();
+        assert_eq!((found("rusty"), found("espada")), (vec![true, false], vec![false, false]));
+        let az = order(&list, Sort::AZ);
+        let _l = lang::testing("xx", &format!("g\t{:016x}\tEspada Oxidada\ng\t{:016x}\tZafiro\n", lang::hash("Rusty Sword"), lang::hash("Amber")));
+        assert_eq!((found("rusty"), found("espada"), found("zaf")), (vec![true, false], vec![true, false], vec![false, true]));
+        assert_eq!(order(&list, Sort::AZ), az);
     }
 
     #[test]

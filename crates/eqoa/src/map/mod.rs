@@ -968,26 +968,36 @@ impl Map {
     /// World `world`'s name as the map's title has it: `gWorldInfo`'s word,
     /// else, for the world mapped (one past CLIENT's six), its file's.
     pub fn world_title(&self, world: i32, words: Option<&vi::strtab::StringTable>) -> Option<String> {
+        self.world_word(world, |n| words.map(|t| t.get(n, 0).to_string()))
+    }
+
+    /// `world_title` in English, whatever language is drawn: the name the
+    /// group's line says, which every member's client reads back.
+    fn world_said(&self, world: i32, words: Option<&vi::strtab::StringTable>) -> Option<String> {
+        self.world_word(world, |n| words.map(|t| t.english(n, 0).to_string()))
+    }
+
+    fn world_word(&self, world: i32, words: impl Fn(i32) -> Option<String>) -> Option<String> {
         let word = self.names.names.get(usize::try_from(world).ok()?).copied().flatten();
-        if let Some(n) = word.and_then(|n| words.map(|t| t.get(n as i32, 0).to_string())).filter(|s| s != "(null)" && !s.is_empty()) {
+        if let Some(n) = word.and_then(|n| words(n as i32)).filter(|s| s != "(null)" && !s.is_empty()) {
             return Some(n);
         }
         let w = self.world.as_ref().filter(|w| w.index == world)?;
         Some(title_case(w.name.split('.').next().unwrap_or(""))).filter(|s| !s.is_empty())
     }
 
-    /// The world a name names (`world_title`'s, in any case): one of
+    /// The world a name names (`world_said`'s, in any case): one of
     /// CLIENT's six, else the world mapped.
     pub fn world_named(&self, name: &str, words: Option<&vi::strtab::StringTable>) -> Option<i32> {
         let mut worlds: Vec<i32> = (0..6).collect();
         if let Some(w) = self.world.as_ref().filter(|w| !(0..6).contains(&w.index)) {
             worlds.push(w.index);
         }
-        worlds.into_iter().find(|&i| self.world_title(i, words).is_some_and(|t| t.eq_ignore_ascii_case(name)))
+        worlds.into_iter().find(|&i| self.world_said(i, words).is_some_and(|t| t.eq_ignore_ascii_case(name)))
     }
 
     /// The area a spot is in: its cell's name, as the map's names and title
-    /// have it (`cells::name`), when there is one.
+    /// have it (`cells::name`), when there is one: in English, as it is said.
     pub fn area_of(&self, spot: community::Spot, words: Option<&vi::strtab::StringTable>) -> Option<String> {
         // the Plane of Sky's: its isle (`skyisles`; a waypoint has no height, so of two isles over one another the lower)
         if spot.world == crate::skyisles::WORLD
@@ -997,13 +1007,13 @@ impl Map {
         }
         let bounds = self.names.bounds.get(usize::try_from(spot.world).ok()?).copied().flatten();
         let n = cells::name(spot.world, bounds, (spot.at[0] / CELL) as i32, (spot.at[1] / CELL) as i32)?;
-        words.map(|t| t.get(n as i32, 0).to_string()).filter(|s| s != "(null)" && !s.is_empty())
+        words.map(|t| t.english(n as i32, 0).to_string()).filter(|s| s != "(null)" && !s.is_empty())
     }
 
     /// What the group is told of `spot` (`group_waypoint::line`): none for a
     /// world the map cannot name.
     pub fn group_line(&self, spot: community::Spot, words: Option<&vi::strtab::StringTable>) -> Option<String> {
-        let world = self.world_title(spot.world, words)?;
+        let world = self.world_said(spot.world, words)?;
         Some(group_waypoint::line(&world, spot.at, self.area_of(spot, words).as_deref()))
     }
 
@@ -1855,7 +1865,7 @@ impl Map {
         let id = vi::ui::font_id() as i32;
         let font = files.iter().map(|&i| &cx.lib.files[i].1).find_map(|c| (0..c.nodes.len()).filter(|&i| c.nodes[i].ty == 0x7000).find_map(|i| esf::font::read(c, i).filter(|f| f.id == id)));
         if let Some(f) = font {
-            assets.font = Some(ui.add_font(cx.device, cx.queue, &f));
+            assets.font = Some(crate::language::add_font(&mut ui, cx.device, cx.queue, &f));
         }
         self.layers = Some(Layers { map, white, ui, assets, view: cx.lib.view() });
     }
@@ -2139,14 +2149,14 @@ impl Map {
         if let (Some(at), Some((p, _)), true) = (waypoint, cx.player, cx.world == w.index) {
             let s = v.to_window(size, at);
             let r = view::waypoint_radius(size).0;
-            names.push((f([s[0], s[1] + r * 2.8]), format!("{:.0} away", (p[0] - at[0]).hypot(p[2] - at[1]))));
+            names.push((f([s[0], s[1] + r * 2.8]), crate::focus::away(&format!("{:.0}", (p[0] - at[0]).hypot(p[2] - at[1])))));
         }
         // the group's, with whose it is (`group_waypoint`)
         if let (Some(g), Some((p, _)), true) = (group_mark, cx.player, cx.world == w.index) {
             let s = v.to_window(size, g.at);
             let r = view::waypoint_radius(size).0;
             let from = g.from.trim_end_matches(['\0', ' ']);
-            names.push((f([s[0], s[1] + r * 2.8]), format!("{from}: {:.0} away", (p[0] - g.at[0]).hypot(p[2] - g.at[1]))));
+            names.push((f([s[0], s[1] + r * 2.8]), format!("{from}: {}", crate::focus::away(&format!("{:.0}", (p[0] - g.at[0]).hypot(p[2] - g.at[1]))))));
         }
         let world_name = self.names.names.get(w.index.max(0) as usize).copied().flatten().and_then(|n| word(n as i32)).unwrap_or_else(|| title_case(w.name.split('.').next().unwrap_or("")));
         let area = match player {
@@ -2333,7 +2343,8 @@ impl Map {
                 .filter(|(_, m)| shows(m.at))
                 .map(|(_, m)| {
                     names.push(m.name.clone());
-                    let width = ui.fonts[fo].string_width(&vi::ui::wide(&m.name)).max(0) as f32 * t;
+                    // (as `community::draw_names` draws it)
+                    let width = lang::plain(|| ui.fonts[fo].string_width(&vi::ui::wide(&m.name))).max(0) as f32 * t;
                     (names.len() - 1, f(community::head(v.to_window(size, m.at), r)), [width + pad[0] * 2.0, h * t + pad[1] * 2.0])
                 })
                 .collect();

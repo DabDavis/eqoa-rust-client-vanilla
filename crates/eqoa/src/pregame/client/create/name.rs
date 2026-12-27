@@ -38,6 +38,7 @@ impl Default for NamePage {
         let mut edit = EditBox::default();
         edit.set_pos([90, 75]);
         edit.set_allow_spaces(false);
+        edit.set_letters(false);
         NamePage { edit, mbox: MBox::default(), mbox_up: false, name: String::new(), hits: Hits::default() }
     }
 }

@@ -60,12 +60,12 @@ impl Carried {
         }
         for it in &self.items {
             if it.quantity > 1 {
-                parts.push(format!("{} {}", it.quantity, it.item.name));
+                parts.push(format!("{} {}", it.quantity, lang::server(&it.item.name)));
             } else {
-                parts.push(it.item.name.clone());
+                parts.push(lang::server(&it.item.name).into_owned());
             }
         }
-        parts.join(" and ")
+        parts.join(&lang::text(" and "))
     }
 }
 

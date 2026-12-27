@@ -345,11 +345,13 @@ impl Rolls {
             if r.has(id as u32) {
                 r.stretch_blit(id as u32, 0, [at[0] + 6, at[1] + 5], [57, 22], [0, 0], [114, 44], 3, 1.0);
             }
-            let mut name = wide(&o.item.item.name);
+            let mut name = wide(&lang::server(&o.item.item.name));
+            let keep = lang::keep();
             while !name.is_empty() && vui.string_width(r, &name) > NAME_W {
                 name.pop();
             }
             vui.draw_string_ex(r, &name, at[0] + NAME_X, at[1] + 7, if lit_roll { yellow } else { white }, true);
+            drop(keep);
             // the choices
             let y = at[1] + CHOICE_Y;
             for (c, (label, _)) in CHOICES.iter().enumerate() {

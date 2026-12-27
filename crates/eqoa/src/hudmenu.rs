@@ -701,6 +701,8 @@ fn draw_count(r: &mut dyn Raster, e: &Entry, cell: [i32; 4], a: f32) {
 /// One with a picture is drawn already, as an ability is (`macro_entry`; the
 /// plate where the disc's art lacks it); a square is its colour alone.
 pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], plate: &Plate, a: f32, low: bool) {
+    // its name is the player's own (`lang`)
+    let _keep = lang::keep();
     let name = &plate.name;
     if crate::macroicon::picture(plate.icon).is_some_and(|(front, _)| r.has(front as u32)) {
         return;

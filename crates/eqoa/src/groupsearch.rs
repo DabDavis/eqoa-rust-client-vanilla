@@ -941,10 +941,10 @@ impl GroupSearch {
         // the game's Yes and No (words 21 and 22, its boxes')
         let yes_no = |on: bool| vui.words.get(if on { 21 } else { 22 }, vui.language).to_string();
         let c = |row: i32| UI_COLORS[(self.row == row) as usize];
-        let left = wide(&format!("{REGISTERED}: {}", yes_no(g.registered)));
+        let left = wide(&format!("{}: {}", lang::text(REGISTERED), yes_no(g.registered)));
         let lw = self.main.text_width(vui, r, &left) + 8;
         self.main.text_box(vui, r, &left, 40, FOOT_ROW, lw, 1, c(5), 0);
-        let right = wide(&format!("{INVITES_OPEN}: {}", yes_no(g.invites_open)));
+        let right = wide(&format!("{}: {}", lang::text(INVITES_OPEN), yes_no(g.invites_open)));
         let rw = self.main.text_width(vui, r, &right) + 8;
         let rx = self.main.size[0] - 30 - rw;
         self.main.text_box(vui, r, &right, rx, FOOT_ROW, rw, 1, c(6), 0);

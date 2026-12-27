@@ -731,6 +731,8 @@ pub(crate) fn draw_target_of_target(vui: &Vui, ui: &mut UiRaster, health: Option
 
     let (name, hp) = health.unwrap_or(("", 0));
     let mut name = wide(name);
+    // (a name, not a word of the client's: `lang`)
+    let _keep = lang::keep();
     while !name.is_empty() && vui.string_width(ui, &name) > TARGET_NAMEPLATE_WIDTH - 16 {
         name.pop();
     }
@@ -996,9 +998,12 @@ impl Hud {
             ui.ui.anchor = Anchor::Right;
             ui.ui.vertical = Vertical::Bottom;
             let mark = crate::hudlayout::begin(ui.ui, Piece::Settings);
-            let at = [536, 414];
-            vui.blit_bar(ui, &wide("Settings"), [1.0; 4], at, 25, 26, 94, 3, 1.0, 0, true);
-            self.note(ui, [at[0], at[1], at[0] + 94, at[1] + 25], Pick::Settings);
+            // as wide as a language's word for it asks, its right end kept
+            let word = wide("Settings");
+            let w = if lang::on() { (vui.string_width(ui, &word) + 20).max(94) } else { 94 };
+            let at = [630 - w, 414];
+            vui.blit_bar(ui, &word, [1.0; 4], at, 25, 26, w, 3, 1.0, 0, true);
+            self.note(ui, [at[0], at[1], at[0] + w, at[1] + 25], Pick::Settings);
             crate::hudlayout::end(ui.ui, mark);
         }
         if s.mail {
@@ -1029,7 +1034,7 @@ impl Hud {
             let mut w = vi::ui::Window::default();
             w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
             w.open(true);
-            w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10);
+            lang::plain(|| w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10));
             if m.marks != 0 {
                 crate::raidlist::draw_marks(ui, p[0] + 168, p[1] + 5, m.marks);
             }
@@ -1087,7 +1092,7 @@ impl Hud {
         let mut w = vi::ui::Window::default();
         w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
         w.open(true);
-        w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10);
+        lang::plain(|| w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10));
         draw_pet_effects(vui, ui, p, fx);
         if let Some(v) = pet.power {
             draw_gauge(vui, ui, 9, 136, power_at(p), pet.is_target, v as f32 / 255.0);
@@ -1122,12 +1127,12 @@ impl Hud {
         let con = vision.con_label(s.target_con.filter(|_| has));
         if let Some(label) = con {
             let target = vui.words.get(408, vui.language);
-            let mut title = wide(&format!("{target} [{label}]"));
+            let mut title = wide(&format!("{target} [{}]", lang::text(label)));
             if let Some(level) = s.target_level {
                 let level = wide(&target_level_text(vui.words.get(503, vui.language), level));
                 let available = TARGET_NAMEPLATE_WIDTH - vui.string_width(ui, &level) - 4;
                 if vui.string_width(ui, &title) > available {
-                    title = wide(&format!("[{label}]"));
+                    title = wide(&format!("[{}]", lang::text(label)));
                     if vui.string_width(ui, &title) > available { title = wide(label); }
                 }
             }
@@ -1153,7 +1158,7 @@ impl Hud {
         if name.is_empty() {
             self.scroll.reset();
         }
-        self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8);
+        lang::plain(|| self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8));
         p = [p[0] + GAUGE_IN[0], p[1] + GAUGE_IN[1]];
         draw_gauge(vui, ui, 7, 136, p, has, s.target_hp as f32 / 255.0);
         if let Some(n) = target_number(at, s) {

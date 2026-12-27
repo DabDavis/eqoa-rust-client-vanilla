@@ -120,6 +120,11 @@ mod fpsmeter;
 mod feet;
 mod footprints;
 mod jump;
+mod language;
+// text a system's input method puts together, and letters drawn as they are met
+mod ime;
+mod letters;
+mod langpack;
 mod livewords;
 mod hud;
 mod raidlist;

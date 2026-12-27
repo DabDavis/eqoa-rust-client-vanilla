@@ -226,7 +226,7 @@ impl Marker {
                 } else {
                     out.push((format!("Coach: {}", c.town), TITLE));
                     out.push((c.coachman.to_string(), TEXT));
-                    out.push((format!("To {}", list(c.to)), DROPS));
+                    out.push((lang::fill("To {}", &[&list(c.to)]), DROPS));
                 }
                 for p in ports::beside(i) {
                     out.extend(p.lines().into_iter().map(|l| (format!("Port here, {l}"), TEXT)));
@@ -391,6 +391,9 @@ pub fn under(world: i32, v: View, size: (u32, u32), s: [f32; 2], finger: bool) -
 /// widths, frame pixels); a word wider than that alone on its line.
 pub fn wrap(r: &dyn vi::ui::Raster, text: &str, most: i32) -> Vec<String> {
     let width = |s: &str| r.string_width(&vi::ui::wide(s));
+    if let Some(rows) = crate::language::wrap(text, most, width) {
+        return rows;
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -663,7 +666,7 @@ pub fn draw_lines_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::
         for (text, color) in card {
             lines.extend(wrap(&r, &text, CARD_WIDTH).into_iter().map(|l| (l, color)));
         }
-        let width = lines.iter().map(|(l, _)| r.string_width(&vi::ui::wide(l))).max().unwrap_or(0);
+        let width = lines.iter().map(|(l, _)| lang::plain(|| r.string_width(&vi::ui::wide(l)))).max().unwrap_or(0);
         (lines, r.point_size() + 3, width)
     };
     // clear of the marker (an XP badge's half width and more)
@@ -682,7 +685,7 @@ pub fn draw_lines_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::
     vui.stretch_blit_ex(&mut r, 61, [x.round() as i32, y.round() as i32], [w.round() as i32, h.round() as i32], 3, 0.75);
     for (k, (text, color)) in lines.iter().enumerate() {
         let at = [(x + pad).round() as i32, (y + pad + (k as i32 * line) as f32).round() as i32];
-        vui.draw_string_ex(&mut r, &vi::ui::wide(text), at[0], at[1], *color, true);
+        lang::plain(|| vui.draw_string_ex(&mut r, &vi::ui::wide(text), at[0], at[1], *color, true));
     }
 }
 

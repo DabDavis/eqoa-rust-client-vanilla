@@ -294,9 +294,11 @@ impl FormWnd {
         let c = |on: bool| UI_COLORS[on as usize];
         let row = |field: i32| 1 + 2 * field;
         for (field, (label, empty, _)) in (SERVER..).zip(FIELDS) {
-            self.window.text(vui, r, &wide(&format!("{label}:")), 40, row(field), c(self.sel == field), 0);
+            self.window.text(vui, r, &wide(&format!("{}:", lang::text(label))), 40, row(field), c(self.sel == field), 0);
             let text = &self.words[field as usize];
             let (text, color) = if text.is_empty() { (empty, UI_COLORS[2]) } else { (text.as_str(), UI_COLORS[0]) };
+            // what was typed; an empty field's hint is the client's
+            let _keep = (!self.words[field as usize].is_empty()).then(lang::keep);
             self.window.text_box(vui, r, &wide(text), 205, row(field), width - 245, 1, color, 6);
         }
         self.window.text(vui, r, &wide("Register"), 40, row(REGISTER), c(self.sel == REGISTER), 0);

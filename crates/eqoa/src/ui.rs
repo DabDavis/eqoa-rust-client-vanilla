@@ -103,6 +103,7 @@ impl Layout for Cut<'_> {
 impl Raster for Cut<'_> {
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         let over = self.over(at[1], b[1]);
         if over > 0 && over == b[1] {
@@ -205,6 +206,7 @@ impl Layout for TextScale<'_> {
 impl Raster for TextScale<'_> {
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         self.r.blit(id, flags, at, a, b, mode, alpha);
     }
@@ -359,6 +361,10 @@ impl UiAssets {
             }
             Some(None) => false,
         });
+        // and the letters the font lacked, drawn since (`letters`)
+        if let Some(f) = self.font {
+            crate::letters::pump(ui, f, device, queue);
+        }
     }
 
     /// The white texel solid fills draw with.
@@ -479,6 +485,10 @@ fn drawn_size(size: [i32; 2]) -> bool {
 impl Raster for UiRaster<'_> {
     fn native_list_scrollbars(&self) -> bool { self.native_list_scrollbars }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.bars.push(bar); }
+    fn note_caret(&mut self, at: [i32; 4]) {
+        let p = |x: i32, y: i32| self.ui.placed([x as f32, y as f32]);
+        crate::ime::caret_drawn(self.ui, p(at[0], at[1]), p(at[2], at[3]));
+    }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         if !drawn_size(b) {
             return;

@@ -5,7 +5,9 @@
 
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use crate::BufferInit;
+use crate::ui::{Later, PAGE};
 
 /// The PS2 frame the game lays text out on.
 pub const SCREEN_H: f32 = 448.0;
@@ -59,6 +61,40 @@ pub struct Text {
     texel: [f32; 2],
     /// The frames' vertex buffers, destroyed a few frames on (`Retire`).
     retire: crate::Retire,
+    /// Letters the font lacks, on pages of their own, once the client asks
+    /// for them (`ask_letters`): only in a language. None: one the font lacks
+    /// is left out, as it always was.
+    later: Option<Later>,
+    /// Those pages, `Later`'s textures by their place here.
+    pages: Vec<(wgpu::Texture, wgpu::BindGroup)>,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    serial: u64,
+}
+
+/// An RGBA8 picture to put glyphs on.
+fn sheet(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("font"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::TEXTURE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &wgpu::Texture) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("font"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex.create_view(&Default::default())) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
 }
 
 impl Text {
@@ -70,18 +106,8 @@ impl Text {
         let texel = [1.0 / w as f32, 1.0 / ah as f32];
         let glyphs: HashMap<u16, Glyph> = packed.into_iter().map(|(c, (width, uv))| (c, Glyph { width, uv })).collect();
         let size = wgpu::Extent3d { width: w, height: ah, depth_or_array_layers: 1 };
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("font"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: crate::TEXTURE_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let tex = sheet(device, w, ah);
         queue.write_texture(tex.as_image_copy(), &atlas, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(ah) }, size);
-        let view = tex.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("font"),
@@ -104,14 +130,7 @@ impl Text {
                 },
             ],
         });
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("font"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
-        });
+        let bg = bind(device, &layout, &sampler, &tex);
         let shader = device.create_shader_module(wgpu::include_wgsl!("text.wgsl"));
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("text"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let make = |entry: &str| {
@@ -148,12 +167,75 @@ impl Text {
             })
         };
         let (sharp, smooth) = (make("fs_sharp"), make("fs_smooth"));
-        Text { sharp, smooth, bg, glyphs, height: font.height, labels: Vec::new(), plates: Vec::new(), plate_scale: 1.0, texel, retire: Default::default() }
+        Text { sharp, smooth, bg, glyphs, height: font.height, labels: Vec::new(), plates: Vec::new(), plate_scale: 1.0, texel, retire: Default::default(), later: None, pages: Vec::new(), layout, sampler, serial: crate::ui::LAYERS.fetch_add(1, Ordering::Relaxed) }
     }
 
     /// `GetStringWidth`, in PS2 pixels.
     pub fn width(&self, s: &str) -> u32 {
-        s.chars().filter_map(|c| self.glyphs.get(&(c as u16))).map(|g| g.width + 1).sum()
+        s.chars().filter_map(|c| self.find(c)).map(|g| g.1 + 1).sum()
+    }
+
+    /// A character's page (none: the font's own atlas), width and rectangle.
+    fn find(&self, c: char) -> Option<(Option<usize>, u32, [f32; 4])> {
+        match self.glyphs.get(&(c as u16)) {
+            Some(g) => Some((None, g.width, g.uv)),
+            None => self.later.as_ref()?.get(c as u16).map(|(page, width, uv)| (Some(page), width, uv)),
+        }
+    }
+
+    /// This text's own number among the layers (`ui::Ui::serial`).
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// From now on `ready` notes the letters the font lacks (`wanted`), for
+    /// the client to add (`add_letters`).
+    pub fn ask_letters(&mut self) {
+        self.later.get_or_insert_default();
+    }
+
+    /// Whether every letter of `s` is here to be drawn; those that are not are
+    /// noted as wanted. For good not, where no font on the device has one.
+    pub fn ready(&self, s: &str) -> bool {
+        let mut all = true;
+        for c in s.chars().filter(|&c| self.find(c).is_none()) {
+            all = false;
+            if let (Some(l), Ok(code)) = (&self.later, u16::try_from(c as u32)) {
+                l.want(code);
+            }
+        }
+        all
+    }
+
+    /// The letters `ready` met since the last call that are not here.
+    pub fn wanted(&self) -> Vec<u16> {
+        self.later.as_ref().map(Later::wanted).unwrap_or_default()
+    }
+
+    /// No font on the device has these: not asked for again.
+    pub fn no_letters(&mut self, codes: impl IntoIterator<Item = u16>) {
+        if let Some(l) = &mut self.later {
+            l.no_letters(codes);
+        }
+    }
+
+    /// Letters the font lacks, its height tall, onto the pages.
+    pub fn add_letters(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, letters: &[esf::font::Glyph]) {
+        let Some(l) = &mut self.later else { return };
+        for g in letters {
+            let pages = &mut self.pages;
+            let new = || {
+                let tex = sheet(device, PAGE, PAGE);
+                let bg = bind(device, &self.layout, &self.sampler, &tex);
+                pages.push((tex, bg));
+                pages.len() - 1
+            };
+            if let Some((page, at, size, ringed)) = l.place(g, self.height, new) {
+                let to = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: at[0], y: at[1], z: 0 }, ..self.pages[page].0.as_image_copy() };
+                let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) };
+                queue.write_texture(to, &ringed, layout, wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
+            }
+        }
     }
 
     pub fn height(&self) -> u32 {
@@ -161,11 +243,13 @@ impl Text {
     }
 
     /// `labels`' quads for a target `size` (pixels), at `scale` of the
-    /// game's size.
-    fn vertices(&self, labels: &[Label], size: (u32, u32), scale: f32) -> Vec<Vertex> {
+    /// game's size; and how far each run of them on one picture goes (its
+    /// page, none the font's atlas), in the order they are drawn in.
+    fn vertices(&self, labels: &[Label], size: (u32, u32), scale: f32) -> (Vec<Vertex>, Vec<(Option<usize>, u32)>) {
         let (tw, th) = (size.0 as f32, size.1 as f32);
         let k = th / SCREEN_H * scale;
         let mut out = Vec::new();
+        let mut runs: Vec<(Option<usize>, u32)> = Vec::new();
         for l in labels {
             let k = k * l.size;
             // The centre in target pixels, then the string's left edge.
@@ -174,8 +258,8 @@ impl Text {
             let mut x = cx - (self.width(&l.text) / 2) as f32 * k;
             let y = cy - (self.height / 2) as f32 * k;
             for ch in l.text.chars() {
-                let Some(g) = self.glyphs.get(&(ch as u16)) else { continue };
-                let x1 = x + g.width as f32 * k;
+                let Some((page, width, uv)) = self.find(ch) else { continue };
+                let x1 = x + width as f32 * k;
                 let y1 = y + self.height as f32 * k;
                 let ndc = |px: f32, py: f32| [px / tw * 2.0 - 1.0, 1.0 - py / th * 2.0, l.at[2]];
                 let v = |p: [f32; 3], u: f32, w: f32| Vertex { pos: p, uv: [u, w], color: l.color };
@@ -183,18 +267,22 @@ impl Text {
                 // Sharp and Smooth mixes at its edges reach past them, and
                 // drawn only to them an edge column lost that light (`ui`'s
                 // `ringed`); the advance stays the game's
-                let (tu, tv) = (self.texel[0], self.texel[1]);
+                let (tu, tv) = if page.is_none() { (self.texel[0], self.texel[1]) } else { (1.0 / PAGE as f32, 1.0 / PAGE as f32) };
                 let (a, b, c, d) = (
-                    v(ndc(x - k, y - k), g.uv[0] - tu, g.uv[1] - tv),
-                    v(ndc(x1 + k, y - k), g.uv[2] + tu, g.uv[1] - tv),
-                    v(ndc(x1 + k, y1 + k), g.uv[2] + tu, g.uv[3] + tv),
-                    v(ndc(x - k, y1 + k), g.uv[0] - tu, g.uv[3] + tv),
+                    v(ndc(x - k, y - k), uv[0] - tu, uv[1] - tv),
+                    v(ndc(x1 + k, y - k), uv[2] + tu, uv[1] - tv),
+                    v(ndc(x1 + k, y1 + k), uv[2] + tu, uv[3] + tv),
+                    v(ndc(x - k, y1 + k), uv[0] - tu, uv[3] + tv),
                 );
                 out.extend([a, b, c, a, c, d]);
+                match runs.last_mut().filter(|r| r.0 == page) {
+                    Some(r) => r.1 = out.len() as u32,
+                    None => runs.push((page, out.len() as u32)),
+                }
                 x = x1 + k;
             }
         }
-        out
+        (out, runs)
     }
 
     /// Draws the labels into `pass`.
@@ -208,7 +296,7 @@ impl Text {
     }
 
     fn draw_list<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, labels: &[Label], size: (u32, u32), scale: f32) {
-        let v = self.vertices(labels, size, scale);
+        let (v, runs) = self.vertices(labels, size, scale);
         if v.is_empty() {
             return;
         }
@@ -217,9 +305,13 @@ impl Text {
             crate::ui::TextFilter::Sharp => &self.sharp,
             crate::ui::TextFilter::Smooth => &self.smooth,
         });
-        pass.set_bind_group(0, &self.bg, &[]);
         pass.set_vertex_buffer(0, buf.slice(..));
-        pass.draw(0..v.len() as u32, 0..1);
+        let mut from = 0;
+        for (page, to) in runs {
+            pass.set_bind_group(0, page.map_or(&self.bg, |p| &self.pages[p].1), &[]);
+            pass.draw(from..to, 0..1);
+            from = to;
+        }
         self.retire.keep(buf);
     }
 }

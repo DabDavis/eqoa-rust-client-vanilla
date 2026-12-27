@@ -30,7 +30,7 @@ impl Play {
         } else {
             "select a spell bar slot and press Circle (Triangle lets it go)"
         };
-        self.add_chat(format!("{title}: {how}."), [1.0; 4]);
+        self.add_chat(format!("{title}: {}.", lang::text(how)), [1.0; 4]);
     }
 
     /// A macro edited in its menu (`quickchat::Out::Edited`): the gems of it

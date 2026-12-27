@@ -129,6 +129,9 @@ pub trait Raster {
     /// A vertical scroll bar was just drawn (`Window::draw_vscroll`), here:
     /// the client's pointer notes where, to grab its knob.
     fn note_vscroll(&mut self, _bar: VBar) {}
+    /// An edit box's caret is here (left, top, right, bottom), blinking or
+    /// not: the client's, for an input method's window to open beside.
+    fn note_caret(&mut self, _at: [i32; 4]) {}
     /// Whether surface `id` is there to draw (CLIENT's icon cache asks; a
     /// recorder has everything).
     fn has(&self, _id: u32) -> bool {
@@ -686,7 +689,8 @@ impl Window {
         let n = s.iter().position(|&c| c == 0).unwrap_or(s.len()).min(63);
         let mut t = Title { len: n as u8, ..Default::default() };
         for (k, &c) in s[..n].iter().enumerate() {
-            t.text[k / 16][k % 16] = if c < 256 { c } else { b'?' as u16 };
+            // (a language's own letters stay: `lang`, the client's)
+            t.text[k / 16][k % 16] = if c < 256 || lang::on() { c } else { b'?' as u16 };
         }
         self.title = t;
     }
@@ -829,8 +833,14 @@ impl Window {
     /// first (`DrawFrame`, which reads 0x20 and 0x40 of the same flags),
     /// text or none: the spell book's ten slot plates are empty boxes.
     /// The rows drawn.
+    /// (The client's: `s` whole in the player's language, `lang`, before it
+    /// wraps, but behind asterisks; its rows are then drawn as they are.)
     pub fn text_box(&self, vui: &Vui, ui: &mut dyn Raster, s: &[u16], x: i32, row: i32, w: i32, rows: i32, c: [f32; 4], f: u32) -> i32 {
         let all = f == 0xFFFF_FFFF;
+        let t = if !all && f & 0x80 != 0 { None } else { lang::tr(s) };
+        let s = t.as_deref().unwrap_or(s);
+        let _keep = lang::keep();
+        let translated = lang::on();
         if !all && f & 4 != 0 {
             self.draw_frame(vui, ui, x, row, w, rows, f);
         }
@@ -902,6 +912,14 @@ impl Window {
                 } else {
                     if pw != lastw {
                         fit = i;
+                    }
+                    // a language without spaces breaks between its letters,
+                    // and a long word after its hyphen (German's), not
+                    // inside an icon's code
+                    let letter = |c: u16| char::from_u32(c as u32).is_some_and(char::is_alphabetic);
+                    let hyphen = i > line + 1 && s[i - 1] == b'-' as u16 && letter(s[i - 2]) && letter(s[i]);
+                    if translated && i > line && (hyphen || lang::breaks(s[i - 1], s[i])) && !(i > line + 1 && s[i - 2] == b'|' as u16) {
+                        space = i - 1;
                     }
                     if s[i] == b' ' as u16 {
                         space = i;
@@ -1020,6 +1038,9 @@ impl Window {
 
     /// `TextWidth`: the font's width, plus each inline icon's.
     pub fn text_width(&self, vui: &Vui, ui: &dyn Raster, s: &[u16]) -> i32 {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
+        let _keep = lang::keep();
         if s.len() >= 1024 {
             return 0;
         }
@@ -1054,6 +1075,9 @@ impl Window {
     /// the inline icons (`|t`, `|s`, ...) blitted between them; `|-` dims
     /// what follows to 0.3, `|+` restores it.
     pub fn draw_text_internal(&self, vui: &Vui, ui: &mut dyn Raster, s: &[u16], mut x: i32, y: i32, c: [f32; 4], f: u32) {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
+        let _keep = lang::keep();
         let pulse = self.tick_pulse(vui.time);
         let mut alpha = 1.0f32;
         let mut buf: Vec<u16> = Vec::new();
@@ -1173,6 +1197,9 @@ impl TextScroll {
 
     /// `TextScroll(s, c, f)`: one frame of it.
     pub fn text_scroll(&mut self, vui: &Vui, ui: &mut dyn Raster, s: &[u16], c: [f32; 4], f: u32) {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
+        let _keep = lang::keep();
         let y = self.window.center[1] - 2;
         let tw = self.window.text_width(vui, ui, s);
         let saved = ui.viewport();

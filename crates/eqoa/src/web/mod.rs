@@ -403,6 +403,28 @@ pub fn field_paste(text: String) {
     }
 }
 
+/// The edit box on the screen takes letters past ASCII: the page's input has
+/// the keys for it on a computer too, where an accent or a word can be put
+/// together (main.js).
+#[wasm_bindgen]
+pub fn field_letters() -> bool {
+    crate::editbox::field_takes_letters()
+}
+
+/// Where the edit box's caret is on the canvas, in its pixels: left, top,
+/// width, height (`ime::caret_window` as last drawn); empty with none.
+#[wasm_bindgen]
+pub fn field_caret() -> Vec<i32> {
+    crate::ime::last_window().map_or_else(Vec::new, |v| v.to_vec())
+}
+
+/// What the page's input is putting together, for the edit box to show
+/// (`ime`); nothing, none is.
+#[wasm_bindgen]
+pub fn field_compose(text: String) {
+    crate::ime::compose(if crate::editbox::field_takes_letters() { &text } else { "" }, None);
+}
+
 /// What the Copy key takes with no edit box up: the chat lines selected, or the
 /// newest (`chat::copy_text`).
 #[wasm_bindgen]

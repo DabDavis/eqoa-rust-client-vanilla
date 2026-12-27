@@ -11,13 +11,17 @@ use vi::strtab::StringTable;
 const FIXES: &[(&str, &str)] = &[("Klick'Anon", "Klik'Anon")];
 
 /// WORDS.TXT read as `StringTable::parse` reads it, with `FIXES` made and
-/// the live client's added rows put in where it lacks them (`livewords`).
+/// the live client's added rows put in where it lacks them (`livewords`), in
+/// the language the client is drawn in (`language`).
 pub fn words(bytes: &[u8]) -> Option<StringTable> {
-    let mut t = StringTable::parse(bytes)?;
+    crate::language::start();
+    let plain = StringTable::parse(bytes)?;
+    let mut t = plain.clone();
     for (from, to) in FIXES {
         t.replace(from, to);
     }
     crate::livewords::fill(&mut t);
+    crate::language::words(&mut t, &plain);
     Some(t)
 }
 

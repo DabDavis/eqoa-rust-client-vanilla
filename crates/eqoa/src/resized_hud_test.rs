@@ -95,7 +95,7 @@ fn offline_color_vision() {
 
 // Keep one static world, camera and GPU for every input and timed observation.
 // This also makes the terrain behind each chat pane a stable pixel reference.
-struct World {
+pub(super) struct World {
     lib: esf::Library,
     walker: crate::walker::Walker,
     stream: crate::stream::Streamer,
@@ -107,7 +107,7 @@ struct World {
 }
 
 impl World {
-    fn new(mut lib: esf::Library, source: &crate::viewer::Source, p: &mut Play) -> Self {
+    pub(super) fn new(mut lib: esf::Library, source: &crate::viewer::Source, p: &mut Play) -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).unwrap();
@@ -127,15 +127,16 @@ impl World {
         Self { lib, walker, stream, body, renderer, device, queue, view }
     }
 
-    fn frame(&mut self, p: &mut Play, size: Size) {
+    pub(super) fn frame(&mut self, p: &mut Play, size: Size) {
         let (projection, view) = self.walker.view(size.0 as f32 / size.1 as f32);
         self.view.view_proj = projection * view;
         self.view.eye = self.walker.eye_position();
+        p.attach_ui(&mut self.renderer, &self.device, &self.queue, render::TARGET_FORMAT, &self.lib);
         p.map_frame(&self.walker, &self.lib, &self.device, &self.queue, render::TARGET_FORMAT, size, 1./30., [0.; 4]);
         p.hud(self.renderer.ui.as_mut().unwrap(), &self.walker, i64::from(p.session.now()), self.view.view_proj, size, true);
     }
 
-    fn pixels(&mut self, p: &Play, size: Size) -> Vec<u8> {
+    pub(super) fn pixels(&mut self, p: &Play, size: Size) -> Vec<u8> {
         let items: Vec<_> = self.stream.draws().chain(std::iter::once(render::Draw::Model(&self.body))).collect();
         render::capture_around(&self.device, &self.queue, &mut self.renderer, size.0, size.1, &self.view, &items, None, None,
             |encoder, color, depth, render_size| p.map.draw_mini(&self.device, encoder, color, depth, size, render_size))

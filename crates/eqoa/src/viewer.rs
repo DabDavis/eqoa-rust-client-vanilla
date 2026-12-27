@@ -458,8 +458,12 @@ pub fn shot_with(
     // `$EQOA_CONFIG` for a shot), before a texture is made, every stand-in
     // read as it is asked for (a shot's one frame waits for its textures)
     crate::texpack::sync_now();
+    crate::letters::sync_now();
     if let Some(f) = arial(lib) {
         renderer.set_font(&device, &queue, &f);
+        if let Some(t) = renderer.text.as_mut() {
+            crate::letters::follow_plates(t, &f);
+        }
     }
     if let Some(p) = play.as_mut() {
         p.attach_ui(&mut renderer, &device, &queue, render::TARGET_FORMAT, lib);
@@ -1564,12 +1568,17 @@ pub fn shot_with(
                 p.draw_touch(u, &device, &queue, &mut touch, (w, h));
                 p.draw_dungeon_announcement(u, t);
             }
-            let plates = p.plates();
+            let mut plates = p.plates();
             if let Some(t) = renderer.text.as_mut() {
                 // the walker's camera's (`PlateView::of`), or from the offset's
                 // eye at the game's size
                 let mut pv = crate::play::PlateView::of(&walker.cam, &walker.eye.position, (w, h));
                 pv.fog = p.weather_fog;
+                // (asked for, then drawn: a shot's one frame waits for them)
+                for _ in 0..2 {
+                    crate::letters::pump_plates(t, &device, &queue);
+                    crate::play::in_language(&mut plates, t);
+                }
                 if shot_override {
                     (pv.eye, pv.scale) = (shot_eye, crate::settings::client().display_ui().nameplate_scale as f32 / 100.0);
                 }
@@ -2072,6 +2081,29 @@ impl KeyIn {
         KeyIn { logical_key: crate::binds::key_of(name), state: if down { ElementState::Pressed } else { ElementState::Released }, repeat: false, text: None, code: None }
     }
 
+    /// Text the system's input method finished, as a key that types it.
+    #[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
+    fn typed(text: &str) -> KeyIn {
+        KeyIn { logical_key: Key::Character(text.into()), state: ElementState::Pressed, repeat: false, text: Some(text.into()), code: None }
+    }
+
+    /// In play, a key of a layout with no Latin letters (Russian; and
+    /// Turkish's two i's) as the US layout's in its place, where it did
+    /// nothing: without it such a player walks only after changing the
+    /// keyboard's language, and changes it back for each line of chat. A key
+    /// the player bound (`bound`), and any that types a Latin letter or a
+    /// mark, is as it was.
+    fn by_place(self, bound: impl Fn(&str) -> bool) -> KeyIn {
+        let Key::Character(c) = &self.logical_key else { return self };
+        if !c.chars().next().is_some_and(|c| c as u32 >= 0x370 || matches!(c, 'ı' | 'İ')) || crate::binds::name_of(&self.logical_key).is_some_and(|n| bound(&n)) {
+            return self;
+        }
+        match self.code.and_then(crate::binds::base_name) {
+            Some(name) => KeyIn { logical_key: crate::binds::key_of(name), text: None, ..self },
+            None => self,
+        }
+    }
+
     /// A release can carry a different logical key or no key name at all.
     /// Find the press by its physical key code when one is available.
     fn binding_name(
@@ -2104,6 +2136,23 @@ impl KeyIn {
         } else {
             Self { logical_key: crate::binds::key_of(to), text: None, ..self }
         }
+    }
+}
+
+/// An input method's event with an edit box up for it or not (`up`): what it
+/// shows kept for the box (`ime::compose`), and the key that types what it
+/// finished. With no box up, nothing: a method turned off with text half made
+/// may still hand it over.
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
+fn ime_text(e: &winit::event::Ime, up: bool) -> Option<KeyIn> {
+    use winit::event::Ime;
+    match e {
+        Ime::Preedit(text, cursor) if up => crate::ime::compose(text, *cursor),
+        _ => crate::ime::compose("", None),
+    }
+    match e {
+        Ime::Commit(text) if up && !text.is_empty() => Some(KeyIn::typed(text)),
+        _ => None,
     }
 }
 
@@ -3010,6 +3059,10 @@ struct App {
     touch_script: Vec<(i64, u64, crate::touch::Phase, [f32; 2])>,
     /// Whether an editor has the keys and whether browser controller chat is active.
     typing: (bool, bool),
+    /// The system's input method: on, and where it was last told the caret is
+    /// (`sync_ime`).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ime: (bool, Option<[i32; 4]>),
     /// The game's frames among those drawn (`frames.rs`): what the game
     /// counts in frames steps on these.
     frames: crate::frames::Frames,
@@ -3225,6 +3278,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
             s
         },
         typing: (false, false),
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        ime: (false, None),
         frames: crate::frames::Frames::default(),
         drawn_at: None,
         frame_s: 1.0 / 60.0,
@@ -4339,6 +4394,49 @@ impl App {
             #[cfg(target_os = "android")]
             crate::android::want_text(on && !controller_chat);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_ime();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        if !on && crate::ime::composing() {
+            crate::ime::compose("", None);
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::ime::note_window(self.gfx.as_ref().filter(|_| on).and_then(|g| crate::ime::caret_window(g.renderer.ui.as_ref()?, (g.config.width, g.config.height))));
+    }
+
+    /// The system's input method (Japanese, Korean, Chinese; a Mac's dead
+    /// keys) on while an edit box that takes letters has the keys, and off
+    /// again as it goes, with whatever was being put together: in play every
+    /// key is the game's, whatever the keyboard's language. Its window opens
+    /// beside the caret as last drawn.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn sync_ime(&mut self) {
+        // (`Play::typing`, the line before the HUD is up, has no edit box)
+        let on = self.play.as_mut().is_some_and(|p| p.typing.is_none() && p.keyboard_typing()) && crate::editbox::field_takes_letters();
+        if !on && crate::ime::composing() {
+            crate::ime::compose("", None);
+        }
+        let Some(g) = &self.gfx else { return };
+        if on != self.ime.0 {
+            g.window.set_ime_allowed(on);
+            self.ime = (on, None);
+        }
+        if on
+            && let Some(at) = g.renderer.ui.as_ref().and_then(|ui| crate::ime::caret_window(ui, (g.config.width, g.config.height)))
+            && self.ime.1 != Some(at)
+        {
+            self.ime.1 = Some(at);
+            g.window.set_ime_cursor_area(winit::dpi::PhysicalPosition::new(at[0], at[1]), winit::dpi::PhysicalSize::new(at[2] as u32, at[3] as u32));
+        }
+    }
+
+    /// What the input method says: what it shows so far, for the edit box to
+    /// draw (`ime`), and the text it finished, which goes in once, as typed.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn ime_event(&mut self, el: &ActiveEventLoop, e: &winit::event::Ime) {
+        if let Some(k) = ime_text(e, self.ime.0 && self.play.as_mut().is_some_and(|p| p.typing.is_none() && p.keyboard_typing())) {
+            self.keyboard(el, k);
+        }
     }
 
     /// `EQOA_TOUCHES`' events due by now (ms on `clock`), as the window's.
@@ -4550,6 +4648,9 @@ impl App {
         }
         if let Some(f) = arial(&self.lib) {
             renderer.set_font(&device, &queue, &f);
+            if let Some(t) = renderer.text.as_mut() {
+                crate::letters::follow_plates(t, &f);
+            }
         }
         if let Some(p) = self.play.as_mut() {
             p.attach_ui(&mut renderer, &device, &queue, config.format, &self.lib);
@@ -4782,6 +4883,9 @@ impl App {
         renderer.set_ps2_sequential(fog_sequential());
         if let Some(f) = arial(&self.lib) {
             renderer.set_font(&device, &queue, &f);
+            if let Some(t) = renderer.text.as_mut() {
+                crate::letters::follow_plates(t, &f);
+            }
         }
         if let Some(p) = self.play.as_mut() {
             p.map.device_changed();
@@ -5082,6 +5186,9 @@ impl App {
             // the name plates' font, as `attach` sets it
             if let Some(f) = arial(&self.lib) {
                 g.renderer.set_font(&g.device, &g.queue, &f);
+                if let Some(t) = g.renderer.text.as_mut() {
+                    crate::letters::follow_plates(t, &f);
+                }
             }
             // the pregame's 2D layer goes; the HUD makes its own
             g.renderer.ui = None;
@@ -5244,8 +5351,8 @@ impl App {
             if let Some(k) = named {
                 p.edit_key(k, down);
             } else if down && let Some(t) = &event.text {
-                for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                    p.edit_key(c as i32, true);
+                for k in crate::editbox::typed_keys(t) {
+                    p.edit_key(k, true);
                 }
             }
             return;
@@ -5278,8 +5385,8 @@ impl App {
                 if let Some(k) = named {
                     p.quick_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.quick_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.quick_key(k, true);
                     }
                 }
                 return;
@@ -5407,8 +5514,8 @@ impl App {
                 if let Some(k) = named {
                     p.lfg_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.lfg_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.lfg_key(k, true);
                     }
                 }
                 return;
@@ -5454,8 +5561,8 @@ impl App {
                 if let Some(k) = named {
                     p.bank_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.bank_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.bank_key(k, true);
                     }
                 }
                 return;
@@ -5504,8 +5611,8 @@ impl App {
                 if let Some(k) = named {
                     send(p, k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        send(p, c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        send(p, k, true);
                     }
                 }
                 return;
@@ -5552,8 +5659,8 @@ impl App {
                 if let Some(k) = named {
                     p.support_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.support_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.support_key(k, true);
                     }
                 }
                 return;
@@ -5602,8 +5709,8 @@ impl App {
                 if let Some(k) = named {
                     p.mail_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.mail_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.mail_key(k, true);
                     }
                 }
                 return;
@@ -5653,8 +5760,8 @@ impl App {
                 if let Some(k) = named {
                     p.fishing_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.fishing_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.fishing_key(k, true);
                     }
                 }
                 return;
@@ -5699,8 +5806,8 @@ impl App {
                 if let Some(k) = named {
                     p.merc_win_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.merc_win_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.merc_win_key(k, true);
                     }
                 }
                 return;
@@ -5735,8 +5842,8 @@ impl App {
                 if let Some(k) = named {
                     p.start_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.start_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.start_key(k, true);
                     }
                 }
                 return;
@@ -5846,8 +5953,8 @@ impl App {
                 if let Some(k) = named {
                     p.panel_key(k, down);
                 } else if down && let Some(t) = &event.text {
-                    for c in t.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()) {
-                        p.panel_key(c as i32, true);
+                    for k in crate::editbox::typed_keys(t) {
+                        p.panel_key(k, true);
                     }
                 }
                 return;
@@ -6116,7 +6223,7 @@ impl App {
                 (Some(t), _) => {
                     if let Some(s) = &event.text {
                         let room = 127usize.saturating_sub(t.chars().count());
-                        t.extend(s.chars().filter(|&c| crate::editbox::chat_typable(c)).take(room));
+                        t.extend(s.chars().filter(|&c| crate::editbox::chat_typable(c) || crate::editbox::letter(c)).take(room));
                     }
                     return;
                 }
@@ -6940,6 +7047,12 @@ impl App {
         // a capture waits): Shift+1 as "shift+1", not "!" (ticket 1950)
         let capturing = self.play.as_mut().and_then(|p| p.capturing());
         let typing = self.play.as_mut().is_some_and(|p| p.keyboard_typing());
+        let event = if typing || capturing.is_some() {
+            event
+        } else {
+            let pc = crate::binds::pc_shortcuts();
+            event.by_place(|n| crate::settings::with_binds(|b| b.profile_alias(n, pc) != crate::binds::Alias::Same))
+        };
         let kname = self.key_name(&event, capturing.is_some(), typing);
         if let Some(p) = self.play.as_mut()
             && let Some(c) = capturing
@@ -7050,13 +7163,27 @@ impl App {
         }
         // a key: the keyboard's dispatch (`key_input`), which takes the
         // client's own keys too (an Android activity's, `android`)
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let WindowEvent::Ime(e) = &event {
+            self.ime_event(el, e);
+            return;
+        }
         if let WindowEvent::KeyboardInput { event: e, is_synthetic, .. } = &event {
+            // text being put together: a key pressed is the input method's
+            // (Enter takes it, Escape drops it, Backspace and the arrows edit
+            // it), and one it let through as well is nothing here
+            if e.state == ElementState::Pressed && crate::ime::composing() {
+                return;
+            }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             if !*is_synthetic && self.clipboard_key(e) {
                 return;
             }
             let k = KeyIn::of(e);
             self.key_input(el, k, *is_synthetic);
+            // a key that opened or closed an edit box: the input method with it
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            self.sync_ime();
             return;
         }
         // an [OG] account's world: no mouse, no touch (`pointer_shut`)
@@ -8349,10 +8476,12 @@ impl App {
                         let zones: Vec<render::Draw> = self.streamer.iter().flat_map(|s| s.draws()).collect();
                         p.indoor_draw(w, &g.renderer, &g.device, &g.queue, g.config.format, &zones);
                     }
-                    let plates = p.plates();
+                    let mut plates = p.plates();
                     if let Some(t) = g.renderer.text.as_mut() {
                         let mut pv = crate::play::PlateView::of(&w.cam, &w.eye.position, (g.config.width, g.config.height));
                         pv.fog = p.weather_fog;
+                        crate::letters::pump_plates(t, &g.device, &g.queue);
+                        crate::play::in_language(&mut plates, t);
                         t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
                         t.plate_scale = pv.scale;
                         t.labels = crate::play::chat_labels(p, t, (g.config.width, g.config.height));
@@ -8599,6 +8728,84 @@ mod tests {
             }
             assert_eq!(key_controls(|key| held.contains(key), true).orbit, 0.0);
             assert!(names.is_empty());
+        }
+    }
+
+    /// The keys a system's input method and its events bring to an open box,
+    /// as the window's events give them (`handle_window_event`): Japanese,
+    /// with the Enter that takes the text a `Process` key, then Korean, whose
+    /// syllable is finished by the next key, then Enter for the line. Each
+    /// text goes in once and only the last Enter reaches the box; with no box
+    /// up (the control) nothing is typed or shown.
+    #[test]
+    fn an_input_methods_text_goes_in_once_and_its_keys_do_not() {
+        use winit::event::Ime;
+        // (a key the dispatch matches is told by its name here, `binds`' test)
+        use winit::keyboard::NamedKey as Named;
+        enum In {
+            Ime(Ime),
+            Key(Key),
+        }
+        let preedit = |s: &str| In::Ime(Ime::Preedit(s.into(), Some((s.len(), s.len()))));
+        let key = |n| In::Key(Key::Named(n));
+        let script = || {
+            vec![
+                key(Named::Process),
+                preedit("\u{306b}"),
+                key(NamedKey::Backspace),
+                preedit("\u{306b}\u{307b}\u{3093}"),
+                key(NamedKey::ArrowLeft),
+                key(NamedKey::Escape),
+                preedit("\u{65e5}\u{672c}"),
+                key(NamedKey::Enter),
+                preedit(""),
+                In::Ime(Ime::Commit("\u{65e5}\u{672c}".into())),
+                In::Ime(Ime::Disabled),
+                preedit("\u{d558}"),
+                preedit("\u{d55c}"),
+                In::Ime(Ime::Preedit(String::new(), None)),
+                In::Ime(Ime::Commit("\u{d55c}".into())),
+                key(NamedKey::Enter),
+            ]
+        };
+        let run = |up: bool| {
+            let mut got = Vec::new();
+            for e in script() {
+                match e {
+                    In::Ime(e) => {
+                        let k = ime_text(&e, up);
+                        assert!(up || !crate::ime::composing());
+                        got.extend(k.map(|k| k.text.unwrap().to_string()));
+                    }
+                    // `handle_window_event`'s own test
+                    In::Key(_) if crate::ime::composing() => {}
+                    In::Key(k) => got.push(format!("{k:?}")),
+                }
+            }
+            got
+        };
+        assert_eq!(run(true), ["Named(Process)", "\u{65e5}\u{672c}", "\u{d55c}", "Named(Enter)"]);
+        assert_eq!(run(false).iter().filter(|s| !s.starts_with("Named")).count(), 0);
+        // a method turned off half way leaves nothing shown
+        assert!(ime_text(&Ime::Preedit("\u{d558}".into(), None), true).is_none() && crate::ime::composing());
+        assert!(ime_text(&Ime::Disabled, true).is_none() && !crate::ime::composing());
+    }
+
+    /// A Russian layout walks by where its keys are; a key the player bound,
+    /// a Latin or marked one, and one with no place are as they were (the
+    /// controls), and so is every key of an English layout.
+    #[test]
+    fn a_layout_without_latin_letters_plays_by_place() {
+        let at = |c: &str, code: Option<KeyCode>| KeyIn { logical_key: Key::Character(c.into()), code, text: Some(c.into()), ..KeyIn::named("w", true) };
+        let name = |k: KeyIn, bound: &str| crate::binds::name_of(&k.by_place(|n| n == bound).logical_key).unwrap();
+        assert_eq!(name(at("\u{446}", Some(KeyCode::KeyW)), ""), "w");
+        assert_eq!(name(at("\u{426}", Some(KeyCode::KeyW)), ""), "w");
+        assert_eq!(name(at("\u{131}", Some(KeyCode::KeyI)), ""), "i");
+        assert_eq!(name(at("\u{446}", Some(KeyCode::KeyW)), "\u{446}"), "\u{446}");
+        assert_eq!(name(at("\u{446}", None), ""), "\u{446}");
+        for (c, code) in [("z", KeyCode::KeyW), ("\u{e9}", KeyCode::Digit2), ("w", KeyCode::KeyW), ("1", KeyCode::Digit1)] {
+            let k = at(c, Some(code));
+            assert_eq!(k.clone().by_place(|_| false), k);
         }
     }
 

@@ -82,6 +82,13 @@ fn fit(text: &str, most: f32, width: &impl Fn(&str) -> f32) -> String {
 /// last row cut with "..." and the tail kept on it whole; one row when it
 /// fits or a word alone is too wide.
 fn wrap(text: &str, tail: &str, most: f32, width: &impl Fn(&str) -> f32, max: usize) -> Vec<String> {
+    let text = &*lang::text(text);
+    let _keep = lang::keep();
+    if max > 1
+        && let Some(rows) = crate::language::wrap(&format!("{text}{tail}"), most, width).filter(|r| r.len() <= max && r.iter().all(|r| width(r) <= most))
+    {
+        return rows;
+    }
     let one = || vec![fit(text, most - width(tail), width) + tail];
     if width(&format!("{text}{tail}")) <= most || max <= 1 {
         return one();
@@ -148,13 +155,13 @@ pub fn lines(quests: &[TrackedQuest], rows: usize, most: f32, width: impl Fn(&st
                 let keep = if left > 0 { room.saturating_sub(1).max(1) } else { room };
                 out.extend(mine.into_iter().take(keep));
                 if left > 0 && out.len() < rows {
-                    out.push(Line { text: format!("+{left} more"), color: MORE, indent: false });
+                    out.push(Line { text: lang::text(&format!("+{left} more")).into_owned(), color: MORE, indent: false });
                 }
                 return out;
             }
             let more = quests.len() - i;
             if out.len() < rows {
-                out.push(Line { text: format!("+{more} more"), color: MORE, indent: false });
+                out.push(Line { text: lang::text(&format!("+{more} more")).into_owned(), color: MORE, indent: false });
             }
             return out;
         }
@@ -192,6 +199,7 @@ pub fn draw(ui: &mut UiRaster, quests: &[TrackedQuest], bottom: i32) -> Option<[
     };
     let mut y = COLUMN[1] as f32;
     let mut right = COLUMN[0] as f32;
+    let _keep = lang::keep();
     for l in &shown {
         let x = COLUMN[0] as f32 + if l.indent { INDENT } else { 0.0 };
         let s = vi::ui::wide(&l.text);

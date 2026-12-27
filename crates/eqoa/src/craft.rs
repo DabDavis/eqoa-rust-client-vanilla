@@ -597,7 +597,7 @@ impl Craft {
         self.took(r);
         let item = net::dump::read_net_item(r);
         inventory::add_item(&mut self.items, &item, item.item.max_stack, inventory::pack_cap());
-        let name = w16(&item.item.name);
+        let name = w16(&lang::server(&item.item.name));
         let (text, skill) = self.skill_report(&v, &name, words);
         let icon = inventory::item_icon(&item, expansion) as i32;
         let mut out = Vec::new();

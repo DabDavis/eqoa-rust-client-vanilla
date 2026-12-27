@@ -466,6 +466,9 @@ const TIP_WIDTH: i32 = 260;
 /// `line` cut at its spaces into lines no wider than `most` (by `width`): a
 /// word wider than that alone on its line.
 fn wrap(line: &str, most: i32, width: impl Fn(&[u16]) -> i32) -> Vec<Vec<u16>> {
+    if let Some(rows) = crate::language::wrap(line, most, |s| width(&vi::ui::wide(s))) {
+        return rows.iter().map(|r| vi::ui::wide(r)).collect();
+    }
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in line.split_whitespace() {
@@ -789,6 +792,7 @@ impl Map {
             // in an area the map does not show, its words in the middle
             if hide {
                 let lines = wrap(hidden::WORDS, i[2] - i[0] - 8, |s| vui.string_width(&r, s));
+                let _keep = lang::keep();
                 let line = h - 1;
                 let top = (i[1] + i[3]) / 2 - line * lines.len() as i32 / 2 + line / 2;
                 for (k, words) in lines.iter().enumerate() {
@@ -857,6 +861,7 @@ impl Map {
                 .flat_map(|(l, c)| wrap(l, TIP_WIDTH, |s| vui.string_width(&r, s)).into_iter().map(move |l| (l, *c)))
                 .take(TIP_LINES)
                 .collect();
+            let _keep = lang::keep();
             if !lines.is_empty() {
                 // the map's card, closer set: it is over the game
                 let line = vui.font_height(&r) - 1;

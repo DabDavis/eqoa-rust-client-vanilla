@@ -167,13 +167,16 @@ pub fn command(line: &[u16]) -> Option<(u32, i32)> {
 /// A choice's name as a macro gem shows it (`macrogems`): its menu's (the
 /// label, its words filled in), else its command's word, else the line.
 fn gem_name(vui: &Vui, label: &[u16], line: &[u16]) -> Vec<u16> {
-    let words = |n: i32| Some(word(vui, n));
+    // in English: a macro gem keeps it, and is found by it when it is edited
+    let word = |n: i32| wide(vui.words.english(n, vui.language));
+    let words = |n: i32| Some(word(n));
     let shown = vi::textset::expand(Some(label), 256, &words).unwrap_or_default();
     if shown.iter().any(|&c| c != b' ' as u16) {
         return shown;
     }
     match command(line).and(command_number(line)) {
-        Some(n) => command_name(vui, n).unwrap_or_else(|| line.to_vec()),
+        Some(LAST) => wide("LFG"),
+        Some(n) => COMMAND_WORDS.get(n as usize).map_or_else(|| line.to_vec(), |&w| word(w)),
         None => macrolines::split(line)[0].clone(),
     }
 }
@@ -941,13 +944,13 @@ impl Menu4Edit {
         let color = |me: &Self, i: i32| UI_COLORS[(me.macro_sel == i) as usize];
         let win = &self.macro_window;
         win.text_box(vui, r, &wide("Macro: five lines, run once"), 20, 0, w - 40, 1, UI_COLORS[0], 8);
-        let mut name = wide("Name: ");
+        let mut name = wide(&lang::text("Name: "));
         name.extend(&self.title);
-        win.text_box(vui, r, &name, 20, 1, w - 40, 1, color(self, MACRO_NAME), 2);
+        lang::plain(|| win.text_box(vui, r, &name, 20, 1, w - 40, 1, color(self, MACRO_NAME), 2));
         for (k, line) in self.macro_lines.iter().enumerate() {
             let mut s = wide(&format!("{}. ", k + 1));
             s.extend(line);
-            win.text_box(vui, r, &s, 20, 4 + k as i32, w - 40, 1, color(self, k as i32), 2);
+            lang::plain(|| win.text_box(vui, r, &s, 20, 4 + k as i32, w - 40, 1, color(self, k as i32), 2));
         }
         // each line by its own row's number, the empty ones counted
         let bad = macrolines::read_all(&self.macro_lines.join(&(b'\n' as u16))).err();
@@ -1318,7 +1321,7 @@ impl Menu4 {
                 w.open(true);
                 let width = w.size[0];
                 let col = if self.dir == i { [10.0 / 255.0, 50.0 / 255.0, 70.0 / 255.0, self.alpha] } else { [0.0, 0.0, 0.0, self.alpha] };
-                w.text_box(vui, r, &buf, 0, 0, width, 1, col, 10);
+                lang::plain(|| w.text_box(vui, r, &buf, 0, 0, width, 1, col, 10));
             }
             if child {
                 vui.blit_ex(r, 123, [c[0] + 68, c[1] + 4], 3, self.alpha, 0);

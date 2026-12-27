@@ -386,7 +386,7 @@ impl Links {
             // them across the window (two rows at most, then cut)
             let icon_id_of = w.item.as_ref().map(icon).filter(|&id| r.has(id as u32));
             let shown = w.item.as_ref().map_or(w.name.as_str(), |it| it.item.name.as_str());
-            let name = wide(shown);
+            let name = wide(&lang::server(shown));
             let beside = icon_id_of.is_none() || vui.string_width(r, &name) < ww - 64 - 22 - 8;
             let (name_x, name_w, name_top) = match (icon_id_of.is_some(), beside) {
                 (true, true) => (64, ww - 64 - 22, 6),

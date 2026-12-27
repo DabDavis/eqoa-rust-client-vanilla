@@ -288,7 +288,7 @@ impl Cust {
                 Kind::Texture => rows[1],
                 Kind::Colour => rows[3],
             };
-            all.push((art, wide(&format!("{}: {}", row.label, name)), k as f32 / (steps.len() - 1) as f32));
+            all.push((art, wide(&format!("{}: {}", lang::text(&row.label), lang::text(name))), k as f32 / (steps.len() - 1) as f32));
         }
         let top = self.top;
         for (k, ((icon, off, glow, goff, _, woff), label, _)) in all.iter().enumerate().skip(top).take(4) {

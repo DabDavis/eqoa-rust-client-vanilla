@@ -62,6 +62,8 @@ mod macroplay;
 #[path = "acctplay.rs"]
 mod acctplay;
 pub use mercplay::{ENTRY as MERC_ENTRY, MSG_DISMISS_MERC};
+pub(crate) use acctplay::PASTE_PURPOSE;
+pub(crate) use mapsuggest::LEVEL_PURPOSE;
 
 use crate::walker::{Placing, Spawn, Walker};
 use esf::Library;
@@ -310,6 +312,9 @@ pub struct Plate {
     pub at: [f32; 3],
     pub color: [f32; 4],
     pub name: String,
+    /// `name` in the player's language, a creature's that has one there: drawn
+    /// in its place once the plates' font has its letters (`in_language`)
+    pub shown: Option<String>,
     pub tag: Option<String>,
     pub mark: Option<u8>,
     /// Debuff Icons (petition 2997): the player's harmful effects on the
@@ -356,6 +361,12 @@ pub struct FrameTimings {
 
 /// What a line for LFG is answered with while it is closed.
 const LFG_CLOSED_LINE: &str = "LFG is closed. Type /l on to open it.";
+
+/// A line for the chat box until the box takes it: as shown, its colour, its
+/// time, its links, its speaker's name, whether it is for the box looked at
+/// (`add_chat_here`), and the English of one of the client's own that is
+/// shown in the player's language.
+type ChatPending = (String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>, bool, Option<String>);
 
 pub struct Play {
     pub session: Session,
@@ -601,7 +612,7 @@ pub struct Play {
     /// Chat lines waiting for the chat box, with when they came, their item
     /// links (`itemlink`), their speaker, and whether the line is for the box
     /// the player is looking at rather than its kind's tab (`add_chat_here`).
-    chat_pending: Vec<(String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>, bool)>,
+    chat_pending: Vec<ChatPending>,
     /// Item links (`itemlink`): the windows open; the chat line kept with its
     /// links (cancelled with a link in it: until it is sent or emptied); the
     /// events read this frame counted, and the links of the line the next one
@@ -980,7 +991,7 @@ fn number_rgb(patch: bool, rest: &[u8], tags: bool, choices: &[crate::numcolor::
 /// "Spell Merchant (Wizard)" with the class the server named, else the role.
 fn mini_role_line(r: crate::minimapcolor::Role, spell_class: Option<u8>) -> String {
     match (r, spell_class.and_then(crate::minimapcolor::class_name)) {
-        (crate::minimapcolor::Role::Spells, Some(class)) => format!("{} ({class})", r.label()),
+        (crate::minimapcolor::Role::Spells, Some(class)) => format!("{} ({})", lang::text(r.label()), lang::text(class)),
         _ => r.label().to_string(),
     }
 }
@@ -2256,7 +2267,7 @@ pub(crate) fn ui_layer(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu:
     let id = vi::ui::font_id() as i32;
     let font = files.iter().map(|&f| lib.file(f)).find_map(|c| (0..c.nodes.len()).filter(|&i| c.nodes[i].ty == 0x7000).find_map(|i| esf::font::read(c, i).filter(|f| f.id == id)));
     if let Some(f) = font {
-        assets.font = Some(ui.add_font(device, queue, &f));
+        assets.font = Some(crate::language::add_font(&mut ui, device, queue, &f));
     }
     (ui, assets)
 }
@@ -2752,6 +2763,17 @@ impl PlateView {
 /// scene's depth but writes none: the order decides between plates).
 pub fn labels(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, text: &render::text::Text) -> Vec<render::text::Label> {
     labels_by(plates, view, to_clip, |s| text.width(s), text.height())
+}
+
+/// The plates in the player's language, each as soon as `text` has every
+/// letter of it: until then its English stays, whole. Before the plates are
+/// measured (`labels`, `debuff_marks`, `head_icons`).
+pub fn in_language(plates: &mut [Plate], text: &render::text::Text) {
+    for p in plates {
+        if p.shown.as_ref().is_some_and(|s| text.ready(s)) {
+            p.name = p.shown.take().unwrap_or_default();
+        }
+    }
 }
 
 /// `labels` with the font's measures: a string's `width` and the `height`,
@@ -3843,7 +3865,7 @@ mod name_plates {
     /// A plate at `at` (the view is the identity, so its x and y are where
     /// it is on the screen, -1 to 1).
     fn plate(at: [f32; 3], name: &str) -> Plate {
-        Plate { at, color: [1.0; 4], name: name.into(), tag: None, mark: None, debuffs: Vec::new(), over: None }
+        Plate { at, color: [1.0; 4], name: name.into(), shown: None, tag: None, mark: None, debuffs: Vec::new(), over: None }
     }
 
     fn names(view: &PlateView, plates: &[Plate]) -> Vec<String> {
@@ -6815,14 +6837,16 @@ impl Play {
     }
 
     // Keep entity names untouched for targeting, inspection and chat.
-    fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String) {
+    // The third is the name in the player's language, a creature's that has one.
+    fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String, Option<String>) {
         let (ink, cue, tag) = self.name_role(c);
         let color = vision.color(ink).unwrap_or_else(|| self.name_color(c));
-        let mut name = self.plate_name(c);
-        if vision.cue(cue) {
-            name = format!("[{tag}] {name}");
-        }
-        (color, name)
+        let tagged = |name: String| if vision.cue(cue) { format!("[{tag}] {name}") } else { name };
+        let shown = match crate::language::creature(c) {
+            std::borrow::Cow::Owned(name) => Some(tagged(name)),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        (color, tagged(self.plate_name(c)), shown)
     }
 
     /// `SetName`'s plates for every creature drawn, at its name node.
@@ -6854,8 +6878,8 @@ impl Play {
             let debuffs = if crate::settings::debuff_icons() == crate::settings::DebuffIcons::Plate { self.session.npc_debuffs_left(e.id, self.session.now()) } else { Vec::new() };
             // an icon over its head, from a server that sends them (a boss's rat)
             let over = self.session.npc_overhead_of(e.id);
-            let (color, name) = self.displayed_plate(c, &vision);
-            out.push(Plate { at, color, name, tag: self.merc_tag(c), mark, debuffs, over });
+            let (color, name, shown) = self.displayed_plate(c, &vision);
+            out.push(Plate { at, color, name, shown, tag: self.merc_tag(c), mark, debuffs, over });
         }
         // Own Name Plate (Heirloom petition 3081): the player's own, drawn as
         // the others' are, while its body is drawn (not from inside it, a
@@ -6876,8 +6900,8 @@ impl Play {
         let me = self.self_id32()?;
         let c = self.entities.slots.iter().flatten().find(|e| e.id == me)?.creature.as_ref()?;
         (!c.name.is_empty()).then(|| {
-            let (color, name) = self.displayed_plate(c, &crate::accessibility::current());
-            Plate { at, color, name, tag: None, mark: None, debuffs: Vec::new(), over: None }
+            let (color, name, shown) = self.displayed_plate(c, &crate::accessibility::current());
+            Plate { at, color, name, shown, tag: None, mark: None, debuffs: Vec::new(), over: None }
         })
     }
 
@@ -8848,7 +8872,8 @@ impl Play {
         let mut n = 0;
         let mut cmd = String::new();
         loop {
-            let c = wide[n] as u8;
+            // (a letter past ASCII is in no command's word, and is none of its low byte's)
+            let c = u8::try_from(wide[n]).unwrap_or(b'?');
             cmd.push(if c.is_ascii_uppercase() { c + 32 } else { c } as char);
             n += 1;
             if n >= wide.len() || wide[n] == b' ' as u16 || n >= 10 {
@@ -9052,7 +9077,7 @@ impl Play {
             return;
         }
         eprintln!("chat: {text}");
-        self.add_chat(text, color);
+        self.add_chat_to(text, color, false);
     }
 
     /// `/l` (`chat`'s LFG): alone, plain text goes to it; `/l off` closes the channel in this client and
@@ -9120,19 +9145,133 @@ impl Play {
 
     /// `VIWndGame::AddText`: a line for the chat box (queued with its time
     /// until the box, which measures with the font, takes it), and for the
-    /// plain log shown when there is no HUD.
+    /// plain log shown when there is no HUD. The client's own line, put in the
+    /// player's language here (`lang`), the chat box drawing what it holds as
+    /// it is; what the server sent, a player's words among it, and guild chat
+    /// go to `add_chat_to` untouched.
     fn add_chat(&mut self, text: String, color: [f32; 4]) {
-        self.add_chat_to(text, color, false);
+        self.add_own(text, color, false);
     }
 
     /// `add_chat` for the box the player is looking at, whatever tab its kind
     /// goes to (`WndChat::add_line_here`): the chat mode's word, which answers
     /// a key the player pressed there (Heirloom petition 4282).
     fn add_chat_here(&mut self, text: String, color: [f32; 4]) {
-        self.add_chat_to(text, color, true);
+        self.add_own(text, color, true);
+    }
+
+    /// A line of the client's own, in the player's language and with its
+    /// English beside it, which its tab is told by (`WndChat::add_line_as`).
+    fn add_own(&mut self, english: String, color: [f32; 4], here: bool) {
+        match lang::text(&english) {
+            std::borrow::Cow::Owned(text) => self.add_chat_said(text, color, here, Some(english)),
+            std::borrow::Cow::Borrowed(_) => self.add_chat_to(english, color, here),
+        }
     }
 
     fn add_chat_to(&mut self, text: String, color: [f32; 4], here: bool) {
+        self.add_chat_said(text, color, here, None);
+    }
+
+    /// A line of the server's as it is shown in the player's language: what
+    /// it names of its own. The items linked in it, whoever said it; and, no
+    /// player's words, a line that has its entry, whole, and the creatures in
+    /// view it names ("a gnoll hits you for 5"). The line, its links in their
+    /// places there, and its English, where it changed.
+    fn line_in_language(&self, text: String, color: [f32; 4], links: Vec<net::itemlink::ChatLink>) -> (String, Vec<net::itemlink::ChatLink>, Option<String>) {
+        use crate::chat::Kind;
+        // a say's speaker: a creature's, or a player's
+        let said_by = |t: &str| t.split_once(": ").map(|(who, _)| who.to_string());
+        let creatures = || self.entities.slots.iter().flatten().filter_map(|e| e.creature.as_ref());
+        let is_player = |who: &str| {
+            who == self.player.name || who == self.pet_name || {
+                let in_view = creatures().any(|c| c.p256 < 2 && c.name.trim() == who);
+                !in_view && crate::chat::player_name(who)
+            }
+        };
+        let own = match crate::chat::kind_of(&text, color) {
+            Kind::Tells | Kind::Group | Kind::Guild | Kind::Raid | Kind::Shouts => false,
+            _ if self.speaker_of(&text, color).is_some() => false,
+            Kind::Say => said_by(&text).is_some_and(|who| !is_player(&who)),
+            _ => true,
+        };
+        if own
+            && links.is_empty()
+            && let Some(t) = lang::said(&text)
+        {
+            return (t, links, Some(text));
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // what goes where: (from, to, the words in its place)
+        let mut edits: Vec<(usize, usize, Vec<u16>)> = Vec::new();
+        for l in &links {
+            let (a, b) = (l.start as usize, l.start as usize + l.len as usize);
+            // (the server's links part: one over another is no link)
+            if edits.iter().all(|e| e.1 <= a || b <= e.0)
+                && let Some(t) = wide.get(a..b).and_then(|w| lang::named(&String::from_utf16_lossy(w))) {
+                edits.push((a, b, t.encode_utf16().collect()));
+            }
+        }
+        if own {
+            let mut names: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+            for c in creatures().filter(|c| c.p256 < 2 && !creatures().any(|p| p.p256 >= 2 && p.name == c.name)) {
+                let en: Vec<u16> = c.name.trim().encode_utf16().collect();
+                if !en.is_empty()
+                    && !names.iter().any(|n| n.0 == en)
+                    && let std::borrow::Cow::Owned(t) = crate::language::creature(c)
+                {
+                    names.push((en, t.encode_utf16().collect()));
+                }
+            }
+            // of two that start alike, the longer
+            names.sort_by_key(|n| std::cmp::Reverse(n.0.len()));
+            let letter = |i: usize| wide.get(i).and_then(|&c| char::from_u32(c as u32)).is_some_and(char::is_alphanumeric);
+            let upper = |c: u16| char::from_u32(c as u32).map_or(c, |c| c.to_ascii_uppercase() as u16);
+            let mut i = 0;
+            while i < wide.len() {
+                let linked = links.iter().find(|l| (l.start as usize..l.start as usize + l.len as usize).contains(&i));
+                if let Some(l) = linked {
+                    i = l.start as usize + l.len as usize;
+                    continue;
+                }
+                let here = names.iter().filter(|_| i == 0 || !letter(i - 1)).find(|(en, _)| {
+                    let Some(w) = wide.get(i..i + en.len()) else { return false };
+                    // (a line may start with its capital)
+                    w[1..] == en[1..] && (w[0] == en[0] || (i == 0 && w[0] == upper(en[0]))) && !letter(i + en.len())
+                });
+                match here {
+                    Some((en, t)) => {
+                        edits.push((i, i + en.len(), t.clone()));
+                        i += en.len();
+                    }
+                    None => i += 1,
+                }
+            }
+        }
+        if edits.is_empty() {
+            return (text, links, None);
+        }
+        edits.sort_by_key(|e| e.0);
+        // where a place of the line's is in what it becomes
+        let moved = |at: usize| edits.iter().filter(|e| e.1 <= at).fold(at as isize, |at, (a, b, t)| at + t.len() as isize - (b - a) as isize) as usize;
+        let links = links
+            .iter()
+            .map(|l| {
+                let (a, b) = (moved(l.start as usize), moved(l.start as usize + l.len as usize));
+                net::itemlink::ChatLink { start: a as u16, len: (b - a) as u16, ..*l }
+            })
+            .collect();
+        let (mut out, mut from) = (Vec::new(), 0);
+        for (a, b, t) in &edits {
+            out.extend_from_slice(&wide[from..*a]);
+            out.extend_from_slice(t);
+            from = *b;
+        }
+        out.extend_from_slice(&wide[from..]);
+        (String::from_utf16_lossy(&out), links, Some(text))
+    }
+
+    fn add_chat_said(&mut self, text: String, color: [f32; 4], here: bool, english: Option<String>) {
         if std::env::var_os("EQOA_CHAT_LOG").is_some() {
             eprintln!("chat: {text}");
         }
@@ -9142,6 +9281,7 @@ impl Play {
             Some((n, l)) if n + 1 == self.event_no => l,
             _ => Vec::new(),
         };
+        let (text, links, english) = if english.is_none() && lang::on() { self.line_in_language(text, color, links) } else { (text, links, english) };
         if !links.is_empty() && std::env::var_os("EQOA_CHAT_LOG").is_some() {
             let w: Vec<u16> = text.encode_utf16().collect();
             for l in &links {
@@ -9150,8 +9290,9 @@ impl Play {
                 eprintln!("chat: link {} {:?}", l.id, String::from_utf16_lossy(&w[a..b]));
             }
         }
-        let name = self.speaker_of(&text, color);
-        self.chat_pending.push((text.clone(), color, self.session.now(), links, name, here));
+        // a translation's colon makes no speaker the English had not
+        let name = if english.as_ref().is_some_and(|e| self.speaker_of(e, color).is_none()) { None } else { self.speaker_of(&text, color) };
+        self.chat_pending.push((text.clone(), color, self.session.now(), links, name, here, english));
         self.chat.push_back((text, color));
         while self.chat.len() > 8 {
             self.chat.pop_front();
@@ -12660,7 +12801,7 @@ impl Play {
                 }
                 self.add_chat(t, [1.0; 4]);
             }
-            crate::guild::Out::Chat(t) => self.add_chat(t, crate::guild::CHAT_COLOR),
+            crate::guild::Out::Chat(t) => self.add_chat_to(t, crate::guild::CHAT_COLOR, false),
         }
     }
 
@@ -13285,7 +13426,7 @@ impl Play {
                 };
                 let role = crate::minimapcolor::role(&npc, mine);
                 if c.npc_flags & 0x80 != 0 && c.p256 < 2 && !c.name.is_empty() {
-                    names.push((at, c.name.clone(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
+                    names.push((at, crate::language::creature(c).into_owned(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
                 }
                 let ink = role.map(crate::accessibility::map).unwrap_or_else(|| self.name_role(c).0);
                 let color = vision.color(ink)
@@ -13439,11 +13580,39 @@ impl Play {
             .collect()
     }
 
+    /// The names players gave that the screens may show, told to `lang`: one
+    /// that is also a string of the client's ("Bank") is not translated,
+    /// alone or in a line the client writes. (What is only ever somebody's
+    /// own text is drawn under a `lang::keep` besides.)
+    fn tell_names(&self) {
+        if !lang::on() {
+            return;
+        }
+        lang::player(self.dump.player.name.trim_matches(['\0', ' ']));
+        let macros: Vec<String> = self.macro_gems.on.values().map(|g| String::from_utf16_lossy(&g.name)).collect();
+        let tabs = crate::settings::client().chat_tab_names.map(|n| crate::chat::tab_name_text(&n));
+        let target = self.target_name().filter(|_| self.entities.slots.iter().flatten().any(|e| e.id == self.target && a_player(e)));
+        let names = [&self.dump.player.name, &self.pet_name, &self.reply_name, &self.buddies.request_name, &self.guild.name, &self.guild_cmds.name, &self.guild_cmds.guild, &self.target_guild]
+            .into_iter()
+            .chain(target.as_ref())
+            .chain(self.entities.slots.iter().flatten().filter(|e| a_player(e)).filter_map(|e| e.creature.as_ref()).map(|c| &c.name))
+            .chain(self.group.members.iter().map(|m| &m.name))
+            .chain(self.group.raid.iter().map(|m| &m.name))
+            .chain(self.guild.members.values().map(|m| &m.name))
+            .chain(self.buddies.map.values().map(|b| &b.name))
+            .chain(self.ignore.list.iter().map(|i| &i.name))
+            .chain(self.who.list.iter().map(|w| &w.name))
+            .chain(&macros)
+            .chain(&tabs);
+        lang::names(names.map(|n| n.trim_matches(['\0', ' '])));
+    }
+
     /// The HUD's quads for one of the game's frames (`VIWndGame::OnDrawSelf`),
     /// its windows stepped (their pulses, animations and scrolls count
     /// frames).
     fn draw_hud(&mut self, ui: &mut render::ui::Ui, walker: &Walker, time_ms: i64, view_proj: glam::Mat4, size: (u32, u32)) {
         ui.begin(size);
+        self.tell_names();
         if self.pc_window().is_none() { self.pc_windows.clear(); }
         self.bar_follow_tick();
         // the pieces this frame draws, where (`hudlayout`)
@@ -13514,7 +13683,8 @@ impl Play {
             exp: self.dump.player.exp as i32,
             heading,
             chat_open: self.wnd_chat.as_ref().is_some_and(|c| c.mode != 0),
-            target_name: target.and_then(|e| e.creature.as_ref()).map(|c| c.name.clone()),
+            // (drawn, never compared: `target_name` is the English)
+            target_name: target.and_then(|e| e.creature.as_ref()).map(|c| crate::language::creature(c).into_owned()),
             target_con: self.target_info.and(self.rings.con),
             target_level: self.target_level(crate::settings::target_level()),
             target_hp: target.map_or(0, |e| e.p19 as i32),
@@ -13635,6 +13805,8 @@ impl Play {
                 let moving = self.hud_moving();
                 let health = if moving { None } else { self.target_of_target(target) };
                 if moving || health.is_some() {
+                    let shown = self.target_of_target_entity(target).and_then(|e| e.creature.as_ref()).map(crate::language::creature);
+                    let health = health.map(|(name, hp)| (shown.as_deref().unwrap_or(name), hp));
                     crate::hud::draw_target_of_target(vui, &mut r, health);
                 }
             }
@@ -13733,12 +13905,13 @@ impl Play {
                     c.set_detached(t, pc && opts.chat_detached[t - 1]);
                 }
                 c.lfg_hint(now, |s| measure(&r, s));
-                for (text, color, at, links, name, here) in self.chat_pending.drain(..) {
+                for (text, color, at, links, name, here, english) in self.chat_pending.drain(..) {
                     let rr = &r;
+                    let english = english.as_deref().unwrap_or(&text);
                     if here {
-                        c.add_line_here(&text, color, at, |s| measure(rr, s), &links, name);
+                        c.add_line_here_as(&text, english, color, at, |s| measure(rr, s), &links, name);
                     } else {
-                        c.add_line_named(&text, color, at, |s| measure(rr, s), &links, name);
+                        c.add_line_as(&text, english, color, at, |s| measure(rr, s), &links, name);
                     }
                 }
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
@@ -13956,11 +14129,11 @@ impl Play {
                 let macro_gems = &self.macro_gems;
                 let name = |msg: u32, id: i64| -> Vec<u16> {
                     match msg {
-                        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&a.name)).unwrap_or_default(),
-                        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&it.item.name)).unwrap_or_default(),
+                        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&lang::server(&a.name))).unwrap_or_default(),
+                        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&lang::server(&it.item.name))).unwrap_or_default(),
                         crate::itemquickbar::USE => second_item_slots.get(id as usize).copied().flatten()
                             .and_then(|i| inventory.get(i))
-                            .map(|it| crate::ui::wide(&it.item.name))
+                            .map(|it| crate::ui::wide(&lang::server(&it.item.name)))
                             .unwrap_or_default(),
                         crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
                         crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
@@ -15008,7 +15181,8 @@ impl Play {
             let d = [e.actor_pos[0] - me[0], e.actor_pos[1] - me[1], e.actor_pos[2] - me[2]];
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         });
-        Some(crate::focus::Shown { name: f.name.clone(), con: f.con, hp: e.p19, power: self.focus_power(f.id), distance })
+        let name = e.creature.as_ref().map_or_else(|| f.name.clone(), |c| if c.name == f.name { crate::language::creature(c).into_owned() } else { f.name.clone() });
+        Some(crate::focus::Shown { name, con: f.con, hp: e.p19, power: self.focus_power(f.id), distance })
     }
 
     /// The focus's power of 255, where the server tells it: one of the
@@ -15176,8 +15350,8 @@ impl Play {
                     let title = if self.target_info.is_some() { self.target_title.as_str() } else { "" };
                     let class = if title.is_empty() { word(if k < 15 { 165 + k as i32 } else { 165 }) } else { title.to_string() };
                     match mode {
-                        1 => format!("{}\n{class} (Defensive)\n{level}", c.name),
-                        2 => format!("{}\n{class} (Offensive)\n{level}", c.name),
+                        1 => format!("{}\n{}\n{level}", c.name, lang::fill("{} (Defensive)", &[&class])),
+                        2 => format!("{}\n{}\n{level}", c.name, lang::fill("{} (Offensive)", &[&class])),
                         _ => format!("{}\n{class}\n{level}", c.name),
                     }
                 }
@@ -15185,7 +15359,7 @@ impl Play {
             }),
             // a monster the server said has nothing to say (`mob_info`): its
             // name and level as the server holds them, as a pet's are drawn
-            _ => self.mob_info.as_ref().filter(|m| m.0 == e.id).map(|(_, lv, name, _)| format!("{name}\n{} {lv}", word(503))),
+            _ => self.mob_info.as_ref().filter(|m| m.0 == e.id).map(|(_, lv, name, _)| format!("{}\n{} {lv}", lang::named(name).as_ref().unwrap_or(name), word(503))),
         };
         text.map(|t| if c.p256 == 2 { t } else { t + &under })
     }
@@ -19035,7 +19209,7 @@ mod commands {
             for (p256, p299, name, tagged, role) in roles {
                 let c = net::entity::Creature { p256, p299, name: name.into(), ..Default::default() };
                 let plain = p.plate_name(&c);
-                let (color, text) = p.displayed_plate(&c, &v);
+                let (color, text, _) = p.displayed_plate(&c, &v);
                 assert_eq!(text, if key == role { plain.as_str() } else { tagged });
                 assert_eq!(color, p.displayed_plate(&c, &all).0);
                 assert_eq!(c.name, name);
@@ -20220,6 +20394,107 @@ mod commands {
     /// player is looking at (`add_chat_here`, `WndChat::add_line_here`), not
     /// to its kind's tab. The control: the game's other lines go by their
     /// kinds as ever.
+    /// The client's own lines are put in the player's language; the same words
+    /// from the server, where a player may have said them, and in guild chat
+    /// are not.
+    #[test]
+    fn only_the_clients_own_chat_lines_are_translated() {
+        let _l = lang::testing("xx", "u\tAuto-cast is on.\tLanzar solo: si.\nu\t{} wears nothing.\t{} no lleva nada.\n");
+        let mut p = offline_hud_test::fixture_play();
+        let last = |p: &Play| p.chat_pending.last().unwrap().0.clone();
+        p.add_chat("Auto-cast is on.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Lanzar solo: si.");
+        p.add_chat_here("Ann wears nothing.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Ann no lleva nada.");
+        p.server_line("Auto-cast is on.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Auto-cast is on.");
+        p.server_line("Ann wears nothing.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Ann wears nothing.");
+    }
+
+    /// What the server names in its lines is shown in the language: the
+    /// creatures in view, an item linked by anyone (its link still on it), a
+    /// creature's say whole. The controls: a player's words and name, a name
+    /// in another word, a creature that is not in view, and the English kept
+    /// for the line's tab.
+    #[test]
+    fn a_servers_line_names_things_in_the_language() {
+        use net::itemlink::ChatLink;
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", lang::hash(en));
+        let _l = lang::testing("xx", &(g("a gnoll", "un gnoll") + &g("a gnoll guard", "un guardia") + &g("Rest now.", "Descansa.") + &g("Tavin", "Tavino") + &g("Rusty Sword", "Espada")));
+        let mut p = offline_hud_test::fixture_play();
+        let see = |p: &mut Play, slot: usize, name: &str, p256: u8| {
+            let e = p.entities.slots[1].as_ref().unwrap().clone();
+            let mut e = net::entity::Entity { id: 0x900 + slot as u32, ..e };
+            let c = e.creature.as_mut().unwrap();
+            (c.name, c.p256) = (name.into(), p256);
+            p.entities.slots[slot] = Some(e);
+        };
+        see(&mut p, 2, "a gnoll", 0);
+        see(&mut p, 3, "a gnoll guard", 1);
+        see(&mut p, 4, "Tavin", 1);
+        see(&mut p, 5, "Bob", 2);
+        let white = [1.0; 4];
+        let said = |text: &str, links: Vec<ChatLink>| {
+            let (t, l, en) = p.line_in_language(text.into(), white, links);
+            assert_eq!(en.is_some(), t != text);
+            assert!(en.is_none_or(|e| e == text));
+            (t, l)
+        };
+        let line = |text: &str| said(text, Vec::new()).0;
+        assert_eq!(line("a gnoll hits you for 5."), "un gnoll hits you for 5.");
+        assert_eq!(line("A gnoll guard's Kick hits you for 5 (a gnoll)."), "un guardia's Kick hits you for 5 (un gnoll).");
+        assert_eq!(line("Tavin: Rest now."), "Tavino: Descansa.");
+        assert_eq!(line("Bob: Rest now."), "Bob: Rest now.", "a player's words");
+        assert_eq!(line("Bob: a gnoll hits hard, loot it"), "Bob: a gnoll hits hard, loot it");
+        assert_eq!(line("Bob tells the group: a gnoll here"), "Bob tells the group: a gnoll here");
+        assert_eq!(line("a gnollish hits you"), "a gnollish hits you", "in another word");
+        assert_eq!(line("a kobold hits you"), "a kobold hits you", "not in view");
+        let (t, l) = said("Bob: a gnoll has a Rusty Sword and Rusty Sword", vec![ChatLink { start: 19, len: 11, id: 7 }, ChatLink { start: 35, len: 11, id: 8 }]);
+        assert_eq!(t, "Bob: a gnoll has a Espada and Espada");
+        assert_eq!(l, [ChatLink { start: 19, len: 6, id: 7 }, ChatLink { start: 30, len: 6, id: 8 }]);
+        // a player called as a creature is, in view
+        see(&mut p, 6, "Tavin", 2);
+        assert_eq!(p.line_in_language("Tavin hits you for 5.".into(), white, Vec::new()).0, "Tavin hits you for 5.");
+        assert_eq!(p.target_name(), p.entities.slots.iter().flatten().find(|e| e.id == p.target).and_then(|e| e.creature.as_ref()).map(|c| c.name.clone()));
+        p.target = 0x902;
+        assert_eq!(p.target_name().as_deref(), Some("a gnoll"), "what is compared and sent stays English");
+        let c = p.entities.slots[2].as_ref().unwrap().creature.as_ref().unwrap();
+        assert_eq!((&*crate::language::creature(c), c.name.as_str()), ("un gnoll", "a gnoll"));
+    }
+
+    /// One of the client's own lines goes to the tab its English goes to, and
+    /// is shown in the player's language there. The controls: its translation
+    /// alone, as a server's line, reads as another kind; the player's words
+    /// from the server are not translated; a translation's colon names nobody.
+    #[test]
+    fn a_translated_line_keeps_its_englishs_tab() {
+        use crate::chat::{Kind, kind_of};
+        let _l = lang::testing("xx", "u\tYou need more experience.\tTe falta: practica\nu\tYou are out of range.\tEstas lejos\n");
+        let mut p = offline_hud_test::fixture_play();
+        p.chat_pending.clear();
+        p.add_chat("You need more experience.".into(), [1.0; 4]);
+        p.add_chat("You are out of range.".into(), [1.0; 4]);
+        p.server_line("You are out of range.".into(), [1.0; 4]);
+        p.server_line("Estas lejos".into(), [1.0; 4]);
+        let mut c = crate::chat::WndChat::new();
+        let mut routes = [0u8; crate::chat::KINDS];
+        routes[Kind::Combat.index()] = 1;
+        routes[Kind::Experience.index()] = 2;
+        c.set_tabs(routes, crate::settings::client().chat_tab_names);
+        let mut shown = Vec::new();
+        for (text, color, at, links, name, _, english) in p.chat_pending.drain(..) {
+            assert_eq!(name, None, "{text}");
+            c.add_line_as(&text, english.as_deref().unwrap_or(&text), color, at, |s| s.len() as i32, &links, name);
+            shown.push(text);
+        }
+        assert_eq!(shown, ["Te falta: practica", "Estas lejos", "You are out of range.", "Estas lejos"]);
+        assert_eq!(kind_of("Te falta: practica", [1.0; 4]), Kind::Say, "the control: by its own words, a say");
+        assert_eq!(c.testing_lines(0), ["Estas lejos"], "the server's alone: no kind is told by it");
+        assert_eq!(c.testing_lines(1), ["Estas lejos", "You are out of range."]);
+        assert_eq!(c.testing_lines(2), ["Te falta: practica"]);
+    }
+
     #[test]
     fn the_r2_channel_word_is_for_the_box_looked_at() {
         crate::settings::testing::reset(false);
@@ -20229,7 +20504,7 @@ mod commands {
         assert_eq!(p.mode, 33, "R2 held");
         p.window_key(137, true);
         p.window_key(137, false);
-        let (text, .., here) = p.chat_pending.last().unwrap();
+        let (text, .., here, _) = p.chat_pending.last().unwrap();
         assert_eq!((text.as_str(), *here), ("(word 598)", true), "Shout, for the box looked at");
         p.add_chat("Bob: hi".into(), [1.0; 4]);
         assert!(!p.chat_pending.last().unwrap().5, "the control: a line by its kind");
@@ -20949,7 +21224,7 @@ pub fn hardcore_fall_lines(f: &net::hardcore::FallNotice) -> Vec<String> {
     match (f.killer.is_empty(), f.place.is_empty()) {
         (false, false) => out.push(format!("Slain by {} in {}.", f.killer, f.place)),
         (false, true) => out.push(format!("Slain by {}.", f.killer)),
-        (true, false) => out.push(format!("In {}.", f.place)),
+        (true, false) => out.push(lang::fill("In {}.", &[&f.place])),
         (true, true) => {}
     }
     out.push("This Hardcore character's journey is over.".to_string());

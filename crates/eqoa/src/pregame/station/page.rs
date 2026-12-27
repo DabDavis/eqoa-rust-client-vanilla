@@ -278,6 +278,10 @@ impl Obj {
     fn draw_text(&mut self, vui: &Vui, r: &mut dyn Layout) {
         let Some(text) = self.text.clone() else { return };
         self.draw_base(vui, r);
+        // an account's name or password as typed; the page's own words in the
+        // player's language, whole, before they are cut (`lang`)
+        let text = if self.class == Class::Text { text } else { lang::text(&text).into_owned() };
+        let _keep = lang::keep();
         let (mut x, mut y) = (self.x as i32, self.y as i32);
         let (w, h) = (self.width as i32, self.height as i32);
         if self.center {

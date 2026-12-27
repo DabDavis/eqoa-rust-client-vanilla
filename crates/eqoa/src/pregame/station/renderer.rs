@@ -1534,6 +1534,7 @@ impl Renderer {
                     // `VIGUIText::OnKeyDown`: the editor on the text, the keys its
                     self.editor.password = password;
                     self.editor.set_max_length(max_len);
+                    self.editor.set_letters(false);
                     self.editor.title = wide(&title);
                     // A password box opens empty (the client's own; the game
                     // opens it on what it holds): under its stars a saved

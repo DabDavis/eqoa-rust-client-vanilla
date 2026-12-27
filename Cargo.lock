@@ -619,6 +619,7 @@ dependencies = [
  "jni 0.21.1",
  "jpeg-decoder",
  "js-sys",
+ "lang",
  "libc",
  "memmap2",
  "net",
@@ -634,6 +635,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "snd",
+ "sysfont",
  "ureq",
  "vi",
  "wasm-bindgen",
@@ -1169,6 +1171,10 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "lang"
+version = "0.1.0"
 
 [[package]]
 name = "libc"
@@ -2085,6 +2091,7 @@ dependencies = [
  "glam",
  "iso",
  "js-sys",
+ "lang",
  "pollster 1.0.1",
  "web-time",
  "wgpu",
@@ -2453,6 +2460,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysfont"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "esf",
+ "iso",
+ "js-sys",
+ "png",
+ "ttf-parser",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2692,6 +2713,7 @@ dependencies = [
  "ee",
  "esf",
  "iso",
+ "lang",
 ]
 
 [[package]]

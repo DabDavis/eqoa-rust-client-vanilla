@@ -201,7 +201,7 @@ impl Vision {
     }
 
     pub fn target(&self, index: Option<u8>, name: &str) -> Option<String> {
-        self.con_label(index).map(|label| format!("[{label}] {name}"))
+        self.con_label(index).map(|label| format!("[{}] {name}", lang::text(label)))
     }
 
     pub fn combat(&self, amount: i32, incoming: bool) -> Option<[f32; 4]> {
