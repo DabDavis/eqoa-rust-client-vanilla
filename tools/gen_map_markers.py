@@ -69,6 +69,10 @@ import sys
 # How far from a camp a rare creature counts as the camp's, in game units, by
 # world: Tunaria's fit comes within a few units, Odus's within a few hundred.
 RARE_REACH = {0: 700.0, 2: 1500.0}
+# A rare creature EQOA-Data's map marks near camps it never spawned at, and those
+# camps' keys: Quintashi spawned in his lair, at none of these three (Live
+# petitions 5738-5740, jibrish 2026-11-30).
+NOT_RARE = {"Quintashi": {"kerranabyssmalseasouth", "hamadryadsabyssmalsea", "kerranpriestsabyssmalsea"}}
 # The notable drops listed: the items of the camp's table at its levels
 # (within this many of its range), the highest first.
 DROPS = 4
@@ -343,7 +347,8 @@ def main():
         near = sorted(
             (math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]), r[0], r[1])
             for r in rares
-            if r[2] == c["world"] and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
+            if r[2] == c["world"] and c["key"] not in NOT_RARE.get(r[0], ())
+            and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
         )
         c["rare"] = [n + (" (raid)" if kind == "raid-mob" else "") for _, n, kind in near]
         # a rare creature's own drops, where EQOA-Data names it as their source

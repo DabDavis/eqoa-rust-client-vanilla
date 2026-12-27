@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · 64 more XP camps on the map
+
+- **The map marks 64 more XP camps**: every creature camp in Runnyeye, two snake pits in Northwestern Ro (a player told
+  us they were missing), and many more across Tunaria, Rathe and Odus. The camps were last collected before a lot of
+  creatures were added to the world.
+- **15 camps show their right levels again.** Icetomb, for one, said 46-49 and is 50-51.
+- Two camps where nothing stands any more are gone, and the snake pits' neighbor in Northwestern Ro is now marked as the
+  Nasehir's, who live there today.
+- **Community > Guild now has "Find a Guild"** for the guilds you can apply to. It was called Guild List, the same as
+  the game's own entry with your guild's members.
+
 ## 2026-12-27 · Your moves and presses no longer wait in a crowd
 
 - **Fixed: with Characters Shown set high, the game could hold your own moves and presses back for seconds**, then send

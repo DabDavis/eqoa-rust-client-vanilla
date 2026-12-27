@@ -1092,7 +1092,7 @@ impl StartData {
         }
     }
 
-    /// Community > Guild > Guild List (`guildfinder`), the client's own entry,
+    /// Community > Guild > Find a Guild (`guildfinder`), the client's own entry,
     /// put last in every Guild menu (title word 512) or taken out. Its words are
     /// set at run time (`Menus::labels`): the game has none. The client shows it
     /// while the server offers the list (`guildfinderplay`).
@@ -1693,7 +1693,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Community > Guild gains Guild List at its end while `set_guild_list` is
+    /// Community > Guild gains Find a Guild at its end while `set_guild_list` is
     /// on, reached from the root's Community; taken out again. Needs
     /// `run/client.bin` (SKIPs without).
     #[test]
@@ -1717,7 +1717,7 @@ pub(crate) mod tests {
             assert_eq!(m[..before.len()], before[..]);
             assert_eq!(*m.last().unwrap(), (-1, msg), "last");
         }
-        assert_eq!(d.menus.labels.get(&(msg, 0)).map(|l| String::from_utf16_lossy(&l.text)), Some("Guild List".into()));
+        assert_eq!(d.menus.labels.get(&(msg, 0)).map(|l| String::from_utf16_lossy(&l.text)), Some("Find a Guild".into()));
         for (bank, x) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
             d.pick(bank, x);
             let root = &d.menus.list[d.menu.main.menu];

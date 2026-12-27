@@ -2,7 +2,7 @@
 //! guild or guild list that lets you apply to one"), on a server that keeps one
 //! (go-eqoa-server's offer, `net::session::OP_GUILD_FINDER`; the list and the
 //! asks by `OP_GUILD_FINDER_DATA`). The client's own: the game has no such list.
-//! Community > Guild > Guild List asks for it and opens the window, as the
+//! Community > Guild > Find a Guild asks for it and opens the window, as the
 //! server's answer to /guilds typed does.
 //!
 //! Ten rows of the guilds taking applications (name, members, how many on, the
@@ -20,8 +20,11 @@ use crate::wholist::{OptionList, scroll, step};
 use net::stream::{Reader, Writer};
 use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
 
-/// The window's title and the start menu's entry.
-pub const TITLE: &str = "Guild List";
+/// The window's title and the start menu's entry: "Guild List" until
+/// 2026-12-27, which the game's own entry beside it is called too, the members
+/// of one's own guild (Live petition 7631; `lang::pack`'s RENAMED has the
+/// packs' words for it).
+pub const TITLE: &str = "Find a Guild";
 
 /// The start menu's message for the entry (`startmenu::StartData::set_guild_list`):
 /// the client's own.

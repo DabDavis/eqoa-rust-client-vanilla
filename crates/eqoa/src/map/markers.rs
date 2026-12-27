@@ -877,7 +877,7 @@ mod tests {
         // the FAQ's camps (go-eqoa-server's faq_camps_20261114.py), and its re-levelled camps at their creatures' levels in
         // the FAQ's box (Cracktooth's lone Biter Cracktooth, 30, left out)
         for (name, levels) in [("Frosteye Orcs (the excavation)", (54, 57)), ("Tae Ew Aggressors", (33, 37)), ("Desert Bandits", (60, 62)),
-            ("Frogloks (Burial Mounds)", (60, 63)), ("Mossmouth Goblins", (21, 30)), ("Cracktooth Orcs", (21, 28)),
+            ("Frogloks (Burial Mounds)", (60, 63)), ("Mossmouth Goblins", (21, 37)), ("Cracktooth Orcs", (21, 28)),
             ("Tae Ew (Brokenskull Rock)", (42, 47)), ("Gargoyle", (41, 50)), ("Tendora-Buki", (46, 50))]
         {
             assert!(CAMPS.iter().any(|c| c.name == name && c.levels == levels), "{name} {levels:?}");
@@ -895,7 +895,7 @@ mod tests {
         let camp = |name: &str| CAMPS.iter().find(|c| c.name == name && c.guide).unwrap();
         let siloths = camp("Siloths");
         assert_eq!(siloths.levels, (45, 50), "the siloths' levels on the server, raised to the guide's");
-        assert_eq!(camp("Pariah of Xragg").levels, (61, 64), "his children's, Overlord Xrag's 66 left out");
+        assert_eq!(camp("Pariah of Xragg").levels, (60, 64), "his children's, Overlord Xrag's 66 left out");
         assert_eq!(camp("Deathfist Citadel (DFC)").levels, (31, 40), "the control: its creatures', not the guide's 29-34");
         assert!(siloths.note.contains("Valuable ring drops"), "the guide's note kept: {}", siloths.note);
     }

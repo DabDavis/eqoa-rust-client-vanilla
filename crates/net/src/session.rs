@@ -512,7 +512,7 @@ pub const OP_COMBAT_RECORD_DATA: u16 = 0x7E21;
 /// go-eqoa-server's own, no retail message either: the guild list and its
 /// applications (`guildfinder`), a u32 after the opcode. The server offers it
 /// (1) once the player is in the world; this client answers 1 at once and shows
-/// Community > Guild > Guild List. A PS2 ignores the offer (it has the chat
+/// Community > Guild > Find a Guild. A PS2 ignores the offer (it has the chat
 /// commands); a server that never makes one gets no answer and no entry shows.
 pub const OP_GUILD_FINDER: u16 = 0x7E7C;
 /// The list and its asks: this client's (a u8 of which, its words), the
@@ -2089,7 +2089,7 @@ pub struct Session {
     /// client took it: Character > Combat Record. Kept for the session.
     pub combat_record: bool,
     /// The server offered the guild list ([`OP_GUILD_FINDER`]) and this client
-    /// took it: Community > Guild > Guild List. Kept for the session.
+    /// took it: Community > Guild > Find a Guild. Kept for the session.
     pub guild_list: bool,
     /// The server offered the bestiary ([`OP_BESTIARY`]) and this client took
     /// it: Character > Bestiary. Kept for the session.
