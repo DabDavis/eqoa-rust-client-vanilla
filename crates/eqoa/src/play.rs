@@ -11375,6 +11375,7 @@ impl Play {
         let now = self.session.now() as i64;
         if std::mem::take(&mut self.who_open) {
             self.who_wnd.open(vui, r);
+            self.mail.close_buddy();
         }
         let mut ups = Vec::new();
         let mut cues = Vec::new();
@@ -11412,7 +11413,8 @@ impl Play {
                     self.who_tell = Some(name);
                 }
                 crate::wholist::WhoUp::Invite(name, id) => self.invite_to_group(id, &name),
-                crate::wholist::WhoUp::Mail(name) => eprintln!("play: mail to {name}: the gram window is not ported"),
+                // Mail: the who list's own compose over it, to the player
+                crate::wholist::WhoUp::Mail(name) => self.buddy_mail(name),
             }
         }
     }
@@ -13301,7 +13303,10 @@ impl Play {
         let (mut buddy_ups, mut ignore_ups, mut option_ups) = (Vec::new(), Vec::new(), Vec::new());
         if std::mem::take(&mut self.panel_open) {
             match self.mode {
-                18 => self.buddy_wnd.open(vui, r),
+                18 => {
+                    self.buddy_wnd.open(vui, r);
+                    self.mail.close_buddy();
+                }
                 26 => self.ignore_wnd.open(vui, r),
                 34 if std::mem::take(&mut self.controls_open) => self.options_wnd.open_controls(vui, r, &self.options),
                 34 => self.options_wnd.open(vui, r, &self.options),

@@ -1033,7 +1033,7 @@ pub fn shot_with(
                             p.support_key(k, down);
                         } else if p.mode == 5 {
                             p.book_key(k, down);
-                        } else if p.mode == 35 {
+                        } else if p.mode == 35 && !p.mail_owns() {
                             p.who_key(k, down);
                         } else if p.char_window() {
                             p.char_key(k, down);
@@ -6286,7 +6286,7 @@ impl App {
             return;
         }
         // The mail and tell windows (modes 23, 24, 28, 29, and the buddy
-        // list's compose): the arrows, Enter or E (X), Escape
+        // list's and the who list's compose): the arrows, Enter or E (X), Escape
         // (triangle), Q (square: the inbox again); while a field's
         // editor is up it takes the keyboard (Enter a newline in the
         // body, Tab done).

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Mail from the Who list
+
+- **Mail in the Who list now works.** Pick a player in the list, choose Mail, and a letter to them opens with their name
+  filled in. Until now that choice did nothing.
+
 ## 2026-12-27 · 64 more XP camps on the map
 
 - **The map marks 64 more XP camps**: every creature camp in Runnyeye, two snake pits in Northwestern Ro (a player told

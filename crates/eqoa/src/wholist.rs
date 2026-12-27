@@ -2,9 +2,9 @@
 //! reply 0x0E02, a stale serial dropped), `VIWndWhoList` (ten rows of name,
 //! race, class and level in a titled window, "searching..." while the reply
 //! is out) and `VIWndOptionList`, the popup a row opens: Tell (the edit box,
-//! then `/t name text`), Invite (`InviteToGroup`), Mail (not ported). A
-//! pointer (`pointer`) selects a row and opens its popup from the selection;
-//! off the popup it closes it.
+//! then `/t name text`), Invite (`InviteToGroup`), Mail (a letter to the
+//! player over the list: `Play::buddy_mail`). A pointer (`pointer`) selects
+//! a row and opens its popup from the selection; off the popup it closes it.
 //!
 //! Not the game's: the rows' order. The game shows the list as the server
 //! sent it; here it is sorted (`Sort`, F3 20261023-085524 and -090229, the
@@ -484,7 +484,7 @@ pub enum WhoUp {
     /// Invite: `InviteToGroup` with the row as a `VIInviteRec` (its +0x1C
     /// the id)
     Invite(String, u32),
-    /// Mail: the gram window (not ported)
+    /// Mail: the list's own compose, `name` its To
     Mail(String),
 }
 
