@@ -1584,6 +1584,9 @@ function hiddenTicker() {
   ticker.onmessage = () => {
     window.eqoaHiddenTicks++; // for web/pagetest.py
     try { hidden_tick(); } catch { /* the client stopped: its notice says so */ }
+    // the frame runs in a microtask hidden_tick queued (winit's); this one
+    // comes after it, and only then the next tick (tick.js)
+    queueMicrotask(() => ticker.postMessage('done'));
   };
   const tell = () => ticker.postMessage(document.hidden);
   document.addEventListener('visibilitychange', tell);

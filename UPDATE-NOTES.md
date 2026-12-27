@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Web page: a game window behind another keeps its connection
+
+- Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.
+
 ## 2026-12-27 · Fixed: the game froze indoors
 
 - **Fixed: the game could freeze for 8 seconds, or for a minute or more, inside a city or building.** It happened when
