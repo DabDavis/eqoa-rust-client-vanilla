@@ -9,8 +9,9 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **New option: Stick Dead Zone** (Options > Extended > Gameplay > Movement & Travel). If a worn controller stick moves you
   or the camera by itself, raise it until that stops.
-- **A key can open one menu.** Edit Keys has new rows for Inventory, Ability, Quest, Class Mastery, Factions, Character
-  Summary and Mail. None has a key until you give it one. Press it again to close the menu.
+- **A key can open one menu.** The Controls page (press F1, or Options > Controls) has new rows that open Inventory,
+  Ability, Quest, Class Mastery, Factions, Character Summary and Mail. None has a key until you give it one. Press it
+  again to close the menu.
 - **New option: Slot Highlight** (Options > Extended > Accessibility > Color Vision): the color of the outline around the
   chosen slot on the stacked spell bars and the utility bars. Gold is hard to see for some players; there are eleven more to pick.
 - **The Quest Helper is easy to get back.** Its key (U) hid the quest marks and the tracker without a word. It now says so
