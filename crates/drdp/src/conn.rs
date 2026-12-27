@@ -104,6 +104,10 @@ pub struct Connection {
     pub last_route_flush_number: i32,
     pub cstat: [u64; 11],
     pub channels: Option<Vec<StateChannel>>,
+    /// Not the game's: how many bytes of a packet `append_state`'s rule of 300
+    /// leaves out, for the acknowledgements of the entity channels past the
+    /// game's 24 (`connection_set_entity_slots`); 0, the game's rule.
+    pub ack_room: usize,
 }
 
 /// `connection_get_cstat_label`: the eleven counters' names, in the order
@@ -208,6 +212,7 @@ impl<M: Model> Drdp<M> {
             last_route_flush_number: -1,
             cstat: [0; 11],
             channels: None,
+            ack_room: 0,
         };
         if flags & 1 != 0 {
             c.instance_remote = c.instance_local;
@@ -496,7 +501,7 @@ impl<M: Model> Drdp<M> {
     fn append_state(&mut self, c: ConnId, b: &mut Buffer, m: MsgId, from_send_queue: bool, flush: u16) -> i32 {
         let channel = self.msgs[m].ty as usize;
         let size = self.msgs[m].data.len() as u16;
-        if b.pos > 300 {
+        if b.pos > 300 + self.conns[c].ack_room {
             return -1;
         }
         if b.max < size as usize + b.pos + 27 {
@@ -1394,6 +1399,34 @@ impl<M: Model> Drdp<M> {
         let route = &mut self.routes[r];
         route.bandwidth.set_bps_limit(t, limit);
         route.bandwidth.queue_size_max = vi::fpu::F::new(((vi::fpu::F::<M>::new(limit as f32) * interval).0 as i32) as f32);
+    }
+
+    /// Not the game's: this connection keeps `slots` entity channels, where the
+    /// game keeps 24 (go-eqoa-server's 0x7E00). Each channel that moved is
+    /// acknowledged in two packets, 3 bytes a time, and the game's own limits
+    /// were set for 24 of them:
+    ///
+    /// - `connection_append_state` puts no state in a packet past 300 bytes.
+    ///   The player's own (0x40) heads the send queue, and what it is refused
+    ///   for holds back every message behind it, so with 98 channels or more
+    ///   in each packet neither the walk nor a press went out until fewer
+    ///   moved: seconds, then all of them at once (petition 7614, 2026-12-27:
+    ///   "getting ridiculous lag / delay right now", three presses on a corpse
+    ///   arriving within a millisecond). The acknowledgements past the game's
+    ///   24 are left out of the 300.
+    /// - 3,000 bytes a second, a modem's, is 8 packets a second at 100
+    ///   channels and 4 at 200, where the walk is sent 10 times: 100 bytes a
+    ///   second more a channel.
+    ///
+    /// 24 or fewer is the game's connection, byte for byte.
+    pub fn connection_set_entity_slots(&mut self, c: ConnId, slots: usize) {
+        let more = slots.min(CHANNELS).saturating_sub(24);
+        self.conns[c].ack_room = 3 * more;
+        let limit = 3000 + 100 * more as i32;
+        let (t, interval) = (self.time, self.flush_interval());
+        self.bandwidth.set_bps_limit(t, limit);
+        self.bandwidth.queue_size_max = vi::fpu::F::new(((vi::fpu::F::<M>::new(limit as f32) * interval).0 as i32) as f32);
+        self.connection_set_bps_limit(c, limit);
     }
 
     /// `connection_get_ping_time`: the smallest of the sixteen samples.

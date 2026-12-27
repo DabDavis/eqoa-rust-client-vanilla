@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Your moves and presses no longer wait in a crowd
+
+- **Fixed: with Characters Shown set high, the game could hold your own moves and presses back for seconds**, then send
+  them all at once. It happened when about 100 or more characters moved around you, in towns, raids and busy camps, and
+  it looked like lag. The settings from 104 up had it; the normal 48 did not. If you turned Characters Shown down because
+  of it (Options > Extended > Graphics > Characters), you can turn it up again.
+- **In busy places your moves and presses also go out a little sooner** with Characters Shown above the game's own 24.
+
 ## 2026-12-27 · Reports name the step behind a long stop
 
 - **If the game stands still for a second or more, your bug report now names the one step that took longest.** Until now

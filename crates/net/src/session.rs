@@ -2853,8 +2853,12 @@ impl Session {
 
     /// [`OP_ENTITY_VIEW`] to the server: how many entity slots this client
     /// keeps and how far it draws them (a server that offered them fills that
-    /// many from that far).
+    /// many from that far). The connection makes room for that many
+    /// acknowledgements (`connection_set_entity_slots`).
     pub fn send_entity_view(&mut self, slots: u32, view: u32) {
+        if let Some(c) = self.game_conn() {
+            self.drdp.connection_set_entity_slots(c, slots as usize);
+        }
         let mut w = Writer::op(OP_ENTITY_VIEW);
         w.u32(slots).u32(view);
         self.send(&w.data);
@@ -5780,6 +5784,93 @@ mod tests {
 
         deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
         assert_eq!(s.entity_view_offer, None, "a new connection, no offer yet");
+    }
+
+    /// `n` entity channels moved, as the server's packets say it: each one's
+    /// acknowledgement is due in the next two packets.
+    fn moved(s: &mut Session, n: usize) {
+        let c = s.conn.unwrap();
+        let conn = &mut s.drdp.conns[c];
+        for slot in 0..n {
+            let ch = &mut conn.channels.as_mut().unwrap()[crate::entity::channel_of_slot(slot).unwrap() as usize];
+            ch.rx = ch.rx.wrapping_add(1);
+            ch.rx_flag = 2;
+        }
+        conn.flags |= 5; // a packet to acknowledge, and its states
+    }
+
+    /// Two seconds of a player walking and pressing a button twice a second,
+    /// `n` characters in view moving all the while: how many steps of the walk
+    /// and how many presses went out in the same tenth of a second. With
+    /// `long`, a 3,000-byte message is sent halfway: how many tenths of a
+    /// second it took (none: it never went).
+    fn two_seconds_among(n: usize, view: Option<u32>, long: bool) -> (usize, usize, Option<usize>) {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        s.send_state(0x40, &[0; 41]);
+        if let Some(v) = view {
+            s.send_entity_view(v, 200);
+        }
+        s.flush();
+        sent.borrow_mut().clear();
+        // the server has answered: a connection in sync
+        let c = s.conn.unwrap();
+        s.drdp.conns[c].flags |= 0x40;
+        let (mut walk, mut press, mut gone, mut whole) = (0, 0, 0, None);
+        for step in 1..=20u8 {
+            s.start -= std::time::Duration::from_millis(100);
+            let t = s.now();
+            s.drdp.set_time(t);
+            moved(&mut s, n);
+            let mut state = [0; 41];
+            state[0] = step;
+            s.send_state(0x40, &state);
+            if step % 5 == 0 {
+                s.send(&[0x04, 0, step]);
+            }
+            if long && step == 10 {
+                s.send(&[0x77; 3000]);
+            }
+            s.flush();
+            for (ty, d) in sent.borrow_mut().drain(..).flat_map(|d| messages(&d)) {
+                match ty {
+                    0x40 if d[0] == step => walk += 1,
+                    drdp::TYPE_GUARANTEED if d == [0x04, 0, step] => press += 1,
+                    // the pieces of the long one, a resend's not again
+                    _ if d.first() == Some(&0x77) && whole.is_none() => {
+                        gone += d.len();
+                        if gone >= 3000 {
+                            whole = Some(step as usize - 10);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (walk, press, whole)
+    }
+
+    // Petition 7614 (2026-12-27, "getting ridiculous lag / delay right now"):
+    // a client with more characters in view than the game's 24 acknowledges
+    // each that moves, and past 97 of them in a packet the game's rule of 300
+    // bytes kept the player's walk out of it, and every press behind it. A
+    // client that asked for its characters makes room for them. The controls:
+    // the game's own 24 were always well, and 150 without the room stop dead.
+    #[test]
+    fn a_crowd_holds_back_neither_the_walk_nor_a_press() {
+        assert_eq!(two_seconds_among(24, None, false), (20, 4, None), "the game's 24");
+        assert_eq!(two_seconds_among(150, None, false), (0, 0, None), "150 on the game's own limits: nothing of the player's goes out");
+        for n in [48, 97, 98, 150, 204] {
+            assert_eq!(two_seconds_among(n, Some(n as u32), false), (20, 4, None), "{n} in view");
+        }
+        // a long message (a mail, a report) fits beside few acknowledgements:
+        // it goes once those in the way have, as soon as the game's own does
+        let game = two_seconds_among(24, None, true).2.unwrap();
+        assert_eq!(two_seconds_among(150, None, true).2, None, "150 on the game's own limits: it never goes");
+        for n in [48, 97, 98, 150, 204] {
+            let whole = two_seconds_among(n, Some(n as u32), true).2;
+            assert!(whole.is_some_and(|t| t <= game), "{n} in view: a 3,000-byte message took {whole:?} tenths, the game's {game}");
+        }
     }
 
     // Bug reports: the offer taken (answered 1, kept), a short one not; the
