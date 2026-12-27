@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Controllers read twice on Windows
+
+- **Fixed: some controllers were read twice on Windows**, the second time with the sticks mixed up. Your character drifted
+  to the side or the camera turned by itself, and no dead zone helped. Logitech pads with the switch on **X** (F310, F510,
+  F710) had it, and some Xbox pads. If you set Controller Focus to Pad 1 to get around it, you can put it back on Auto.
+- **Fixed: some other controllers could make your character run off** when you switched to another program on Windows.
+
 ## 2026-12-27 · Stick drift, keys for menus, and the Quest Helper
 
 - **New option: Stick Dead Zone** (Options > Extended > Gameplay > Movement & Travel). If a worn controller stick moves you
