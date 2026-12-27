@@ -994,7 +994,7 @@ impl Sun {
         }
         let mut grid = self.grid.get();
         let ends = ends(r.shadow_scale);
-        let cascades = fit_to(view.view_proj, view.eye, dir, self.size, &mut grid, ends);
+        let cascades = fit_to(r.eyes_see.unwrap_or(view.view_proj), view.eye, dir, self.size, &mut grid, ends);
         self.grid.set(grid);
         queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, k, self.size, ends)));
         for (c, cascade) in cascades.iter().enumerate() {

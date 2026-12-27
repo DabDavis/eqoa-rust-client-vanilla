@@ -185,6 +185,9 @@ pub fn set_style<S: Scene<Ee>>(cam: &mut WalkCamera<Ee>, style: i32, rc: Option<
 /// mouse and the touch screen look by the pixel and are not changed.
 pub fn turn_speed(cam: &mut WalkCamera<Ee>, options: &crate::settings::ClientOptions) {
     let percent = if cam.camera_mode == 0 { options.first_person_turn } else { options.third_person_turn };
+    // in a headset never faster than the game's own slow turn: eased in and
+    // out, a quarter turn a second, it is the smooth turn that sits well there
+    let percent = if crate::vr::on() { percent.min(crate::settings::TURN_GAME) } else { percent };
     let f = F::<Ee>::new;
     let scaled = |v: F<Ee>| if percent == crate::settings::TURN_GAME { v } else { v * f(percent as f32 / 100.0) };
     let dt = F::new(cam.walk.tick_ms as f32) * f(0.001);

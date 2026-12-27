@@ -1805,6 +1805,12 @@ fn shot_place(lib: &Library, source: &Source) -> Option<(i32, f32, f32)> {
     }
 }
 
+/// The window's picture this frame, or the offscreen one; none covered.
+fn window_view(frame: &Option<wgpu::SurfaceTexture>, offscreen: &Option<wgpu::Texture>) -> Option<wgpu::TextureView> {
+    let t = frame.as_ref().map(|f| &f.texture).or(offscreen.as_ref())?;
+    Some(t.create_view(&Default::default()))
+}
+
 /// The texture an `EQOA_OFFSCREEN` run draws into (read back for
 /// `EQOA_SHOTS`).
 fn offscreen_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
@@ -2232,6 +2238,255 @@ fn ambient_occlusion() -> render::ao::Settings {
     Settings { mode: mode.unwrap_or(chosen), ..s }
 }
 
+/// Where one view of the world is drawn: the window's, or an eye's. `format`
+/// is the renderer's (`Renderer::format`: its pipelines are made for it).
+#[derive(Clone, Copy)]
+pub(crate) struct WorldTarget<'a> {
+    pub color: &'a wgpu::TextureView,
+    pub depth: &'a wgpu::TextureView,
+    pub size: (u32, u32),
+    pub format: wgpu::TextureFormat,
+}
+
+/// What a frame's world is drawn from, the same for each eye.
+pub(crate) struct WorldFrame<'a> {
+    pub items: &'a [render::Draw<'a>],
+    pub textures: &'a render::Textures<'a>,
+    pub sky: &'a [render::billboard::Batch],
+    pub batches: &'a [render::billboard::Batch],
+    /// The world, not the loading screen's gears.
+    pub world: bool,
+}
+
+/// The 3D world into `t` through `view`: the models, the sky's billboards,
+/// the decorations, the effect volumes, the particles and the shadows (the
+/// last four through `billboards`, none without it), and with `plates` the
+/// names over heads. What is left of the curve's passes is the caller's.
+#[allow(clippy::too_many_arguments)]
+fn draw_world(
+    r: &mut Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    enc: &mut wgpu::CommandEncoder,
+    t: &WorldTarget,
+    view: &View,
+    billboards: Option<crate::vr::eyes::Camera>,
+    w: &WorldFrame,
+    plates: bool,
+) {
+    debug_assert_eq!(t.format, r.format(), "the renderer's pipelines are for its own format");
+    r.draw(queue, enc, t.color, t.depth, view, w.items);
+    if let Some(c) = &billboards {
+        r.draw_sky_billboards(device, queue, enc, t.color, t.depth, c.sky_view(), c.lens, w.sky, w.textures);
+    }
+    // a server's decorations' cords and presents, solid, with the
+    // world: before the effect volumes and the name plates, which
+    // they painted over when drawn after them
+    match &billboards {
+        Some(c) => r.draw_decor(device, queue, enc, t.color, t.depth, c.view, c.proj, w.textures),
+        None => r.set_decor(Default::default()),
+    }
+    // the effect volumes' fans, then the particles over them,
+    // all in the scene (the Brightness curve takes them too)
+    let finishing = r.curve.finishing();
+    if w.world {
+        r.draw_fans(device, queue, enc, t.color, t.depth, view);
+        // the name plates where VIScene::Render draws them: the
+        // particles and the rest after, over them; with Edge
+        // Smoothing or Glow after their passes, over the
+        // particles, so a name is neither blurred nor glows
+        if !finishing && plates {
+            r.draw_plates(device, enc, t.color, t.depth, t.size);
+        }
+    }
+    if let Some(c) = &billboards {
+        r.draw_billboards_and_shadows(device, queue, enc, t.color, t.depth, c.view, c.proj, w.batches, w.textures, view);
+    }
+    if finishing {
+        r.curve.finish_scene(queue, enc);
+        if plates {
+            r.draw_plates(device, enc, t.color, t.depth, t.size);
+        }
+    }
+}
+
+/// The 2D layer over `color` (`size`, laid out on a `window` one): the screen's
+/// text, then the minimap (`map::mini`: over the names, under the HUD and its
+/// windows), then the HUD, a mercenary's portrait and the map up. The encoder
+/// given back follows `enc`, which may have been submitted.
+#[allow(clippy::too_many_arguments)]
+fn draw_flat(
+    r: &Renderer,
+    play: Option<&crate::play::Play>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut enc: wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    window: (u32, u32),
+    size: (u32, u32),
+) -> wgpu::CommandEncoder {
+    r.draw_text_around(device, &mut enc, color, depth, size, |enc| {
+        if let Some(p) = play {
+            p.map.draw_mini(device, enc, color, depth, window, size);
+        }
+    });
+    if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {
+        // The preview writes the renderer's camera uniform. Submit
+        // the world first so that write cannot change its camera.
+        queue.submit([enc.finish()]);
+        enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mercenary preview") });
+        p.draw_mercenary_portrait(r, device, queue, &mut enc, color, depth, size);
+    }
+    // the map up, over the whole frame (laid out on the window
+    // as the minimap is)
+    if let Some(p) = play {
+        p.map.draw(device, &mut enc, color, depth, window, size);
+    }
+    // and the touch pad over it, while the map is up (`Ui::lifted`)
+    if let Some(range) = r.ui.as_ref().and_then(|u| u.lifted.clone()) {
+        r.draw_ui(device, &mut enc, color, depth, size, range);
+    }
+    enc
+}
+
+/// The world drawn for each of `rig`'s eyes into its target, the left first,
+/// `view` the frame's (its lights, fog and eye). Each eye is submitted before
+/// the next is drawn, whose uniforms are written over its own; `enc` goes with
+/// the first, and the encoder given back follows the last. `particles`: the
+/// frame has the billboards' view. `standing` lies before each as it sees it.
+#[allow(clippy::too_many_arguments)]
+fn draw_eyes(
+    r: &mut Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut enc: wgpu::CommandEncoder,
+    targets: &[WorldTarget; 2],
+    rig: &crate::vr::Rig,
+    view: &View,
+    particles: bool,
+    w: &WorldFrame,
+    standing: &crate::vr::standing::Standing,
+) -> wgpu::CommandEncoder {
+    r.curve.set_through(false);
+    let (proj, both) = rig.cull();
+    for (k, t) in targets.iter().enumerate() {
+        let camera = rig.camera(k);
+        r.set_eye(k as u32, targets.len() as u32, Some(proj * both));
+        let scene = r.curve.scene_target(device, t.size);
+        let into = WorldTarget { color: scene.as_ref().unwrap_or(t.color), ..*t };
+        let view = camera.view_of(view);
+        let to_clip = view.world_to_clip();
+        if let Some(text) = r.text.as_mut() {
+            text.through = to_clip;
+        }
+        draw_world(r, device, queue, &mut enc, &into, &view, particles.then_some(camera), w, true);
+        r.curve.apply(queue, &mut enc, t.color);
+        r.set_overlay(device, queue, view.from_eye(), &standing.rings, w.textures);
+        r.draw_before_eye(device, &mut enc, t.color, t.depth, t.size, &standing.seen(&to_clip, t.size));
+        queue.submit([enc.finish()]);
+        enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("after an eye") });
+    }
+    r.set_eye(0, 1, None);
+    enc
+}
+
+/// The motion controllers between frames: what they press (`vr::hands`) and
+/// where the main one points (`vr::pointer`).
+#[derive(Default)]
+struct VrHands {
+    controls: crate::vr::hands::Controls,
+    steady: crate::vr::pointer::Steady,
+    /// This frame's, for the pad's port.
+    report: crate::input::Report,
+    live: bool,
+    /// Seen, and the headset not gone since: a pad plugged in, though the
+    /// headset's own menu has them for now (the game tells of one pulled out).
+    there: bool,
+    /// The seat's place in the world the last frame drawn (`vr::Rig::base`).
+    base: Option<glam::DMat4>,
+    /// The main hand's place and way from the seat.
+    aim: Option<(glam::Vec3, glam::Vec3)>,
+    /// Pointing at the panel: the pixel, and how far off.
+    on_panel: Option<([f32; 2], f32)>,
+    /// A creature pointed at.
+    over: Option<u32>,
+    /// That creature where the world does not hide it: a tick, a gold beam.
+    lit: Option<u32>,
+    /// In a world with no mouse (`App::pointer_shut`): it points at nothing
+    /// but the update's notice.
+    shut: bool,
+    looked: Option<Instant>,
+    /// How far off the world is solid that way.
+    solid: Option<f32>,
+    /// The trigger's press, whose it is until it is let go.
+    pull: Option<Hold>,
+    /// `EQOA_VR_HANDS`
+    script: Option<crate::vr::hands::Script>,
+}
+
+impl VrHands {
+    /// The controllers and the panel to go by this frame: the headset's
+    /// (`seen`); with it gone, none once, or as long as anything of theirs is
+    /// still held, so that all of it is let go; then nothing to do.
+    fn given(&mut self, seen: Option<(crate::vr::hands::Hands, Option<crate::vr::pointer::Board>)>) -> Option<(crate::vr::hands::Hands, Option<crate::vr::pointer::Board>)> {
+        let idle = !self.live && !self.there && self.pull.is_none() && self.aim.is_none();
+        self.there &= seen.is_some();
+        seen.or((!idle).then(Default::default))
+    }
+
+    /// A frame's controllers: what goes on the pad's port, and where the main
+    /// hand points; all of it nothing without them.
+    fn take(&mut self, now: i64, hands: &crate::vr::hands::Hands, main: crate::vr::hands::Main, place: crate::vr::hands::Place) -> crate::vr::hands::Out {
+        use crate::vr::hands::Main;
+        let out = self.controls.frame(now, hands, main, place);
+        self.report = out.report;
+        self.live = hands.live && main != Main::Off;
+        self.there = self.live || (self.there && main != Main::Off);
+        let aim = hands.hand[(main != Main::Left) as usize].aim.filter(|_| self.live);
+        let turn = self.steady.frame(aim.map(|a| a.1));
+        self.aim = aim.zip(turn).map(|((at, _), turn)| (at, turn * glam::Vec3::NEG_Z));
+        out
+    }
+}
+
+/// What a press of the trigger holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    /// the screens' before the world, and the update's question
+    Host,
+    Map,
+    Hud,
+    Chat,
+    Gem,
+    /// a click, where it came down
+    Click([f32; 2]),
+    /// the world's (done as it came down), or nothing's
+    Done,
+}
+
+/// How far the pointer may slide between a press and its let-go for it to be
+/// a click, in the panel's pixels: a trigger's pull moves the hand.
+const VR_CLICK_SLIDE: f32 = 36.0;
+/// Whether the pointer on the panel is the game's there: on the update's
+/// notice (`offer`), or on what else of the game's it is (`ui`), or with a
+/// press held (`pull`); in a world with no mouse (`shut`) the notice's alone.
+fn vr_takes(shut: bool, pull: Option<Hold>, offer: bool, ui: bool) -> bool {
+    offer || if shut { pull == Some(Hold::Host) } else { ui || !matches!(pull, None | Some(Hold::Done)) }
+}
+
+/// Whether what is `solid` along the beam hides a creature `there` along it,
+/// `body` big: clearly nearer, and not its own body, which is solid too.
+fn vr_hidden(there: f32, body: f32, solid: Option<f32>) -> bool {
+    solid.is_some_and(|s| s + body.max(2.0) < there)
+}
+
+/// How often a creature is looked for along the beam: the search goes over
+/// every body in view.
+const VR_LOOK_MS: u128 = 50;
+/// How far the beam reaches with nothing in its way, in metres.
+const VR_BEAM_FAR: f32 = 60.0;
+
 /// A surface and device made before the event loop: a browser's, where the
 /// adapter is the canvas's own (WebGL2) and asking for it is asynchronous.
 /// `attrs` puts the window on the same canvas.
@@ -2258,6 +2513,12 @@ struct Gfx {
     /// The last offscreen frame's submission, waited for before the next is
     /// sent (one frame in flight, as a swap chain keeps it).
     in_flight: Option<wgpu::SubmissionIndex>,
+    /// The two eyes' pictures, while the world is drawn for two (`vr`).
+    pair: Option<crate::vr::pair::Pair>,
+    /// The 2D layer's panel before them, and whether the last frame's 2D layer
+    /// was laid out on it (`hud_size`).
+    panel: Option<crate::vr::panel::Panel>,
+    on_panel: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -2335,6 +2596,31 @@ fn title(name: Option<&str>) -> String {
 }
 
 impl Gfx {
+    /// What the 2D layer is laid out on: the frame, or for two eyes the panel
+    /// before them (`vr::panel`).
+    fn hud_size(&self) -> (u32, u32) {
+        if self.on_panel { crate::vr::panel::SIZE } else { (self.config.width, self.config.height) }
+    }
+
+    /// A point of the window on what the 2D layer is laid out on: its corners
+    /// are the panel's.
+    fn on_hud(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        if !self.on_panel {
+            return (x, y);
+        }
+        let (w, h) = self.hud_size();
+        (x * w as f64 / self.config.width.max(1) as f64, y * h as f64 / self.config.height.max(1) as f64)
+    }
+
+    /// `on_hud` undone.
+    fn from_hud(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        if !self.on_panel {
+            return (x, y);
+        }
+        let (w, h) = self.hud_size();
+        (x * self.config.width as f64 / w as f64, y * self.config.height as f64 / h as f64)
+    }
+
     /// The window's new size (`Resized`), for the next frame drawn to take
     /// (`apply_size`) rather than at once: configuring the surface sizes a
     /// page's canvas, which clears it, and a browser says the canvas was
@@ -2411,7 +2697,8 @@ impl Gfx {
         if self.surface.is_none() || self.present_modes.is_empty() {
             return;
         }
-        let vsync = crate::settings::vsync();
+        // (a headset paces the loop: the window's copy never waits)
+        let vsync = crate::settings::vsync() && !crate::vr::headset::showing();
         let want = present_mode(&self.present_modes, vsync);
         if self.config.present_mode != want {
             self.config.present_mode = want;
@@ -2935,6 +3222,8 @@ struct App {
     /// and its reads, put in place of the world drawn once they are in.
     swapping: Option<(String, crate::stream::Arrival)>,
     clock: Instant,
+    /// The headset (`vr::headset`), let go before the device it draws with.
+    headset: Option<crate::vr::headset::Headset>,
     gfx: Option<Gfx>,
     /// Made before the loop (a browser's), taken when it resumes.
     pending: Option<PendingGfx>,
@@ -2989,6 +3278,12 @@ struct App {
     /// The left stick held past the walk's run threshold once past it
     /// (`input::RunHold`).
     run_hold: crate::input::RunHold,
+    /// The headset's Snap Turn (`vr::snap`).
+    snap: crate::vr::snap::Snap,
+    /// Whether it took this frame's turning.
+    snapping: bool,
+    /// The headset's motion controllers (`vr_hands`).
+    hands: VrHands,
     /// the window's coming to the front, said in the log once (`arrival`),
     /// and the controllers' buttons the last frame read (its first press)
     arrival: crate::arrival::Arrival,
@@ -3183,6 +3478,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         entering: None,
         swapping: None,
         clock: Instant::now(),
+        headset: None,
         gfx: None,
         pending,
         display,
@@ -3211,6 +3507,9 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         macro_run: Default::default(),
         macro_frame: false,
         run_hold: Default::default(),
+        snap: Default::default(),
+        snapping: false,
+        hands: VrHands { script: crate::vr::hands::Script::from_env(), ..Default::default() },
         arrival: Default::default(),
         stall: Default::default(),
         pad_down: 0,
@@ -3703,7 +4002,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_click(&mut self) -> bool {
         let Some(g) = &self.gfx else { return false };
-        let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+        let p = render::ui::frame_from_window(g.hud_size(), [self.cursor.0 as f32, self.cursor.1 as f32]);
         let Some(cues) = crate::update::offer_click(p, self.clock.elapsed().as_millis() as i64) else { return false };
         self.ui_cues(cues);
         true
@@ -3714,7 +4013,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn on_offer(&self) -> bool {
         let Some(g) = &self.gfx else { return false };
-        let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+        let p = render::ui::frame_from_window(g.hud_size(), [self.cursor.0 as f32, self.cursor.1 as f32]);
         crate::update::offer_part(p).is_some()
     }
 
@@ -3723,7 +4022,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn offer_drag(&mut self) -> bool {
         let Some(g) = &self.gfx else { return false };
-        let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+        let p = render::ui::frame_from_window(g.hud_size(), [self.cursor.0 as f32, self.cursor.1 as f32]);
         crate::update::offer_drag(p, self.clock.elapsed().as_millis() as i64)
     }
 
@@ -3879,6 +4178,11 @@ impl App {
             report.merge(&self.touch.report());
             connected = true;
         }
+        // the headset's motion controllers, laid out by `vr::hands`
+        if self.hands.there {
+            report.merge(&self.hands.report);
+            connected = true;
+        }
         // the player's macros (`macros`, the client's): the pad as they and
         // every source set it (PCSX2's), the game's frames their clock;
         // none while a page waits for a key, a button or a trigger
@@ -3939,10 +4243,243 @@ impl App {
         }
     }
 
+    /// The motion controllers' frame: their buttons for the pad's port, the
+    /// client's keys they press, and the main hand's pointer. On the panel it
+    /// is a mouse there; past it, it points into the world itself. Before the
+    /// game reads its input.
+    /// Its mouse's events go to `handle_window_event`: after
+    /// `window_event` the headset's frame, begun already, is ended.
+    fn vr_hands(&mut self, el: &ActiveEventLoop) {
+        use crate::vr::hands::{Place, Pull};
+        let now = self.clock.elapsed().as_millis() as i64;
+        let script = self.hands.script.as_ref().map(|s| s.at(now));
+        let seen = match (self.headset.as_ref(), script) {
+            (Some(h), s) => Some((s.unwrap_or_else(|| h.hands()), h.board())),
+            // `EQOA_STEREO`'s eyes, with the hands played by script
+            (None, Some(s)) if crate::vr::on() => Some((s, self.gfx.as_ref().filter(|g| g.on_panel).map(|_| crate::vr::pointer::Board::panel()))),
+            _ => None,
+        };
+        let Some((hands, board)) = self.hands.given(seen) else { return };
+        let main = crate::settings::client().vr_hand;
+        let place = match self.play.as_mut() {
+            _ if self.host.is_some() => Place::Window,
+            None => Place::Window,
+            Some(p) if p.map.open => Place::Map,
+            Some(p) if p.mode == 30 => Place::Quick,
+            Some(p) => if p.in_the_world() { Place::Play } else { Place::Window },
+        };
+        let out = self.hands.take(now, &hands, main, place);
+        if self.hands.live {
+            self.touch.hide();
+        }
+        if out.recentre && let Some(h) = self.headset.as_mut() {
+            h.recentre();
+        }
+        let aiming = self.play.as_ref().is_some_and(|p| p.aiming());
+        // (a jump is nothing on a server that offers none, `Play::jump_key`;
+        // under the manual camera its key is not the jump's)
+        for id in out.rows.into_iter().filter(|id| *id != "jump" || !aiming) {
+            if let Some(row) = crate::binds::row_named(id) {
+                self.pad_rows(el, &[(row, true), (row, false)]);
+            }
+        }
+        self.vr_point(el, board, out.pull == Some(Pull::Pulled));
+        match out.pull {
+            Some(Pull::Pulled) => self.vr_pull(el),
+            Some(Pull::LetGo) => self.vr_let_go(el),
+            Some(Pull::Taken) => self.vr_taken(el),
+            None => {}
+        }
+    }
+
+    /// Where the main hand points: a pixel of the panel where the game has
+    /// something (all of it with a window up), else a creature.
+    /// Looked for `VR_LOOK_MS` apart, and as the trigger is pulled (`now`).
+    fn vr_point(&mut self, el: &ActiveEventLoop, board: Option<crate::vr::pointer::Board>, now: bool) {
+        let was = (self.hands.on_panel.is_some(), self.hands.over, self.hands.lit);
+        let hit = self.hands.aim.zip(board).and_then(|((from, dir), b)| b.hit(from, dir));
+        let shut = self.play.is_some() && crate::settings::qol::off(crate::settings::qol::NO_MOUSE);
+        self.hands.shut = shut;
+        self.hands.on_panel = hit.filter(|(at, _)| vr_takes(shut, self.hands.pull, self.vr_on_offer(*at), !shut && self.vr_ui_at(*at)));
+        (self.hands.over, self.hands.lit) = (None, None);
+        if let Some((at, _)) = self.hands.on_panel {
+            if let Some((g, x)) = self.gfx.as_ref().map(|g| (g.window.id(), g.from_hud((at[0] as f64, at[1] as f64)))) {
+                self.handle_window_event(el, g, WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: x.into() });
+            }
+            return;
+        }
+        if was.0 && let Some(p) = self.play.as_mut() {
+            p.spell_hover(None, (1, 1));
+            p.map.mini_hover(None);
+            p.pointer = None;
+        }
+        let ray = self.hands.aim.zip(self.hands.base).map(|((from, dir), base)| crate::vr::pointer::Ray::of(base, from, dir));
+        let playing = !shut && self.host.is_none() && self.play.as_mut().is_some_and(|p| p.in_the_world());
+        if let (Some(ray), Some(p), true) = (ray, self.play.as_ref(), playing) {
+            if now || self.hands.looked.is_none_or(|t| t.elapsed().as_millis() >= VR_LOOK_MS) {
+                self.hands.looked = Some(Instant::now());
+                self.hands.over = p.creature_pointed_at(ray.sight());
+            } else {
+                self.hands.over = was.1;
+            }
+            self.hands.lit = self.hands.over.filter(|&id| {
+                let there = p.actor_pos(id).map(|c| (glam::Vec3::from(c).as_dvec3() - ray.from).dot(ray.dir) as f32);
+                !there.is_some_and(|t| vr_hidden(t, p.body_size(id), self.hands.solid))
+            });
+        }
+        // a tick in the hand as it comes onto a creature
+        if self.hands.lit.is_some() && self.hands.lit != was.2 && let Some(h) = &self.headset {
+            h.shake(0.15, 12);
+        }
+    }
+
+    /// Whether the panel's pixel `at` is on the update's notice (none in a
+    /// page).
+    fn vr_on_offer(&self, at: [f32; 2]) -> bool {
+        self.gfx.as_ref().is_some_and(|g| crate::update::offer_part(render::ui::frame_from_window(g.hud_size(), at)).is_some())
+    }
+
+    /// Whether the panel's pixel `at` is the game's and not a gap the world
+    /// shows through.
+    fn vr_ui_at(&mut self, at: [f32; 2]) -> bool {
+        let Some(size) = self.gfx.as_ref().map(|g| g.hud_size()) else { return false };
+        if self.host.is_some() {
+            return true;
+        }
+        let Some(p) = self.play.as_mut() else { return true };
+        if !p.mouse_binds_at((at[0] as f64, at[1] as f64), size) {
+            return true;
+        }
+        let f = render::ui::frame_from_window(size, at);
+        !crate::hideui::hidden()
+            && crate::hudlayout::drawn_all().iter().any(|(piece, r)| !piece.clicks_through() && (r[0]..=r[2]).contains(&f[0]) && (r[1]..=r[3]).contains(&f[1]))
+    }
+
+    /// The trigger pulled: a press where the pointer is, as the mouse's left
+    /// button there but for its gestures (the look, the run), which are the
+    /// sticks'; on a creature, it targeted, and the one targeted talked to
+    /// or its corpse opened.
+    fn vr_pull(&mut self, el: &ActiveEventLoop) {
+        let Some(at) = self.hands.on_panel.map(|h| h.0) else {
+            self.hands.pull = Some(Hold::Done);
+            let over = self.hands.over;
+            if crate::input::trace() {
+                crate::say(&format!("[vr] the world pointed at: {over:?}"));
+            }
+            if let (Some(p), Some(id)) = (self.play.as_mut(), over) {
+                p.click(Some(id), id == p.target);
+                if let Some(h) = &self.headset {
+                    h.shake(0.4, 25);
+                }
+            }
+            return;
+        };
+        if self.host.is_some() || self.vr_on_offer(at) {
+            self.hands.pull = Some(Hold::Host);
+            self.vr_button(el, ElementState::Pressed);
+            return;
+        }
+        // a finger's: no keyboard at hand, so an edit box shows the game's own
+        crate::editbox::screen_touched();
+        let chat = self.play.as_ref().is_some_and(|p| !p.map.open) && {
+            let hud = match (self.play.as_mut(), self.gfx.as_ref()) {
+                (Some(p), Some(g)) => p.hud_press(at, g.hud_size()),
+                _ => false,
+            };
+            if hud {
+                self.hands.pull = Some(Hold::Hud);
+                return;
+            }
+            self.chat_button(true, true)
+        };
+        let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return };
+        self.hands.pull = Some(if p.map.open {
+            p.map.mouse_button(false, true, at);
+            Hold::Map
+        } else if chat {
+            Hold::Chat
+        } else if p.spell_gem_press(at, g.hud_size(), p.session.now()) {
+            Hold::Gem
+        } else {
+            Hold::Click(at)
+        });
+    }
+
+    /// The trigger let go: what its press began ended.
+    fn vr_let_go(&mut self, el: &ActiveEventLoop) {
+        let Some(pull) = self.hands.pull.take() else { return };
+        let at = [self.cursor.0 as f32, self.cursor.1 as f32];
+        let view = self.last_view;
+        if crate::input::trace() {
+            crate::say(&format!("[vr] let go at {at:.0?}: {pull:?}"));
+        }
+        match pull {
+            Hold::Done => {}
+            Hold::Host => self.vr_button(el, ElementState::Released),
+            Hold::Chat => {
+                self.chat_button(true, false);
+                // (its click is a mouse's: the chat line it opened is typed on
+                // the game's own keys here)
+                if let Some(p) = self.play.as_mut() {
+                    p.keyboard = false;
+                }
+            }
+            Hold::Click(from) => {
+                if (from[0] - at[0]).hypot(from[1] - at[1]) <= VR_CLICK_SLIDE {
+                    self.vr_click(from);
+                }
+            }
+            Hold::Map | Hold::Hud | Hold::Gem => {
+                let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return };
+                let click = match pull {
+                    Hold::Map => p.map.mouse_button(false, false, at).map(|c| c.at()),
+                    Hold::Gem if !p.spell_gem_release(at, g.hud_size(), p.session.now(), view) => Some((at[0] as f64, at[1] as f64)),
+                    Hold::Hud => {
+                        p.hud_release();
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some((x, y)) = click {
+                    self.vr_click([x as f32, y as f32]);
+                }
+            }
+        }
+    }
+
+    /// The controllers gone with the trigger held: what its press held let go
+    /// of as when the mouse's pointer leaves the window, and nothing clicked.
+    fn vr_taken(&mut self, el: &ActiveEventLoop) {
+        let Some(hold) = self.hands.pull.take() else { return };
+        if crate::input::trace() {
+            crate::say(&format!("[vr] taken away: {hold:?}"));
+        }
+        if let Some(id) = self.gfx.as_ref().map(|g| g.window.id()).filter(|_| hold != Hold::Done) {
+            self.handle_window_event(el, id, WindowEvent::CursorLeft { device_id: winit::event::DeviceId::dummy() });
+        }
+    }
+
+    /// A click on the panel: the windows' and the HUD's alone, never a
+    /// creature's behind it (`click`).
+    fn vr_click(&mut self, at: [f32; 2]) {
+        let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return };
+        p.point(crate::mouse::Click::Target(at[0] as f64, at[1] as f64), g.hud_size(), true);
+        if let Some(h) = &self.headset {
+            h.shake(0.25, 15);
+        }
+    }
+
+    fn vr_button(&mut self, el: &ActiveEventLoop, state: ElementState) {
+        if let Some(id) = self.gfx.as_ref().map(|g| g.window.id()) {
+            self.handle_window_event(el, id, WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button: MouseButton::Left });
+        }
+    }
+
     /// The sticks `UpdateControls` reads: the keyboard's (`controls`), the
     /// pad's and the mouse's drag (`Mouse::look`, which moves an orbiting
     /// camera itself), axis by axis the one further from rest.
     fn sticks(&mut self) -> [f32; 4] {
+        self.snapping = false;
         if self.play.as_ref().is_some_and(|p| p.cutscene.active()) {
             self.mouse.discard();
             self.touch.take_look();
@@ -3966,7 +4503,25 @@ impl App {
         let free = !dead && self.play.as_ref().is_none_or(|p| p.look_free());
         let aim = !dead && self.play.as_ref().is_some_and(|p| p.aiming());
         let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
-        let pad = self.console.sticks();
+        let mut pad = self.console.sticks();
+        if let Some(w) = &self.walker {
+            pad[0] = crate::mouse::pad_turn(pad[0], crate::vr::on(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
+        }
+        // Snap Turn, for two eyes: the stick's and the keys' push to the side
+        // (Home's and End's too, the follow orbit's) taken here, and turned a
+        // step at a time below; smooth while aiming and in Freecam
+        let step = crate::settings::client().snap_turn;
+        let snaps = step != 0 && free && !crate::freecam::on() && crate::vr::on();
+        let snap = if snaps {
+            let k = self.game_keys();
+            let ends = if self.walker.as_ref().is_some_and(|w| w.cam.camera_mode == 3) { k[6] - k[7] } else { 0.0 };
+            let x = [a[0], pad[0], ends].into_iter().fold(0.0, |m: f32, v| if v.abs() > m.abs() { v } else { m });
+            (a[0], pad[0]) = (0.0, 0.0);
+            self.snap.frame(x, step, self.macro_frame)
+        } else {
+            0
+        };
+        self.snapping = snaps;
         // Freecam (`freecam`): Page Up and Page Down straight up and
         // down, Shift slower
         let freecam = crate::freecam::on();
@@ -3999,7 +4554,12 @@ impl App {
                 // the looks turn the walk as the last console frame left it
                 // (`Walker::rewind`), so the frame's walk steps on from them
                 w.rewind();
-                (self.mouse.look(w, inverted, self.frame_s), crate::mouse::look(w, tx, ty, pinch, inverted, self.frame_s))
+                let looks = (self.mouse.look(w, inverted, self.frame_s), crate::mouse::look(w, tx, ty, pinch, inverted, self.frame_s));
+                if snap != 0 {
+                    let angle = crate::vr::snap::angle(step);
+                    crate::mouse::turn_right(&mut w.cam, if snap > 0 { angle } else { -angle }, inverted);
+                }
+                looks
             }
             // the manual camera (L1 or R1 held): the mouse's and a finger's
             // drags look with it (the client's, `mouse::aim`); the wheel is
@@ -4114,7 +4674,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 if crate::update::offer_shown() {
                     if let WindowEvent::CursorMoved { position, .. } = event {
-                        self.cursor = (position.x, position.y);
+                        self.cursor = self.gfx.as_ref().map_or((position.x, position.y), |g| g.on_hud((position.x, position.y)));
                         self.offer_drag();
                     } else if matches!(event, WindowEvent::MouseInput { button: MouseButton::Left, .. } | WindowEvent::MouseWheel { .. }) && self.on_offer() {
                         return false;
@@ -4344,7 +4904,7 @@ impl App {
     /// `EQOA_TOUCHES`' events due by now (ms on `clock`), as the window's.
     fn play_touches(&mut self) {
         let now = self.clock.elapsed().as_millis() as i64;
-        let size = self.gfx.as_ref().map_or((1, 1), |g| (g.config.width, g.config.height));
+        let size = self.gfx.as_ref().map_or((1, 1), |g| g.hud_size());
         while self.touch_script.first().is_some_and(|e| e.0 <= now) {
             let (_, id, phase, at) = self.touch_script.remove(0);
             eprintln!("touch: {phase:?} {id} at ({:.0}, {:.0}), {now} ms", at[0], at[1]);
@@ -4357,7 +4917,7 @@ impl App {
     /// the last frame's view), and with a double or right click talked to.
     fn click(&mut self, c: crate::mouse::Click, finger: bool) {
         let (Some(p), Some(g), Some(vp)) = (self.play.as_mut(), self.gfx.as_ref(), self.last_view) else { return };
-        let size = (g.config.width, g.config.height);
+        let size = g.hud_size();
         if !finger && matches!(c, crate::mouse::Click::Right(..)) && p.spell_gem_right(c.at(), size, vp) {
             return;
         }
@@ -4384,7 +4944,7 @@ impl App {
         let idle = self.mouse.idle();
         let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return false };
         if down {
-            return p.chat_press(self.cursor, (g.config.width, g.config.height), left && idle);
+            return p.chat_press(self.cursor, g.hud_size(), left && idle);
         }
         if !left {
             return p.chat_dragging();
@@ -4445,7 +5005,7 @@ impl App {
     fn mouse_use(&mut self, name: &str) -> crate::binds::MouseUse {
         let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) else { return crate::binds::MouseUse::Mouse };
         let capturing = p.capturing().is_some();
-        let on_world = self.host.is_none() && self.walker.is_some() && p.mouse_binds_at(self.cursor, (g.config.width, g.config.height));
+        let on_world = self.host.is_none() && self.walker.is_some() && p.mouse_binds_at(self.cursor, g.hud_size());
         let mods = self.mods;
         crate::settings::with_binds(|b| crate::binds::mouse_use(name, capturing, on_world, mods, b, crate::binds::pc_shortcuts()))
     }
@@ -4562,7 +5122,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        self.gfx = Some(Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
+        self.gfx = Some(Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, pair: None, panel: None, on_panel: false, device, queue, config, depth, renderer, models: Vec::new(), title: "EQOA".into(), present_modes: Vec::new(), resized: false, whole: None, surface_state: crate::surface::State::Ready, surface_retry: None, remade: false, instance: self.instance.clone() });
         // before the world there is nothing to load: the pregame draws
         if self.host.is_some() {
             if let Some(g) = &self.gfx {
@@ -4589,6 +5149,10 @@ impl App {
         }
         if !crate::gpulost::lost() || self.gfx.is_none() {
             return true;
+        }
+        // the headset's session is the lost device's: let go before it
+        if self.headset.take().is_some() {
+            crate::say("VR: the graphics device was lost: the game goes on on the screen");
         }
         // Android, in the back: no window to make a device's surface on until
         // `resumed`, and nothing drawn until then
@@ -4789,7 +5353,7 @@ impl App {
         }
         let depth = render::depth_view(&device, config.width, config.height);
         let offscreen = surface.is_none().then(|| offscreen_target(&device, &config));
-        let mut g = Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
+        let mut g = Gfx { window, pc_cursor: None, surface, offscreen, in_flight: None, pair: None, panel: None, on_panel: false, device, queue, config, depth, renderer, models: Vec::new(), title, present_modes, resized: true, whole, surface_state: crate::surface::State::Configure, surface_retry: None, remade: false, instance: self.instance.clone() };
         // the character and the sky in their places (`load`'s order)
         if self.walker.is_some() {
             self.body_at = usize::MAX;
@@ -4858,6 +5422,10 @@ impl App {
             report.merge(&self.touch.report());
             connected = true;
         }
+        if self.hands.there {
+            report.merge(&self.hands.report);
+            connected = true;
+        }
         let keys = self.console.poll(report, connected, motors, false);
         let Some(h) = self.host.as_mut() else { return };
         for (k, down) in keys {
@@ -4898,8 +5466,10 @@ impl App {
             self.sound = crate::sound::make(std::path::Path::new(&crate::disc_path(None)));
         }
         let now = self.clock.elapsed().as_millis() as i64;
+        let vr = self.headset.as_ref().is_some_and(|h| h.begun());
         let Some(g) = &mut self.gfx else { return };
         let Some(host) = self.host.as_mut() else { return };
+        g.on_panel = false;
         let size = (g.config.width, g.config.height);
         let done = host.frame(&mut g.renderer, &g.device, &g.queue, g.config.format, size, now, game_frame, self.sound.as_mut());
         // the touch screen's pad over them (shown from the first touch; on a
@@ -4919,20 +5489,26 @@ impl App {
             crate::update::offer_draw(vui, &mut r, now);
             // and Show FPS's count in the corner (`fpsmeter`)
             crate::fpsmeter::draw(&mut r);
+            if let Some((at, _)) = self.hands.on_panel {
+                crate::vr::pointer::draw(&mut r, render::ui::frame_from_window(size, at), self.hands.pull.is_some());
+            }
         }
         g.set_title(title(None));
         let covered = self.covered_script.iter().any(|&(a, b)| (a..b).contains(&now)) || page_hidden() || crate::gpulost::lost();
         let frame = match g.acquire(covered) {
             Ok(f) => f,
+            // covered: the headset's frame is drawn all the same
+            Err(_) if vr && !crate::gpulost::lost() => None,
             Err(_) => {
                 self.hidden_until = hidden_gap();
                 return;
             }
         };
         self.hidden_until = None;
-        let target = match (&frame, &g.offscreen) {
-            (Some(f), _) => f.texture.create_view(&Default::default()),
-            (None, Some(t)) => t.create_view(&Default::default()),
+        let window = window_view(&frame, &g.offscreen);
+        let target = match (self.headset.as_mut().filter(|_| vr), &window) {
+            (Some(h), _) => h.picture(&g.device, size),
+            (None, Some(w)) => w.clone(),
             (None, None) => return,
         };
         let mut enc = g.device.create_command_encoder(&Default::default());
@@ -4973,7 +5549,13 @@ impl App {
             _ => g.renderer.draw_text(&g.device, &mut enc, &f.color, &f.depth, f.size),
         }
         g.renderer.scale.resolve(&mut enc, &target);
+        if let Some(h) = self.headset.as_mut().filter(|_| vr) {
+            h.show_picture(&g.device, &mut enc, window.as_ref().map(|w| (w, size)));
+        }
         g.queue.submit([enc.finish()]);
+        if let Some(h) = self.headset.as_mut() {
+            h.end();
+        }
         shoot(&mut self.shots, g, now, &host.pre.describe());
         match frame {
             Some(f) => g.queue.present(f),
@@ -5038,6 +5620,7 @@ impl App {
             if let Some(t) = g.renderer.text.as_mut() {
                 t.labels.clear();
                 t.plates.clear();
+                t.standing.clear();
             }
             g.renderer.strips.clear();
             g.renderer.set_decor(Default::default());
@@ -6004,6 +6587,16 @@ impl App {
                     crate::hideui::toggle();
                     return;
                 }
+                // . : where the player looks made ahead in the headset
+                // (`vr::headset::Headset::recentre`), in play and the manual
+                // camera; nothing without one
+                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.as_str() == "." && !event.repeat && self.headset.is_some() => {
+                    if let Some(h) = self.headset.as_mut() {
+                        h.recentre();
+                        crate::say("VR: recentred");
+                    }
+                    return;
+                }
                 // N: Extended's Minimap turned, kept (the client's own,
                 // `map::mini`; free in the game's keyboard table), in play and
                 // the manual camera, with the Map on (off, N is nothing)
@@ -6330,14 +6923,31 @@ impl ApplicationHandler for App {
         // `EQOA_OFFSCREEN=WxH`: drawn on the adapter the environment names
         // into a texture of that size, never presented. A GPU with no display
         // to present on (an X server without DRI3) measures as it plays.
-        if let Some((w, h)) = std::env::var("EQOA_OFFSCREEN").ok().and_then(|v| {
+        let offscreen = std::env::var("EQOA_OFFSCREEN").ok().and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
-        }) {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-            // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) names one too
-            let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
-            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).expect("adapter");
+        });
+        // VR Headset, or `EQOA_VR=1`: the device made on the headset's card, outside the
+        // choice of API below and its markers (`gpustart`); where it fails,
+        // the start goes on as without it
+        let mut vr_device = None;
+        let mut vr_start = None;
+        if let Some(o) = crate::vr::headset::open(&self.display, if offscreen.is_none() { Some(&window) } else { None }) {
+            self.headset = Some(o.headset);
+            vr_device = Some((o.device, o.queue));
+            vr_start = Some((o.instance, o.surface, o.adapter));
+        }
+        if let Some((w, h)) = offscreen {
+            let (instance, adapter) = match vr_start {
+                Some((instance, _, adapter)) => (instance, adapter),
+                None => {
+                    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+                    // `WGPU_POWER_PREF` (`high`: a laptop's gaming card) names one too
+                    let power_preference = wgpu::PowerPreference::from_env().unwrap_or_default();
+                    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, ..Default::default() })).expect("adapter");
+                    (instance, adapter)
+                }
+            };
             let info = adapter.get_info();
             eprintln!("offscreen {w}x{h} on {:?}", info.name);
             crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
@@ -6348,7 +6958,7 @@ impl ApplicationHandler for App {
             render::rt::set_wanted(crate::settings::client().ray_tracing);
             render::rt::set_gi(traced_gi());
             render::rt::set_reflect(traced_reflect());
-            let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
+            let (device, queue) = vr_device.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
             let ps2_sums = render::fog16::supported(&adapter);
             self.instance = Some(instance);
             let config = wgpu::SurfaceConfiguration {
@@ -6368,9 +6978,9 @@ impl ApplicationHandler for App {
         // each step in the log, and a start that dies in the driver tries
         // the platform's other API next time (`gpustart`)
         #[cfg(not(target_arch = "wasm32"))]
-        let mut start = crate::gpustart::Start::begin();
+        let mut start = vr_start.is_none().then(crate::gpustart::Start::begin);
         #[cfg(not(target_arch = "wasm32"))]
-        let tries = crate::gpustart::candidates(start.backends, cfg!(windows), crate::gpustart::under_wine());
+        let tries = start.as_ref().map_or_else(Vec::new, |s| crate::gpustart::candidates(s.backends, cfg!(windows), crate::gpustart::under_wine()));
         #[cfg(target_arch = "wasm32")]
         let tries: [Option<wgpu::Backends>; 1] = [None];
         // with two cards (a laptop's built-in graphics and its gaming card)
@@ -6383,7 +6993,7 @@ impl ApplicationHandler for App {
         } else {
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance)
         };
-        let mut got = None;
+        let mut got = vr_start.and_then(|(instance, surface, adapter)| Some((instance, surface?, adapter)));
         let mut why = String::new();
         for (k, &backends) in tries.iter().enumerate() {
             let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(self.display.clone()));
@@ -6413,8 +7023,10 @@ impl ApplicationHandler for App {
                 Ok(adapter) => {
                     // not the one chosen: that one gave none here
                     #[cfg(not(target_arch = "wasm32"))]
-                    if k > 0 {
-                        start.no_adapter(backends);
+                    if k > 0
+                        && let Some(s) = start.as_mut()
+                    {
+                        s.no_adapter(backends);
                     }
                     #[cfg(target_arch = "wasm32")]
                     let _ = k;
@@ -6451,7 +7063,7 @@ impl ApplicationHandler for App {
         render::rt::set_wanted(crate::settings::client().ray_tracing);
         render::rt::set_gi(traced_gi());
         render::rt::set_reflect(traced_reflect());
-        let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device");
+        let (device, queue) = vr_device.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
         let size = window.inner_size();
         // a surface not ready yet offers no configuration (an Android
         // emulator's): the GS's format, made again and configured by the
@@ -6472,6 +7084,11 @@ impl ApplicationHandler for App {
         });
         // The bytes go out as the GS's do: no sRGB encode (render::TARGET_FORMAT).
         config.format = config.format.remove_srgb_suffix();
+        // the headset's eyes are drawn by the same pipelines: their format
+        // (`vr::headset::open` saw that the window takes it)
+        if self.headset.is_some() {
+            config.format = render::TARGET_FORMAT;
+        }
         // VSync (the Extended page): on, Fifo, a frame shown only at the
         // display's refresh; `AutoVsync` took FifoRelaxed where the surface
         // has it, which shows a late frame at once and tore (F3
@@ -6498,7 +7115,7 @@ impl ApplicationHandler for App {
         // done once `attach` has made the pipelines
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.gpu_start = Some(start);
+            self.gpu_start = start;
         }
         let ps2_sums = render::fog16::supported(&adapter);
         self.attach(window, Some(surface), config, device, queue, ps2_sums);
@@ -6561,6 +7178,9 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::multibox::leave();
+        if let Some(h) = self.headset.take() {
+            h.quit();
+        }
     }
 
     /// The mouse's own motion: the look while it holds the pointer.
@@ -6590,14 +7210,43 @@ impl ApplicationHandler for App {
         let what = crate::stall::event_name(&event);
         self.stall.enter(Instant::now());
         self.handle_window_event(el, id, event);
+        // the headset's frame ended wherever this one stopped
+        if let Some(h) = self.headset.as_mut() {
+            h.end();
+        }
         self.stall.leave(what, Instant::now());
     }
 }
 
 impl App {
+    /// The headset's turn of the loop: its events, and while it draws the
+    /// next frame at once, whatever the window's focus, cover or Frame Rate
+    /// (the frame's own begin waits for the headset). Whether it drew.
+    fn headset_turn(&mut self, el: &ActiveEventLoop) -> bool {
+        let Some(h) = self.headset.as_mut() else { return false };
+        if el.exiting() {
+            return false;
+        }
+        let on = h.poll();
+        if on.is_none() {
+            self.headset = None;
+        }
+        let id = self.gfx.as_ref().map(|g| g.window.id());
+        if let (Some(true), Some(id)) = (on, id) {
+            el.set_control_flow(winit::event_loop::ControlFlow::Poll);
+            self.window_event(el, id, WindowEvent::RedrawRequested);
+            return true;
+        }
+        el.set_control_flow(winit::event_loop::ControlFlow::Wait);
+        false
+    }
+
     /// `about_to_wait`: the loop's turn, between its events and its wait.
     fn turn(&mut self, _el: &ActiveEventLoop) {
         self.winplace.flush(false);
+        if self.headset_turn(_el) {
+            return;
+        }
         // Android: what the activity handed over; and while the activity is
         // paused or has no surface winit asks for no frame, so the game's
         // come from here, at the covered window's pace (`HIDDEN_GAP`)
@@ -6972,7 +7621,7 @@ impl App {
                 Key::Named(NamedKey::ArrowRight) => Some(HistoryKey::PageDown),
                 _ => None,
             };
-            let size = self.gfx.as_ref().map_or((640, 480), |g| (g.config.width, g.config.height));
+            let size = self.gfx.as_ref().map_or((640, 480), |g| g.hud_size());
             if shortcut.is_some_and(|key| p.chat_history_shortcut(key, size)) {
                 self.keys_edge.hold_back(name);
                 return;
@@ -7127,8 +7776,9 @@ impl App {
                     T::Ended => crate::touch::Phase::Ended,
                     T::Cancelled => crate::touch::Phase::Cancelled,
                 };
-                let size = self.gfx.as_ref().map_or((1, 1), |g| (g.config.width, g.config.height));
-                self.finger(t.id, phase, [t.location.x as f32, t.location.y as f32], size);
+                let size = self.gfx.as_ref().map_or((1, 1), |g| g.hud_size());
+                let (x, y) = self.gfx.as_ref().map_or((t.location.x, t.location.y), |g| g.on_hud((t.location.x, t.location.y)));
+                self.finger(t.id, phase, [x as f32, y as f32], size);
             }
             // The update's notice (`update`): a press on it (it takes no
             // key), and the wheel over it; the rest, off it, go on to the
@@ -7144,7 +7794,7 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
                 let Some(g) = &self.gfx else { return };
-                let p = render::ui::frame_from_window((g.config.width, g.config.height), [self.cursor.0 as f32, self.cursor.1 as f32]);
+                let p = render::ui::frame_from_window(g.hud_size(), [self.cursor.0 as f32, self.cursor.1 as f32]);
                 crate::update::offer_wheel(p, lines, self.clock.elapsed().as_millis() as i64);
             }
             // Before the world: its clicks (its keys are `key_input`'s).
@@ -7187,7 +7837,7 @@ impl App {
                 let at = [self.cursor.0 as f32, self.cursor.1 as f32];
                 if !down && button == MouseButton::Left
                     && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                    && p.spell_gem_release(at, (g.config.width, g.config.height), p.session.now(), self.last_view)
+                    && p.spell_gem_release(at, g.hud_size(), p.session.now(), self.last_view)
                 {
                     return;
                 }
@@ -7204,7 +7854,7 @@ impl App {
                     // mouse's gesture
                     if button == MouseButton::Left
                         && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                        && (if down { p.hud_press(at, (g.config.width, g.config.height)) } else { p.hud_release() })
+                        && (if down { p.hud_press(at, g.hud_size()) } else { p.hud_release() })
                     {
                         return;
                     }
@@ -7215,7 +7865,7 @@ impl App {
                     }
                     if down && button == MouseButton::Left && self.mouse.idle()
                         && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                        && p.spell_gem_press(at, (g.config.width, g.config.height), p.session.now())
+                        && p.spell_gem_press(at, g.hud_size(), p.session.now())
                     {
                         return;
                     }
@@ -7234,7 +7884,7 @@ impl App {
                     if button == MouseButton::Left
                         && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
                     {
-                        held = if down { p.point_press(self.cursor, (g.config.width, g.config.height)) } else { p.point_release() };
+                        held = if down { p.point_press(self.cursor, g.hud_size()) } else { p.point_release() };
                     }
                     if let Some(c) = self.mouse.button(button == MouseButton::Right, down, Instant::now())
                         && !held
@@ -7258,7 +7908,10 @@ impl App {
                     self.mouse_bind(el, &name, state == ElementState::Pressed);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { mut position, .. } => {
+                if let Some(g) = &self.gfx {
+                    (position.x, position.y) = g.on_hud((position.x, position.y));
+                }
                 self.cursor = (position.x, position.y);
                 // the update's question's list dragged (`update`)
                 #[cfg(not(target_arch = "wasm32"))]
@@ -7269,14 +7922,14 @@ impl App {
                 // dragged (character select's scroll bar thumb)
                 if self.walker.is_none()
                     && let (Some(h), Some(g)) = (self.host.as_mut(), self.gfx.as_ref())
-                    && h.drag_to(render::ui::frame_from_window((g.config.width, g.config.height), [position.x as f32, position.y as f32]))
+                    && h.drag_to(render::ui::frame_from_window(g.hud_size(), [position.x as f32, position.y as f32]))
                 {
                     g.window.request_redraw();
                     return;
                 }
                 // a HUD piece dragged (`hudlayout`): nothing else's move
                 if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
-                    && p.hud_drag([position.x as f32, position.y as f32], (g.config.width, g.config.height))
+                    && p.hud_drag([position.x as f32, position.y as f32], g.hud_size())
                 {
                     return;
                 }
@@ -7291,8 +7944,8 @@ impl App {
                 if let Some(g) = &self.gfx
                     && let Some(p) = self.play.as_mut()
                 {
-                    p.chat_moved(self.cursor, (g.config.width, g.config.height));
-                    p.spell_hover(Some([position.x as f32, position.y as f32]), (g.config.width, g.config.height));
+                    p.chat_moved(self.cursor, g.hud_size());
+                    p.spell_hover(Some([position.x as f32, position.y as f32]), g.hud_size());
                     // Mouseover Casting (petition 2960)
                     p.pointer = Some(self.cursor);
                 }
@@ -7301,9 +7954,9 @@ impl App {
                 if self.walker.is_some() {
                     self.grab_pointer(false);
                     if let Some(g) = &self.gfx
-                        && let Some(at) = self.mouse.recentre((g.config.width, g.config.height))
+                        && let Some(at) = self.mouse.recentre(g.hud_size())
                     {
-                        crate::mouse::put_pointer(&g.window, at);
+                        crate::mouse::put_pointer(&g.window, g.from_hud(at));
                     }
                 }
                 if self.walker.is_none()
@@ -7342,7 +7995,7 @@ impl App {
                     // over the chat box's history in view, its lines
                     let took = match (self.play.as_mut(), self.gfx.as_ref()) {
                         (Some(p), Some(g)) => {
-                            let size = (g.config.width, g.config.height);
+                            let size = g.hud_size();
                             p.chat_wheel(self.cursor, size, d) || p.roll_wheel(self.cursor, size, d) || p.raid_wheel(self.cursor, size, d) || p.meter_wheel(self.cursor, size, d) || p.book_wheel(self.cursor, size, d)
                         }
                         _ => false,
@@ -7465,13 +8118,15 @@ impl App {
                 // natively the same cap, the options' Frame Rate: a frame
                 // asked for early (a resize, the wheel) waits for its time
                 // (`about_to_wait` sleeps until it is due)
+                // (a headset paces its own)
+                let paced = crate::vr::headset::showing();
                 #[cfg(not(target_arch = "wasm32"))]
-                if !crate::settings::frame_due() {
+                if !paced && !crate::settings::frame_due() {
                     return;
                 }
                 // and while the window gives nothing to draw on, at
                 // `HIDDEN_GAP` (`about_to_wait` sleeps until then)
-                if self.hidden_until.is_some_and(|at| Instant::now() < at) {
+                if !paced && self.hidden_until.is_some_and(|at| Instant::now() < at) {
                     return;
                 }
                 // Android: nothing before the disc is picked (the activity's
@@ -7489,6 +8144,14 @@ impl App {
                     g.fit_keyboard(crate::android::keyboard_height());
                     g.apply_size();
                 }
+                // the headset's frame begun once it wants one, before the
+                // game moves: where the eyes will be is known from here
+                if let Some(h) = self.headset.as_mut() {
+                    h.begin();
+                }
+                self.vr_hands(el);
+                let vr = self.headset.as_ref().is_some_and(|h| h.begun());
+                let seen = self.headset.as_ref().and_then(|h| h.eyes());
                 // the 2002 disc's files, read since (`era`)
                 self.poll_era();
                 // Include texture polling in the frame's timing. The game
@@ -7640,7 +8303,7 @@ impl App {
                     } else if let Some((p, g)) = self.play.as_mut().zip(self.gfx.as_ref()) {
                         // in play a bar's ability: its auto turned
                         // (`autocast`); else the tap it would have been
-                        if !p.hud_hold(at, (g.config.width, g.config.height)) {
+                        if !p.hud_hold(at, g.hud_size()) {
                             self.click(crate::mouse::Click::Target(at[0] as f64, at[1] as f64), true);
                         }
                     }
@@ -7659,7 +8322,10 @@ impl App {
                 // on the move (`Mouse::walk_view`)
                 let walk_view = self.mouse.walk_view().filter(|_| look_free);
                 let lean = self.mouse.lean();
-                let game_keys = self.game_keys();
+                let mut game_keys = self.game_keys();
+                if self.snapping {
+                    game_keys[6..].fill(0.0);
+                }
                 let now = self.clock.elapsed().as_millis() as i64;
                 // where the player stands, for Dark Places' zones
                 // (`darkzones`): the server's world, else the walk's file's
@@ -7688,11 +8354,14 @@ impl App {
                 let weather = &mut self.weather;
                 let sky_batches = &mut self.sky_batches;
                 let mut bb_view = None;
+                let mut rig: Option<crate::vr::Rig> = None;
                 let play = &mut self.play;
                 let lib = &self.lib;
                 let perf = &mut self.perf;
                 let console = &mut self.console;
                 let pads = &mut self.pads;
+                let hands = &mut self.hands;
+                let headset = self.headset.as_ref();
                 let say_script = &mut self.say_script;
                 let target_script = &mut self.target_script;
                 let action_script = &mut self.action_script;
@@ -7702,7 +8371,7 @@ impl App {
                 // in the back costs less and keeps its frames
                 let unseen = {
                     let ms = clock.elapsed().as_millis() as i64;
-                    self.covered_script.iter().any(|&(a, b)| (a..b).contains(&ms)) || page_hidden() || crate::gpulost::lost()
+                    (!vr && self.covered_script.iter().any(|&(a, b)| (a..b).contains(&ms))) || page_hidden() || crate::gpulost::lost()
                 };
                 let walk_view = self.walker.as_mut().map(|w| {
                     // UpdateControls, on the sticks and the keyboard's axes,
@@ -7793,6 +8462,9 @@ impl App {
                     // VIConsole::Process: the motors as they are now
                     if let Some((act, ms)) = console.process(now) {
                         pads.rumble(act, ms);
+                        if let Some(h) = headset {
+                            h.rumble(act, ms);
+                        }
                     }
                     mark(perf, 2);
                     if let (Some(perf), Some(times)) = (perf.as_mut(), play_times) {
@@ -7867,7 +8539,8 @@ impl App {
                     // turned on where the card can but this device was made
                     // without it, a device that does made in its place, once
                     // a run (`gpulost::planned`, the way after a loss)
-                    let ray_tracing = crate::settings::client().ray_tracing && !apple;
+                    // (in a headset on for the shadows, `vr::traces`)
+                    let ray_tracing = crate::vr::traces(crate::settings::client().ray_tracing, sun_shadows || light_shadows, g.renderer.ray_traceable()) && !apple;
                     // where this device's API cannot trace (a DirectX 12 kept
                     // from a start that stopped, `gpustart`) but the start
                     // chose it: Vulkan looked at, and the device made again
@@ -7889,15 +8562,18 @@ impl App {
                     // where the card gives a hit's vertices back but this
                     // device was made without, a device that does in its
                     // place, once a run
-                    let traced = traced_gi().filter(|_| ray_tracing);
+                    // (off for two eyes, `vr`, as Traced Reflections: what
+                    // they keep from frame to frame is one view's)
+                    let traced = traced_gi().filter(|_| ray_tracing && !crate::vr::on());
                     // Torches Only as the named zone the player stands in
                     // has it (`darkzones`: Klick'Anon's, Guk's), eased over
                     // about a second as the player walks in or out
                     let traced = traced.map(|t| dark_ease.apply(t, dark_at, now));
                     // and Traced Reflections (Improved Water's ray through
                     // the world), with it and the water: the same device
-                    let reflect = traced_reflect() && ray_tracing;
-                    if (traced.is_some() || reflect) && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let reflect = traced_reflect() && ray_tracing && !crate::vr::on();
+                    // (nor under a headset's session, which would end with it)
+                    if (traced.is_some() || reflect) && headset.is_none() && !g.renderer.traced_light_capable() && render::rt::adapter_has_gi() && !GI_REMADE.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         render::rt::set_wanted(true);
                         render::rt::set_gi(traced);
                         render::rt::set_reflect(reflect);
@@ -7998,7 +8674,8 @@ impl App {
                     // Improved Water as the options have it (`render::water`):
                     // its pipelines; the zones in built again with their
                     // water as zones stream in (`stream`)
-                    let water = crate::settings::client().improved_water;
+                    // (off for two eyes, `vr`: its copy is one picture's)
+                    let water = crate::settings::client().improved_water && !crate::vr::on();
                     if g.renderer.water() != water && !(water && g.renderer.water_refused()) {
                         let made = Instant::now();
                         g.renderer.set_water(&g.device, &g.queue, water);
@@ -8022,7 +8699,7 @@ impl App {
                     // `prepare_water`), and the plane of the water at the
                     // player, which the characters near it are drawn
                     // mirrored under
-                    g.renderer.set_character_reflections(crate::settings::client().character_reflections);
+                    g.renderer.set_character_reflections(crate::settings::client().character_reflections && !crate::vr::on());
                     if g.renderer.character_reflections() {
                         let at = Vec3::from(world_at.to_array());
                         g.renderer.set_mirror_plane(if loading { None } else { crate::water_surfaces::surface_near(&w.scene, at) });
@@ -8066,7 +8743,17 @@ impl App {
                     }
                     g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
                     mark(perf, 6);
-                    let (proj, v) = w.view(g.config.width as f32 / g.config.height as f32);
+                    let aspect = g.config.width as f32 / g.config.height as f32;
+                    let (mut proj, mut v) = w.view(aspect);
+                    // two eyes (`vr`): all below culled through one camera
+                    // that sees what both do; in the headset the loading
+                    // screen and a cutscene are flat
+                    let seen = seen.filter(|_| !loading && !touring);
+                    if let Some(r) = crate::vr::rig(vr, seen, |a| w.view(a), aspect, w.eye_position()) {
+                        (proj, v) = r.cull();
+                        rig = Some(r);
+                    }
+                    hands.base = rig.as_ref().map(|r| r.base);
                     // where the camera looks from, for Traced Light's eye
                     // (Freecam's camera is its own)
                     g.renderer.set_camera_focus(if w.freecam_drawn() { None } else { Some(w.head()) });
@@ -8259,6 +8946,8 @@ impl App {
                 let covered = self.covered_script.iter().any(|&(a, b)| (a..b).contains(&ms)) || page_hidden() || crate::gpulost::lost();
                 let frame = match g.acquire(covered) {
                     Ok(f) => f,
+                    // covered: the headset's frame is drawn all the same
+                    Err(_) if vr && !crate::gpulost::lost() => None,
                     Err(covered) => {
                         // the writes held, sent on their own: no frame is drawn
                         g.renderer.send_writes(&g.device, &g.queue);
@@ -8291,13 +8980,25 @@ impl App {
                     None => self.camera.view(self.bounds, g.config.width as f32 / g.config.height as f32),
                 };
                 self.last_view = Some(view.view_proj);
+                // for two eyes the 2D layer goes on the panel before them, at
+                // its own size (not under the loading screen, which is flat,
+                // nor in a cutscene)
+                let mut standing = crate::vr::standing::Standing::default();
+                g.on_panel = rig.is_some() && self.play.as_ref().is_some_and(|p| !p.loading_up() && !p.cutscene.active());
+                let hud = g.hud_size();
                 if let Some(p) = self.play.as_mut() {
-                    p.pointer_view = Some((view.view_proj, (g.config.width, g.config.height)));
+                    p.pointer_view = Some((view.view_proj, hud));
                 }
                 // the minimap inside (`map::indoor`): the ceiling over the
                 // player, in the collision world
                 if let (Some(p), Some(w)) = (self.play.as_mut(), self.walker.as_mut()) {
                     p.indoor_probe(w, self.frame_s);
+                    p.reticle_probe(w, g.on_panel);
+                    self.hands.solid = None;
+                    if let Some((r, (from, dir))) = rig.as_ref().zip(self.hands.aim).filter(|_| self.hands.on_panel.is_none()) {
+                        let ray = crate::vr::pointer::Ray::of(r.base, from, dir);
+                        self.hands.solid = crate::walker::solid_along(&mut w.scene, ray.from.as_vec3(), ray.dir.as_vec3(), VR_BEAM_FAR, w.cam.walk.parm64);
+                    }
                 }
                 if let (Some(p), Some(w)) = (&mut self.play, &self.walker) {
                     // Hide UI (`hideui`): a window up shows it all again (the
@@ -8307,13 +9008,20 @@ impl App {
                     if let Some(u) = g.renderer.ui.as_mut() {
                         let now = self.clock.elapsed().as_millis() as i64;
                         p.cutscene.finale.upload(u, &g.device, &g.queue, now);
-                        p.hud(u, w, now, view.view_proj, (g.config.width, g.config.height), game_frame);
+                        p.hud(u, w, now, view.view_proj, hud, game_frame);
+                        // what was placed over the world through one camera
+                        // (the damage numbers, the marks over heads) is not
+                        // the panel's: the HUD's own quads alone
+                        if g.on_panel {
+                            u.again();
+                            p.draw_rime_warning(u);
+                        }
                         // the HUD's quads (the damage numbers under them) made,
                         // and dropped; the touch pad and the boxes below stay
                         if hide {
                             u.quads.clear();
                         }
-                        p.draw_touch(u, &g.device, &g.queue, &mut self.touch, (g.config.width, g.config.height));
+                        p.draw_touch(u, &g.device, &g.queue, &mut self.touch, hud);
                         p.draw_dungeon_announcement(u, self.clock.elapsed().as_millis() as i64);
                         // the update's notice (its Restart now logs out: the
                         // window closes) over the HUD and the touch pad (`update`)
@@ -8331,6 +9039,8 @@ impl App {
                             }
                         }
                         #[cfg(not(target_arch = "wasm32"))]
+                        let map_up = p.map.open;
+                        #[cfg(not(target_arch = "wasm32"))]
                         if let Some((vui, assets)) = p.ui_parts() {
                             let mut r = assets.raster(u);
                             r.ui.anchor = render::ui::Anchor::Middle;
@@ -8338,11 +9048,40 @@ impl App {
                             // and Show FPS's count in the corner, Hide UI or
                             // not (`fpsmeter`)
                             crate::fpsmeter::draw(&mut r);
+                            if let Some((at, _)) = self.hands.on_panel {
+                                let from = r.ui.quads.len();
+                                crate::vr::pointer::draw(&mut r, render::ui::frame_from_window(hud, at), self.hands.pull.is_some());
+                                // over the map too, as the touch pad is
+                                if map_up {
+                                    let from = r.ui.lifted.as_ref().map_or(from, |l| l.start.min(from));
+                                    r.ui.lifted = Some(from..r.ui.quads.len());
+                                }
+                            }
                         }
                     }
-                    p.draw_rings(&mut g.renderer, &g.device, &g.queue, w, view.view_proj, &self.lib, game_frame);
+                    if g.on_panel {
+                        standing.set_rings(p.ring_tris(w, view.view_proj, &self.lib, game_frame), view.eye);
+                        // the pointing hand's beam: to the panel, or to what
+                        // is solid along it; gold on a creature
+                        if let Some((r, (from, dir))) = rig.as_ref().zip(self.hands.aim).filter(|_| !self.hands.shut || self.hands.on_panel.is_some()) {
+                            let ray = crate::vr::pointer::Ray::of(r.base, from, dir);
+                            let (reach, dot) = match self.hands.on_panel {
+                                Some((_, far)) => (far, false),
+                                None => {
+                                    let there = self.hands.over.and_then(|id| p.actor_pos(id)).map(|c| (glam::Vec3::from(c).as_dvec3() - ray.from).dot(ray.dir) as f32).filter(|d| *d > 0.3);
+                                    let reach = [self.hands.solid, there].into_iter().flatten().fold(VR_BEAM_FAR, f32::min);
+                                    (reach, reach < VR_BEAM_FAR)
+                                }
+                            };
+                            let color = if self.hands.lit.is_some() { [1.0, 0.75, 0.2] } else { [1.0, 1.0, 1.0] };
+                            let head = r.base.inverse().transform_point3(((r.eyes[0].offset + r.eyes[1].offset) * 0.5).as_dvec3());
+                            standing.rings.extend(ray.beam(view.eye, head, reach, dot, color));
+                        }
+                    } else {
+                        p.draw_rings(&mut g.renderer, &g.device, &g.queue, w, view.view_proj, &self.lib, game_frame);
+                    }
                     // the map (`map.rs`): its build behind the game, and its view while up
-                    p.map_frame(w, &self.lib, &g.device, &g.queue, g.config.format, (g.config.width, g.config.height), self.frame_s, self.console.sticks());
+                    p.map_frame(w, &self.lib, &g.device, &g.queue, g.config.format, hud, self.frame_s, self.console.sticks());
                     // and the minimap's picture inside, when it is due: the
                     // zones in the game's renderer, before the frame's draw
                     if p.map.indoor.inside() {
@@ -8351,16 +9090,29 @@ impl App {
                     }
                     let plates = p.plates();
                     if let Some(t) = g.renderer.text.as_mut() {
-                        let mut pv = crate::play::PlateView::of(&w.cam, &w.eye.position, (g.config.width, g.config.height));
+                        // for two eyes what floats over the world is made once
+                        // and seen by each (`vr::standing`)
+                        let two = rig.as_ref().filter(|_| g.on_panel);
+                        let eye_high = self.headset.as_ref().and_then(|h| h.targets()).map_or(g.config.height, |t| t[0].size.1);
+                        let lines = two.map_or(g.config.height, |r| crate::vr::standing::Head::lines(&r.eyes[0], eye_high));
+                        let mut pv = crate::play::PlateView::of(&w.cam, &w.eye.position, (g.config.width, lines));
                         pv.fog = p.weather_fog;
-                        t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
+                        t.standing.clear();
+                        if let Some(r) = two {
+                            t.plates.clear();
+                            if let Some(u) = g.renderer.ui.as_mut().filter(|_| !hide) {
+                                (t.standing, standing.quads) = p.standing(u, t, &plates, &pv, &crate::vr::standing::Head::of(r));
+                            }
+                        } else {
+                            t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
+                        }
                         t.plate_scale = pv.scale;
-                        t.labels = crate::play::chat_labels(p, t, (g.config.width, g.config.height));
+                        t.labels = crate::play::chat_labels(p, t, hud);
                         // Hide UI: no names over heads, no line typed
                         if hide {
                             t.plates.clear();
                             t.labels.clear();
-                        } else if let Some(u) = g.renderer.ui.as_mut() {
+                        } else if let Some(u) = g.renderer.ui.as_mut().filter(|_| !g.on_panel) {
                             // Debuff Icons under the plates kept (petition 2997)
                             let marks = crate::play::debuff_marks(&plates, &pv, view.world_to_clip(), t);
                             p.draw_debuffs(u, &marks, (g.config.width, g.config.height));
@@ -8373,9 +9125,10 @@ impl App {
                     p.flush();
                 }
                 mark(&mut self.perf, 10);
-                let target = match (&frame, &g.offscreen) {
-                    (Some(f), _) => f.texture.create_view(&Default::default()),
-                    (None, Some(t)) => t.create_view(&Default::default()),
+                let window = window_view(&frame, &g.offscreen);
+                let target = match (self.headset.as_mut().filter(|_| vr), &window) {
+                    (Some(h), _) => h.picture(&g.device, (g.config.width, g.config.height)),
+                    (None, Some(w)) => w.clone(),
                     (None, None) => {
                         g.renderer.send_writes(&g.device, &g.queue);
                         return;
@@ -8400,26 +9153,37 @@ impl App {
                 render::set_mipmaps(crate::settings::client().mipmaps);
                 // its Texture Filtering and HDR Lighting, the world's
                 image_finish(&mut g.renderer, loading.is_none());
+                // two eyes (`vr`): not Edge Smoothing or Glow, whose passes
+                // are one picture's (nor, below, Ambient Occlusion)
+                let rig = rig.filter(|_| loading.is_none());
+                if rig.is_some() {
+                    g.renderer.curve.finish.set(false, render::finish::GlowLook::Off);
+                }
                 // its Texture Pack Memory: a pack's budget from the next
                 // texture made (`render::packmem`)
                 render::set_pack_memory(u64::from(crate::settings::client().pack_memory));
-                let f = g.renderer.scale.targets(&g.device, &target, &g.depth, (g.config.width, g.config.height));
+                let size = (g.config.width, g.config.height);
+                let f = match &rig {
+                    // two eyes: into textures of their own, laid over the target
+                    Some(_) => render::scale::Targets { color: target.clone(), depth: g.depth.clone(), size, k: 1 },
+                    None => g.renderer.scale.targets(&g.device, &target, &g.depth, size),
+                };
                 // the ground fog a PS2 frame keeps reads the frame: a target
                 // that cannot be copied (a page's canvas) draws the scene in
                 // the curve's texture (`render::fog16`)
-                if loading.is_none() {
+                if loading.is_none() && rig.is_none() {
                     g.renderer.read_frame_through(&f.color);
                 } else {
                     g.renderer.curve.set_through(false);
                 }
-                let scene = g.renderer.curve.scene_target(&g.device, f.size);
+                let scene = if rig.is_none() { g.renderer.curve.scene_target(&g.device, f.size) } else { None };
                 let st = scene.as_ref().unwrap_or(&f.color);
                 // the pipelines made of late written to the disk once they
                 // stop being made (`render::pipecache`)
                 render::pipecache::settle();
                 // the options' Ambient Occlusion: its passes over the world's
                 // opaque half (`render::ao`), not the loading screen's gears
-                g.renderer.ao.set(ambient_occlusion());
+                g.renderer.ao.set(if rig.is_none() { ambient_occlusion() } else { render::ao::Settings::OFF });
                 if loading.is_none() {
                     g.renderer.ao.prepare(&g.device, &f);
                     g.renderer.note_frame(&f);
@@ -8445,72 +9209,71 @@ impl App {
                         .chain(self.fx.iter().filter(|_| crate::settings::client().environment > 0).flat_map(|f| f.models()).map(render::Draw::Model))
                         .collect(),
                 };
-                g.renderer.draw(&g.queue, &mut enc, st, &f.depth, loading.as_ref().map_or(&view, |l| &l.0), &refs);
                 let textures = render::library_textures(&self.lib);
+                let world = WorldFrame { items: &refs, textures: &textures, sky: &self.sky_batches, batches: &self.batches, world: loading.is_none() };
                 // under the loading screen no sky, volumes or particles
                 let bb_view = bb_view.filter(|_| loading.is_none());
-                if let Some((v, p)) = bb_view {
-                    let mut rot = v;
-                    rot.w_axis = glam::Vec4::W;
-                    g.renderer.draw_sky_billboards(&g.device, &g.queue, &mut enc, st, &f.depth, rot, p, &self.sky_batches, &textures);
+                // the panel's 2D layer, over the eyes: none with nothing on it
+                let panel = g.on_panel && rig.is_some() && {
+                    let up = self.play.as_ref().is_some_and(|p| p.map.open || p.map.mini.up);
+                    up || g.renderer.ui.as_ref().is_some_and(|u| !u.quads.is_empty()) || g.renderer.text.as_ref().is_some_and(|t| !t.labels.is_empty())
+                };
+                if panel && g.panel.is_none() {
+                    g.panel = Some(crate::vr::panel::Panel::new(&g.device, g.config.format));
                 }
-                // a server's decorations' cords and presents, solid, with the
-                // world: before the effect volumes and the name plates, which
-                // they painted over when drawn after them
-                match bb_view {
-                    Some((v, p)) => g.renderer.draw_decor(&g.device, &g.queue, &mut enc, st, &f.depth, v, p, &textures),
-                    None => g.renderer.set_decor(Default::default()),
-                }
-                // the effect volumes' fans, then the particles over them,
-                // all in the scene (the Brightness curve takes them too)
-                let finishing = g.renderer.curve.finishing();
-                if loading.is_none() {
-                    g.renderer.draw_fans(&g.device, &g.queue, &mut enc, st, &f.depth, &view);
-                    // the name plates where VIScene::Render draws them: the
-                    // particles and the rest after, over them; with Edge
-                    // Smoothing or Glow after their passes, over the
-                    // particles, so a name is neither blurred nor glows
-                    if !finishing {
-                        g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
+                let panel = g.panel.as_ref().filter(|_| panel);
+                let flat_on_panel = |r: &Renderer, mut enc: wgpu::CommandEncoder| match panel {
+                    Some(p) => {
+                        p.clear(&mut enc);
+                        let size = crate::vr::panel::SIZE;
+                        render::ui::covering(|| draw_flat(r, self.play.as_ref(), &g.device, &g.queue, enc, &p.color, &p.depth, size, size))
                     }
-                }
-                if let Some((v, p)) = bb_view {
-                    g.renderer.draw_billboards_and_shadows(&g.device, &g.queue, &mut enc, st, &f.depth, v, p, &self.batches, &textures, &view);
-                }
-                if finishing {
-                    g.renderer.curve.finish_scene(&g.queue, &mut enc);
-                    g.renderer.draw_plates(&g.device, &mut enc, st, &f.depth, f.size);
-                }
-                g.renderer.curve.apply(&g.queue, &mut enc, &f.color);
-                // the names, then the minimap (`map::mini`: over the names,
-                // under the HUD and its windows; laid out on the window, drawn
-                // into the frame), then the HUD
-                let window = (g.config.width, g.config.height);
-                let play = self.play.as_ref();
-                g.renderer.draw_text_around(&g.device, &mut enc, &f.color, &f.depth, f.size, |enc| {
-                    if let Some(p) = play {
-                        p.map.draw_mini(&g.device, enc, &f.color, &f.depth, window, f.size);
+                    None => enc,
+                };
+                if let Some((rig, targets)) = rig.as_ref().zip(self.headset.as_ref().and_then(|h| h.targets())) {
+                    enc = draw_eyes(&mut g.renderer, &g.device, &g.queue, enc, &targets, rig, &view, bb_view.is_some(), &world, &standing);
+                    enc = flat_on_panel(&g.renderer, enc);
+                } else if let Some(rig) = &rig {
+                    // each eye drawn on its own, then both into the frame
+                    let half = ((g.config.width / 2).max(1), g.config.height.max(1));
+                    let pair = match g.pair.take().filter(|p| p.size == half) {
+                        Some(p) => p,
+                        None => crate::vr::pair::Pair::new(&g.device, half, g.config.format),
+                    };
+                    let targets = [0, 1].map(|k| WorldTarget { color: &pair.color[k], depth: &pair.depth[k], size: half, format: g.config.format });
+                    enc = draw_eyes(&mut g.renderer, &g.device, &g.queue, enc, &targets, rig, &view, bb_view.is_some(), &world, &standing);
+                    enc = flat_on_panel(&g.renderer, enc);
+                    if let Some(p) = panel {
+                        for (k, eye) in rig.eyes.iter().enumerate() {
+                            p.draw_over(&g.device, &mut enc, &pair.color[k], [0.0, 0.0, half.0 as f32, half.1 as f32], eye);
+                        }
                     }
-                });
-                if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {
-                    // The preview writes the renderer's camera uniform. Submit
-                    // the world first so that write cannot change its camera.
-                    g.queue.submit([enc.finish()]);
-                    enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mercenary preview") });
-                    p.draw_mercenary_portrait(&g.renderer, &g.device, &g.queue, &mut enc, &f.color, &f.depth, f.size);
+                    pair.lay(&mut enc, &f.color, f.size);
+                    g.pair = Some(pair);
+                } else {
+                    let t = WorldTarget { color: st, depth: &f.depth, size: f.size, format: g.config.format };
+                    let billboards = bb_view.map(|(view, proj)| crate::vr::eyes::Camera { view, proj, lens: proj });
+                    draw_world(&mut g.renderer, &g.device, &g.queue, &mut enc, &t, loading.as_ref().map_or(&view, |l| &l.0), billboards, &world, true);
+                    g.renderer.curve.apply(&g.queue, &mut enc, &f.color);
                 }
-                // the map up, over the whole frame (laid out on the window
-                // as the minimap is)
-                if let Some(p) = &self.play {
-                    p.map.draw(&g.device, &mut enc, &f.color, &f.depth, window, f.size);
-                }
-                // and the touch pad over it, while the map is up (`Ui::lifted`)
-                if let Some(r) = g.renderer.ui.as_ref().and_then(|u| u.lifted.clone()) {
-                    g.renderer.draw_ui(&g.device, &mut enc, &f.color, &f.depth, f.size, r);
+                if rig.is_none() {
+                    enc = draw_flat(&g.renderer, self.play.as_ref(), &g.device, &g.queue, enc, &f.color, &f.depth, size, f.size);
                 }
                 g.renderer.scale.resolve(&mut enc, &target);
+                if let Some(h) = self.headset.as_mut().filter(|_| vr) {
+                    let window = window.as_ref().map(|w| (w, size));
+                    if rig.is_some() {
+                        h.show_world(&g.device, &mut enc, window, panel);
+                    } else {
+                        h.show_picture(&g.device, &mut enc, window);
+                    }
+                }
                 mark(&mut self.perf, 11);
                 let sent = g.queue.submit([enc.finish()]);
+                // to the headset before the window, which may keep it waiting
+                if let Some(h) = self.headset.as_mut() {
+                    h.end();
+                }
                 if !self.shots.is_empty() {
                     let what = self.play.as_ref().map_or_else(|| "viewer".to_string(), |p| format!("play as {}", p.player.name));
                     shoot(&mut self.shots, g, self.clock.elapsed().as_millis() as i64, &what);
@@ -8828,7 +9591,7 @@ static GI_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// Traced Reflections as the options have it, for a device made now: on
 /// with Ray Tracing and Improved Water, which it needs.
-fn traced_reflect() -> bool {
+pub(crate) fn traced_reflect() -> bool {
     let c = crate::settings::client();
     c.traced_reflections && c.ray_tracing && c.improved_water
 }
@@ -8866,7 +9629,7 @@ fn look_at_vulkan(display: &winit::event_loop::OwnedDisplayHandle, api: wgpu::Ba
 /// Traced Light as the options have it (`settings::ClientOptions::
 /// traced_light`, its Bounce Light's dark places `dark_places`), for a
 /// device made now; `None` off (or without Ray Tracing, which it needs).
-fn traced_gi() -> Option<render::rt::Gi> {
+pub(crate) fn traced_gi() -> Option<render::rt::Gi> {
     let c = crate::settings::client();
     let mode = match c.traced_light {
         1 => render::rt::GiMode::Sky,
@@ -8899,5 +9662,93 @@ mod apple_shadow_tests {
         assert!(!shadows_refused(render::wgpu::Backend::Metal, "Apple M2"), "a Mac's native client");
         assert!(!shadows_refused(render::wgpu::Backend::BrowserWebGpu, "nvidia"), "Chrome on Windows");
         assert!(!shadows_refused(render::wgpu::Backend::Gl, "apple"), "a page's WebGL2");
+    }
+}
+
+#[cfg(test)]
+mod vr_hands_tests {
+    use super::*;
+    use crate::vr::hands::{Hand, Hands, Main, Place, Pull};
+
+    /// The pointer's own mouse events leave the headset's frame begun: none
+    /// goes through `window_event`, which ends it (`headset`'s
+    /// `the_pointed_at_panel_is_shown_every_frame`, for what comes of that).
+    /// The control: the three are there, and it does end it.
+    #[test]
+    fn the_pointers_events_leave_the_headsets_frame() {
+        let src = include_str!("viewer.rs");
+        let part = |from: &str, to: &str| {
+            let at = src.find(from).unwrap();
+            &src[at..at + src[at..].find(to).unwrap()]
+        };
+        let hands = part("    fn vr_hands(&mut self", "    fn sticks(&mut self");
+        assert_eq!(hands.matches("self.handle_window_event(").count(), 3);
+        assert_eq!(hands.matches("self.window_event(").count(), 0);
+        assert!(part("    fn window_event(&mut self", "impl App {").contains("h.end();"), "the control");
+    }
+
+    /// Where the pointer is the game's: in a world with no mouse on the
+    /// update's notice alone, a press begun there held off it too. The
+    /// control: with a mouse, on all of the game's and with any press held.
+    #[test]
+    fn with_no_mouse_the_pointer_has_the_notice_alone() {
+        for pull in [None, Some(Hold::Done), Some(Hold::Hud)] {
+            assert!(vr_takes(true, pull, true, false) && !vr_takes(true, pull, false, true), "{pull:?}");
+            assert!(vr_takes(false, pull, true, false) && vr_takes(false, pull, false, true), "the control, {pull:?}");
+        }
+        assert!(vr_takes(true, Some(Hold::Host), false, false));
+        assert_eq!([None, Some(Hold::Done), Some(Hold::Hud)].map(|p| vr_takes(false, p, false, false)), [false, false, true], "the control");
+    }
+
+    /// A creature behind a wall is not lit up. The controls: one before it,
+    /// its own body (a big one's front is far before its middle), and nothing
+    /// solid at all.
+    #[test]
+    fn a_wall_hides_a_creature() {
+        assert!(vr_hidden(20.0, 2.5, Some(8.0)));
+        assert!(!vr_hidden(20.0, 2.5, Some(19.2)) && !vr_hidden(20.0, 14.0, Some(8.0)), "the controls: itself");
+        assert!(!vr_hidden(20.0, 2.5, Some(40.0)) && !vr_hidden(20.0, 2.5, None), "the controls");
+    }
+
+    /// Walking with the trigger held as the headset goes, or as Motion
+    /// Controllers is turned off: the next frame the pad's port has nothing,
+    /// nothing is pointed at, and the press is taken, once; then there is
+    /// nothing to do. The control: with both still there, all of it holds.
+    #[test]
+    fn nothing_stays_held_when_the_controllers_go() {
+        let walking = Hand { stick: [0.0, 1.0], ..Default::default() };
+        let pointing = Hand { aim: Some((glam::Vec3::ZERO, glam::Quat::IDENTITY)), trigger: 1.0, ..Default::default() };
+        let there = Hands { live: true, hand: [walking, pointing] };
+        // what comes of a frame after some with everything held
+        let after = |seen: Option<Hands>, main: Main| {
+            let mut h = VrHands::default();
+            for now in 0..3 {
+                let (hands, _) = h.given(Some((there, None))).unwrap();
+                let out = h.take(now, &hands, Main::Right, Place::Play);
+                assert_eq!(out.pull, (now == 0).then_some(Pull::Pulled));
+                h.pull = Some(Hold::Hud);
+            }
+            let (hands, board) = h.given(seen.map(|s| (s, None))).expect("something is held");
+            assert_eq!(board, None);
+            let out = h.take(3, &hands, main, Place::Play);
+            if out.pull == Some(Pull::Taken) {
+                h.pull = None;
+            }
+            (h.report, (h.live, h.there), h.aim.is_some(), out.pull)
+        };
+        let nothing = |there| (crate::input::Report::default(), (false, there), false, Some(Pull::Taken));
+        assert_eq!(after(None, Main::Right), nothing(false), "the headset gone");
+        assert_eq!(after(Some(there), Main::Off), nothing(false), "the row turned off");
+        assert_eq!(after(Some(Hands::default()), Main::Right), nothing(true), "the headset's own menu: still plugged in");
+        let (report, live, aim, pull) = after(Some(there), Main::Right);
+        assert_eq!((report.sticks, live, aim, pull), ([0.0, 0.0, 0.0, -1.0], (true, true), true, None), "the control");
+        // the headset gone while its menu was up, and then nothing to do
+        let mut h = VrHands::default();
+        h.take(0, &there, Main::Right, Place::Play);
+        h.take(1, &Hands::default(), Main::Right, Place::Play);
+        assert!(h.there);
+        let (hands, _) = h.given(None).expect("still plugged in");
+        h.take(2, &hands, Main::Right, Place::Play);
+        assert!(!h.there && h.given(None).is_none());
     }
 }

@@ -737,7 +737,9 @@ impl Walker {
         // steered, the camera kept behind the body, or kept where the left
         // button's look on the move put it: no swing round; and the camera's
         // sweeps go on past what is thin (`camreach`)
-        self.reach.steered = c.steer || c.walk_view.is_some();
+        // (nor in a headset, whose view the game never swings by itself: a
+        // wall brings the camera in, `Client::view_kept`)
+        self.reach.steered = c.steer || c.walk_view.is_some() || c.view_kept;
         self.eye = self.reach.process(&mut self.cam, &mut crate::camreach::PastThin { scene: &mut self.scene }, dt_s);
         if game_frame {
             self.shake = next;
@@ -1558,6 +1560,16 @@ pub fn arrival_floor(w: &mut World<Ee>, pos: [f32; 3], actor: i32) -> Option<f32
     w.collide_sphere(&mut s, &mut f).then(|| (s.hit_point().y - F::new(0.2)).0)
 }
 
+/// How far from `from` along `dir` (a length of 1) the first thing solid is,
+/// the world or a creature but not `actor`; None with nothing within `reach`.
+pub fn solid_along(w: &mut World<Ee>, from: Vec3, dir: Vec3, reach: f32, actor: i32) -> Option<f32> {
+    let to = from + dir * reach;
+    let mut s = CollSphere::<Ee>::default();
+    s.init(Vect3::of(from.x, from.y, from.z), Vect3::of(to.x, to.y, to.z), F::new(0.02));
+    let mut f = Filter::new(FilterKind::Scene, actor);
+    w.collide_sphere(&mut s, &mut f).then(|| (Vec3::from(s.hit_point().to_array()) - from).dot(dir))
+}
+
 /// `VIClient::MoveTo`'s floor (CLIENT 0x00BD53A0, the GM's Goto): a 0.1
 /// sphere cast from 300 above the place to 300 below, the place put 0.2 under
 /// where it hits (its second `Collide` repeats the first: its sphere is not
@@ -1890,6 +1902,131 @@ pub(crate) mod tests {
         }
         let (mine, _) = run(None, true);
         assert_eq!(mine, free, "the player's own actor changes nothing of its run");
+    }
+
+    /// The first solid thing along a line (`solid_along`): a creature that
+    /// stands on it, else the world past it. The controls: a creature beside
+    /// the line, and the player's own actor, are not it.
+    #[test]
+    fn a_creature_on_the_line_is_the_first_solid_thing() {
+        let (x, z) = (25275.115f32, 15766.627f32);
+        let Some((lib, file)) = tunaria_and_chars(x, z) else { return };
+        let mut w = World::<Ee>::load(&lib, file).unwrap();
+        let y = ground(&mut w, x, z).unwrap();
+        let from = Vec3::new(x, y + 1.4, z);
+        let free = solid_along(&mut w, from, Vec3::Z, 50.0, -1);
+        assert!(free.is_none_or(|d| d > 6.0), "{free:?}");
+        let s = w.find_sprite(&lib, lib.lookup(0x6A82352C).unwrap()).unwrap();
+        w.create_actor(Vect3::of(x + 3.0, y, z + 5.0), Vect3::default(), F::ONE, s);
+        assert_eq!(solid_along(&mut w, from, Vec3::Z, 50.0, -1), free, "the control: beside it");
+        let a = w.create_actor(Vect3::of(x, y, z + 5.0), Vect3::default(), F::ONE, s);
+        let d = solid_along(&mut w, from, Vec3::Z, 50.0, -1).unwrap();
+        assert!((3.5..5.0).contains(&d), "{d}");
+        assert_eq!(solid_along(&mut w, from, Vec3::Z, 50.0, a as i32), free, "the control: one's own");
+        let down = solid_along(&mut w, from, Vec3::NEG_Y, 50.0, -1).unwrap();
+        assert!((down - 1.4).abs() < 0.05, "the ground: {down}");
+    }
+
+    /// A step of Snap Turn (`mouse::turn_right`), in every camera a player has
+    /// and with the Camera Pitch Axis turned round: the view turned the way
+    /// the stick turns it, by the whole step in the next frame drawn, and no
+    /// further after; the body turned with it where the stick turns the body,
+    /// and not moved. The control: the stick alone turns no such step in a
+    /// frame.
+    #[test]
+    fn a_snap_turns_as_the_stick_does_a_step_at_once() {
+        use crate::controls::Client;
+        let step = 30f32.to_radians();
+        let bearing = |w: &Walker| w.eye.direction.x.0.atan2(w.eye.direction.z.0);
+        let off = |a: f32, b: f32| (a - b + 3.0 * std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        for mode in [0, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                // the view, the body and its place at the start, a frame
+                // after the turn, and after half a second
+                let run = |snap: bool, stick: usize| -> Option<Vec<(f32, f32, [f32; 3])>> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    let is = |w: &Walker| (bearing(w), w.cam.walk.phys.angles.x.0, w.cam.walk.phys.position.to_array());
+                    let mut n = 0;
+                    let mut frame = |w: &mut Walker, x: f32| {
+                        n += 1;
+                        w.frame_with([x, 0.0, 0.0, 0.0], t0 + n * 33, &c, true);
+                    };
+                    (0..30).for_each(|_| frame(&mut w, 0.0));
+                    let mut out = vec![is(&w)];
+                    w.rewind();
+                    if snap {
+                        crate::mouse::turn_right(&mut w.cam, F::new(step), inverted);
+                    }
+                    for k in 0..15 {
+                        frame(&mut w, if k < stick { 1.0 } else { 0.0 });
+                        if k == 0 {
+                            out.push(is(&w));
+                        }
+                    }
+                    out.push(is(&w));
+                    Some(out)
+                };
+                let Some(snap) = run(true, 0) else { return };
+                let held = run(false, 15).unwrap();
+                let way = off(held[2].0, held[0].0).signum();
+                let turned = [1, 2].map(|k| off(snap[k].0, snap[0].0) * way);
+                eprintln!("mode {mode}, inverted {inverted}: {turned:?}, the stick {}", off(held[1].0, held[0].0) * way);
+                assert!(turned.iter().all(|t| (t - step).abs() < 0.02), "mode {mode}, inverted {inverted}: {turned:?}");
+                let body = off(snap[1].1, snap[0].1) * way;
+                assert!((body - if mode == 3 { 0.0 } else { step }).abs() < 1e-3, "mode {mode}: the body {body}");
+                let went = |k: usize| Vec3::from(snap[k].2).distance(Vec3::from(snap[0].2));
+                assert!(went(2) < 0.01, "mode {mode}: {}", went(2));
+                assert!((off(held[1].0, held[0].0) * way) < step * 0.3, "the control");
+            }
+        }
+    }
+
+    /// A controller's stick in a headset (`mouse::pad_turn`) turns the view to the
+    /// right pushed right, held or a snap at a time, in every camera and with
+    /// the Camera Pitch Axis turned round. The control: the game's own push
+    /// turns the orbits' view to the left.
+    #[test]
+    fn right_is_right_in_a_headset() {
+        use crate::controls::Client;
+        let ahead = |w: &Walker| Vec3::from(w.eye.direction.to_array());
+        for mode in [0, 1, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                // how far to the right of where it looked the view went
+                let went = |push: f32, snap: bool| -> Option<f32> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    (1..30).for_each(|n| { w.frame_with([0.0; 4], t0 + n * 33, &c, true); });
+                    let was = ahead(&w);
+                    w.rewind();
+                    if snap {
+                        crate::mouse::turn_right(&mut w.cam, F::new(push * 0.5), inverted);
+                    }
+                    (30..40).for_each(|n| { w.frame_with([if snap { 0.0 } else { push }, 0.0, 0.0, 0.0], t0 + n * 33, &c, true); });
+                    Some(ahead(&w).dot(was.cross(Vec3::Y).normalize()))
+                };
+                let push = crate::mouse::pad_turn(1.0, true, false, mode, inverted);
+                // on a screen, aiming and in Freecam the push is left as it is
+                for (headset, looks) in [(false, false), (false, true), (true, true)] {
+                    assert_eq!(crate::mouse::pad_turn(0.7, headset, looks, mode, inverted), 0.7);
+                }
+                let Some(held) = went(push, false) else { return };
+                let snap = went(push, true).unwrap();
+                assert!(held > 0.05 && snap > 0.05, "mode {mode}, inverted {inverted}: {held} {snap}");
+                let mut w = open_ground().unwrap();
+                for view_kept in [true, false] {
+                    w.frame_with([0.0; 4], w.scene.time + 33, &Client { view_kept, ..c }, true);
+                    assert_eq!(w.reach.steered, view_kept, "a wall swings no headset's view round");
+                }
+                if push < 0.0 {
+                    assert!(went(1.0, false).unwrap() < -0.05, "the control, mode {mode}");
+                }
+            }
+        }
     }
 
     /// A login stands where the dump puts it, as `Msg000D`'s `SetLocation`

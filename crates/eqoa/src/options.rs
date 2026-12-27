@@ -181,6 +181,12 @@
 //!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
 //!   default; On: the player's own arms, weapon and lower body drawn in
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
+//! - VR (Early Alpha), on Windows, a warning always under its rows:
+//!   VR Headset (Off by default; On, at a second press: the game in a VR
+//!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
+//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Motion
+//!   Controllers (Right Hand by default, Left Hand, Off: the hand that
+//!   points, `vr::hands`);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -1549,6 +1555,30 @@ impl WndOptions {
                     // next frame, nothing made again (`render::rt::Dark`)
                     DARK_PLACES => c.dark_places = (c.dark_places as i32 + d.signum()).rem_euclid(2) as u8,
                     TRACED_REFLECTIONS => c.traced_reflections = !c.traced_reflections,
+                    // VR Headset: read as the game starts (`vr::headset::open`)
+                    // off at once, on at a second press: the page's warning
+                    // (`VR_WARNING`) taken first (`arm`)
+                    VR_HEADSET => {
+                        if c.vr_headset {
+                            c.vr_headset = false;
+                        } else if self.arm(cues) {
+                            c.vr_headset = true;
+                            cues.push(8);
+                        }
+                    }
+                    // Snap Turn: from the next push (`viewer::App::sticks`)
+                    SNAP_TURN => {
+                        let all = crate::settings::SNAP_TURNS;
+                        let at = all.iter().position(|&v| v == c.snap_turn).unwrap_or(0) as i32;
+                        c.snap_turn = all[(at + d.signum()).rem_euclid(all.len() as i32) as usize];
+                    }
+                    // Motion Controllers: from the next frame (`viewer::App::vr_hands`)
+                    VR_HAND => {
+                        use crate::vr::hands::Main;
+                        let all = [Main::Right, Main::Left, Main::Off];
+                        let at = all.iter().position(|&v| v == c.vr_hand).unwrap_or(0) as i32;
+                        c.vr_hand = all[(at + d.signum()).rem_euclid(3) as usize];
+                    }
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -2164,13 +2194,14 @@ impl WndOptions {
         self.armed = None;
         let cat = category(c);
         let path = self.path();
-        let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+        let entries = page_entries(cat);
+        let long = entries > STANDARD_PAGE_ITEMS;
         // the Preset page's its menu entry's, "Graphics: High"
         let title = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(&path, cat.name) };
         if long {
-            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, cat.items.len(), &title);
+            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, entries, &title);
         } else {
-            self.page_window(vui, r, menu_rows(cat.items.len()));
+            self.page_window(vui, r, menu_rows(entries));
             self.window2.set_title(Some(&wide(&title)));
         }
     }
@@ -2318,7 +2349,7 @@ impl WndOptions {
             2 => self.draw_sound(vui, r, o),
             3 => {
                 // A long page has its own title and takes the menu's place.
-                if self.cat.is_none_or(|c| category(c).items.len() <= STANDARD_PAGE_ITEMS) {
+                if self.cat.is_none_or(|c| page_entries(category(c)) <= STANDARD_PAGE_ITEMS) {
                     let p = self.path();
                     // the deepest menu open, a folder's one page over the menu above it
                     if self.grp.is_none() || p.get(..1).is_some_and(|f| lone(f).is_some()) {
@@ -2694,7 +2725,12 @@ impl WndOptions {
                 self.window2.text_box(vui, r, &s, 40, k + 1, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
             }
         }
-        let legend = cat.items.len() as i32 + 2;
+        if cat.note == Note::Vr {
+            let at = cat.items.len() as i32 + 2;
+            self.window2.text_box(vui, r, &wide(VR_WARNING_HEAD), 40, at, width - 80, 1, VR_WARNING_COLOR, 8);
+            self.window2.text_box(vui, r, &wide(VR_WARNING), 40, at + 1, width - 80, VR_WARNING_ROWS, UI_COLORS[0], 0);
+        }
+        let legend = page_entries(cat) as i32 + 2;
         self.back_legend(vui, r, legend);
         if let Some(note) = self.page_note(c) {
             self.legend_note(vui, r, legend, &note);
@@ -2723,12 +2759,19 @@ impl WndOptions {
                 "Press again to rebuild"
             } else if preset_of_row(self.item).is_some() {
                 "Press again to apply"
+            } else if self.item == VR_HEADSET {
+                "Press again if you accept"
             } else {
                 "Press again to reset"
             }
             .to_string());
         }
         match CATEGORIES[c].note {
+            Note::Vr => Some(match self.item {
+                VR_HEADSET => "Takes effect at next start",
+                VR_HAND => "The hand that points",
+                _ => "Turning in the headset",
+            }.to_string()),
             Note::Movement => (self.item == PLAYERS_PASS).then(|| "Always on in Heroic Raids".to_string()),
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
@@ -3339,6 +3382,12 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
     (TRACED_REFLECTIONS, "Traced Reflections"),
+    #[cfg(windows)]
+    (VR_HEADSET, "VR Headset"),
+    #[cfg(windows)]
+    (SNAP_TURN, "Snap Turn"),
+    #[cfg(windows)]
+    (VR_HAND, "Motion Controllers"),
     (DARK_PLACES, "Dark Places"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
@@ -3520,6 +3569,20 @@ pub(crate) const TRACED_LIGHT: i32 = 404;
 /// (`render::rt::reflect`), after Traced Light's row. 405, the next free
 /// (420 and 430 to 433 are other branches').
 pub(crate) const TRACED_REFLECTIONS: i32 = 405;
+/// The VR Headset page's items (Extended > System, on Windows): the game in a
+/// VR headset from its next start (`vr`), and how far a push turns in it
+/// (`vr::snap`). 530 to 532: 507 is Were Form Armor's, and others below are open branches'.
+const VR_HEADSET: i32 = 530;
+const SNAP_TURN: i32 = 531;
+/// The hand that points (`vr::hands`).
+const VR_HAND: i32 = 532;
+/// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
+/// need to CLEARLY say this is an early alpha"): its heading, and its words in
+/// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
+const VR_WARNING_HEAD: &str = "EARLY ALPHA: USE WITH CARE";
+const VR_WARNING: &str = "VR is unfinished and may have bugs, freezes or flicker. It may cause nausea, dizziness or eye strain: stop at once if you feel unwell. You can't see the room around you: clear your play area and be aware of your surroundings.";
+const VR_WARNING_ROWS: i32 = 7;
+const VR_WARNING_COLOR: [f32; 4] = [0.6, 0.05, 0.02, 1.0];
 /// Dark Places' item (Extended > Graphics > Ray Tracing, 2026-12-07): how Traced Light's
 /// Bounce Light draws caves, dungeons and rooms (`render::rt::Dark`), after
 /// Traced Light's row. 406, the next free.
@@ -3766,6 +3829,8 @@ enum Note {
     ColorVision,
     CustomColors,
     None,
+    /// that VR Headset waits for the next start, and where Snap Turn is
+    Vr,
     Movement,
     /// what Character Reflections needs, or does, while it is chosen
     /// (`mirror_note`)
@@ -3856,7 +3921,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 48] = [
+const ALL_CATEGORIES: [Category; 49] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3941,6 +4006,7 @@ const ALL_CATEGORIES: [Category; 48] = [
     // the two that were here
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
+    Category { name: "VR (Early Alpha)", items: VR, note: Note::Vr, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
     Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608], note: Note::ColorVision, folder: F_ACCESS },
@@ -4124,6 +4190,13 @@ const DISPLAY: &[i32] = &[33, 14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_V
 #[cfg(target_arch = "wasm32")]
 const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 
+/// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
+/// else.
+#[cfg(windows)]
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND];
+#[cfg(not(windows))]
+const VR: &[i32] = &[];
+
 /// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
 /// show fps or not is under options > extended > system", then "add it to
 /// the other clients as well"): Show FPS, the frame count on a page's status
@@ -4257,6 +4330,12 @@ const fn menu_rows(entries: usize) -> i32 {
     entries as i32 + 3
 }
 
+/// The rows a category's page is sized for: its items, and on VR Headset's
+/// the warning under them, a row clear.
+const fn page_entries(cat: Category) -> usize {
+    cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
+}
+
 /// A standard page fits six items and its legend over the category menu.
 /// Longer pages take the menu's place and can be as tall as it can be.
 const STANDARD_PAGE_ITEMS: usize = 6;
@@ -4265,7 +4344,7 @@ const STANDARD_PAGE_ITEMS: usize = 6;
 const fn pages_fit(cats: &[Category]) -> bool {
     let mut i = 0;
     while i < cats.len() {
-        if cats[i].items.len() > MENU_MOST {
+        if page_entries(cats[i]) > MENU_MOST {
             return false;
         }
         i += 1;
@@ -4404,6 +4483,16 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         56 => on_off(c.light_shadows),
         RAY_TRACING => on_off(c.ray_tracing),
         TRACED_REFLECTIONS => on_off(c.traced_reflections),
+        VR_HEADSET => on_off(c.vr_headset),
+        VR_HAND => wide(match c.vr_hand {
+            crate::vr::hands::Main::Right => "Right Hand",
+            crate::vr::hands::Main::Left => "Left Hand",
+            crate::vr::hands::Main::Off => "Off",
+        }),
+        SNAP_TURN => wide(&match c.snap_turn {
+            0 => "Smooth".to_string(),
+            d => format!("{d} Degrees"),
+        }),
         TRACED_LIGHT => wide(match c.traced_light {
             1 => "Sky",
             2 => "Bounce",
@@ -7089,9 +7178,9 @@ mod tests {
         // a page opened from where `w` is: its rows walked, Back to its menu
         let walk = |w: &mut WndOptions, c: usize, menu: &[&str], keys: &mut dyn FnMut(&mut WndOptions, i32, &mut Vec<i32>), cues: &mut Vec<i32>| {
             let cat = category(c);
-            let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+            let long = page_entries(cat) > STANDARD_PAGE_ITEMS;
             assert_eq!((w.cat, w.row), (Some(c), 0), "{}: its page", cat.name);
-            assert_eq!(w.window2.rows, if long { cat.items.len() as i32 + 3 } else { menu_rows(cat.items.len()) }, "{}: its window", cat.name);
+            assert_eq!(w.window2.rows, menu_rows(page_entries(cat)), "{}: its window", cat.name);
             // (the Preset page as its entry names it, "Graphics: Custom")
             let want = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(menu, cat.name) };
             assert_eq!(w.window2.title.chars(), wide(&want), "{}: titled where it is", cat.name);
@@ -7304,6 +7393,8 @@ mod tests {
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
+                    #[cfg(windows)]
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7314,6 +7405,87 @@ mod tests {
             }
         }
         crate::settings::testing::reset(false);
+    }
+
+    /// VR Headset's page: Off by default and said to wait for the next start,
+    /// Snap Turn round its three choices either way, both kept by Save
+    /// Changes as the other rows are. The control: before it nothing is kept.
+    #[cfg(windows)]
+    #[test]
+    fn the_vr_rows_turn_and_are_kept() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{client, save, testing};
+        testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "VR (Early Alpha)");
+        let page = w.cat.unwrap();
+        assert_eq!((w.item, client().vr_headset), (VR_HEADSET, false), "Off by default");
+        assert_eq!(w.page_note(page).unwrap(), "Takes effect at next start");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        // the warning first: a press asks, a row left asks again, the second turns it on
+        assert_eq!((client().vr_headset, w.page_note(page).unwrap().as_str(), cues.last()), (false, "Press again if you accept", Some(&11)));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        w.key(&vui, &mut r, &mut o, key::UP, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_headset, "left and come back to: asked again");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_headset, value_text(&vui, VR_HEADSET)), (true, Some(wide(vui.words.get(551, vui.language)))));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        let mut turn = |k: i32| {
+            w.key(&vui, &mut r, &mut o, if k > 0 { key::RIGHT } else { key::LEFT }, 0, &mut cues, &mut ups);
+            (client().snap_turn, String::from_utf16(&value_text(&vui, SNAP_TURN).unwrap()).unwrap())
+        };
+        assert_eq!([1, 1, 1].map(&mut turn), [(45, "45 Degrees".into()), (0, "Smooth".into()), (30, "30 Degrees".into())]);
+        assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
+        assert_eq!(hand(), "Right Hand");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!(hand(), "Left Hand");
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
+        let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
+        assert!(!kept().contains("vr_headset"), "the control");
+        save(&o);
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n"), "{}", kept());
+        testing::reset(false);
+    }
+
+    /// VR Headset's page says all of its warning, in the rows it has; off
+    /// again takes one press.
+    #[cfg(windows)]
+    #[test]
+    fn the_vr_page_warns() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{client, set_client, testing};
+        testing::reset(false);
+        for said in ["nausea", "dizziness", "surroundings", "stop at once", "unfinished"] {
+            assert!(VR_WARNING.contains(said), "{said}");
+        }
+        assert!(VR_WARNING_HEAD.contains("EARLY ALPHA"));
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "VR (Early Alpha)");
+        assert_eq!(w.window2.rows, menu_rows(VR.len() + 2 + VR_WARNING_ROWS as usize), "room for it");
+        set_client(crate::settings::ClientOptions { vr_headset: true, ..client() });
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_headset, "off at once");
+        testing::reset(false);
     }
 
     /// Slow in Background (petition 1634): On by default (since 2026-12-08),
@@ -7846,13 +8018,14 @@ mod tests {
             ("World", Note::World),
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
+            ("VR (Early Alpha)", Note::Vr),
         ] {
             match CATEGORIES.iter().position(|c| c.name == page) {
                 Some(c) => assert_eq!(CATEGORIES[c].note, kind, "{page}"),
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 28 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 29 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

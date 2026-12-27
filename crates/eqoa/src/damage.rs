@@ -383,6 +383,12 @@ impl Damage {
         out
     }
 
+    /// The laid-out numbers and where each floats (`place`'s point), for a
+    /// picture of two eyes: their quads round it as `frame` left them.
+    pub fn standing(&self, find: impl Fn(u32) -> Option<[f32; 3]>) -> impl Iterator<Item = (Vec3, &[Quad])> {
+        self.laid.iter().map(move |l| (find(l.defender).map_or(l.at, |p| Vec3::from(p) + l.rel), &l.quads[..]))
+    }
+
     /// A row as the HUD draws it (`hudlayout::Piece::HitRow`, `TakenRow`:
     /// moved where the player put it), in the frame where it stands unmoved,
     /// beside the frame's middle: first its column, unseen (what the HUD
@@ -904,5 +910,35 @@ mod tests {
         let dx = there[0].pos[0][0] - left[0].pos[0][0];
         assert!(dx > 5.0, "left behind by {dx} pixels");
         assert_eq!(left.iter().map(|q| q.pos).collect::<Vec<_>>(), was.place(vp, (640, 448), here(1.0)).iter().map(|q| q.pos).collect::<Vec<_>>());
+    }
+
+    /// Two eyes take the same numbers from one frame, however often they look:
+    /// none is older, moved or shaken anew, and each is where `place` puts it,
+    /// off its creature. The control: another of the game's frames moves them.
+    #[test]
+    fn two_eyes_see_one_frames_numbers() {
+        let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
+        let vp = proj * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let find = |id: u32| (id == 3).then_some(Target { pos: [1.0, 0.0, -12.0], slot4: Some([1.0, 2.0, -12.0]) });
+        let mut d = Damage::default();
+        d.add(3, -42, 0);
+        d.frame(Some(7), None, 1000, vp, find);
+        d.frame(Some(7), None, 1033, vp, find);
+        let here = |id: u32| find(id).map(|t| t.pos);
+        let look = |d: &Damage| d.standing(here).map(|(at, q)| (at, q.iter().map(|q| (q.pos, q.color)).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let (rand, time) = (d.rand.0, d.numbers[d.active[0]].time);
+        let left = look(&d);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left, look(&d), "the right eye's");
+        assert_eq!((rand, time), (d.rand.0, d.numbers[d.active[0]].time));
+        let flat = d.place(vp, (640, 480), here);
+        let h = vp * left[0].0.extend(1.0);
+        let [x, y] = render::ui::frame_from_ndc((640, 480), [h.x / h.w, h.y / h.w]);
+        assert_eq!(flat.len(), left[0].1.len());
+        for (f, (pos, _)) in flat.iter().zip(&left[0].1) {
+            assert!((f.pos[0][0] - pos[0][0] - x).abs() < 1e-3 && (f.pos[0][1] - pos[0][1] - y).abs() < 1e-3);
+        }
+        d.frame(Some(7), None, 1066, vp, find);
+        assert_ne!(left, look(&d), "the control: the next frame");
     }
 }
