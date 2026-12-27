@@ -39,8 +39,12 @@ jobs:
             runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
+          # An Intel Mac: the program is made for both kinds of Mac either
+          # way, and GitHub's Apple silicon machines run short (2026-12-27:
+          # jobs waited up to 27 minutes, two were dropped after 15, and with
+          # them every platform's update).
           - os: macos
-            runner: macos-15
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.os }})
     env:
@@ -85,14 +89,6 @@ jobs:
       - name: Test
         if: matrix.os == 'linux'
         run: cargo test --locked --workspace
-
-      # This runner is an Apple silicon Mac: the EE arithmetic's four lanes
-      # are NEON here (SSE2 on Linux's), and ee's tests hold them, and the
-      # one-lane arithmetic under them, to the reference on the machine that
-      # runs them (about 20 s).
-      - name: Test the EE arithmetic (arm64)
-        if: matrix.os == 'macos'
-        run: cargo test --locked --release -p ee
 
       - name: Build
         if: matrix.os != 'macos'
@@ -150,6 +146,10 @@ jobs:
           lipo -create -output target/release/eqoa \
             target/aarch64-apple-darwin/release/eqoa target/x86_64-apple-darwin/release/eqoa
           lipo -info target/release/eqoa
+          # an Apple silicon Mac starts no program without a signature: the
+          # linker's own (ad hoc), which it gives an arm64 program on either
+          # kind of Mac
+          codesign --verify --verbose --arch arm64 target/release/eqoa
 
       # Two assets a platform: an archive with the README and the licence,
       # and the program on its own.
@@ -225,6 +225,26 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  # The EE arithmetic's four lanes are NEON on an arm64 machine (Apple silicon
+  # Macs, phones) and SSE2 on the builds' own: ee's tests hold them, and the
+  # one-lane arithmetic under them, to the reference on the machine that runs
+  # them. No code of ee's asks which system it runs on, only which processor.
+  arm64:
+    name: EE arithmetic (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Test the EE arithmetic
+        run: |
+          test "$(uname -m)" = aarch64
+          cargo test --locked --release -p ee
+
   # The Android app (android/build.sh, README "Android"): one APK for phones
   # and tablets (arm64-v8a) and the emulator and Chromebooks (x86_64), built
   # with the SDK's own tools at the versions given here, and signed with the
@@ -297,7 +317,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, android]
+    needs: [build, arm64, android]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     env:
@@ -381,7 +401,7 @@ jobs:
   # one: gone once the release has them. A run on master that did not publish
   # keeps them (a day at most), for its failed jobs to be run again.
   cleanup:
-    needs: [build, android, publish]
+    needs: [build, arm64, android, publish]
     if: always() && (needs.publish.result == 'success' || github.ref != 'refs/heads/master')
     runs-on: ubuntu-24.04
     env:
