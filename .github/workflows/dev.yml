@@ -67,6 +67,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
 
+      # A Windows program's functions have their names beside it, in
+      # eqoa.pdb, which the players' downloads do not carry: with the lines'
+      # tables in it, a crash's or a freeze's calls (crates/stackof: a module
+      # and an offset) are named from the file kept below.
+      - name: Names for the crash reports' calls (Windows)
+        if: matrix.os == 'windows'
+        shell: bash
+        run: echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.os }}
@@ -89,6 +98,13 @@ jobs:
         if: matrix.os != 'macos'
         shell: bash
         run: cargo build --release --locked -p eqoa
+
+      # Another thread's calls read as Windows gives them (a freeze's report):
+      # Linux's run in the tests above.
+      - name: Test the calls of a thread that stands (Windows)
+        if: matrix.os == 'windows'
+        shell: bash
+        run: cargo test --release --locked -p stackof
 
       # The lighting as this checkout builds it, on DirectX 12 (the runner
       # has no GPU: WARP, Windows' own software device). Sun Shadows' and
@@ -186,6 +202,29 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # This build's functions by name, for the reports it will send
+      # (tools/callnames.py): they outlive the build (`cleanup` leaves them),
+      # with the program itself, gone from the release at the next build.
+      - name: Names for the reports
+        if: matrix.os != 'macos'
+        shell: bash
+        run: |
+          mkdir -p names
+          if [ "${{ matrix.os }}" = windows ]; then
+            cp target/release/eqoa.exe target/release/eqoa.pdb names/
+          else
+            cp target/release/eqoa names/
+          fi
+          ls -la names
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os != 'macos'
+        with:
+          name: symbols-${{ matrix.os }}
+          path: names/
+          retention-days: 90
+          if-no-files-found: error
+
   # The Android app (android/build.sh, README "Android"): one APK for phones
   # and tablets (arm64-v8a) and the emulator and Chromebooks (x86_64), built
   # with the SDK's own tools at the versions given here, and signed with the
@@ -271,9 +310,11 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # the programs alone: what lies in dist/ goes on the release
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "{linux,windows,macos,android}"
           merge-multiple: true
 
       # The build, its downloads and the update notes (release/notes.sh: what
@@ -347,8 +388,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Delete the run's artifacts
+      - name: Delete the run's artifacts, but the symbols
         run: |
-          for id in $(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[].id'); do
+          for id in $(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("symbols-") | not) | .id'); do
             gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"
           done

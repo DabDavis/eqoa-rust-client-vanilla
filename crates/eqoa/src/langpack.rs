@@ -574,6 +574,15 @@ mod tests {
             state(code)
         }
 
+        /// The state of `code` once it is `end`, or after a time without.
+        fn comes_to(&self, code: &str, end: State) -> State {
+            let t = Instant::now();
+            while state(code) != end && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state(code)
+        }
+
         fn asked(&self) -> Vec<String> {
             std::mem::take(&mut *self.asked.lock().unwrap())
         }
@@ -710,7 +719,7 @@ mod tests {
 
         lab.release(&[(LIST, line("es", &new, FORMAT).as_bytes()), ("es.eqlang", &new)]);
         assert_eq!(open("es").unwrap().exact("Bank"), Some("Banco"), "not held up for it");
-        assert_eq!((wait(2).len(), state("es")), (2, State::Fetched));
+        assert_eq!((wait(2).len(), lab.comes_to("es", State::Fetched)), (2, State::Fetched));
         assert_eq!(open("es").unwrap().exact("Bank"), Some("Banco nuevo"));
         wait(1);
 

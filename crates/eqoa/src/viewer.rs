@@ -5389,6 +5389,7 @@ impl App {
             return Err("the window's swap chain was still held by a frame".into());
         }
         let g = self.gfx.as_ref().ok_or("no window")?;
+        crate::freeze::doing("the graphics made again after a loss: the window's surface");
         let surface = instance.create_surface(g.window.clone()).map_err(|e| format!("surface: {e}"))?;
         // the card the first was made on (`resumed`): the faster of two, or
         // as `WGPU_POWER_PREF` says. Asked for neither, a laptop's new
@@ -5396,14 +5397,17 @@ impl App {
         // (Traced Light turned on) then lost (2026-12-07, an RTX 5070
         // Laptop's Radeon)
         let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+        crate::freeze::doing("the graphics made again after a loss: the graphics card asked for");
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| format!("adapter: {e}"))?;
         let info = adapter.get_info();
-        crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+        crate::bugnote::set_graphics(&info);
         render::rt::note_adapter(&adapter);
         render::rt::set_wanted(crate::settings::client().ray_tracing);
         render::rt::set_gi(traced_gi());
         render::rt::set_reflect(traced_reflect());
+        crate::freeze::doing("the graphics made again after a loss: the new device");
         let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).map_err(|e| format!("device: {e}"))?;
+        crate::freeze::doing("the graphics made again after a loss: what the window can show");
         let size = g.window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the surface cannot be configured")?;
         config.format = config.format.remove_srgb_suffix();
@@ -5435,6 +5439,7 @@ impl App {
         // report of 2026-11-19, "Surface is not configured for
         // presentation"). The rest of the old goes at the end of this
         // function, as before.
+        crate::freeze::doing("the graphics made again after a loss: the lost surface let go");
         if let Some(s) = old.surface.take()
             && let_go_surface(s)
         {
@@ -5450,6 +5455,7 @@ impl App {
             config.width = old_config.width;
             config.height = old_config.height;
         }
+        crate::freeze::doing("the graphics made again after a loss: the renderer");
         let mut renderer = Renderer::new(&device, &queue, config.format);
         renderer.set_ps2_sums(ps2_sums);
         renderer.set_ps2_sequential(fog_sequential());
@@ -5483,16 +5489,20 @@ impl App {
         // size begins (`acquire`); an error not the new device's refusal
         // (`gpulost::refused`) but the surface's, made again (`surface`)
         if g.surface.is_some() {
+            crate::freeze::doing("the graphics made again after a loss: the window's surface configured");
             g.configure_surface();
         }
         g.window.request_redraw();
         self.gfx = Some(g);
         self.textures_drawn = crate::texpack::generation();
+        crate::freeze::doing("the graphics made again after a loss: the world's pictures");
         self.retexture(true);
         // said on the page with the loss's reason, before `recovered` lets it go
         #[cfg(target_arch = "wasm32")]
         crate::web::recovered();
         crate::gpulost::recovered();
+        // what is left of `old` goes as this ends
+        crate::freeze::doing("the graphics made again after a loss: the lost device let go");
     }
 
     /// The pad before the world: every source as libpad's one port, its keys
@@ -7065,7 +7075,7 @@ impl ApplicationHandler for App {
             };
             let info = adapter.get_info();
             eprintln!("offscreen {w}x{h} on {:?}", info.name);
-            crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            crate::bugnote::set_graphics(&info);
             // a test's Graphics Preset only (`EQOA_PRESET`: `settings::first_preset`)
             crate::settings::note_device(&crate::presets::Device { name: &info.name, chip: crate::presets::Chip::of(info.device_type), page: false, mobile: cfg!(target_os = "android"), gl: info.backend == wgpu::Backend::Gl });
             // a device that traces rays while Ray Tracing is on (`render::rt`)
@@ -7163,7 +7173,7 @@ impl ApplicationHandler for App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let info = adapter.get_info();
-            crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+            crate::bugnote::set_graphics(&info);
             // the device's Graphics Preset: recommended, and a new install's
             // kept (`settings::note_device`), before anything reads the rows
             // it sets (Ray Tracing's below)
@@ -8572,6 +8582,7 @@ impl App {
                         let (model, times) = p.frame(w, lib, gpu, now, game_frame, sound.as_mut());
                         play_times = Some(times);
                         if let Some(model) = model {
+                            crate::freeze::doing_one("the player's body made, model", crate::freeze::Of::Number(model));
                             // the body before stops what it had playing (a
                             // form's wing beat loops: `CSprite::stop_sounds`)
                             if let (Some(s), Some(cs)) = (sound.as_mut(), w.sprite.as_mut()) {
@@ -8593,11 +8604,13 @@ impl App {
                         }
                         // the atmosphere's orders in the messages' order (a
                         // port's sky at once, as Respawn sets it)
+                        crate::freeze::doing("the weather's orders");
                         if let Some(wx) = weather.as_mut() {
                             let pending = p.world_pending();
                             wx.take(&mut p.weather, &w.scene, &w.eye, pending);
                         }
                         // the HUD, once SUPPORT's atlas has come
+                        crate::freeze::doing("the HUD's pictures made");
                         p.attach_ui(&mut g.renderer, &g.device, &g.queue, g.config.format, lib);
                         // the spell effects' vibrate events (`Rumble`), timed
                         // from this frame (`Console::now`)
@@ -8611,6 +8624,7 @@ impl App {
                     }
                     // VIConsole::Process: the motors as they are now
                     if let Some((act, ms)) = console.process(now) {
+                        crate::freeze::doing("the controller's motors");
                         pads.rumble(act, ms);
                         if let Some(h) = headset {
                             h.rumble(act, ms);

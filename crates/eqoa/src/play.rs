@@ -2504,7 +2504,12 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
     };
     match r {
         Redo::Keep => None,
-        Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted))),
+        Redo::Build => {
+            crate::freeze::doing_one("a creature made, model", crate::freeze::Of::Number(e.drawn_model));
+            let made = build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted);
+            crate::freeze::doing("the creatures");
+            Some(std::mem::replace(p, made))
+        }
         Redo::Items => {
             // a were form's helm stays off (`build_puppet_in`)
             let bare = e.creature.as_ref().filter(|_| bare_were(e, player, races)).map(|c| net::entity::Creature { armor: [0; 6], ..c.clone() });
@@ -5132,6 +5137,7 @@ impl Play {
         self.drawn = self.drawn.wrapping_add(1);
         let now = self.session.now();
         // the loading screen's gears, turning by the clock (`SetTime(now)`)
+        crate::freeze::doing("the loading screen");
         self.loading.frame(lib, g.renderer, g.device, g.queue, now as i64);
         // a form's emotes on any server of ours (`raceemote::set_ours`)
         crate::raceemote::set_ours(self.session.race_options.is_some());
@@ -5144,7 +5150,9 @@ impl Play {
         let mut new_model = None;
         self.actors_scene(walker);
         let packets_at = web_time::Instant::now();
+        crate::freeze::doing("the server's packets read");
         let events = self.session.pump();
+        crate::freeze::doing("what the server has set");
         let packets = packets_at.elapsed().as_secs_f64();
         // the player's Hardcore character fell (`net::hardcore`): its words in
         // the chat and over the death's screen
@@ -5214,6 +5222,7 @@ impl Play {
         }
         for e in events {
             self.event_no += 1;
+            crate::freeze::doing_one("a message of the server's,", crate::freeze::Of::message(&e));
             match e {
                 // a chat line's links, for the line the next event carries
                 // (`add_chat`; `itemlink`)
@@ -5961,6 +5970,7 @@ impl Play {
                 _ => {}
             }
         }
+        crate::freeze::doing("the game after its messages");
         self.agree_entity_view();
         self.agree_raid_roster();
         // Pet Effects: the server told what the Extended row says (off, what it
@@ -6097,6 +6107,7 @@ impl Play {
         let self_id = self.session.self_id;
         // UpdateGame: the player's own actor where its walk has taken it,
         // before the other creatures walk
+        crate::freeze::doing("the creatures' walk");
         self.place_self_actor(walker, lib);
         // UpdateCreatures / VICreatureEntity::Walk: a creature with its own
         // walk physics (a player, +0x255) is stepped by it (it stops at the
@@ -6185,9 +6196,11 @@ impl Play {
         // creatures were given at the game's own size, made at the pack's
         // within the frame's allowance, in either view (a crowd's all at
         // once froze a window a second and more: Heirloom 4521/4522)
+        crate::freeze::doing("the texture pack's textures made for creatures");
         for era in [esf::Era::Frontiers, esf::Era::Y2002] {
             lib.with_view(era, || g.renderer.make_deferred(g.device, g.queue, &render::library_textures(lib)));
         }
+        crate::freeze::doing("the creatures");
         // Each creature in three parts (`vi::posemany`): what reads or writes
         // anything shared before its pose and after it, one after another in
         // slot order, as ever; its pose, which is its own skeleton's alone,
@@ -6364,6 +6377,7 @@ impl Play {
             posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre });
         }
         // every pose back in its place
+        crate::freeze::doing("the posing threads");
         pose_pool.take_back(|slot, h, sc, centre| {
             if let Some(Puppet { sprite: Some(cs), anims, .. }) = self.puppets[slot].as_mut() {
                 cs.h = h;
@@ -6374,6 +6388,7 @@ impl Play {
             }
         });
         POSE_POOL.set(Some(pose_pool));
+        crate::freeze::doing("the creatures placed");
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             let Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre }) = posing[slot].take() else { continue };
             let (Some(e), Some(p)) = (entity.as_ref(), self.puppets[slot].as_mut()) else { continue };
@@ -6479,9 +6494,12 @@ impl Play {
         self.far_last = far;
         // Extrapolate: each actor where the entity is drawn
         self.place_actors(walker, lib);
+        crate::freeze::doing("the spells' effects");
         self.spells_frame(walker, lib, game_ms, sound);
         self.fishing_frame(walker, lib, game_ms);
+        crate::freeze::doing("what flies");
         self.draw_projectiles(walker, lib, &mut g);
+        crate::freeze::doing("the camera and the menus");
         // the player's own swing, on its walker's pose
         let actor = walker.actor();
         if let (Some(p), Some(cs)) = (self.self_puppet.as_mut(), walker.sprite.as_mut()) {
@@ -6565,7 +6583,9 @@ impl Play {
         }
         // the GM's move (MoveToGrid) and DrawPosition's lines (`adminplay`)
         self.admin_frame(walker);
+        crate::freeze::doing("the mercenary's portrait");
         self.frame_mercenary_portrait(lib, &mut g, game_ms, game_frame);
+        crate::freeze::doing("the end of play's frame");
         if self.is_dead() && !self.cutscene.finale.active() { self.end_cutscene(); }
         let at = walker.eye_position();
         let look = at + glam::Vec3::from(walker.eye.direction.to_array()) * 10.0;

@@ -29,7 +29,7 @@ echo "| Android 8.0 and later (phones, tablets, Chromebooks) | | \`eqoa-vanilla-
 echo
 echo "The program alone, on Linux and macOS, needs \`chmod +x\` after the download (a download is not kept runnable)."
 echo
-echo "On Android, open the downloaded \`eqoa-vanilla-android.apk\` to install it (Android asks you to allow installing apps from the browser or the file manager you opened it in). It does not update itself: a newer build installs over the old one the same way, your settings kept. The first time, it asks for your disc image in Android's own file picker, so copy the image to the device first."
+echo "On Android, open the downloaded \`eqoa-vanilla-android.apk\` to install it (Android asks you to allow installing apps from the browser or the file manager you opened it in). On a Samsung, turn off **Auto Blocker** first (Settings > Security and privacy) and back on afterwards: it stops every app from outside the stores, and each update of this one. The app asks you when there is a newer build (**Install now**), and Android asks once more before it installs; you can also download the newest one here and install it over the old one, your settings kept. The first time, it asks for your disc image in Android's own file picker, so copy the image to the device first."
 echo
 echo "You need your own *Frontiers* disc image (SLUS-20744) and an account on a server; README.txt in each archive says how to run it, and the repository's README says more. Each push to \`master\` replaces this build: only the newest can be downloaded, and its notes below say what each build changed."
 echo

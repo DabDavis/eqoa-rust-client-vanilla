@@ -5,6 +5,21 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · A frozen game starts again by itself on Windows
+
+- **When your graphics driver stops answering, the game now closes and starts again by itself after a minute** (Windows).
+  One player had this twice in an hour: both of their windows stood dead until they closed them by hand. If it happens,
+  please install your graphics card's newest driver too: the game can only start again, not repair the driver.
+- **If your game freezes, its report now names the exact step it stopped in**, whether it was waiting or busy, and what
+  your graphics settings were.
+- **Crash reports from Windows now say where in the game the crash happened.** Until now most of that came through blank.
+- **Android: when the update will not install, the app now says why** in Android's own words, and has a button to download
+  the newest app instead. Until now it only said "The update is not installed", even when your phone had blocked it.
+- **Samsung phones: Auto Blocker stops the app's updates**, and the app now tells you so. Turn it off for the update
+  (Settings > Security and privacy > Auto Blocker) and back on afterwards.
+- Reports also carry your graphics driver's version. They still hold no account name, chat or folder names of yours, and
+  they go only to the server you play on, at your next login.
+
 ## 2026-12-27 · Start opens the Start menu in PC mode
 
 - **Start on a controller now opens the Start menu in PC mode**, as Escape does. It used to open Settings, even after you

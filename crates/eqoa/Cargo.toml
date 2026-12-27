@@ -27,6 +27,8 @@ render.workspace = true
 vi.workspace = true
 lang.workspace = true
 sysfont.workspace = true
+# the calls the game's thread is in, for a freeze's report (`freeze`)
+stackof.workspace = true
 net.workspace = true
 snd.workspace = true
 web-time.workspace = true

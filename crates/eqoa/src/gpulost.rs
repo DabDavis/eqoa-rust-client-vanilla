@@ -20,7 +20,9 @@
 //! (`update::relaunch_if_requested`), but only once a run has lasted
 //! `SETTLED`, or the run ends with its log saying why; a page remembers
 //! WebGL2 for its next load on that machine and says to reload
-//! (`web::give_up`).
+//! (`web::give_up`). Where the driver takes the call that makes the new
+//! device and never gives it back (Live 7589), the freeze watch does the
+//! same from its own thread (`freeze`).
 //!
 //! `EQOA_GPU_LOST_TEST=<ms>[,frame][,again]` (a page's `?gpu_lost_test=`, and
 //! `window.eqoaLoseDevice()`): the device destroyed and taken as lost at that
@@ -467,26 +469,33 @@ mod restart {
 
     /// The game started again in this one's place, with its arguments (on
     /// Linux and macOS the same process): after the window closed for it
-    /// (main's `boot`), or from the panic hook. Returns when it did not start.
-    pub fn relaunch() {
+    /// (main's `boot`), from the panic hook, or by the freeze watch
+    /// (`freeze`). Whether it started: this process is then to end (on Linux
+    /// and macOS it returns only when it did not).
+    pub fn relaunch() -> bool {
         // an Android app is the system's process, started by its launcher:
         // the run ends there instead (`android`)
         if cfg!(target_os = "android") {
-            return;
+            return false;
         }
-        let Some(exe) = START.lock().ok().and_then(|s| s.as_ref().map(|(_, e)| e.clone())) else { return };
+        let Some(exe) = START.lock().ok().and_then(|s| s.as_ref().map(|(_, e)| e.clone())) else { return false };
         crate::multibox::leave();
         let mut c = std::process::Command::new(&exe);
-        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST");
+        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST").env_remove("EQOA_FREEZE_TEST");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             let e = c.exec();
             crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+            false
         }
         #[cfg(not(unix))]
-        if let Err(e) = c.spawn() {
-            crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+        match c.spawn() {
+            Ok(_) => true,
+            Err(e) => {
+                crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+                false
+            }
         }
     }
 }
