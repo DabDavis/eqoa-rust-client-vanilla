@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Fixed: the game froze indoors
+
+- **Fixed: the game could freeze for 8 seconds, or for a minute or more, inside a city or building.** It happened when
+  the camera came exactly level with a doorway, and Neriak, with its many doorways in a row, had it most. At high frame
+  rates it was more likely. A frozen game can also have been closed as "stopped working". Thank you to the players whose
+  reports showed where it happened.
+
 ## 2026-12-27 · Mail from the Who list
 
 - **Mail in the Who list now works.** Pick a player in the list, choose Mail, and a letter to them opens with their name

@@ -65,6 +65,9 @@ pub struct Room<M: Model> {
     /// Pass stamps: `m_p20` (per world walk), `m_p24` (per scene pass).
     pub stamp20: i32,
     pub stamp24: i32,
+    /// The pass `raster_actors` last came through it, and the volumes it did
+    /// so under (`Rend::volume`): ours (`Rend::shown`).
+    walked: (i32, Vec<u32>),
     /// The actors that occupy it, in insertion order (`m_p68` list).
     pub actors: Vec<usize>,
     /// The actors made in play that occupy it (`World::create_actor`). The
@@ -2068,6 +2071,43 @@ struct Rend<'a, M: Model> {
     frustum_done: bool,
     off: &'a dyn Fn(usize) -> Option<F<M>>,
     out: Vec<usize>,
+    /// the volume on the clip stack's top: 0 the camera's frustum, any other
+    /// a portal's, made inside `within[volume - 1]`
+    volume: u32,
+    within: Vec<u32>,
+}
+
+impl<M: Model> Rend<'_, M> {
+    /// Whether a room that was `walked` has nothing more to show under the
+    /// present volume: this pass came through it under that one or one round
+    /// it. If not, it does now.
+    ///
+    /// The console goes in again by every way there is (a portal's open mark
+    /// only keeps a way from taking it twice), and rasters nothing by it: a
+    /// volume lies inside those it was made in, so a room's first walk took
+    /// all a later one could, and a portal open meanwhile is one whose own
+    /// room is still being walked, under a volume round both. From a camera
+    /// in the plane of a doorway, where the room behind is walked unclipped,
+    /// the ways multiply with every doorway in that plane, however far off:
+    /// in Neriak, whose halls share up to fifteen in one, a frame took 8 s
+    /// and a page's 14 (Slagbreath 7694, 7603), over a minute from where a
+    /// camera can come to rest. With this none of 160,000 cameras tried in
+    /// the doorways of the disc's worlds walked 400 rooms.
+    fn shown(&self, pass: i32, walked: &mut (i32, Vec<u32>)) -> bool {
+        if walked.0 != pass {
+            walked.0 = pass;
+            walked.1.clear();
+        }
+        let mut round = self.volume;
+        while !walked.1.contains(&round) {
+            if round == 0 {
+                walked.1.push(self.volume);
+                return false;
+            }
+            round = self.within[round as usize - 1];
+        }
+        true
+    }
 }
 
 /// A BSP node's sides as the clip volume's points `verts` reach them: in
@@ -2099,13 +2139,16 @@ impl<M: Model> World<M> {
     /// actors when its box is within the view distance of `eye`. `RasterActor`
     /// passes an actor rastered already this pass (`m_p80`), hidden or a proxy
     /// (`m_p40 & 5`), further than its off distance from `eye`, or outside the
-    /// top (`CullByTop` of its bound), and stamps the rest. The camera's place
+    /// top (`CullByTop` of its bound), and stamps the rest. No room is walked
+    /// twice for nothing (`Rend::shown`): the actors are the console's but for
+    /// one out of the camera's view that a portal's narrower volume, its planes
+    /// rounded, let through there. The camera's place
     /// decides the rooms and the portals; `eye` the distances (the client's
     /// `lod::eye`, the game's camera at its own ceiling).
     pub fn raster_actors(&mut self, cam: &Camera<M>, eye: &Vect3<M>, off: &dyn Fn(usize) -> Option<F<M>>) -> Vec<usize> {
         let d = cam.far;
         let view_dist = if f(500.0) < d { f(500.0) } else { d };
-        let mut v = Rend { cam, eye: *eye, clip: ClipStack::new(), view_dist, stamp: 0, frustum_done: false, off, out: Vec::new() };
+        let mut v = Rend { cam, eye: *eye, clip: ClipStack::new(), view_dist, stamp: 0, frustum_done: false, off, out: Vec::new(), volume: 0, within: Vec::new() };
         self.render_by_portals(&mut v);
         // `Render`'s `m_stamp++` after the passes
         self.stamp += 1;
@@ -2140,11 +2183,13 @@ impl<M: Model> World<M> {
             return;
         }
         v.clip.push_frustum(v.cam);
+        let from = std::mem::replace(&mut v.volume, 0);
         v.stamp = self.state;
         let root = if self.nodes.is_empty() { LEAF } else { 0 };
         self.render_world_volume(root, v);
         self.state += 1;
         v.clip.pop();
+        v.volume = from;
     }
 
     /// `VIWorld::RenderByVolume(node)`: down the world BSP to the sides the
@@ -2234,7 +2279,7 @@ impl<M: Model> World<M> {
     /// `VIZone::RenderRoom`, as far as its actors (its own sprite is drawn
     /// only: nothing here).
     fn render_room(&mut self, z: usize, r: usize, v: &mut Rend<M>) {
-        if v.clip.cull_bbox(&self.zones[z].rooms[r].bbox) {
+        if v.clip.cull_bbox(&self.zones[z].rooms[r].bbox) || v.shown(self.stamp, &mut self.zones[z].rooms[r].walked) {
             return;
         }
         self.render_through_portals(z, r, v);
@@ -2270,13 +2315,17 @@ impl<M: Model> World<M> {
             };
             let Some(dr) = usize::try_from(dest).ok().filter(|&d| d < self.zones[z].rooms.len()) else { continue };
             if self.zones[z].rooms[dr].flags & 1 == 0 {
+                let from = v.volume;
                 if let Some(out) = &clipped {
                     v.clip.push_portal(v.cam, out);
+                    v.within.push(from);
+                    v.volume = v.within.len() as u32;
                 }
                 self.zones[z].rooms[r].portal_list[i].open = true;
                 self.render_room(z, dr, v);
                 if clipped.is_some() {
                     v.clip.pop();
+                    v.volume = from;
                 }
                 self.zones[z].rooms[r].portal_list[i].open = false;
             } else if !v.frustum_done {
