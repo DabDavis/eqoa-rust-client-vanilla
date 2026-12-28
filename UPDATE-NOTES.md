@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Advanced Weather runs faster, and storms clear slowly
+
+- **Storms take less of your graphics card's time** at On and Ultra, and look the same.
+- **When a storm ends, the sky clears over about 8 seconds** instead of 2. Puddles, snow and sand still take their own time
+  to go.
+- On most computers, turning it on for the first time no longer holds the game up: the storm appears once it is ready.
+
 ## 2026-12-28 · The web page brings itself up to date
 
 - **Fixed: a tab brought back from days ago could say "The client did not load"** and leave the reload to you. Such a page

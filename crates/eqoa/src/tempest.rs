@@ -37,13 +37,27 @@ const NOTHING: f32 = -50_000.0;
 /// A cell looked at from this much higher or lower is looked at again.
 const STALE: f32 = 40.0;
 
-/// The device would not take its shaders (a page's WebGL2).
+/// How fast its storm, drawn at `intensity`, thins once the weather it is of
+/// has gone, to the game's own (`weather_zones::FALL_PER_S`): from heavy to
+/// clear in 8 seconds, the more slowly the less there is of it (a haze's last
+/// tenth hides as much as half of the rest).
+pub fn clearing(intensity: f32) -> f32 {
+    0.4 * (0.25 + intensity.clamp(0.0, 1.0))
+}
+
+/// The device would not take its shaders (a page's WebGL2), or has them to
+/// compile yet (`render::ahead`).
 static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What the renderer says of it (`Renderer::tempest_refused`): refused, the
 /// game's own weather is drawn as with the option off.
 pub fn set_refused(refused: bool) {
     REFUSED.store(refused, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the options ask for it, drawn or not.
+pub fn asked() -> bool {
+    crate::settings::client().advanced_weather > 0
 }
 
 /// Whether the options' Advanced Weather is on, and drawn; and at Ultra.

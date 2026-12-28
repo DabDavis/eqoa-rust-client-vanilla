@@ -3248,10 +3248,15 @@ impl Renderer {
         // the shadow maps' last, then each half of the models, are pieces of
         // their own (`pieces`)
         pieces::cut(encoder, 0);
+        // Advanced Weather's ground after the opaque half (`tempest`), which is
+        // then drawn into the storm's own texture and the frame from that
+        let storm = rect.is_none() && self.tempest.take(depth);
+        let staged = if storm { self.tempest.stage(rel) } else { None };
+        let solid = staged.unwrap_or(target);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("models"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+                view: solid,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -3409,8 +3414,6 @@ impl Renderer {
         // goes between them, over what the first wrote, in passes of its own
         // (`ao`: the frame `prepare` readied it for, never part of one).
         let ao = rect.is_none() && self.ao.take(depth);
-        // Advanced Weather's ground after it (`tempest`)
-        let storm = rect.is_none() && self.tempest.take(depth);
         // Traced Light's passes go there too, over the same depth (`rtgi`):
         // drawn through Sun Shadows' traced receivers, which read them
         // the frame's time, for Traced Light's eye (its step by the seconds passed)
@@ -3432,12 +3435,12 @@ impl Renderer {
                     x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time, self.camera_focus.get());
                 }
                 if ao {
-                    self.ao.run(queue, encoder, target, rel, view.fog);
+                    self.ao.run(queue, encoder, solid, rel, view.fog);
                 }
                 if storm {
                     // the bodies marked, so the storm's ground is not taken for
                     // on a leg that turns up as it runs
-                    if let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
+                    if staged.is_some() && let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
                         mask.set_pipeline(pipeline);
                         mask.set_bind_group(0, &self.frame_bg, &[]);
                         for item in items {
@@ -3471,7 +3474,7 @@ impl Renderer {
                 if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
                     drop(pass);
                     pieces::cut(encoder, draws - from);
-                    pass = Self::models_on(encoder, "models, on", target, depth);
+                    pass = Self::models_on(encoder, "models, on", if deferred { target } else { solid }, depth);
                     (from, bound, current) = (draws, false, usize::MAX);
                 }
                 match item {
@@ -3537,7 +3540,7 @@ impl Renderer {
                             if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
                                 drop(pass);
                                 pieces::cut(encoder, draws - from);
-                                pass = Self::models_on(encoder, "models, on", target, depth);
+                                pass = Self::models_on(encoder, "models, on", if deferred { target } else { solid }, depth);
                                 (from, bound) = (draws, false);
                             }
                             let earlier = match (lit, sun, &r.sun, &r.lit) {
@@ -4349,9 +4352,7 @@ impl Renderer {
         if !self.refused.contains(&TEMPEST) && self.tempest.unmade(sun) {
             let (t, layouts) = (&mut self.tempest, [&self.frame_layout, &self.material_layout, &self.palette_layout]);
             guarded(device, &mut self.refused, &mut self.refusals, TEMPEST, || {
-                t.warm(device, queue);
-                t.make_mask(device, layouts);
-                t.make_light(device, sun);
+                t.make(device, queue, layouts, sun);
                 Some(())
             });
         }
@@ -4883,7 +4884,7 @@ impl Renderer {
         // and Improved Water's copy reads it as a texture (`water`), while
         // the last frame had water in view (the first frame of some has
         // no copy: its shoreline and the scene's reflection a frame late)
-        let through = ((self.fans_read_frame() || self.tempest.reads_frame()) && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+        let through = (self.fans_read_frame() && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
         self.curve.set_through(through);
     }
 }

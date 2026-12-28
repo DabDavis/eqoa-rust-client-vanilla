@@ -68,6 +68,9 @@ const GLINT: f32 = 1.8;
 /// The box round the eye the drops are kept in.
 const BOX: [f32; 3] = [44.0, 26.0, 44.0];
 
+/// The format of `Targets::even`.
+const EVEN: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
 /// The most drops, flakes and grains, and Ultra's.
 const DROPS: [[u32; 3]; 2] = [[14_000, 9_000, 7_000], [34_000, 22_000, 15_000]];
 
@@ -254,6 +257,9 @@ impl Gone {
 /// The settings, and the GPU's half once there is a storm to draw.
 pub struct Tempest {
     format: wgpu::TextureFormat,
+    /// what it is drawn with is there to be made in a moment
+    /// (`Renderer::programs_ready`)
+    pub programs: bool,
     storm: Option<Storm>,
     shelter: Vec<f32>,
     shelter_new: Cell<bool>,
@@ -303,10 +309,14 @@ struct Targets {
     size: (u32, u32),
     small: (u32, u32),
     depth: wgpu::TextureView,
-    copy: wgpu::Texture,
-    movers: wgpu::TextureView,
+    /// the opaque half of the frame, drawn here in place of the frame
+    /// itself (`Tempest::stage`), which `ground` then draws from it; its alpha
+    /// 1, and 0 where a body is (`Tempest::mask`)
+    scene: wgpu::TextureView,
     air: wgpu::TextureView,
-    /// reading the copy, and a texel in place of the air it draws
+    /// where what the air stands before is even (fs_air_even), but on GL
+    even: Option<wgpu::TextureView>,
+    /// reading the scene, and a texel in place of the air it draws
     reads: wgpu::BindGroup,
     /// reading the air
     reads_air: wgpu::BindGroup,
@@ -314,7 +324,7 @@ struct Targets {
 
 impl Tempest {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Tempest { format, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(true), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None) }
+        Tempest { format, programs: false, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(true), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None) }
     }
 
     /// The storm from this frame on; `None` (the option off, or no weather)
@@ -408,11 +418,6 @@ impl Tempest {
         self.storm.as_ref().is_some_and(|s| s.wet > 0.0)
     }
 
-    /// Whether the frame is read (`Renderer::read_frame_through`).
-    pub(crate) fn reads_frame(&self) -> bool {
-        self.storm.is_some()
-    }
-
     /// Whether the air is drawn after the particles this frame, so the name
     /// plates wait for it as they wait for Edge Smoothing's passes.
     pub fn over_plates(&self) -> bool {
@@ -424,7 +429,7 @@ impl Tempest {
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &crate::scale::Targets, scene: &wgpu::TextureView) {
         self.armed.set(false);
         self.frame.set(None);
-        if self.storm.is_none() || !scene.texture().usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        if self.storm.is_none() {
             return;
         }
         let size = (f.size.0.max(1), f.size.1.max(1));
@@ -447,7 +452,7 @@ impl Tempest {
 
     /// Makes the passes ahead of a storm (the option on, none here yet), so
     /// its first frame does not wait for them.
-    pub(crate) fn warm(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn warm(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let format = self.format;
         if self.gpu.is_none() {
             self.gpu = Some(Gpu::new(device, queue, format));
@@ -456,7 +461,7 @@ impl Tempest {
     }
 
     /// Makes what a storm lit by `sun` is drawn with, where it is new.
-    pub(crate) fn make_light(&mut self, device: &wgpu::Device, sun: Option<&sunshadow::Sun>) {
+    fn make_light(&mut self, device: &wgpu::Device, sun: Option<&sunshadow::Sun>) {
         let format = self.format;
         let (Some(g), Some(s)) = (self.gpu.as_mut(), sun) else { return };
         if s.rt.is_some() {
@@ -468,21 +473,35 @@ impl Tempest {
         }
     }
 
+    /// All it is drawn with under `sun`, what of it is still to make.
+    pub(crate) fn make(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layouts: [&wgpu::BindGroupLayout; 3], sun: Option<&sunshadow::Sun>) {
+        self.warm(device, queue);
+        self.make_mask(device, layouts);
+        self.make_light(device, sun);
+    }
+
     /// Makes the pipeline that draws the bodies' mask, over a model's `layouts`
     /// (the frame's, a layer's, the palette's).
-    pub(crate) fn make_mask(&mut self, device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3]) {
+    fn make_mask(&mut self, device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3]) {
         if self.mask.is_none() && self.gpu.is_some() {
-            self.mask = Some(mask_pipeline(device, layouts));
+            self.mask = Some(mask_pipeline(device, layouts, self.format));
         }
     }
 
-    /// The pass that marks the bodies (`Renderer::draw` draws them in it): what
-    /// the ground's pass takes for no ground. `None` where the ground's is not
-    /// run.
+    /// Where the opaque half of a frame seen through `rel` is drawn, once `take`
+    /// was true: the storm's own texture, which `ground` draws the frame from,
+    /// so there is no copy to make. `None` with nothing on the ground: the
+    /// frame itself.
+    pub(crate) fn stage(&self, rel: DMat4) -> Option<&wgpu::TextureView> {
+        self.storm.as_ref().filter(|s| s.on_ground() && rel.inverse().is_finite())?;
+        Some(&self.gpu.as_ref()?.targets.as_ref()?.scene)
+    }
+
+    /// The pass that marks the bodies (`Renderer::draw` draws them in it, where
+    /// there is a `stage`): what the ground's pass takes for no ground.
     pub(crate) fn mask<'a>(&'a self, encoder: &'a mut wgpu::CommandEncoder, depth: &wgpu::TextureView) -> Option<(wgpu::RenderPass<'a>, &'a wgpu::RenderPipeline)> {
         let t = self.gpu.as_ref()?.targets.as_ref()?;
-        self.storm.as_ref().filter(|s| s.on_ground())?;
-        Some((color_pass(encoder, &t.movers, wgpu::LoadOp::Clear(wgpu::Color::BLACK), Some(depth)), self.mask.as_ref()?))
+        Some((color_pass(encoder, &t.scene, wgpu::LoadOp::Load, Some(depth)), self.mask.as_ref()?))
     }
 
     /// Whether this `draw` runs the ground's pass over `depth`; takes the
@@ -527,8 +546,8 @@ impl Tempest {
             pass.set_bind_group(0, &g.drops_bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        encoder.copy_texture_to_texture(target.texture().as_image_copy(), t.copy.as_image_copy(), wgpu::Extent3d { width: t.size.0, height: t.size.1, depth_or_array_layers: 1 });
-        g.lit_pass(encoder, target, wgpu::LoadOp::Load, light, sun, &t.reads, true);
+        // (every pixel of it is drawn)
+        g.lit_pass(encoder, &[(target, wgpu::LoadOp::Clear(wgpu::Color::BLACK))], light, sun, &t.reads, true);
     }
 
     /// The air's passes, over the frame `ground` was
@@ -537,7 +556,10 @@ impl Tempest {
         let Some(light) = self.frame.get() else { return };
         let (Some(g), Some(_)) = (&self.gpu, &self.storm) else { return };
         let Some(t) = g.targets.as_ref().filter(|t| t.depth == *depth) else { return };
-        g.lit_pass(encoder, &t.air, wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), light, sun, &t.reads, false);
+        // (every pixel of both is drawn)
+        let clear = wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+        let targets: Vec<_> = std::iter::once(&t.air).chain(&t.even).map(|v| (v, clear)).collect();
+        g.lit_pass(encoder, &targets, light, sun, &t.reads, false);
         {
             let mut pass = color_pass(encoder, target, wgpu::LoadOp::Load, None);
             pass.set_pipeline(&g.lay);
@@ -646,9 +668,15 @@ fn reaches(sides: &[glam::DVec4; 4], at: DVec3, ball: f64) -> bool {
 
 /// A pass into `target`, over `depth` read only where given.
 fn color_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, target: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, depth: Option<&wgpu::TextureView>) -> wgpu::RenderPass<'a> {
+    colors_pass(encoder, &[(target, load)], depth)
+}
+
+/// The same into more than one.
+fn colors_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, targets: &[(&wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)], depth: Option<&wgpu::TextureView>) -> wgpu::RenderPass<'a> {
+    let colors: Vec<_> = targets.iter().map(|&(view, load)| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })).collect();
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("advanced weather"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+        color_attachments: &colors,
         depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
             view,
             depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
@@ -660,10 +688,17 @@ fn color_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, target: &wgpu::TextureV
     })
 }
 
-/// The small size: half the frame's for Ultra and a third for On, and half of
-/// that past 1,440 lines.
+/// The small size: a quarter of the frame's for Ultra and a fifth for On, and
+/// a sixth and an eighth past 1,440 lines. (A half and a third looked no
+/// better: what is in the air is soft, and `fs_lay` keeps it to the edges of
+/// what stands in it.)
 fn small(size: (u32, u32), ultra: bool) -> (u32, u32) {
-    let k = if ultra { 2 } else { 3 } * if size.1 > 1440 { 2 } else { 1 };
+    let k = match (ultra, size.1 > 1440) {
+        (true, false) => 4,
+        (false, false) => 5,
+        (true, true) => 6,
+        (false, true) => 8,
+    };
     (size.0.div_ceil(k), size.1.div_ceil(k))
 }
 
@@ -681,11 +716,10 @@ impl Targets {
                 view_formats: &[],
             })
         };
-        let copy = texture("advanced weather's scene", size, format, wgpu::TextureUsages::COPY_DST);
         let air = texture("advanced weather's air", small, g.air_format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-        let scene = copy.create_view(&Default::default());
-        let movers = texture("advanced weather's bodies", size, wgpu::TextureFormat::R8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-        let reads = |air: &wgpu::TextureView| {
+        let scene = texture("advanced weather's scene", size, format, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
+        let even = (g.air_format != wgpu::TextureFormat::Rgba8Unorm).then(|| texture("advanced weather's even ground", small, EVEN, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default()));
+        let reads = |air: &wgpu::TextureView, even: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("advanced weather"),
                 layout: &g.layout,
@@ -699,14 +733,14 @@ impl Targets {
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(air) },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&g.grain) },
                     wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&g.again) },
-                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&movers) },
-                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&g.rings_view) },
+                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&g.rings_view) },
+                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(even) },
                 ],
             })
         };
-        // the air's own pass draws into it: the shelter map in its place
-        let (a, b) = (reads(&g.shelter_view), reads(&air));
-        Targets { size, small, depth: depth.clone(), copy, movers, air, reads: a, reads_air: b }
+        // the air's own pass draws into them: others in their place
+        let (a, b) = (reads(&g.grain, &g.grain), reads(&air, even.as_ref().unwrap_or(&g.grain)));
+        Targets { size, small, depth: depth.clone(), scene, air, even, reads: a, reads_air: b }
     }
 }
 
@@ -739,10 +773,10 @@ impl Gpu {
                 sampler(3, wgpu::SamplerBindingType::NonFiltering),
                 sampler(4, wgpu::SamplerBindingType::Filtering),
                 texture_entry(5, vf, false),
-                texture_entry(6, fs, false),
+                texture_entry(6, fs, true),
                 texture_entry(7, fs, true),
                 sampler(8, wgpu::SamplerBindingType::Filtering),
-                texture_entry(9, fs, false),
+                texture_entry(9, fs, true),
                 texture_entry(10, fs, true),
             ],
         });
@@ -815,7 +849,7 @@ impl Gpu {
             color: wgpu::BlendComponent { src_factor: src, dst_factor: if src == wgpu::BlendFactor::One { wgpu::BlendFactor::SrcAlpha } else { wgpu::BlendFactor::OneMinusSrcAlpha }, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
-        let lay = pipeline(device, &module, &[&layout], ("vs_main", "fs_lay"), format, Some(over(wgpu::BlendFactor::One)), false);
+        let lay = pipeline(device, &module, &[&layout], ("vs_main", if air_format == wgpu::TextureFormat::Rgba8Unorm { "fs_lay" } else { "fs_lay_even" }), format, Some(over(wgpu::BlendFactor::One)), false);
         let drops = pipeline(device, &module, &[&drops_layout], ("vs_drop", "fs_drop"), format, Some(over(wgpu::BlendFactor::SrcAlpha)), true);
         let plain = passes(device, &module, &[&layout], format, air_format);
         let rings = pipeline(device, &module, &[&drops_layout], ("vs_main", "fs_rings"), wgpu::TextureFormat::Rg8Unorm, None, false);
@@ -852,7 +886,7 @@ impl Gpu {
 
     /// The ground's pass or the air's, through `light`'s pipelines.
     #[allow(clippy::too_many_arguments)]
-    fn lit_pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, light: Light, sun: Option<&sunshadow::Sun>, reads: &wgpu::BindGroup, ground: bool) {
+    fn lit_pass(&self, encoder: &mut wgpu::CommandEncoder, targets: &[(&wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)], light: Light, sun: Option<&sunshadow::Sun>, reads: &wgpu::BindGroup, ground: bool) {
         let made = match light {
             Light::Plain => None,
             Light::Maps => self.maps.as_ref(),
@@ -866,7 +900,7 @@ impl Gpu {
             }
             _ => (&self.plain, None),
         };
-        let mut pass = color_pass(encoder, target, load, None);
+        let mut pass = colors_pass(encoder, targets, None);
         pass.set_pipeline(if ground { &passes.ground } else { &passes.air });
         pass.set_bind_group(0, reads, &[]);
         if let Some(bg) = &group {
@@ -877,14 +911,18 @@ impl Gpu {
 }
 
 fn passes(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu::BindGroupLayout], format: wgpu::TextureFormat, air: wgpu::TextureFormat) -> Passes {
-    Passes { ground: pipeline(device, module, layouts, ("vs_main", "fs_ground"), format, None, false), air: pipeline(device, module, layouts, ("vs_main", "fs_air"), air, None, false) }
+    Passes { ground: pipeline(device, module, layouts, ("vs_main", "fs_ground"), format, None, false), air: pipeline(device, module, layouts, ("vs_main", if air == wgpu::TextureFormat::Rgba8Unorm { "fs_air" } else { "fs_air_even" }), air, None, false) }
 }
 
 fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu::BindGroupLayout], (vs, fs): (&str, &str), format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, depth: bool) -> wgpu::RenderPipeline {
     let groups: Vec<_> = layouts.iter().map(|l| Some(*l)).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("advanced weather"), bind_group_layouts: &groups, immediate_size: 0 });
     // the frame's alpha stays its clear's 1; the air's is what it lets through
-    let write_mask = if fs == "fs_air" { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR };
+    let write_mask = if fs.starts_with("fs_air") { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR };
+    let mut targets = vec![Some(wgpu::ColorTargetState { format, blend, write_mask })];
+    if fs == "fs_air_even" {
+        targets.push(Some(EVEN.into()));
+    }
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fs),
         layout: Some(&layout),
@@ -893,13 +931,13 @@ fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu
         primitive: wgpu::PrimitiveState { cull_mode: None, topology: if vs == "vs_drop" { wgpu::PrimitiveTopology::TriangleStrip } else { Default::default() }, ..Default::default() },
         depth_stencil: depth.then(|| wgpu::DepthStencilState { format: crate::DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask })] }),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &targets }),
         multiview_mask: None,
         cache: crate::pipecache::of(device).as_ref(),
     })
 }
 
-/// The mask's fragment, after shader.wgsl: 1 where the body's opaque layer is,
+/// The mask's fragment, after shader.wgsl: 0 where the body's opaque layer is,
 /// its cutouts cut.
 const MASK_WGSL: &str = "
 @fragment
@@ -913,11 +951,11 @@ fn fs_mover(i: VsOut) -> @location(0) vec4<f32> {
     if (a < 0.5) {
         discard;
     }
-    return vec4<f32>(1.0);
+    return vec4<f32>(0.0);
 }
 ";
 
-fn mask_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3]) -> wgpu::RenderPipeline {
+fn mask_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
     let text = format!("{}\n{MASK_WGSL}", include_str!("shader.wgsl"));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("advanced weather's bodies"), source: wgpu::ShaderSource::Wgsl(text.into()) });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("advanced weather's bodies"), bind_group_layouts: &layouts.map(Some), immediate_size: 0 });
@@ -936,7 +974,7 @@ fn mask_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3]) ->
             bias: wgpu::DepthBiasState { constant: -16, slope_scale: -1.0, clamp: 0.0 },
         }),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_mover"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::R8Unorm.into())] }),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_mover"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALPHA })] }),
         multiview_mask: None,
         cache: crate::pipecache::of(device).as_ref(),
     })
@@ -1097,8 +1135,8 @@ mod tests {
 
     #[test]
     fn the_small_size() {
-        assert_eq!((small((1920, 1080), true), small((2560, 1440), true), small((3840, 2160), true)), ((960, 540), (1280, 720), (960, 540)));
-        assert_eq!((small((1920, 1080), false), small((1280, 720), false), small((3840, 2160), false)), ((640, 360), (427, 240), (640, 360)));
+        assert_eq!((small((1920, 1080), true), small((2560, 1440), true), small((3840, 2160), true)), ((480, 270), (640, 360), (640, 360)));
+        assert_eq!((small((1920, 1080), false), small((1280, 720), false), small((3840, 2160), false)), ((384, 216), (256, 144), (480, 270)));
     }
 
     /// The personal light has no halo in the storm's air, though it is in the

@@ -1,4 +1,4 @@
-//! The lighting's and the water's drawing programs compiled ahead of their
+//! The lighting's, the water's and the storms' drawing programs compiled ahead of their
 //! use (`render::ahead`): what the thread made and threw away is what the
 //! renderer then makes, so turning everything on compiles nothing more. Its
 //! own binary: the pipeline cache is process-wide. Vulkan only
@@ -30,6 +30,9 @@ fn turn(r: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, want: Want
     r.set_ray_tracing(device, want.traced);
     r.set_dynamic_lighting(device, want.lit);
     r.set_water(device, queue, want.water);
+    if want.storm {
+        r.warm_tempest(device, queue);
+    }
     began.elapsed()
 }
 
@@ -71,10 +74,12 @@ fn the_renderer_makes_nothing_the_thread_has_not() {
         ("Improved Water alone", Want { water: true, ..Default::default() }),
         ("Dynamic Lighting", Want { lit: true, water: true, ..Default::default() }),
         ("both shadows", maps),
+        ("Advanced Weather", Want { storm: true, ..maps }),
     ];
     if r.ray_traceable() {
         let traced = Want { traced: true, ..maps };
         steps.push(("Ray Tracing", traced));
+        steps.push(("Advanced Weather, traced", Want { storm: true, ..traced }));
         if r.traced_light_capable() {
             steps.push(("Traced Light and Reflections", Want { gi: Some(rt::Gi::with(rt::GiMode::Bounce)), reflect: true, ..traced }));
         }
