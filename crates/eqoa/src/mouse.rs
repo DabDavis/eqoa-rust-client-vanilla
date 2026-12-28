@@ -196,15 +196,35 @@ pub fn zoom_step(cam: &WalkCamera<Ee>, lines: f32) -> Zoom {
 /// to the default whenever the orbit is clear at it, and to the alternate
 /// pitch near a wall (`move_camera`'s flags 8), so there the DEFAULT is what
 /// moves (`SetDefOrbitPitchAngle`), and the camera with it when it rests
-/// there; at the alternate pitch or on its way somewhere it is left to its
-/// snaps, which go to the new default once the orbit is clear. Mode 1 has no
+/// there; on its way back there it is left to its snap, which goes to the
+/// new default. Held up by the ground (at the alternate pitch, or on its way
+/// there: `camreach::lift`) it moves from where it is seen, at once; lower
+/// than the ground lets it, it stays, and the default with it. Mode 1 has no
 /// snaps: its pitch moves. The game has no tilt; this is the client's mouse.
 pub fn tilt(cam: &mut WalkCamera<Ee>, d: F<Ee>) {
+    // a stick at rest (`Walker::fly_look`, every frame) is no tilt
+    if d == F::ZERO {
+        return;
+    }
     let (lo, hi) = (F::new(MIN_TILT), F::new(MAX_TILT));
     match cam.camera_mode {
         3 => {
-            let resting = cam.cur.flags & 8 == 0 && cam.cur.orbit.y == cam.def_orbit_pitch;
-            let p = vi::fpu::clamp(cam.def_orbit_pitch + d, lo, hi);
+            let def = cam.def_orbit_pitch;
+            let snapping = cam.cur.flags & 8 != 0;
+            let resting = !snapping && cam.cur.orbit.y == def;
+            let held = if snapping { cam.cur.snap_pitch != def } else { !resting };
+            if held && def < cam.cur.orbit.y {
+                // at the game's own pitch the lift is the game's 60 degrees,
+                // with room under it; at a tilt it is as low as it goes
+                if F::ZERO < d || def == F::new(crate::camreach::GAME_PITCH) {
+                    let p = vi::fpu::clamp(cam.cur.orbit.y + d, lo, hi);
+                    cam.set_def_orbit_pitch_angle(p);
+                    cam.cur.flags &= !8;
+                    cam.last.flags &= !8;
+                }
+                return;
+            }
+            let p = vi::fpu::clamp(def + d, lo, hi);
             if resting {
                 cam.set_def_orbit_pitch_angle(p);
             } else {

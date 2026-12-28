@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Fixed: the camera stuck looking down on your character
+
+- **Fixed: in third person the view could stick looking down on your character**, and the mouse would not move it until you zoomed into first person and back out. It started on steep ground. The mouse now moves the view from there at once, and back on flat ground the view returns to the angle you chose.
+- On a steep hill the camera now rises only as far as the ground makes it, once you have tilted the view yourself. It used to jump to nearly overhead.
+
 ## 2026-12-27 · Web page: a game window behind another keeps its connection
 
 - Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.
