@@ -12,6 +12,7 @@
 //! second pass goes in model order, where the game's goes rooms, flora, then
 //! actors in the order its tree walk met them.
 
+pub mod ahead;
 pub mod ao;
 pub mod billboard;
 pub mod curve;
@@ -1642,6 +1643,8 @@ pub struct Renderer {
     water_seen: std::cell::Cell<bool>,
     /// Where the camera looks from this frame (`set_camera_focus`).
     camera_focus: std::cell::Cell<Option<Vec3>>,
+    /// The programs compiled ahead of their use (`ahead`).
+    ahead: ahead::Ahead,
 }
 
 /// What to draw this frame. The lights are the VU1 strip programs' uniforms:
@@ -2091,6 +2094,7 @@ impl Renderer {
             water_gen: 0,
             water_seen: Default::default(),
             camera_focus: Default::default(),
+            ahead: Default::default(),
         }
     }
 
@@ -4370,26 +4374,18 @@ impl Renderer {
         let layouts = [&self.material_layout, &self.palette_layout];
         let mut made: [Option<[wgpu::RenderPipeline; 2]>; 4] = Default::default();
         let (refused, said) = (&mut self.refused, &mut self.refusals);
-        if let Some(l) = self.lit.as_ref().filter(|_| w.lit.is_none()) {
-            made[0] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, lit::LIT_WGSL, false, layouts, &l.layout3)));
-        }
-        if let Some(s) = self.sun.as_ref().filter(|_| w.sun.is_none() && !refused.contains(&WATER)) {
-            made[1] = guarded(device, refused, said, WATER, || {
-                Some(match &s.water3 {
-                    // traced: the top level in its own group 3 (`Sun::water3`),
-                    // and with Traced Reflections the water's ray through it
-                    Some((layout3, _)) if s.water_rf => w.pipelines_over(device, &water::traced_source(&rt::vertex_return(&rt::receivers_wgsl_in(false)?)?)?, layouts, layout3),
-                    Some((layout3, _)) => w.lit_pipelines(device, &rt::receivers_wgsl_in(false)?, true, layouts, layout3),
-                    None => w.lit_pipelines(device, &sunshadow::receivers_wgsl()?, true, layouts, &s.layout3),
-                })
-            });
-        }
-        if let Some(p) = self.points.as_ref() {
-            if w.points.is_none() && !refused.contains(&WATER) {
-                made[2] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &p.receivers.source, false, layouts, &p.receivers.layout3)));
-            }
-            if let Some(r) = p.with_sun.as_ref().filter(|_| w.both.is_none() && !refused.contains(&WATER)) {
-                made[3] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &r.source, true, layouts, &r.layout3)));
+        let (lit, sun, points) = (self.lit.as_ref(), self.sun.as_ref(), self.points.as_ref());
+        // each lighting there is, but those the water has (`over_lighting`'s
+        // order)
+        let wanted = [
+            lit.is_some() && w.lit.is_none(),
+            sun.is_some() && w.sun.is_none(),
+            points.is_some() && w.points.is_none(),
+            points.is_some_and(|p| p.with_sun.is_some()) && w.both.is_none(),
+        ];
+        for (k, _) in wanted.iter().enumerate().filter(|w| *w.1) {
+            if !refused.contains(&WATER) {
+                made[k] = guarded(device, refused, said, WATER, || w.over_lighting(device, k, layouts, lit, sun, points));
             }
         }
         if made.iter().any(Option::is_some) {

@@ -1252,6 +1252,31 @@ impl Binds {
         out
     }
 
+    /// The d-pad's ways (`input::bit`) that no button gives: each one's own
+    /// button is on a row of the client's keys or in a macro's trigger. A
+    /// window has them all the same (`PadEdge::frame`): with one gone its
+    /// lists could not be gone through at all (Slagbreath 7663, a player
+    /// whose → was on a key's row and whose windows went only left). A way
+    /// put on another button is that button's, and a way's own button put on
+    /// another of the game's fields stays that field's.
+    pub fn ways_lost(&self) -> u16 {
+        use crate::input::bit;
+        [bit::UP, bit::DOWN, bit::LEFT, bit::RIGHT]
+            .into_iter()
+            .filter(|w| {
+                let f = w.trailing_zeros() as u8;
+                self.pad[f as usize] == NO_BUTTON && self.field_of(f).is_none()
+            })
+            .fold(0, |all, w| all | w)
+    }
+
+    /// Whether the arrow key `name` is, in a window, the arrow it is: its row
+    /// ("Quick menu: up" and the rest) still on it, or on no key at all (as
+    /// `ways_lost`). Moved to another key, that one is the arrow.
+    pub fn window_arrow(&self, name: &str) -> bool {
+        matches!(name, "up" | "down" | "left" | "right") && default_row(name).and_then(|r| self.key(r)).is_none_or(|k| k.is_empty() || k == name)
+    }
+
     /// `keys.opt`: a line for each row moved (`key.<row>=<key>`, an empty
     /// key for none), each row of the client's keys given a button
     /// (`button.<row>=<button>`), and each field on another button
@@ -1501,6 +1526,8 @@ pub struct PadEdge {
     swallow: u16,
     /// the buttons down as rows' keys: (button, row)
     rows: Vec<(u8, usize)>,
+    /// the d-pad's ways down as themselves in a window (`Binds::ways_lost`)
+    ways: u16,
 }
 
 /// A frame of the controllers' buttons (`PadEdge::frame`).
@@ -1526,8 +1553,12 @@ pub struct PadFrame {
 
 impl PadEdge {
     /// One frame: `raw` the controllers' buttons, `capturing` whether a
-    /// button is awaited.
-    pub fn frame(&mut self, raw: u16, capturing: bool, b: &Binds) -> PadFrame {
+    /// button is awaited, `window` whether a window has the pad: the d-pad's
+    /// ways that no button gives are its own there (`Binds::ways_lost`), and
+    /// neither a row's key nor a macro's. One pressed before the window came
+    /// up stays what it was pressed as (the window can be the one its row
+    /// opened); one still down as the window goes is nothing until let go.
+    pub fn frame(&mut self, raw: u16, capturing: bool, window: bool, b: &Binds) -> PadFrame {
         let fresh = raw & !self.last;
         self.last = raw;
         let mut took = None;
@@ -1547,15 +1578,20 @@ impl PadEdge {
             }
             held
         });
+        self.ways &= raw;
+        if window {
+            self.ways |= fresh & !self.swallow & b.ways_lost();
+        }
         for phys in 0..16u8 {
-            if fresh & !self.swallow & (1 << phys) != 0
+            if fresh & !self.swallow & !self.ways & (1 << phys) != 0
                 && let Some(row) = b.row_of_button(phys)
             {
                 self.rows.push((phys, row));
                 rows.push((row, true));
             }
         }
-        PadFrame { fields: b.remap(raw & !self.swallow), took, caught, let_go, held: raw & !self.swallow, rows }
+        let own = raw & !self.swallow & !self.ways;
+        PadFrame { fields: b.remap(own) | if window { self.ways } else { 0 }, took, caught, let_go, held: own, rows }
     }
 }
 
@@ -1592,6 +1628,8 @@ pub struct KeyEdge {
     /// The computer profile is the player's: its menu keys (`menu_of`) work
     /// in windows too, where `pc_mode` is off.
     pub pc_menus: bool,
+    /// A window has the keys: the arrows are its (`Binds::window_arrow`).
+    pub window: bool,
 }
 
 impl KeyEdge {
@@ -1602,7 +1640,9 @@ impl KeyEdge {
         let same = |name: &str| Some(Sent::Key(name.to_string()));
         let pc = self.pc_mode;
         let menu_pc = self.pc_menus && !pc;
+        let arrows = self.window;
         let now = |name: &str| match menu_pc.then(|| b.profile_alias(name, true)) {
+            _ if arrows && b.window_arrow(name) => same(name),
             Some(Alias::Open(msg)) => Some(Sent::Open(msg)),
             _ => match b.profile_alias(name, pc) {
             Alias::Same => same(name),
@@ -2559,7 +2599,7 @@ mod tests {
         b.bind_button(bit_index(bit::CROSS).unwrap(), bit_index(bit::CIRCLE).unwrap());
         let mut e = PadEdge::default();
         let frame = |e: &mut PadEdge, raw, capturing| {
-            let f = e.frame(raw, capturing, &b);
+            let f = e.frame(raw, capturing, false, &b);
             assert!(f.rows.is_empty(), "no row has a button");
             (f.fields, f.took)
         };
@@ -2710,6 +2750,72 @@ mod tests {
         assert!(lossy > 300, "the control: {lossy}");
     }
 
+    /// A window has the d-pad's four ways and the arrow keys whatever the
+    /// Controls page made of them (Slagbreath 7663: → on a row of the
+    /// client's keys, and every window went only left). The control: out of
+    /// a window they are what the page says.
+    #[test]
+    fn a_window_keeps_its_ways() {
+        let (right, r3) = (bit_index(bit::RIGHT).unwrap(), bit_index(bit::R3).unwrap());
+        let map = row_named("map").unwrap();
+        let stock = Binds::default();
+        assert_eq!(stock.ways_lost(), 0);
+        let mut b = Binds::default();
+        b.bind_row_button(map, right);
+        assert_eq!((b.button(right), b.ways_lost()), (NO_BUTTON, bit::RIGHT));
+        let mut e = PadEdge::default();
+        // in play: the map's key
+        assert_eq!(e.frame(bit::RIGHT, false, false, &b).rows, vec![(map, true)]);
+        // (a window came up under it: still the map's until let go)
+        let f = e.frame(bit::RIGHT, false, true, &b);
+        assert_eq!((f.fields, f.rows), (0, vec![]));
+        assert_eq!(e.frame(0, false, true, &b).rows, vec![(map, false)]);
+        // in the window: →, held and let go, no row's, and no macro's
+        let f = e.frame(bit::RIGHT | bit::LEFT, false, true, &b);
+        assert_eq!((f.fields, f.rows, f.held), (bit::RIGHT | bit::LEFT, vec![], bit::LEFT));
+        assert_eq!(e.frame(bit::RIGHT, false, true, &b).fields, bit::RIGHT, "held");
+        // the window goes with it down: nothing, until pressed again
+        let f = e.frame(bit::RIGHT, false, false, &b);
+        assert_eq!((f.fields, f.rows, f.held), (0, vec![], 0));
+        assert_eq!(e.frame(0, false, false, &b), PadFrame::default());
+        assert_eq!(e.frame(bit::RIGHT, false, false, &b).rows, vec![(map, true)]);
+        // a macro's trigger took it: the window's all the same
+        let mut m = Binds::default();
+        m.set_trigger(0, None, vec![Input::Button(right)]).unwrap();
+        assert_eq!(m.ways_lost(), bit::RIGHT);
+        let f = PadEdge::default().frame(bit::RIGHT, false, true, &m);
+        assert_eq!((f.fields, f.held), (bit::RIGHT, 0));
+        assert_eq!(PadEdge::default().frame(bit::RIGHT, false, false, &m).held, bit::RIGHT, "the macro's in play");
+        // put on another button: that one is →, and the d-pad's own that
+        // button's field, in a window too
+        let mut s = Binds::default();
+        s.bind_button(right, r3);
+        assert_eq!(s.ways_lost(), 0);
+        assert_eq!(PadEdge::default().frame(bit::R3, false, true, &s).fields, bit::RIGHT);
+        assert_eq!(PadEdge::default().frame(bit::RIGHT, false, true, &s).fields, bit::R3);
+
+        // the keyboard's: → on the turn's row, the menus' left with none
+        let turn = row_named("turn_right").unwrap();
+        let next = row_named("menu_next").unwrap();
+        let mut k = Binds::default();
+        k.set_key(turn, Some("right".into()));
+        k.set_key(next, Some(String::new()));
+        let key = |window, name: &str, b: &Binds| KeyEdge { window, ..Default::default() }.key(name, true, false, false, b);
+        assert_eq!(key(true, "right", &k), Some(Sent::Key("right".into())));
+        assert_ne!(key(false, "right", &k), Some(Sent::Key("right".into())), "in play the turn's");
+        assert_eq!(key(true, "up", &k), Some(Sent::Key("up".into())));
+        // the menus' → moved to another key: that one's, not the arrow
+        let mut v = Binds::default();
+        v.bind_key(next, "9");
+        assert_eq!(key(true, "9", &v), Some(Sent::Key("right".into())));
+        assert_ne!(key(true, "right", &v), Some(Sent::Key("right".into())));
+        // let go as what it was pressed as, though the window went meanwhile
+        let mut e = KeyEdge { window: true, ..Default::default() };
+        assert_eq!(e.key("right", true, false, false, &k), Some(Sent::Key("right".into())));
+        e.window = false;
+        assert_eq!(e.key("right", false, false, false, &k), Some(Sent::Key("right".into())));
+    }
+
     /// A button on a row presses the row's key and lets it go as the row it
     /// was pressed as, though the row moved meanwhile; one a capture takes
     /// presses nothing. The control: the same presses with nothing moved
@@ -2721,19 +2827,19 @@ mod tests {
         let mut b = Binds::default();
         b.bind_row_button(hide, r3);
         let mut e = PadEdge::default();
-        let f = e.frame(bit::R3 | bit::CROSS, false, &b);
+        let f = e.frame(bit::R3 | bit::CROSS, false, false, &b);
         assert_eq!((f.fields, f.took, f.rows), (bit::CROSS, None, vec![(hide, true)]));
-        assert_eq!(e.frame(bit::R3, false, &b).rows, vec![], "held: once");
+        assert_eq!(e.frame(bit::R3, false, false, &b).rows, vec![], "held: once");
         // moved while held (Hide UI to L3, the art onto R3): let go as Hide UI
         b.bind_row_button(hide, l3);
         b.bind_row_button(art, r3);
-        assert_eq!(e.frame(0, false, &b).rows, vec![(hide, false)]);
-        assert_eq!(e.frame(bit::R3 | bit::L3, false, &b).rows, vec![(hide, true), (art, true)], "in the buttons' order");
-        assert_eq!(e.frame(0, false, &b).rows, vec![(hide, false), (art, false)]);
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![(hide, false)]);
+        assert_eq!(e.frame(bit::R3 | bit::L3, false, false, &b).rows, vec![(hide, true), (art, true)], "in the buttons' order");
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![(hide, false), (art, false)]);
         // a capture's press is the capture's
         let f = e.frame(bit::R3, true, &b);
         assert_eq!((f.took, f.rows), (Some(r3), vec![]));
-        assert_eq!(e.frame(0, false, &b).rows, vec![], "nothing to let go");
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![], "nothing to let go");
         // the control
         let mut c = PadEdge::default();
         let f = c.frame(bit::R3 | bit::L3, false, &Binds::default());
@@ -2912,7 +3018,7 @@ mod tests {
         let t = b.set_trigger(0, None, vec![key("y"), Input::Button(l1)]).unwrap();
         assert_eq!(t, Taken { fields: vec![(l1, l1)], ..Taken::default() });
         assert_eq!((b.alias("y"), b.remap(bit::L1), b.button(l1)), (Alias::Macro, 0, NO_BUTTON), "L1 is the triggers' now");
-        let f = PadEdge::default().frame(bit::L1 | bit::CROSS, false, &b);
+        let f = PadEdge::default().frame(bit::L1 | bit::CROSS, false, false, &b);
         assert_eq!((f.fields, f.held), (bit::CROSS, bit::L1 | bit::CROSS));
         // a second macro: L1 and ✕ together, and Y alone as another trigger
         b.set_trigger(1, None, vec![Input::Button(l1), Input::Button(cross)]).unwrap();

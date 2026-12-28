@@ -619,7 +619,8 @@ pub fn shot_with(
                 if let Some(p) = play.as_mut() {
                     p.hud_pad(&mut report, (w, h), t, capturing);
                 }
-                let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, b));
+                let window = play.as_ref().is_some_and(|p| p.window_up() && !p.map.open);
+                let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, window, b));
                 let menus = play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
                 report.buttons = one_axis.frame(f.fields, menus);
                 if let (Some(i), Some(p)) = (f.took, play.as_mut()) {
@@ -3696,6 +3697,14 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         if ran.is_ok() {
             // the dumps the writer still holds (`texpack`), written
             crate::texpack::flush();
+            // a driver still compiling for the world (`render::ahead`) waited
+            // for, the window out of sight meanwhile
+            if render::ahead::at_work() {
+                if let Some(g) = app.gfx.as_ref() {
+                    g.window.set_visible(false);
+                }
+                render::ahead::finish();
+            }
             // and the pipelines made since the cache was last written
             render::pipecache::flush();
         }
@@ -4253,7 +4262,10 @@ impl App {
         if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) {
             p.hud_pad(&mut report, (g.config.width, g.config.height), self.clock.elapsed().as_millis() as i64, capturing);
         }
-        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, b));
+        // (a window up, the d-pad's ways are its, whatever the page made of
+        // them; the map keeps the player's, whose own key can be on one)
+        let window = self.play.as_ref().is_some_and(|p| p.window_up() && !p.map.open);
+        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, window, b));
         // the macros' triggers read the controllers as they hold them
         let held = crate::macros::Held { buttons: f.held, sticks: report.sticks, triggers: report.triggers };
         // the HUD's quick menus get one axis of the d-pad at a time
@@ -5701,7 +5713,7 @@ impl App {
         // and Macros pages (a trigger's: every button pressed, those let go,
         // the sticks)
         let capture = self.host.as_ref().and_then(|h| h.pre.setup.capturing());
-        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capture.is_some(), b));
+        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capture.is_some(), true, b));
         if let Some(h) = self.host.as_mut() {
             for i in (0..16u8).filter(|i| f.caught & (1 << i) != 0) {
                 h.pre.setup.capture_button(i);
@@ -5771,6 +5783,10 @@ impl App {
         let vr = self.headset.as_ref().is_some_and(|h| h.begun());
         let Some(g) = &mut self.gfx else { return };
         let Some(host) = self.host.as_mut() else { return };
+        // what the world's lighting and water will draw with, compiled
+        // meanwhile (`render::ahead`)
+        let ahead = programs_wanted(&g.renderer, &g.device);
+        g.renderer.programs_ready(&g.device, &g.queue, ahead);
         g.on_panel = false;
         let size = (g.config.width, g.config.height);
         let done = host.frame(&mut g.renderer, &g.device, &g.queue, g.config.format, size, now, game_frame, self.sound.as_mut());
@@ -7978,6 +7994,7 @@ impl App {
                 self.keys_edge.pc_mode = crate::binds::pc_shortcuts()
                     && self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
                 self.keys_edge.pc_menus = crate::binds::pc_shortcuts() && self.play.as_ref().is_some_and(|p| !p.map.open);
+                self.keys_edge.window = self.play.as_ref().is_none_or(|p| p.window_up() && !p.map.open);
                 match crate::settings::with_binds(|b| self.keys_edge.key(&name, down, event.repeat, typing, b)) {
                     Some(Sent::Key(to)) => event.bound(&name, &to, typing),
                     Some(Sent::Button(b)) => {
@@ -8964,12 +8981,24 @@ impl App {
                             }
                         }
                     }
-                    if g.renderer.dynamic_lighting() != dynamic
-                        || g.renderer.sun_shadows() != sun_shadows
-                        || g.renderer.light_shadows() != light_shadows
-                        || g.renderer.ray_tracing() != (ray_tracing && g.renderer.ray_traceable())
-                        || g.renderer.traced_light_set() != traced
-                        || g.renderer.traced_reflections_set() != reflect
+                    // (off for two eyes, `vr`: Improved Water's copy is one
+                    // picture's)
+                    let water = crate::settings::client().improved_water && !crate::vr::on();
+                    // the programs those take compiled first, on a thread
+                    // (`render::ahead`): until they are there the world is
+                    // drawn as it was
+                    let ready = g.renderer.programs_ready(
+                        &g.device,
+                        &g.queue,
+                        render::ahead::Want { lit: dynamic, sun: sun_shadows, points: light_shadows, traced: ray_tracing && g.renderer.ray_traceable(), gi: traced, reflect, water },
+                    );
+                    if ready
+                        && (g.renderer.dynamic_lighting() != dynamic
+                            || g.renderer.sun_shadows() != sun_shadows
+                            || g.renderer.light_shadows() != light_shadows
+                            || g.renderer.ray_tracing() != (ray_tracing && g.renderer.ray_traceable())
+                            || g.renderer.traced_light_set() != traced
+                            || g.renderer.traced_reflections_set() != reflect)
                     {
                         let set_up = Instant::now();
                         crate::freeze::doing("the lighting's drawing programs made");
@@ -9044,9 +9073,7 @@ impl App {
                     // Improved Water as the options have it (`render::water`):
                     // its pipelines; the zones in built again with their
                     // water as zones stream in (`stream`)
-                    // (off for two eyes, `vr`: its copy is one picture's)
-                    let water = crate::settings::client().improved_water && !crate::vr::on();
-                    if g.renderer.water() != water && !(water && g.renderer.water_refused()) {
+                    if ready && g.renderer.water() != water && !(water && g.renderer.water_refused()) {
                         let made = Instant::now();
                         crate::freeze::doing("the water's drawing programs made");
                         g.renderer.set_water(&g.device, &g.queue, water);
@@ -10040,6 +10067,18 @@ mod tests {
 /// WebKit refuses is found. Anything else: as the options say.
 pub(crate) fn shadows_refused(backend: render::wgpu::Backend, name: &str) -> bool {
     backend == render::wgpu::Backend::BrowserWebGpu && name.trim().to_ascii_lowercase() == "apple"
+}
+
+/// The programs the world's lighting and water take as the options are now,
+/// as the world's frame works it out (`redraw`), for the screens before it to
+/// have them compiled.
+fn programs_wanted(r: &Renderer, device: &render::wgpu::Device) -> render::ahead::Want {
+    let c = crate::settings::client();
+    let i = render::device_info(device);
+    let apple = shadows_refused(i.backend, &i.name);
+    let (sun, points, vr) = (c.sun_shadows && !apple, c.light_shadows && !apple, crate::vr::on());
+    let traced = crate::vr::traces(c.ray_tracing, sun || points, r.ray_traceable()) && !apple && r.ray_traceable();
+    render::ahead::Want { lit: c.dynamic_lighting, sun, points, traced, gi: traced_gi().filter(|_| traced && !vr), reflect: traced_reflect() && traced && !vr, water: c.improved_water && !vr }
 }
 
 /// Whether the player was told `shadows_refused` (once a run).

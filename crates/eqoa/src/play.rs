@@ -17956,7 +17956,7 @@ mod commands {
                 let (mut edge, mut axis, mut console) = (crate::binds::PadEdge::default(), crate::input::OneAxis::default(), crate::input::Console::new());
                 let mut rows = Vec::new();
                 let mut frame = |p: &mut Play, walker: &mut Walker, raw: u16| {
-                    let f = edge.frame(raw, false, binds);
+                    let f = edge.frame(raw, false, false, binds);
                     rows.extend(f.rows);
                     let menus = matches!(p.mode, 0 | 38) && !p.map.open;
                     let report = crate::input::Report { buttons: axis.frame(f.fields, menus), ..Default::default() };

@@ -687,7 +687,7 @@ pub(crate) struct Points {
 
 impl Points {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], lit: &lit::Lit, sun: Option<&sunshadow::Sun>, format: wgpu::TextureFormat) -> Option<Points> {
-        let size = map_size(device);
+        let size = if crate::ahead::dry() { 1 } else { map_size(device) };
         let slots = most_slots();
         let filter = Filter::for_device(device);
         // a layer more than the maps use: wgpu's GL backend makes a square 2D

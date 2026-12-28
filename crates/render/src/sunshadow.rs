@@ -614,7 +614,7 @@ pub(crate) struct Sun {
 impl Sun {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], frame_buf: &wgpu::Buffer, lit: &lit::Lit, format: wgpu::TextureFormat, traced: bool) -> Option<Sun> {
         let rt = if traced { Some(rt::Rt::new(device)?) } else { None };
-        let size = if traced { 1 } else { map_size(device) };
+        let size = if traced || crate::ahead::dry() { 1 } else { map_size(device) };
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadows"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },

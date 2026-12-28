@@ -273,8 +273,12 @@ pub fn set_gi(g: Option<Gi>) {
     }
 }
 
-/// Traced Light, if set.
+/// Traced Light, if set (on the thread that makes programs ahead, as it
+/// makes them: `ahead::asked`).
 pub fn gi() -> Option<Gi> {
+    if let Some(w) = crate::ahead::asked() {
+        return w.gi;
+    }
     GI.lock().ok().and_then(|g| *g)
 }
 
@@ -291,8 +295,12 @@ pub fn set_reflect(on: bool) {
     REFLECT.store(on, Ordering::Relaxed);
 }
 
-/// Traced Reflections, as set.
+/// Traced Reflections, as set (`gi`'s way on the thread that makes programs
+/// ahead).
 pub fn reflect() -> bool {
+    if let Some(w) = crate::ahead::asked() {
+        return w.reflect;
+    }
     REFLECT.load(Ordering::Relaxed)
 }
 
@@ -1101,9 +1109,11 @@ impl Rt {
                 mapped_at_creation: false,
             })
         };
-        let geo = pool("ray tracing cutouts", geometries() as u64 * size_of::<Geo>() as u64);
-        let uv = pool("ray tracing cutout uvs", UV_TRIANGLES as u64 * 24);
-        let mask = pool("ray tracing masks", MASKS as u64 * MASK_WORDS as u64 * 4);
+        // (made to be thrown away, `ahead`: a few entries do)
+        let few = |n: u32| if crate::ahead::dry() { 64 } else { n };
+        let geo = pool("ray tracing cutouts", few(geometries()) as u64 * size_of::<Geo>() as u64);
+        let uv = pool("ray tracing cutout uvs", few(UV_TRIANGLES) as u64 * 24);
+        let mask = pool("ray tracing masks", few(MASKS) as u64 * MASK_WORDS as u64 * 4);
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing skin"),
             entries: &[
