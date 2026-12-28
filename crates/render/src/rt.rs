@@ -1980,7 +1980,9 @@ mod tests {
                     let p = |v: f32| ((v / HALF * 0.5 + 0.5) * SIZE as f32) as usize;
                     px[(p(z) * SIZE as usize + p(x - side)) * 4 + c] as f32 / 255.0
                 };
-                assert!((at(3.0, 0.0, 0) - 0.1).abs() < 0.01, "the sun's shadow from {side}: {}", at(3.0, 0.0, 0));
+                // by brightness: a shadow keeps the lit floor's hue (`SUN_TAKEN`), here a red sun's
+                let shade = 0.299 * at(3.0, 0.0, 0) + 0.587 * at(3.0, 0.0, 1) + 0.114 * at(3.0, 0.0, 2);
+                assert!((shade - 0.1).abs() < 0.01, "the sun's shadow from {side}: {shade}");
                 assert_eq!(at(8.0, 8.0, 0) > 0.7, day, "the open floor from {side}: {}", at(8.0, 8.0, 0));
                 assert!((at(-9.0, -9.0, 1) - 0.1).abs() < 0.01, "the lamp's shadow from {side}: {}", at(-9.0, -9.0, 1));
                 assert!(at(-10.0, -6.0, 1) > 0.3, "the floor by the lamp from {side}: {}", at(-10.0, -6.0, 1));
