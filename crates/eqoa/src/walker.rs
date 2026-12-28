@@ -2408,6 +2408,44 @@ pub(crate) mod tests {
         assert!(ran > 50, "the control: on the milliseconds it reads a run on {ran} of 150 frames");
     }
 
+    /// Six seconds' run on the controller's left stick pushed all the way, `lean`
+    /// degrees right of straight up, through the pad's own bytes, in camera
+    /// `mode`: how far (m) to the right of where the view looked it went, and
+    /// how far (degrees) the body turned.
+    fn leaned_run(mode: i32, lean: f32) -> Option<(f32, f32)> {
+        let mut w = open_ground()?;
+        w.cam.set_camera_mode(mode);
+        let c = crate::controls::Client::default();
+        let (x, y) = lean.to_radians().sin_cos();
+        let d = crate::input::Report { sticks: [0.0, 0.0, x, -y], ..Default::default() }.data();
+        let keys = std::array::from_fn(|i| vi::pad::scale_stick::<Ee>(d[4 + i]).0);
+        let t0 = w.scene.time;
+        (1..=30).for_each(|k| { w.frame_with([0.0; 4], drawn_at(t0, 60.0, 0.0, k), &c, true); });
+        let (from, ahead) = (w.cam.walk.phys.position.to_array(), Vec3::from(w.eye.direction.to_array()));
+        let was = w.cam.walk.phys.angles.x.0;
+        (31..=390).for_each(|k| { w.frame_with(keys, drawn_at(t0, 60.0, 0.0, k), &c, true); });
+        let went = Vec3::from(w.cam.walk.phys.position.to_array()) - Vec3::from(from);
+        assert!(went.length() > 30.0, "it ran: {went}");
+        Some((went.dot(ahead.cross(Vec3::Y).normalize()), (w.cam.walk.phys.angles.x.0 - was).to_degrees()))
+    }
+
+    /// A run is straight in every camera with the stick straight up, and with a
+    /// thumb leaning as far to a side as a DualShock 2 let it (18 degrees:
+    /// `input::sideways`). The control: leaned further it goes to that side.
+    #[test]
+    fn a_thumb_a_little_to_a_side_runs_straight() {
+        for mode in 0..4 {
+            for lean in [0.0, 14.0, -14.0, 18.0, -18.0] {
+                let Some((off, turned)) = leaned_run(mode, lean) else { return };
+                assert!(off.abs() < 0.05 && turned.abs() < 0.1, "mode {mode}, {lean} degrees: {off} m to the right, turned {turned}");
+            }
+            for lean in [25.0, -25.0] {
+                let (off, _) = leaned_run(mode, lean).unwrap();
+                assert!(off * lean.signum() > 3.0, "the control, mode {mode}, {lean} degrees: {off}");
+            }
+        }
+    }
+
     /// The farthest and the root mean square (mm) the places drawn are off
     /// the straight line through them that fits best, over time.
     fn off_line(at: &[(i64, Vect3<Ee>)]) -> (f64, f64) {
