@@ -15407,7 +15407,7 @@ impl Play {
                 self.add_chat(line, [1.0; 4]);
             }
             Some(None) => self.end_weather_preview("The weather preview is off."),
-            None => self.add_chat("Usage: /weatherpreview rain|snow|sand|whiteout|clear [light|moderate|heavy], or off (on this client only).".to_string(), [1.0; 4]),
+            None => self.add_chat("Usage: /weatherpreview rain, snow, sand, whiteout or clear, then light, moderate or heavy; or off (on this client only).".to_string(), [1.0; 4]),
         }
     }
 
