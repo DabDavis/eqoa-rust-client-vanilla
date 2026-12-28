@@ -32,7 +32,9 @@
 // GPURenderPassEncoder.setVertexBuffer must be an instance of GPUBuffer"
 // (Safari, Heirloom petition 2358, 2026-11-18). So the passes' calls that take
 // an object (`PASS_TAKES`) do nothing once their device is dead or when given
-// a stand-in: a check, not the try/catch of the rest.
+// a stand-in: a check, not the try/catch of the rest. They are put in place
+// only once a device has died or a stand-in been made (`armPasses`): until then
+// the check could find neither, and it was asked thousands of times a frame.
 //
 // For a test, window.eqoaGpuGuard.simulate() makes the newest device's calls
 // throw as Safari's do (pagetest.py's gpuguard; drive.py --js).
@@ -85,6 +87,7 @@ function standIn(name, args, size) {
 }
 
 function stub(meta) {
+  armPasses();
   stubsMade++;
   const t = { label: '', ...meta, [STUB]: true };
   return new Proxy(t, {
@@ -102,6 +105,7 @@ function stub(meta) {
 }
 
 function told(dev, where, e) {
+  armPasses();
   dead.add(dev);
   if (dev !== newest) return;
   lossesTold++;
@@ -143,6 +147,18 @@ function passGuard(proto, name) {
     return orig.apply(this, args);
   };
   Object.defineProperty(proto, name, { ...desc, value: guarded });
+}
+
+// the passes' checks, from the first loss or stand-in on
+let armed = false;
+function armPasses() {
+  if (armed) return;
+  armed = true;
+  for (const cls of ['GPURenderPassEncoder', 'GPUComputePassEncoder']) {
+    const C = globalThis[cls];
+    if (!C || !C.prototype) continue;
+    for (const name of PASS_TAKES) passGuard(C.prototype, name);
+  }
 }
 
 function deviceOf(o) {
@@ -192,11 +208,8 @@ function install() {
     if (!C || !C.prototype) continue;
     for (const name of Object.getOwnPropertyNames(C.prototype)) {
       // the passes' draws and sets: only `end` (a stand-in pass is a stub),
-      // and those taking an object checked (`passGuard`)
-      if ((cls === 'GPURenderPassEncoder' || cls === 'GPUComputePassEncoder') && name !== 'end') {
-        if (PASS_TAKES.has(name)) passGuard(C.prototype, name);
-        continue;
-      }
+      // and later those taking an object (`armPasses`)
+      if ((cls === 'GPURenderPassEncoder' || cls === 'GPUComputePassEncoder') && name !== 'end') continue;
       wrap(cls, C.prototype, name);
     }
   }
