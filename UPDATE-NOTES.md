@@ -22,6 +22,11 @@ is put on the page by `.github/workflows/notes.yml`.
   servers will use from their next updates on.
 - **Bug reports now say why the graphics were lost**, and how often, when your graphics driver gave up.
 
+## 2026-12-28 · Fixed: the camera stuck looking down on your character
+
+- **Fixed: in third person the view could stick looking down on your character**, and the mouse would not move it until you zoomed into first person and back out. It started on steep ground. The mouse now moves the view from there at once, and back on flat ground the view returns to the angle you chose.
+- On a steep hill the camera now rises only as far as the ground makes it, once you have tilted the view yourself. It used to jump to nearly overhead.
+
 ## 2026-12-27 · Busy places run faster on a computer
 
 - **Towns, raids and other busy places run faster when you play on a computer**, with nothing looking different. The game
