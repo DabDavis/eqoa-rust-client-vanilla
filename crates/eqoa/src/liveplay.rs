@@ -219,7 +219,7 @@ impl Play {
 
     /// The levels `LevelRange` takes: each group member's, as its creature
     /// shows it, else one's own; out of a group, one's own.
-    fn lfg_range(&self) -> (i32, i32) {
+    pub(super) fn lfg_range(&self) -> (i32, i32) {
         let own = self.dump.player.level as i32;
         let levels: Vec<i32> = if self.group.in_group {
             self.group.members[..self.group.count()]

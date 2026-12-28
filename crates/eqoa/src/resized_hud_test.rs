@@ -732,3 +732,109 @@ fn offline_mail_icon() {
     crate::settings::testing::reset(false);
     hudlayout::testing_reset();
 }
+
+/// The group finder's icon at the minimap's corner and its window, both pages, the
+/// seat picker, in both interfaces; a click on the icon opens the window and one
+/// beside it the map.
+#[test]
+#[ignore = "manual real-disc offline GPU, the group finder"]
+fn offline_group_finder() {
+    use crate::groupfinder::{Asker, Listing, Mate, Standing, tests::{group, list, looker, players, standing}};
+    use crate::pointer::key::{CIRCLE, CROSS, TRIANGLE};
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.session.group_finder = true;
+    let mut world = World::new(lib, &source, &mut p);
+    let healer = 0b11_1000_0000;
+    let mut groups = vec![
+        group(1, "Kardinal", (1, 60), "Lower Guk, bring a light. Two hours or so"),
+        group(2, "Bramblefoot", (1, 60), "Need a bard!"),
+        group(3, "Yulia", (1, 60), ""),
+        group(4, "Ponce", (1, 60), "Class quest help, then XP till late tonight ok"),
+        group(5, "Xandar", (1, 60), "2 healers and a tank for Permafrost"),
+        group(6, "Shadowmender", (1, 60), "All damage welcome"),
+        group(7, "Last", (1, 60), "Scrolled off"),
+    ];
+    groups[1].at_once = true;
+    groups[3].asked = true;
+    groups[5].fits = false;
+    let mine = Standing {
+        listed: Some(Listing { at_once: false, min: 45, max: 60, seats: [healer, 1 << 11 | 1 << 12, (1 << 15) - 1], note: "Lower Guk, bring a light. Two hours or so".into() }),
+        may: true,
+        mates: vec![Mate { name: "Bramblefoot".into(), class: 9, level: 50, seat: 0 }],
+        asking: vec![Asker { id: 1, name: "Yulia".into(), class: 12, level: 49 }, Asker { id: 2, name: "Xandar".into(), class: 3, level: 55 }],
+        looking: None,
+    };
+    let mut looking: Vec<_> = [("Yulia", 12, 36), ("Xandar", 3, 33), ("Shadowmender", 8, 38), ("Ponce", 14, 30), ("Kardinal", 0, 41), ("Last", 6, 50)].iter().enumerate().map(|(i, l)| looker(i as u32, l.0, l.1, l.2)).collect();
+    looking[0].auto = true;
+    looking[2].auto = true;
+    looking[1].invited = true;
+    for (pc, size) in [(false, (960, 720)), (true, (960, 540)), (false, (640, 480))] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        hudlayout::testing_reset();
+        p.mode = 0;
+        let tag = format!("finder-{}-{}", if pc { "pc" } else { "pad" }, size.0);
+        let mut shot = |p: &mut Play, name: &str| {
+            for _ in 0..6 { world.frame(p, size); }
+            crate::texpack::write_png(&out.join(format!("{tag}-{name}.png")), size.0, size.1, &world.pixels(p, size)).unwrap();
+        };
+        p.group_finder_data(&standing(&Standing { may: true, ..Default::default() }));
+        shot(&mut p, "icon");
+        p.group_finder_data(&standing(&mine));
+        shot(&mut p, "icon-asked");
+        let hud = &p.hud.as_ref().unwrap().2;
+        let map = rect(Piece::Minimap);
+        assert_eq!(hud.pick([(map[0] + map[2]) / 2., (map[1] + map[3]) / 2.]), Some(crate::hud::Pick::Minimap));
+        let corner = (0..60).flat_map(|y| (0..60).map(move |x| [map[0] - 20. + x as f32, map[3] - 40. + y as f32])).filter(|&q| hud.pick(q) == Some(crate::hud::Pick::GroupFinder)).count();
+        assert!(corner > 200, "{tag}: the icon can be clicked, {corner}");
+        p.open_group_finder();
+        shot(&mut p, "asking");
+        p.group_finder_data(&standing(&Standing { asking: Vec::new(), ..mine.clone() }));
+        shot(&mut p, "waiting");
+        p.group_finder_data(&standing(&mine));
+        p.group_finder_key(CIRCLE, true);
+        p.group_finder_data(&standing(&Standing { may: true, ..Default::default() }));
+        p.group_finder_data(&list(3, &groups));
+        p.group_finder_data(&players(3, &looking));
+        shot(&mut p, "list");
+        p.group_finder_key(crate::pointer::key::LEFT, true);
+        p.group_finder_key(crate::pointer::key::LEFT, false);
+        shot(&mut p, "other-level");
+        p.group_finder_key(crate::pointer::key::RIGHT, true);
+        p.group_finder_key(crate::pointer::key::RIGHT, false);
+        p.group_finder_data(&list(3, &[]));
+        shot(&mut p, "empty");
+        p.group_finder_data(&standing(&Standing { may: true, looking: Some(true), ..Default::default() }));
+        shot(&mut p, "looking");
+        p.group_finder_data(&standing(&Standing { may: true, ..Default::default() }));
+        p.group_finder_key(CIRCLE, true);
+        shot(&mut p, "players");
+        let full: Vec<_> = ["Bramblefoot", "Yulia", "Xandar"].iter().map(|n| Mate { name: n.to_string(), class: 9, level: 34, seat: 0 }).collect();
+        p.group_finder_data(&standing(&Standing { mates: full, ..Default::default() }));
+        shot(&mut p, "players-full");
+        p.group_finder_key(CIRCLE, true);
+        p.group_finder_key(CIRCLE, true);
+        p.group_finder_data(&list(3, &groups));
+        shot(&mut p, "list-grouped");
+        p.group_finder_data(&standing(&Standing { may: true, ..Default::default() }));
+        p.group_finder_key(CIRCLE, true);
+        p.group_finder_key(CIRCLE, true);
+        shot(&mut p, "mine");
+        p.group_finder_key(CROSS, true);
+        shot(&mut p, "pick");
+        for k in [crate::pointer::key::DOWN, CROSS] {
+            p.group_finder_key(k, true);
+            p.group_finder_key(k, false);
+        }
+        shot(&mut p, "classes");
+        p.group_finder_key(TRIANGLE, true);
+        p.group_finder_key(TRIANGLE, true);
+        shot(&mut p, "closed");
+        assert_eq!(p.mode, 0);
+    }
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+}

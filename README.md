@@ -1073,6 +1073,11 @@ or a browser (each described where it lives below):
   all of it, as the live game had them at its end. The auction search's equip
   types also have CRAFTING, the tradeskill gems (this client's own, on a server
   whose offer, 0x7E0B, has bit 2).
+- **A group finder** (jibrish, 2026-12-27; `groupfinder.rs`, `groupfinderplay.rs`), on a server that offers it
+  (go-eqoa-server's 0x7EDA/0x7EDB): an icon at the minimap's bottom left corner, and Community > Group Finder, open the
+  groups that want the player, the players looking for a group, and the player's own group's listing (three seats, each a
+  role or any classes, the levels, a note). Auto join, on for both a group and a player, joins them unasked. The server keeps the lists and holds the note to its strictest word filter. A
+  server that never offers it shows neither the icon nor the entry.
 - **A guild list to apply from** (a player's request, ticket 7153; `guildfinder.rs`,
   `guildfinderplay.rs`), on a server that offers it (go-eqoa-server's 0x7E7C): Community > Guild >
   Guild List, or `/guilds`, shows the guilds taking applications, with their members, how many are

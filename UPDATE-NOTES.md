@@ -5,6 +5,21 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Group Finder
+
+- **New: the Group Finder.** Click the three people at the corner of the minimap, or use Community > Group Finder in the
+  Start menu. It lists the groups that want your class and level, each with a short note and one button.
+- **Look for group.** One press puts you on the Players list, where any group leader can invite you.
+- **Auto join.** Turn it on when you look for a group, and the first group with Auto join that fits takes you in without
+  asking. If there is none, you are grouped with others who have it on. Whoever pressed Look for group first goes first. It is off
+  until you turn it on, and it will not move you while you are away or dead.
+- **List your own group** on the My Group page, even when you are alone. Choose who you want for each of the three seats: a
+  role (tank, healer, damage, melee, caster), one class, or several. Write a note of up to 50 characters if you like. With
+  Auto join off, you answer Yes or No to each player who asks.
+- Your group stays listed until it is full, you take it off, or you log out. The icon turns gold while you are listed or
+  looking, and shows how many players are asking to join.
+- You see it on a server once that server has the Group Finder. The old group search and Register work as before.
+
 ## 2026-12-28 · No long stop when lights and water first appear
 
 - **Fixed: the game could stand still for 2 to 13 seconds as you came into the world, or after an update**, with lights,

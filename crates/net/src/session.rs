@@ -518,6 +518,15 @@ pub const OP_GUILD_FINDER: u16 = 0x7E7C;
 /// The list and its asks: this client's (a u8 of which, its words), the
 /// server's parts (`guildfinder::Finder::recv`).
 pub const OP_GUILD_FINDER_DATA: u16 = 0x7E7D;
+/// go-eqoa-server's own, no retail message either: the group finder
+/// (`groupfinder`), a u32 after the opcode. The server offers it (1) once the
+/// player is in the world; this client answers 1 at once and shows its icon at
+/// the minimap's corner and Community > Group Finder. A PS2 ignores the
+/// offer; a server that never makes one gets no answer and neither shows.
+pub const OP_GROUP_FINDER: u16 = 0x7EDA;
+/// Its lists and asks, both ways, a u8 first saying which
+/// (`groupfinder::Finder::recv`, `groupfinder::FinderUp::ask`).
+pub const OP_GROUP_FINDER_DATA: u16 = 0x7EDB;
 /// go-eqoa-server's own, no retail message either: the character's bestiary, the
 /// creatures it met by zone (`bestiary`), a u32 after the opcode, both ways. The
 /// server offers it (1) once the player is in the world, where its quality-of-life
@@ -2091,6 +2100,9 @@ pub struct Session {
     /// The server offered the guild list ([`OP_GUILD_FINDER`]) and this client
     /// took it: Community > Guild > Find a Guild. Kept for the session.
     pub guild_list: bool,
+    /// The server offered the group finder ([`OP_GROUP_FINDER`]) and this client
+    /// took it.
+    pub group_finder: bool,
     /// The server offered the bestiary ([`OP_BESTIARY`]) and this client took
     /// it: Character > Bestiary. Kept for the session.
     pub bestiary: bool,
@@ -2434,6 +2446,7 @@ impl Session {
             raid_roster_kinds: false,
             combat_record: false,
             guild_list: false,
+            group_finder: false,
             bestiary: false,
             capes: false,
             item_lists: [ITEM_LIST_DISC; 2],
@@ -3841,6 +3854,13 @@ impl Session {
                 if r.u32() != 0 && !r.error {
                     self.guild_list = true;
                     self.send_op_int(OP_GUILD_FINDER, 1);
+                }
+            }
+            // the group finder offered: taken (`groupfinder`)
+            OP_GROUP_FINDER => {
+                if r.u32() != 0 && !r.error {
+                    self.group_finder = true;
+                    self.send_op_int(OP_GROUP_FINDER, 1);
                 }
             }
             // the bestiary offered: taken (`bestiary`, Character > Bestiary)
