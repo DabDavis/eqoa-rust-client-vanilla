@@ -1848,7 +1848,7 @@ mod tests {
         assert_eq!(length(line[1].1), Some(3_600_000), "kept up by its hour");
         assert_eq!(guess(&ab(1, 0, "Glamour: Elf", "CM: Illusion and faction change.", 1)), None, "no length: a look");
         assert_eq!(guess(&ab(1, 0, "Illusion: Dwarf", "Target, Dwarf form, Faction Change, 10min", 1)), None, "the control: an illusion");
-        assert_eq!(guess(&ab(1, 0, "Wisp's Glamour", "CM: The pixie becomes a flicker of light: unseen and quicker for two minutes, until it acts or is touched.", 0)), None);
+        assert_eq!(guess(&ab(1, 0, "Wisp's Glamour", "CM: The pixie becomes a flicker of light: unseen and quicker for two minutes, until it acts or is touched.", 0)), Some(Kind::Buff), "a change to the caster by its own words, as it was: not of this line");
     }
 
     /// Petition 3350: a friend's utility spell (the server's records, as
