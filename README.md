@@ -498,7 +498,7 @@ or a browser (each described where it lives below):
   volume and lit by the sun, the lamps and the lightning, clouds, forked bolts as far off as their thunder says,
   and rain, snow and sand that stop at a roof. Shafts are cut by Sun Shadows' maps, or by rays with Ray Tracing,
   which the puddles and the lamps' glints take too; without either it still draws. The storms' flat fog stands
-  farther off while it is on, and Wet Surfaces waits. The fog is marched at a quarter of the frame's size on Ultra and a fifth on On (a
+  farther off while it is on (rain's at twice the game's distance), and Wet Surfaces waits. The fog is marched at a quarter of the frame's size on Ultra and a fifth on On (a
   sixth and an eighth past 1,440 lines), laid over it by four reads where what stands there is even, the rings are drawn once a frame into a tile the ground reads, and the
   opaque half of the frame is drawn into the storm's own texture, which the ground's pass draws the frame from. A storm
   that ends thins over 8 seconds, and what it left on the ground goes in its own time. In a VR headset the game's own
