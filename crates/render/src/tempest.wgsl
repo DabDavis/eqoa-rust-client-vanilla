@@ -474,8 +474,13 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (k > 0.0) {
                 light += u.sun.rgb * k * sun_seen(at + n * 0.05, far);
             }
+            // past full it keeps half its hue: with each colour stopped by
+            // itself a flame's light on snow was lime in its middle, and with
+            // all of it kept the snow by day was pink
+            light *= 1.3;
+            light = 0.5 * (min(light, vec3<f32>(1.0)) + light / max(max(light.r, max(light.g, light.b)), 1.0));
             // a white field lights itself: never far under the air over it
-            light = clamp(light * 1.3, u.fog_color.rgb * 0.92 * u.fog.z, vec3<f32>(1.0));
+            light = clamp(light, u.fog_color.rgb * 0.92 * u.fog.z, vec3<f32>(1.0));
             let snow = vec3<f32>(0.90, 0.94, 1.0);
             let sand = vec3<f32>(0.72, 0.57, 0.36);
             let snowy = u.ground.z / (u.ground.z + u.ground.w);

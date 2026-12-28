@@ -373,6 +373,16 @@ impl Tempest {
         }
     }
 
+    /// How much of a lamp's glow the storm's air shows: as open as the sky is
+    /// over it, and none of the personal light's. That one has no lamp in the
+    /// world: the game hangs it over the player's head by night and in heavy
+    /// rain, so that the ground there is seen, and glowing in the air it stood
+    /// an orange ball in the middle of the view, whichever way that turned. The
+    /// ground and the drops take its light as they do a lamp's.
+    fn halo(&self, l: &lit::PointLight, at: Vec3) -> f32 {
+        if l.key == lit::PERSONAL_KEY { 0.0 } else { self.open_over(l.at, at) }
+    }
+
     /// How open the sky is over a place, by its cell (1 where not known, or
     /// past the map round `at`).
     fn open_over(&self, p: Vec3, at: Vec3) -> f32 {
@@ -606,7 +616,7 @@ impl Tempest {
         u.ambient[3] = seen.clone().count() as f32;
         for (k, l) in seen.enumerate() {
             u.lamps[k * 2] = (l.at - view.eye).extend(l.range).to_array();
-            u.lamps[k * 2 + 1] = l.color.extend(self.open_over(l.at, s.at)).to_array();
+            u.lamps[k * 2 + 1] = l.color.extend(self.halo(l, s.at)).to_array();
         }
         if s.flash > 0.0 {
             let at = |p: Vec3| {
@@ -1089,6 +1099,19 @@ mod tests {
     fn the_small_size() {
         assert_eq!((small((1920, 1080), true), small((2560, 1440), true), small((3840, 2160), true)), ((960, 540), (1280, 720), (960, 540)));
         assert_eq!((small((1920, 1080), false), small((1280, 720), false), small((3840, 2160), false)), ((640, 360), (427, 240), (640, 360)));
+    }
+
+    /// The personal light has no halo in the storm's air, though it is in the
+    /// frame's list for the ground and the drops. The control: a lamp of the
+    /// world's at the same place, as bright, has all of it.
+    #[test]
+    fn the_personal_light_has_no_halo() {
+        let t = Tempest::new(crate::TARGET_FORMAT);
+        let at = Vec3::new(25_300.0, 60.0, 15_730.0);
+        let (range, color) = (20.0, Vec3::new(1.0, 0.69, 0.36));
+        let list = lit::listed(Some((at, range, color)), &lit::Lights::new(&[lit::PointLight { at, range, color, key: 7, ..Default::default() }]));
+        let halos: Vec<f32> = list.as_slice().iter().map(|l| t.halo(l, at)).collect();
+        assert_eq!(halos, [0.0, 1.0], "the personal light's, first in the list, and the lamp's");
     }
 
     /// A lamp past the shelter map keeps its halo: the map, which repeats,
