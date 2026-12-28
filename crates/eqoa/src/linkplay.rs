@@ -141,6 +141,20 @@ impl Play {
         }
     }
 
+    /// □ pressed with a link window up whose description goes on (its foot's
+    /// "□ Page 1/2"): the next page, in play and beside a creature's words
+    /// too. The foot shows □ all the time and □ turned the page only while the
+    /// chat box's history was held (R2, `link_key`; Live petition 7930). △
+    /// closes the window, and □ is play's again. False with none such.
+    pub(super) fn link_page_key(&mut self) -> bool {
+        if !self.links_up() || !self.links.paged() {
+            return false;
+        }
+        self.links.page_newest();
+        self.cues.push(crate::sound::Cue::Ui(11));
+        true
+    }
+
     /// The history is held where the walk through the links can go (the
     /// keyboard's left is its there).
     pub fn links_walkable(&self) -> bool {
@@ -709,6 +723,50 @@ mod tests {
         assert!(p.point(crate::mouse::Click::Target(at.0, at.1), size, true));
         assert_eq!(p.links.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [31]);
         assert_eq!(p.mode, 0, "and no chat line");
+    }
+
+    /// Live petition 7930: a linked item's text longer than its window says
+    /// "□ Page 1/2", and □ turned the page only while R2 was held. In play,
+    /// aiming and beside a creature's words □ turns it now (and talks to
+    /// nobody), whichever window goes on; △ closes the window and □ is play's
+    /// again. The controls: a window whose text fits leaves □ to play, and
+    /// with R2 held it turns the page as before.
+    #[test]
+    fn square_turns_a_links_page() {
+        for mode in [0, 38, 7, 9, 33] {
+            let mut p = play(true);
+            p.loading.wait = None;
+            p.open_link(9, "Robe");
+            p.mode = mode;
+            if mode == 33 {
+                p.wnd_chat = Some(crate::chat::WndChat::new());
+            }
+            // whether □ was a window's (play's own otherwise: `set_key` asks here first)
+            let press = |p: &mut Play| {
+                let was = p.window_key(133, true);
+                p.window_key(133, false);
+                was
+            };
+            let play_s = matches!(mode, 0 | 38);
+            assert_eq!(press(&mut p), !play_s, "mode {mode}: the control, a text that fits");
+            assert_eq!(p.links.windows[0].page_of().0, 0, "mode {mode}: nothing to turn");
+            p.links.windows[0].set_lines(30, 12);
+            taken(&mut p);
+            assert!(press(&mut p), "mode {mode}: □ is the window's");
+            assert_eq!(p.links.windows[0].page_of().0, 12, "mode {mode}: a page on");
+            assert!(press(&mut p) && press(&mut p));
+            assert_eq!(p.links.windows[0].page_of().0, 0, "mode {mode}: round to the top");
+            // a newer window that fits: the older one's page still turns
+            p.links.open(10, "Ring");
+            p.links.windows[1].set_lines(4, 4);
+            assert!(press(&mut p));
+            assert_eq!(p.links.windows.iter().map(|w| w.page_of().0).collect::<Vec<_>>(), [12, 0], "mode {mode}");
+            assert!(taken(&mut p).is_empty(), "mode {mode}: nobody talked to");
+            assert_eq!(p.mode, mode);
+            // both closed (△): □ is play's again
+            while p.close_link_window() {}
+            assert_eq!(press(&mut p), !play_s, "mode {mode}: no window up");
+        }
     }
 
     /// With the history held, ✕ on the walk's lit link opens it; △ closes the

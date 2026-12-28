@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Linked items, Glamours and camp levels
+
+- **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
+- **Fixed: auto-cast knows the enchanter's Glamours as buffs.** Right-click one and it is kept up; no **/autocast** needed.
+- **Camp levels on the map no longer count one stray creature:** the Pirates of Klick read 31-34 instead of 14-34. The Undead
+  Village near Darvar Manor carries its own name now, Sunnyvale, at 24-34.
+
 ## 2026-12-28 · Move the spell tooltip
 
 - **New: `/hud` moves the spell tooltip**, in the PC and the Controller interface. Type **/hud**, drag the **Spell Tooltip**

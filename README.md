@@ -1442,8 +1442,10 @@ or a browser (each described where it lives below):
   held. A link opened asks for its record once (`itemlink::Links`): at most two windows at the top middle, in the band
   between the gauges and the minimap (wider than 4:3, widened by what the window shows beyond each side), a third
   replacing the oldest, each the item's icon, name and `infotext`'s `link_item` lines (Inspect's, the stat bonuses as
-  many to a row as fit, cut over the chat box), and its own x; Escape or △ close the newest. Item Links off (or any
-  other server): no Link Item, no links drawn or opened, and the server, told so, sends the plain names a PS2 is sent.
+  many to a row as fit, cut over the chat box), and its own x; Escape or △ close the newest. A text longer than its
+  window ends in "Page 1/2": a click on that, the wheel or a drag over the window, or □ turns the page, □ whenever such
+  a window is up (`Play::link_page_key`, Live petition 7930). Item Links off (or any other server): no Link Item, no
+  links drawn or opened, and the server, told so, sends the plain names a PS2 is sent.
   `EQOA_MOUSE`'s `linkclick [k]` clicks the newest link drawn, or the kth before it.
 - **The combat record**, on a server that keeps one (go-eqoa-server's offer, 0x7E20,
   and its record, 0x7E21; the reference server and eqoa.live have none, and show no entry): the

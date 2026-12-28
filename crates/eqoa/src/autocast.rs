@@ -243,6 +243,17 @@ fn an_illusions_form(a: &Ability, d: &str) -> bool {
     d.contains("form of") && (!raises || has(d, &["illusion", "look like", "turns you", "transform"]) || (d.contains("appearance") && !has(d, &["raising your", "raises your"])))
 }
 
+/// A Glamour as the server's records have the line (Live petition 7921: the
+/// enchanter's Glamour: Gnome, "Group member, Gnome form, Faction Change, DEX
+/// 5 to 25, AGI 5 to 25, ... 60min"): a friend's stats raised for an hour,
+/// whatever body comes with it, so a buff kept up like any other. An illusion
+/// stays no kind (`guess`: only a look, wanted when the player wants it), and
+/// so does a Glamour whose words give no length ("CM: Illusion and faction
+/// change.").
+fn glamour(a: &Ability) -> bool {
+    (0..=2).contains(&a.scope) && a.name.to_ascii_lowercase().starts_with("glamour") && length(&a.desc).is_some()
+}
+
 /// Whether the words name a size change ("Grow", "growth"), which is no
 /// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
 /// the kerran's Claw, "the harder as it grows", could not be made auto).
@@ -329,6 +340,9 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // by 4 to self", cast at half health): Heirloom petition 4432's sweep
     if a.scope == 1 && !d.contains("proc") && has(&d, &["slashing attack", "increase hate by"]) {
         return Some(Kind::Attack);
+    }
+    if glamour(a) {
+        return Some(Kind::Buff);
     }
     // a heal paid in the caster's own health: its price ("Decrease Hitpoints
     // 1620 to Self") read as a harm, so a covenant was an attack, cast at the
@@ -1809,6 +1823,32 @@ mod tests {
         let mut now = calm(10_000);
         now.has_pet = false;
         assert_eq!(c.choose(&list, &now).map(|x| x.kind), Some(Kind::Pet), "a kept heal mark is put right");
+    }
+
+    /// Live petition 7921: the enchanter's Glamours (the server's records), an
+    /// hour of a friend's stats raised with whatever body, are buffs for
+    /// auto-cast without `/autocast`, whatever words their form brings
+    /// ("Dark Elf form", "SoW on the caster only"). The controls: an illusion
+    /// and a Glamour of no length are still no kind, and the same words under
+    /// another name read as they did.
+    #[test]
+    fn a_glamour_is_a_buff() {
+        let line = [
+            ("Glamour: Human", "Group member, Human form, Faction Change, Maximum HP 50 to 250, AC 50 to 150 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Gnome", "Group member, Gnome form, Faction Change, DEX 5 to 25, AGI 5 to 25, INT 5 to 25, Maximum Power 25 to 125 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Troll", "Group member, Troll form, Faction Change, STR 15 to 30, HP per tic 15 to 30, PR 30 to 60 (grows with the caster's level, 40 to 60), 60min"),
+            ("Glamour: Iron Golem", "Group member, Iron Golem form, STR 20 to 30, Maximum HP 150 to 350, DR 40 to 60 (grows with the caster's level, 50 to 60), 60min"),
+            ("Glamour: Brownie", "Group member, Brownie form, AGI 70, DEX 70, CHA 70, Maximum Power 250, SoW on the caster only, 60min"),
+        ];
+        for (name, desc) in line {
+            let a = ab(1, 0, name, desc, 1);
+            assert_eq!(guess(&a), Some(Kind::Buff), "{name}");
+            assert!(mouseover(&a), "{name}: the friend's under the mouse, as before");
+        }
+        assert_eq!(length(line[1].1), Some(3_600_000), "kept up by its hour");
+        assert_eq!(guess(&ab(1, 0, "Glamour: Elf", "CM: Illusion and faction change.", 1)), None, "no length: a look");
+        assert_eq!(guess(&ab(1, 0, "Illusion: Dwarf", "Target, Dwarf form, Faction Change, 10min", 1)), None, "the control: an illusion");
+        assert_eq!(guess(&ab(1, 0, "Wisp's Glamour", "CM: The pixie becomes a flicker of light: unseen and quicker for two minutes, until it acts or is touched.", 0)), None);
     }
 
     /// Petition 3350: a friend's utility spell (the server's records, as

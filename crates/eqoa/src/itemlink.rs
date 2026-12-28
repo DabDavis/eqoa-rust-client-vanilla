@@ -110,6 +110,18 @@ impl Wnd {
         inside(self.rect, p) || inside(self.panel, p)
     }
 
+    /// The first row shown, the rows in all and the rows a page shows.
+    #[cfg(test)]
+    pub(crate) fn page_of(&self) -> (i32, i32, i32) {
+        (self.top, self.lines, self.rows)
+    }
+
+    /// As if drawn with a text of `lines` rows, `rows` of them shown.
+    #[cfg(test)]
+    pub(crate) fn set_lines(&mut self, lines: i32, rows: i32) {
+        (self.lines, self.rows) = (lines, rows);
+    }
+
     /// □: a page further down, back to the top from the end. Whether there
     /// is more than a page.
     fn page(&mut self) -> bool {
@@ -177,11 +189,17 @@ impl Links {
         }
     }
 
-    /// □ (the game's Inspect key, while the chat box's history is held): the
-    /// newest window's description a page on, from the top again after its
-    /// end (petition 2961). False with none, or none longer than its window.
+    /// □ (the game's Inspect key): the newest window whose description goes on
+    /// past it, a page on, from the top again after its end (petition 2961).
+    /// False with none, or none longer than its window.
     pub fn page_newest(&mut self) -> bool {
-        self.windows.last_mut().is_some_and(Wnd::page)
+        self.windows.iter_mut().rev().any(Wnd::page)
+    }
+
+    /// Whether a window's description goes on past it: its foot is
+    /// "□ Page 1/2", and □ is its (`page_newest`).
+    pub fn paged(&self) -> bool {
+        self.windows.iter().any(|w| w.lines > w.rows)
     }
 
     /// The wheel's `lines` (up positive) over the window at frame point `p`,

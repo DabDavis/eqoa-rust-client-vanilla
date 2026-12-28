@@ -23,7 +23,7 @@ pub const CAMPS: [Camp; 455] = [
     Camp { name: "Al'karad Ghasts & Putrid Skeletons (Al Karad Ruins)", place: "Al Karad Ruins", world: 0, at: [10761.7, 14845.9], levels: (27, 29), note: "", rare: &[], own: &[], table: "Swamp", drops: &["Mirebourne Blade", "Murkthorn Club", "Murkfyre Blade"], guide: false },
     Camp { name: "Alluring Sea Wisps & Stoneshell Seaturtles (Erud's Crossing)", place: "Erud's Crossing", world: 2, at: [10521.6, 3708.2], levels: (56, 60), note: "", rare: &[], own: &[], table: "", drops: &[], guide: false },
     Camp { name: "Ancient Ghariels (Serpent Hills)", place: "Serpent Hills", world: 0, at: [16273.5, 22220.3], levels: (45, 45), note: "", rare: &[], own: &[], table: "Forest", drops: &["Ancient Granite Club", "Fog Treated Boots", "Gladiator's Edge", "Green Dragon Axe"], guide: false },
-    Camp { name: "Ancient Sawtusks (Elephant Graveyard)", place: "Elephant Graveyard", world: 0, at: [14817.0, 26748.5], levels: (44, 54), note: "", rare: &["Siliskor (raid)", "Overlord Xrag"], own: &[], table: "Plains", drops: &["Bloodfyre Morning Star", "Bloodsting Kris", "Centaurian War Staff", "Dreadswamp Offering"], guide: false },
+    Camp { name: "Ancient Sawtusks (Elephant Graveyard)", place: "Elephant Graveyard", world: 0, at: [14817.0, 26748.5], levels: (50, 54), note: "", rare: &["Siliskor (raid)", "Overlord Xrag"], own: &[], table: "Plains", drops: &["Bloodfyre Morning Star", "Bloodsting Kris", "Centaurian War Staff", "Dreadswamp Offering"], guide: false },
     Camp { name: "Ancient Sawtusks (Fort Alliance)", place: "Fort Alliance", world: 0, at: [15743.5, 24201.8], levels: (36, 43), note: "", rare: &[], own: &[], table: "Plains", drops: &["Starmetal Breastplate", "Boarhide Leggings", "Centaur Fury Club", "Darkstar Bracers"], guide: false },
     Camp { name: "Ancient Sawtusks (Tak 'Xiz, east)", place: "Tak 'Xiz", world: 0, at: [16699.1, 25040.6], levels: (42, 44), note: "", rare: &[], own: &[], table: "Plains", drops: &["Starmetal Breastplate", "Boarhide Leggings", "Centaur Fury Club", "Darkstar Bracers"], guide: false },
     Camp { name: "Ancient Sawtusks (Tak 'Xiz, north)", place: "Tak 'Xiz", world: 0, at: [16361.5, 24326.3], levels: (42, 44), note: "", rare: &[], own: &[], table: "Plains", drops: &["Starmetal Breastplate", "Boarhide Leggings", "Centaur Fury Club", "Darkstar Bracers"], guide: false },
@@ -240,7 +240,7 @@ pub const CAMPS: [Camp; 455] = [
     Camp { name: "Mithril Gargoyles (Geomancer's Citadel, east)", place: "Geomancer's Citadel", world: 1, at: [5133.5, 2877.1], levels: (51, 51), note: "", rare: &[], own: &[], table: "", drops: &[], guide: false },
     Camp { name: "Mithril Gargoyles (Geomancer's Citadel, west)", place: "Geomancer's Citadel", world: 1, at: [4689.3, 2873.0], levels: (51, 51), note: "", rare: &[], own: &[], table: "", drops: &[], guide: false },
     Camp { name: "Model XIVs & Deadly Corrosions (Rogue Clockworks)", place: "Rogue Clockworks", world: 0, at: [24905.0, 7303.4], levels: (13, 19), note: "", rare: &[], own: &[], table: "Forest", drops: &["Feather Earring", "Handchopper", "Leafy Tunic", "Tree Carver"], guide: false },
-    Camp { name: "Mossmouth Goblins", place: "Moss Mouth Cavern", world: 0, at: [19273.4, 12276.7], levels: (21, 37), note: "", rare: &[], own: &[], table: "Plains", drops: &["Holdfast", "Marauder Gauntlets", "Outcast's Cowl", "Astute Cap"], guide: false },
+    Camp { name: "Mossmouth Goblins", place: "Moss Mouth Cavern", world: 0, at: [19273.4, 12276.7], levels: (33, 37), note: "", rare: &[], own: &[], table: "Plains", drops: &["Holdfast", "Marauder Gauntlets", "Outcast's Cowl", "Astute Cap"], guide: false },
     Camp { name: "Moss Snakes (Baga Village)", place: "Baga Village", world: 0, at: [14676.3, 9745.6], levels: (8, 9), note: "", rare: &[], own: &[], table: "Arctic", drops: &["Bone Choker", "Coldburn Earring", "Icewolf Tunic", "Snowflake Slippers"], guide: false },
     Camp { name: "Murkwood Spiders & Hogs (Paineel)", place: "Paineel", world: 2, at: [7842.6, 9284.8], levels: (31, 35), note: "", rare: &[], own: &[], table: "", drops: &[], guide: false },
     Camp { name: "Nasehir (Al Farak Ruins)", place: "Al Farak Ruins", world: 0, at: [22400.0, 20545.3], levels: (35, 36), note: "", rare: &[], own: &[], table: "Desert", drops: &["Badlands Legplates", "Doomfate Spear", "Drakeback Shield", "Firebane Necklace"], guide: false },
@@ -386,7 +386,7 @@ pub const CAMPS: [Camp; 455] = [
     Camp { name: "Undead Skeletons", place: "Hodstock and Temby", world: 0, at: [25079.6, 11856.0], levels: (18, 18), note: "", rare: &[], own: &[], table: "Forest", drops: &["Stumpy's Stick", "Black Lace Sash", "Dirk of Timbers", "Grassy Entwined Twig"], guide: false },
     Camp { name: "Undead Tomb", place: "Blakedown", world: 0, at: [11426.5, 16345.6], levels: (25, 32), note: "", rare: &[], own: &[], table: "Forest", drops: &["Green Grass Mace", "Moss Covered Axe", "Meadow Thicket", "Ruby Embossed Staff"], guide: false },
     Camp { name: "Undead Tower", place: "Spider Mine", world: 0, at: [9450.1, 18972.7], levels: (28, 29), note: "", rare: &[], own: &[], table: "Forest", drops: &["Twisted Tree Branch", "Bamboozler", "Green Ember Axe", "Pixie Stabber"], guide: false },
-    Camp { name: "Undead Village", place: "Alseop's Wall", world: 0, at: [12569.1, 15641.9], levels: (20, 32), note: "", rare: &[], own: &[], table: "Forest", drops: &["Green Grass Mace", "Moss Covered Axe", "Meadow Thicket", "Ruby Embossed Staff"], guide: false },
+    Camp { name: "Sunnyvale (Undead Village)", place: "Alseop's Wall", world: 0, at: [12569.1, 15641.9], levels: (24, 34), note: "", rare: &[], own: &[], table: "Forest", drops: &["Bloodthirsty Totem", "Enchanted Treant Root", "Fettled Belt", "Goldenleaf Bracers"], guide: false },
     Camp { name: "Unkempt Druids (Unkempt Glade)", place: "Unkempt Glade", world: 0, at: [7067.5, 9250.6], levels: (43, 45), note: "", rare: &[], own: &[], table: "Forest", drops: &["Ancient Granite Club", "Fog Treated Boots", "Gladiator's Edge", "Green Dragon Axe"], guide: false },
     Camp { name: "Unkempt Druids (Unkempt North)", place: "Unkempt North", world: 0, at: [6962.5, 7430.9], levels: (45, 45), note: "", rare: &[], own: &[], table: "Forest", drops: &["Ancient Granite Club", "Fog Treated Boots", "Gladiator's Edge", "Green Dragon Axe"], guide: false },
     Camp { name: "Unstable Elemental (air)", place: "Elemental Towers", world: 0, at: [24430.3, 24655.2], levels: (42, 45), note: "", rare: &[], own: &[], table: "Desert", drops: &["Band of Equilibrium", "Duskhowl Tunic", "Feline Trinket", "Heatstride Greaves"], guide: false },
@@ -440,7 +440,7 @@ pub const CAMPS: [Camp; 455] = [
     Camp { name: "Gnolls", place: "Blackburrow's gnolls", world: 0, at: [12873.4, 12532.7], levels: (22, 32), note: "Blackburrow Area. Classic early gnoll camp. Watch for adds inside the cave system.", rare: &[], own: &[], table: "Forest", drops: &["Green Grass Mace", "Moss Covered Axe", "Meadow Thicket", "Ruby Embossed Staff"], guide: true },
     Camp { name: "Bloodfoots", place: "Mt. Hatespike's Bloodfoots", world: 0, at: [12371.0, 11155.9], levels: (28, 30), note: "Mt. Hatespike (W). Good humanoid camp with manageable aggro ranges. Casters may drop useful shields.", rare: &[], own: &[], table: "Arctic", drops: &["Coldsteele Crusher", "Gapring Ring", "Hawk Talon Boots", "Massive Boots"], guide: true },
     Camp { name: "Coldpaw Gnolls", place: "Klik'Anon's Coldpaw gnolls", world: 0, at: [22462.1, 6734.0], levels: (6, 10), note: "Klik'Anon (W). Low faction impact compared to other gnolls. Good camp layout for small groups.", rare: &[], own: &[], table: "Mountain", drops: &["Boots of the Mountain", "Iron Clad Sword", "Stonegrinder", "Great Sword of Stone"], guide: true },
-    Camp { name: "Hill Giants", place: "Keliner's hill giants", world: 0, at: [13711.6, 24281.0], levels: (44, 49), note: "Keliner (NE). Classic giant camp with high HP targets and steady XP.", rare: &[], own: &[], table: "Plains", drops: &["Bloodfyre Morning Star", "Bloodsting Kris", "Centaurian War Staff", "Dreadswamp Offering"], guide: true },
+    Camp { name: "Hill Giants", place: "Keliner's hill giants", world: 0, at: [13711.6, 24281.0], levels: (43, 49), note: "Keliner (NE). Classic giant camp with high HP targets and steady XP.", rare: &[], own: &[], table: "Plains", drops: &["Bloodfyre Morning Star", "Bloodsting Kris", "Centaurian War Staff", "Dreadswamp Offering"], guide: true },
     Camp { name: "Serpent Guardians", place: "the Bandit Hills' serpent guardians", world: 0, at: [15644.7, 15129.5], levels: (28, 28), note: "Bandit Hills (E). Confined cave camp. Bring crowd control to manage close spawns.", rare: &[], own: &[], table: "Forest", drops: &["Twisted Tree Branch", "Bamboozler", "Green Ember Axe", "Pixie Stabber"], guide: true },
     Camp { name: "Cutthroats & Bandits", place: "Mulin's Reach's cutthroats and bandits", world: 0, at: [23685.0, 13593.2], levels: (18, 19), note: "Mulin's Reach (SE). Straightforward humanoid camp. Good coin drops and steady experience.", rare: &[], own: &[], table: "Forest", drops: &["Feather Earring", "Handchopper", "Leafy Tunic", "Tree Carver"], guide: true },
     Camp { name: "Cutthroats & Bandits", place: "Mulin's Reach's cutthroats and bandits, the second camp", world: 0, at: [22377.4, 13533.7], levels: (21, 24), note: "Mulin's Reach (SE). Straightforward humanoid camp. Good coin drops and steady experience.", rare: &[], own: &[], table: "Forest", drops: &["Entwined Belt", "Forest Charm", "Forest Mist Staff", "Bamboo Basher"], guide: true },
@@ -448,13 +448,13 @@ pub const CAMPS: [Camp; 455] = [
     Camp { name: "Orc Plainsraiders", place: "Mulin's Reach's orc plainsraiders", world: 0, at: [23208.4, 12257.3], levels: (20, 20), note: "Mulin's Reach (N/NE). Popular leveling path. Open terrain makes pulling simple.", rare: &["Chief Klumox"], own: &[], table: "Forest", drops: &["Feather Earring", "Handchopper", "Leafy Tunic", "Tree Carver"], guide: true },
     Camp { name: "Cracktooth Orcs", place: "Bobble-by-Water's Cracktooth orcs", world: 0, at: [24997.8, 12411.4], levels: (21, 28), note: "Bobble-By-Water. Excellent faction gains and consistent pulls. Great training camp for tanks.", rare: &[], own: &[], table: "Forest", drops: &["Twisted Tree Branch", "Bamboozler", "Green Ember Axe", "Pixie Stabber"], guide: true },
     Camp { name: "Druidic Cadavers", place: "the druidic cadavers west of Qeynos", world: 0, at: [4309.2, 15805.2], levels: (9, 9), note: "Qeynos (NW). Reliable undead camp for early levels. Safe pulls with minimal wandering mobs.", rare: &[], own: &[], table: "Forest", drops: &["Bracers of Bark", "Brawler's Belt", "Pine Tree Branch", "Small Woodland Ring"], guide: true },
-    Camp { name: "Slesher Gnoll Camp", place: "Surefall Glade's Slesher gnolls", world: 0, at: [9621.5, 13734.5], levels: (10, 17), note: "Surefall Glade. Compact gnoll camp with manageable pulls. Works well for balanced groups.", rare: &[], own: &[], table: "Forest", drops: &["Black Lace Sash", "Dirk of Timbers", "Grassy Entwined Twig", "Timber Slicer"], guide: true },
+    Camp { name: "Slesher Gnoll Camp", place: "Surefall Glade's Slesher gnolls", world: 0, at: [9621.5, 13734.5], levels: (15, 17), note: "Surefall Glade. Compact gnoll camp with manageable pulls. Works well for balanced groups.", rare: &[], own: &[], table: "Forest", drops: &["Black Lace Sash", "Dirk of Timbers", "Grassy Entwined Twig", "Timber Slicer"], guide: true },
     Camp { name: "Aviak Outpost", place: "the aviak outpost near Halas", world: 0, at: [14549.2, 5296.2], levels: (17, 19), note: "Near Halas. Outdoor camp with roaming aviaks. Good experience but requires awareness.", rare: &["Oyric Winterwalk"], own: &[], table: "Arctic", drops: &["Cowl of Insight", "Frisky Slippers", "Glowing Gold Ring", "Precise Jerkin"], guide: true },
     Camp { name: "Orc Tunnel", place: "the Druk's orc tunnel", world: 0, at: [18959.4, 9031.0], levels: (14, 19), note: "The Druk (C). High-density orc camp. Be cautious of trains from deeper inside.", rare: &[], own: &[], table: "Forest", drops: &["Feather Earring", "Handchopper", "Leafy Tunic", "Tree Carver"], guide: true },
     Camp { name: "Gnoll Fishermen", place: "the gnoll fishermen", world: 0, at: [13445.3, 13030.1], levels: (25, 25), note: "Darkmoor. Riverbank gnolls with moderate social aggro. Solid mid-20s camp.", rare: &[], own: &[], table: "Mountain", drops: &["Battledancer's Insignia", "Hardened Mage's Shield", "Moss Covered Tunic", "Ring of the Mountain"], guide: true },
     Camp { name: "Scarecrows", place: "Alseop's Wall's scarecrows", world: 0, at: [12291.4, 17005.3], levels: (22, 29), note: "Alseop's Wall (W). Reliable undead-style mobs. Safe rotations for organized groups.", rare: &[], own: &[], table: "Forest", drops: &["Twisted Tree Branch", "Bamboozler", "Green Ember Axe", "Pixie Stabber"], guide: true },
     Camp { name: "Goblin Citadel", place: "the Goblin Citadel near Runneye", world: 0, at: [16250.8, 12219.3], levels: (15, 28), note: "Runneye Area. Dense goblin camp with solid experience. Crowd control recommended.", rare: &[], own: &[], table: "Mountain", drops: &["Duskfyre Boots", "Hardened Clay Ring", "Ridgefyre Hammer", "Darksylk Leggings"], guide: true },
-    Camp { name: "Pirates of Klick", place: "the Klik'Anon coast's pirates", world: 0, at: [25410.1, 6519.1], levels: (14, 34), note: "Klick'Anon Coast. Good coin and experience. Outdoor pulls with roaming patrols.", rare: &[], own: &[], table: "Forest", drops: &["Bloodthirsty Totem", "Enchanted Treant Root", "Fettled Belt", "Goldenleaf Bracers"], guide: true },
+    Camp { name: "Pirates of Klick", place: "the Klik'Anon coast's pirates", world: 0, at: [25410.1, 6519.1], levels: (31, 34), note: "Klick'Anon Coast. Good coin and experience. Outdoor pulls with roaming patrols.", rare: &[], own: &[], table: "Forest", drops: &["Bloodthirsty Totem", "Enchanted Treant Root", "Fettled Belt", "Goldenleaf Bracers"], guide: true },
     Camp { name: "Cyclops Fortress", place: "the cyclops", world: 0, at: [11445.0, 21368.4], levels: (44, 47), note: "Desert Region. High health mobs with strong melee damage. Good for experienced groups.", rare: &[], own: &[], table: "", drops: &[], guide: true },
     Camp { name: "Siloths", place: "the Salt Mine's siloths", world: 0, at: [14358.4, 18446.7], levels: (45, 50), note: "Salt Mine. Dungeon-style camp. Valuable ring drops and strong experience.", rare: &[], own: &[], table: "Mountain", drops: &["Blood Iron Breastplate", "Bloodfyre Shard", "Darkfyre Knuckles", "Darkstone Tunic"], guide: true },
     Camp { name: "Ice Giant Refugees", place: "the ice giant refugees near Northgate", world: 0, at: [4861.5, 4617.2], levels: (46, 54), note: "Near Northgate. Multiple camps available. Expect heavy melee damage.", rare: &["Lady Vox (raid)"], own: &[], table: "Arctic", drops: &["Boneking's Crown", "Buzzing Bee", "cowl of reasoning", "Dilian's Wonder"], guide: true },
@@ -505,42 +505,42 @@ pub const COACHES: [Coach; 32] = [
 
 /// The towns, the biggest first.
 pub const TOWNS: [Town; 36] = [
-    Town { name: "Qeynos", world: 0, at: [4829.0, 17154.0], side: Side::Good }, // 768 spawns about it
-    Town { name: "Freeport", world: 0, at: [25270.0, 15710.0], side: Side::Neutral }, // 516 spawns about it
-    Town { name: "Fayspire", world: 0, at: [19473.0, 7038.0], side: Side::Good }, // 443 spawns about it
-    Town { name: "Highbourne", world: 0, at: [4854.0, 21477.0], side: Side::Good }, // 391 spawns about it
-    Town { name: "Moradhim", world: 0, at: [15352.0, 9262.0], side: Side::Good }, // 346 spawns about it
-    Town { name: "Klik'Anon", world: 0, at: [23460.0, 6488.0], side: Side::Neutral }, // 326 spawns about it
-    Town { name: "Neriak", world: 0, at: [24929.0, 9438.0], side: Side::Evil }, // 306 spawns about it
-    Town { name: "Grobb", world: 0, at: [25257.0, 31226.0], side: Side::Evil }, // 274 spawns about it
-    Town { name: "Surefall Glade", world: 0, at: [9060.0, 12978.0], side: Side::Good }, // 265 spawns about it
-    Town { name: "Halas", world: 0, at: [12963.0, 4689.0], side: Side::Good }, // 260 spawns about it
-    Town { name: "Oggok", world: 1, at: [8961.9, 7213.7], side: Side::Evil }, // 252 spawns about it
-    Town { name: "Arcadin", world: 2, at: [8799.3, 4269.2], side: Side::Good }, // 244 spawns about it
-    Town { name: "Highpass Hold", world: 0, at: [16773.0, 15363.0], side: Side::Neutral }, // 221 spawns about it
-    Town { name: "Rivervale", world: 0, at: [18339.0, 11350.0], side: Side::Good }, // 216 spawns about it
-    Town { name: "Tethelin", world: 0, at: [18421.0, 7488.0], side: Side::Good }, // 203 spawns about it
-    Town { name: "Muniel's Tea Garden", world: 0, at: [23374.0, 19638.0], side: Side::Neutral }, // 162 spawns about it
-    Town { name: "Zentar's Keep", world: 0, at: [5496.0, 6457.0], side: Side::Evil }, // 154 spawns about it
+    Town { name: "Qeynos", world: 0, at: [4829.0, 17154.0], side: Side::Good }, // 627 spawns about it
+    Town { name: "Freeport", world: 0, at: [25270.0, 15710.0], side: Side::Neutral }, // 483 spawns about it
+    Town { name: "Fayspire", world: 0, at: [19473.0, 7038.0], side: Side::Good }, // 440 spawns about it
+    Town { name: "Moradhim", world: 0, at: [15352.0, 9262.0], side: Side::Good }, // 331 spawns about it
+    Town { name: "Highbourne", world: 0, at: [4854.0, 21477.0], side: Side::Good }, // 326 spawns about it
+    Town { name: "Neriak", world: 0, at: [24929.0, 9438.0], side: Side::Evil }, // 311 spawns about it
+    Town { name: "Klik'Anon", world: 0, at: [23460.0, 6488.0], side: Side::Neutral }, // 309 spawns about it
+    Town { name: "Highpass Hold", world: 0, at: [16773.0, 15363.0], side: Side::Neutral }, // 268 spawns about it
+    Town { name: "Arcadin", world: 2, at: [8799.3, 4269.2], side: Side::Good }, // 252 spawns about it
+    Town { name: "Halas", world: 0, at: [12963.0, 4689.0], side: Side::Good }, // 248 spawns about it
+    Town { name: "Surefall Glade", world: 0, at: [9060.0, 12978.0], side: Side::Good }, // 240 spawns about it
+    Town { name: "Oggok", world: 1, at: [8961.9, 7213.7], side: Side::Evil }, // 236 spawns about it
+    Town { name: "Rivervale", world: 0, at: [18339.0, 11350.0], side: Side::Good }, // 209 spawns about it
+    Town { name: "Grobb", world: 0, at: [25257.0, 31226.0], side: Side::Evil }, // 198 spawns about it
+    Town { name: "Tethelin", world: 0, at: [18421.0, 7488.0], side: Side::Good }, // 191 spawns about it
+    Town { name: "Zentar's Keep", world: 0, at: [5496.0, 6457.0], side: Side::Evil }, // 160 spawns about it
+    Town { name: "Muniel's Tea Garden", world: 0, at: [23374.0, 19638.0], side: Side::Neutral }, // 153 spawns about it
     Town { name: "East Plateau", world: 2, at: [8132.1, 2310.9], side: Side::Evil }, // 149 spawns about it
-    Town { name: "Bobble-by-Water", world: 0, at: [24634.0, 11861.0], side: Side::Good }, // 134 spawns about it
+    Town { name: "Gerntar Mines", world: 0, at: [13038.0, 27506.0], side: Side::Good }, // 134 spawns about it
     Town { name: "Murnf", world: 0, at: [8929.0, 10516.0], side: Side::Good }, // 134 spawns about it
-    Town { name: "Castle Lightwolf", world: 0, at: [9281.0, 6504.0], side: Side::Good }, // 131 spawns about it
+    Town { name: "Bobble-by-Water", world: 0, at: [24634.0, 11861.0], side: Side::Good }, // 133 spawns about it
+    Town { name: "Castle Lightwolf", world: 0, at: [9281.0, 6504.0], side: Side::Good }, // 130 spawns about it
     Town { name: "Hazinak (Evil)", world: 0, at: [25130.0, 27159.0], side: Side::Evil }, // 125 spawns about it
-    Town { name: "Hazinak (Good)", world: 0, at: [24885.0, 27594.0], side: Side::Good }, // 123 spawns about it
-    Town { name: "Stone of Morathals (Evil)", world: 2, at: [6892.1, 10992.1], side: Side::Evil }, // 119 spawns about it
-    Town { name: "Darvar Manor", world: 0, at: [13606.0, 14766.0], side: Side::Neutral }, // 117 spawns about it
-    Town { name: "Forkwatch", world: 0, at: [12538.0, 18774.0], side: Side::Good }, // 116 spawns about it
-    Town { name: "Honjour", world: 0, at: [9804.0, 14991.0], side: Side::Evil }, // 115 spawns about it
-    Town { name: "Dark Solace", world: 0, at: [12665.0, 21109.0], side: Side::Evil }, // 111 spawns about it
-    Town { name: "Kerplunk Outpost", world: 0, at: [14815.0, 29246.0], side: Side::Evil }, // 110 spawns about it
-    Town { name: "Mt. Hatespike", world: 0, at: [13764.0, 11395.0], side: Side::Evil }, // 104 spawns about it
-    Town { name: "Oasis", world: 0, at: [21120.0, 25167.0], side: Side::Neutral }, // 104 spawns about it
-    Town { name: "Blackwater", world: 0, at: [15147.0, 22660.0], side: Side::Good }, // 102 spawns about it
-    Town { name: "Stone of Morathals (Good)", world: 2, at: [7281.1, 10677.9], side: Side::Good }, // 98 spawns about it
+    Town { name: "Kerplunk Outpost", world: 0, at: [14815.0, 29246.0], side: Side::Evil }, // 125 spawns about it
+    Town { name: "Forkwatch", world: 0, at: [12538.0, 18774.0], side: Side::Good }, // 122 spawns about it
+    Town { name: "Hazinak (Good)", world: 0, at: [24885.0, 27594.0], side: Side::Good }, // 119 spawns about it
+    Town { name: "Stone of Morathals (Evil)", world: 2, at: [6892.1, 10992.1], side: Side::Evil }, // 116 spawns about it
+    Town { name: "Dark Solace", world: 0, at: [12665.0, 21109.0], side: Side::Evil }, // 114 spawns about it
+    Town { name: "Darvar Manor", world: 0, at: [13606.0, 14766.0], side: Side::Neutral }, // 113 spawns about it
+    Town { name: "Honjour", world: 0, at: [9804.0, 14991.0], side: Side::Evil }, // 113 spawns about it
+    Town { name: "Blackwater", world: 0, at: [15147.0, 22660.0], side: Side::Good }, // 112 spawns about it
+    Town { name: "Oasis", world: 0, at: [21120.0, 25167.0], side: Side::Neutral }, // 106 spawns about it
+    Town { name: "Mt. Hatespike", world: 0, at: [13764.0, 11395.0], side: Side::Evil }, // 102 spawns about it
     Town { name: "Wyndhaven", world: 0, at: [4715.0, 13211.0], side: Side::Neutral }, // 96 spawns about it
-    Town { name: "Gerntar Mines", world: 0, at: [13038.0, 27506.0], side: Side::Good }, // 95 spawns about it
-    Town { name: "Fort Seriak", world: 0, at: [21776.0, 8390.0], side: Side::Evil }, // 81 spawns about it
+    Town { name: "Stone of Morathals (Good)", world: 2, at: [7281.1, 10677.9], side: Side::Good }, // 93 spawns about it
+    Town { name: "Fort Seriak", world: 0, at: [21776.0, 8390.0], side: Side::Evil }, // 80 spawns about it
 ];
 
 /// The coach routes, each pair of towns once.

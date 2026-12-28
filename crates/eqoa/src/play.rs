@@ -10212,6 +10212,11 @@ impl Play {
             self.chat_scroll_key(key, down);
             return true;
         }
+        // □ with an item link's window up whose description goes on: its next
+        // page, as its foot says, in play as beside a creature's words
+        if key == 133 && down && self.link_page_key() {
+            return true;
+        }
         // play, and the manual camera (the game window's own keys)
         if self.mode == 0 || self.mode == 38 {
             return false;
