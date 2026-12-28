@@ -1189,8 +1189,10 @@ impl Drop for GpuGroup {
 /// The next group's id (`GpuGroup::id`).
 static GROUP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Members a run of a group.
-const RUN: usize = 32;
+/// Members a run of a group. Fewer in a page: its players' cards are often a
+/// laptop's own, whose time goes into the vertices of what is out of view, and
+/// a smaller run leaves more of those out.
+const RUN: usize = if cfg!(target_arch = "wasm32") { 8 } else { 32 };
 
 /// Consecutive members of a group, recorded and drawn as one.
 struct Run {
