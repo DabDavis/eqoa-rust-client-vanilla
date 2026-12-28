@@ -253,7 +253,10 @@ impl Play {
         if self.links.use_frames() {
             self.links.draw_framed(vui, r, &describe, &icon, &compare);
         } else {
+            // cut to the window's sides, not the 4:3 frame's: a wide window's cards go past those
+            let anchor = std::mem::replace(&mut r.ui.anchor, render::ui::Anchor::Wide);
             self.links.draw(vui, r, side, &describe, &icon, &compare);
+            r.ui.anchor = anchor;
         }
     }
 }
@@ -323,6 +326,44 @@ mod tests {
         let d = net::mobdetails::Details { name: "moss snake".into(), level: 3, class: "Warrior".into(), ..Default::default() };
         assert!(p.mobwnd.record(net::mobdetails::Answer { id: 0x20, status: net::mobdetails::Status::Shown, details: Some(d) }));
         assert!(p.close_link_window() && !p.mobwnd.is_open() && !p.close_link_window());
+    }
+
+    /// In a wide window the card beside a conversation is past the 4:3 frame's
+    /// side and drawn whole there: the first real run cut it at the side ("Ring
+    /// of Shift"). What is drawn after it is placed as before. The control: in a
+    /// 4:3 window it is in the frame. Needs a graphics adapter; without one it
+    /// says so and passes.
+    #[test]
+    fn a_card_beside_a_conversation_is_whole_in_a_wide_window() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let mut p = play(true);
+        p.mode = 7;
+        p.links.open(1, "Ring of Shifting Sands");
+        p.links.open(2, "Ring of Mighty Sands");
+        let vui = crate::pointer::testing::vui();
+        let assets = crate::ui::UiAssets { white: Some(0), ..Default::default() };
+        for (size, past) in [((1280, 720), true), ((640, 480), false)] {
+            ui.begin(size);
+            let first = ui.quads.len();
+            let side = ui.side() as i32;
+            p.run_links(&vui, &mut assets.raster(&mut ui), side);
+            assert!(ui.anchor == render::ui::Anchor::Middle, "left as it was");
+            let across: Vec<[f32; 2]> = ui.quads[first..].iter().map(|q| q.pos.iter().fold([f32::MAX, f32::MIN], |a, p| [a[0].min(p[0]), a[1].max(p[0])])).collect();
+            assert!(!across.is_empty());
+            let reach = across.iter().fold([f32::MAX, f32::MIN], |a, x| [a[0].min(x[0]), a[1].max(x[1])]);
+            assert_eq!((reach[0] < 0.0, reach[1] > 640.0), (past, past), "{size:?}: {reach:?}");
+            for (q, x) in ui.quads[first..].iter().zip(&across) {
+                let cut = q.clip.unwrap_or([0, 0, 640, 448]);
+                assert!(cut[0] as f32 <= x[0] && x[1] <= cut[2] as f32, "{size:?}: {x:?} cut to {cut:?}");
+            }
+        }
+        crate::settings::testing::reset(false);
     }
 
     /// The messages sent since the last look (each its bytes, its opcode first).
