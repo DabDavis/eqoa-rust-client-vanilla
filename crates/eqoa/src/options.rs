@@ -1633,6 +1633,9 @@ impl WndOptions {
                     TERRAIN_BLENDING => c.terrain_blending = !c.terrain_blending,
                     PROCEDURAL_GRASS => c.procedural_grass = !c.procedural_grass,
                     WET_SURFACES => c.wet_surfaces = !c.wet_surfaces,
+                    // Advanced Weather: Off, On, Ultra, from the next frame
+                    // (`tempest`)
+                    ADVANCED_WEATHER => c.advanced_weather = (c.advanced_weather as i32 + d.signum()).rem_euclid(3) as u8,
                     MATERIAL_DETAIL => c.material_detail = !c.material_detail,
                     // HDR Lighting: Dynamic Lighting's range from the next
                     // frame (`viewer`, `render::set_hdr`)
@@ -2815,6 +2818,7 @@ impl WndOptions {
                 DARK_PLACES => Some(dark_note(&crate::settings::client())),
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
+                ADVANCED_WEATHER => Some(advanced_weather_note(&crate::settings::client()).to_string()),
                 MATERIAL_DETAIL => {
                     let c = crate::settings::client();
                     Some(if c.material_detail && !c.dynamic_lighting { "Needs Dynamic Lighting" } else { "Relief and highlights" }.to_string())
@@ -3046,6 +3050,17 @@ fn ray_note(c: &ClientOptions, t: Tracer) -> String {
         "No shadow maps drawn"
     }
     .to_string()
+}
+
+/// Advanced Weather's note: what it is, and whose light the storm takes.
+fn advanced_weather_note(c: &crate::settings::ClientOptions) -> &'static str {
+    match c.advanced_weather {
+        0 => "Puddles, lit fog, lying snow",
+        _ if c.weather == 0 => "Needs Weather above 0",
+        _ if !(c.dynamic_lighting && c.sun_shadows) => "Best with Sun Shadows",
+        _ if c.ray_tracing => "Ray traced storms",
+        _ => "Storms lit by the world",
+    }
 }
 
 /// And while Traced Light is chosen: what its way does, or what it needs
@@ -3293,6 +3308,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (CHAT_TAB_LFG, "LFG"),
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
+    (ADVANCED_WEATHER, "Advanced Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
     (R2_CHANNELS, "R2 Changes Channel"),
     (HOLD_SCROLL, "Hold to Scroll"),
@@ -3586,6 +3602,9 @@ const MATERIAL_DETAIL: i32 = 489;
 const TERRAIN_BLENDING: i32 = 490;
 const PROCEDURAL_GRASS: i32 = 491;
 const WET_SURFACES: i32 = 492;
+/// Advanced Weather's item (2026-12-26; `ClientOptions::advanced_weather`),
+/// under Weather.
+const ADVANCED_WEATHER: i32 = 540;
 
 /// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
 /// on a card that traces rays (`render::rt`). 403, not the next free: 395
@@ -3986,7 +4005,7 @@ const ALL_CATEGORIES: [Category; 50] = [
     // Traced Light, whose Bounce Light it shapes
     Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, DARK_PLACES, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
-    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
     Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
@@ -4586,6 +4605,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TERRAIN_BLENDING => on_off(c.terrain_blending),
         PROCEDURAL_GRASS => on_off(c.procedural_grass),
         WET_SURFACES => on_off(c.wet_surfaces),
+        ADVANCED_WEATHER => wide(match c.advanced_weather {
+            1 => "On",
+            2 => "Ultra",
+            _ => "Off",
+        }),
         MATERIAL_DETAIL => on_off(c.material_detail),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
@@ -4845,6 +4869,22 @@ fn words(vui: &Vui, ids: &[i32]) -> Vec<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    /// No two options share a number: two features built side by side each
+    /// took 507 (2026-12-27), and one row would have drawn and turned the
+    /// other's.
+    #[test]
+    fn no_two_options_share_a_number() {
+        let source = include_str!("options.rs");
+        let mut seen = std::collections::HashMap::new();
+        for line in source.lines() {
+            let line = line.strip_prefix("pub(crate) ").or(line.strip_prefix("pub ")).unwrap_or(line);
+            let Some((name, n)) = line.strip_prefix("const ").and_then(|l| l.split_once(": i32 = ")) else { continue };
+            let Some(n) = n.split(';').next().and_then(|n| n.parse::<i32>().ok()).filter(|n| (500..600).contains(n)) else { continue };
+            assert_eq!(seen.insert(n, name), None, "{n} is {name} too");
+        }
+        assert!(seen.len() > 3, "the control: the numbers are read: {seen:?}");
+    }
+
     #[test]
     fn walk_through_players_toggles_beside_pets() {
         use crate::pointer::testing::{vui, NullRaster};
@@ -7434,7 +7474,7 @@ mod tests {
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
-                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
+                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints", "Were Form Armor"]),

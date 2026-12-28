@@ -325,10 +325,12 @@ fn lit_fragment(i: LitOut, baked: bool) -> vec4<f32> {
         rgb = hdr_add(rgb, t * max(light - vec3<f32>(1.0), vec3<f32>(0.0)));
     }
     rgb = wet_ground(rgb, i.rel, i.nrm);
+    // the light off the colour it made: Traced Light has no `light` here
+    rgb = dusted(rgb, t, vec3<f32>(max(rgb.r, max(rgb.g, rgb.b)) / max(max(t.r, max(t.g, t.b)), 0.02)));
     if (frame.fog_color.w > 0.5) {
         rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.misc.x, i.rel));
     }
-    return vec4<f32>(rgb, alpha);
+    return vec4<f32>(rgb, alpha * snowed(i.nrm, i.rel));
 }
 
 @fragment
