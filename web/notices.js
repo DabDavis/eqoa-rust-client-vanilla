@@ -336,8 +336,12 @@ addEventListener('error', (e) => {
   const t = e.target;
   if (t && t !== window) {
     // one of the page's own files did not load: nothing after it runs
+    // (unless it is an older visit's page, which loads the newest by itself:
+    // index.html's eqoaStale; never with the game running)
     if (t.tagName === 'SCRIPT' || t.tagName === 'LINK') {
-      problem('load', `A file of the page did not load (${t.src || t.href}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.`);
+      const say = () => problem('load', `A file of the page did not load (${t.src || t.href}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.`);
+      if (running || !window.eqoaStale) say();
+      else window.eqoaStale().then((going) => { if (!going) say(); });
     }
     return;
   }

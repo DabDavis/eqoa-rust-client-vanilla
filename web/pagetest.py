@@ -20,7 +20,9 @@ open page by writing new builds and version.json under it:
             device that threw nothing is called as before, and another error
             (a TypeError) is thrown as before (the controls). Run alone with
             --only gpuguard
-  missing   a page whose build is gone says so in its status line
+  missing   a page whose build is gone (an older visit's, kept by the browser)
+            loads itself again, once; if that brings the same page, its
+            status line says so. Alone: --only missing
   hidden    a hidden page's game is ticked at 30 frames a second (tick.js, a
             worker's timer, which a hidden page's own are not), a shown one's
             not at all; a slow one is given one tick at a time, so what the
@@ -469,6 +471,31 @@ async def hidden(a, page, check, url):
     await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
 
 
+async def missing(page, check, site, base, q):
+    """A page naming a build that is not there: the browser kept it from an older visit. It loads
+    itself again, once, which brings the newest; still the same page, it says so."""
+    (site.root / "gone.html").write_text(site.page.replace(f"v/{site.first}/", "v/" + "f" * 12 + "/"))
+    await page.call("Page.navigate", url=base + "gone.html" + q)
+    said = await page.until("document.getElementById('status').textContent.includes('did not load')", 10)
+    check("a page whose build is gone says so", bool(said))
+    # it loaded itself again first, the once: the site's newest is another build
+    check("it had loaded itself again, once", await page.js("performance.getEntriesByType('navigation')[0].type") == "reload"
+          and await page.js("sessionStorage.getItem('eqoa.reloadedFor')") == site.first)
+    # an older visit's page whose scripts the browser still has and whose client is gone: the reload brings the newest
+    old = "0" * 12
+    shutil.copytree(site.root / "v" / site.first, site.root / "v" / old)
+    (site.root / "v" / old / "eqoa_bg.wasm").unlink()
+    (site.root / "old.html").write_text(site.page.replace(f"v/{site.first}/", f"v/{old}/"))
+    await page.js("sessionStorage.clear(); true")
+    await page.call("Page.navigate", url=base + "old.html" + q)
+    (site.root / "old.html").write_text(site.page)
+    os.utime(site.root / "old.html", (time.time() + 60, time.time() + 60))  # revalidated by whole seconds (deploy)
+    fresh = await page.until(f"window.eqoaBuild === '{site.first}' && document.getElementById('status').textContent.includes('ready')", 30)
+    check("an older visit's page whose client is gone loads the newest by itself", bool(fresh),
+          str(await page.js("window.eqoaBuild + ' ' + document.getElementById('status').textContent")))
+    check("and says nothing of it", not await page.js("!!document.querySelector('#notices .notice[data-key^=problem]')"))
+
+
 async def tests(a, site, base, page):
     failed = []
 
@@ -485,6 +512,9 @@ async def tests(a, site, base, page):
         return failed
     if a.only == "hidden":
         await hidden(a, page, check, base + "?later=3000")
+        return failed
+    if a.only == "missing":
+        await missing(page, check, site, base, "?later=3000")
         return failed
 
     notices = "JSON.stringify([...document.querySelectorAll('#notices .notice')].map(n => n.dataset.key))"
@@ -640,11 +670,8 @@ async def tests(a, site, base, page):
 
     await gpuguard(page, check, base + q)
 
-    # ---- missing: a page naming a build that is not there
-    (site.root / "gone.html").write_text(site.page.replace(f"v/{site.first}/", "v/" + "f" * 12 + "/"))
-    await page.call("Page.navigate", url=base + "gone.html" + q)
-    said = await page.until("document.getElementById('status').textContent.includes('did not load')", 10)
-    check("a page whose build is gone says so", bool(said))
+    # ---- missing
+    await missing(page, check, site, base, q)
 
     # ---- hidden
     await hidden(a, page, check, base + q)
@@ -1359,7 +1386,7 @@ if __name__ == "__main__":
     ap.add_argument("--iso-2002", help="the EverQuest Online Adventures (USA) disc image, for the 2002 checks")
     ap.add_argument("--dist", default=str(HERE / "dist"), help="the built page (build.sh's output)")
     ap.add_argument("--serve", action="store_true", help="only serve the site")
-    ap.add_argument("--only", choices=["gpuguard", "oldgpu", "hidden"], help="run one scenario alone")
+    ap.add_argument("--only", choices=["gpuguard", "oldgpu", "hidden", "missing"], help="run one scenario alone")
     ap.add_argument("--http-port", type=int, default=0)
     ap.add_argument("--port", type=int, default=9335)
     ap.add_argument("--profile", default="~/.cache/eqoa-rs-web/pagetest/profile")

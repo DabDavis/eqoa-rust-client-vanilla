@@ -1600,12 +1600,15 @@ ready.then((wasm) => {
   clientReady = true;
   hiddenTicker();
   status('ready');
-}).catch((e) => {
+}).catch(async (e) => {
   if (!SIMD) {
     status(`this browser cannot run the game: no WebAssembly${WASM ? ' SIMD' : ''}`);
     problem(WASM ? 'simd' : 'wasm', WASM ? NO_SIMD : NO_WASM);
     return;
   }
+  // an older visit's page, its scripts still kept by the browser and its client
+  // gone from the site: it loads the newest by itself (index.html)
+  if (window.eqoaStale && await window.eqoaStale()) return;
   status('could not load the client: ' + e);
   problem('load', `The client did not load (${e}). Reload the page.`);
 });

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · The web page brings itself up to date
+
+- **Fixed: a tab brought back from days ago could say "The client did not load"** and leave the reload to you. Such a page
+  now loads the newest version by itself.
+
 ## 2026-12-28 · Advanced Weather: storms you can stand in
 
 - **New: Options > Extended > Graphics > Effects > Advanced Weather** (Off, On or Ultra; off until you turn it on).
