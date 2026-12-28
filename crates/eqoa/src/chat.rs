@@ -711,7 +711,10 @@ pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
     }
     let c = rgb(color);
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    if c == [255, 127, 255] || has(&[" tells you, '", " whispers, '"]) || low.starts_with("you told ") || low.starts_with("you whisper to ") {
+    // "Ann tells you: hi" and "You tell Ann: hi" as the original's servers
+    // worded a tell (Live petition 7750), the quoted forms as ours did before
+    let told = spoken(&low, TELL_SPEECH) || low.strip_prefix(OWN_TELL).is_some_and(|line| spoken(line, SAID));
+    if c == [255, 127, 255] || told || has(&[" tells you, '", " whispers, '"]) || low.starts_with("you told ") || low.starts_with("you whisper to ") {
         return Kind::Tells;
     }
     if c == [128, 128, 255] || has(&[" tells the group"]) {
@@ -756,12 +759,12 @@ pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
 
 /// Whether a Tells line (`Kind::Tells`) is someone's tell or whisper to the
 /// player, what lights its tab's red dot: not the player's own as the server
-/// echoes it ("You told Ann, '...'", "You whisper to Ann, '...'") nor its
-/// automatic answer to one ("Automated reply: Ann has flagged themselves
-/// AFK."), go-eqoa-server's `handlers/chat.go` and `afk.go`.
+/// echoes it ("You tell Ann: ...", before it "You told Ann, '...'", "You whisper
+/// to Ann, '...'") nor its automatic answer to one ("Automated reply: Ann has
+/// flagged themselves AFK."), go-eqoa-server's `handlers/chat.go` and `afk.go`.
 fn tell_to_player(text: &str) -> bool {
     let low = text.trim_start().to_lowercase();
-    !["you told ", "you whisper to ", "automated reply: "].iter().any(|own| low.starts_with(own))
+    ![OWN_TELL, "you told ", "you whisper to ", "automated reply: "].iter().any(|own| low.starts_with(own))
 }
 
 /// The tags a drawn name may carry before it (go-eqoa-server's
@@ -777,7 +780,12 @@ const NAME_TAGS: [&str; 8] = ["[GM]", "[Test]", "[OG]", "[HC]", "[Banner]", "[AF
 const RAID_SPEECH: &str = " tells the raid: ";
 /// The LFG channel's (go-eqoa-server's `handlers/lfgchannel.go`).
 const LFG_SPEECH: &str = " tells LFG: ";
-const SPEECH: [&str; 9] = [LFG_SPEECH, " tells you, '", " whispers, '", " tells the group: ", RAID_SPEECH, " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
+/// A tell's, as the original's servers worded it (Live petition 7750: a player's
+/// picture of one); " tells you, '" is ours from before.
+const TELL_SPEECH: &str = " tells you: ";
+/// What the player's own tell starts with there, in lower case ("You tell Ann: hi").
+const OWN_TELL: &str = "you tell ";
+const SPEECH: [&str; 10] = [LFG_SPEECH, TELL_SPEECH, " tells you, '", " whispers, '", " tells the group: ", RAID_SPEECH, " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
 const SAID: &str = ": ";
 
 /// Words a server's notice starts with as a say starts with its speaker's name
@@ -2387,6 +2395,8 @@ mod tests {
         for (text, color, want) in [
             ("Ann tells you, 'hi'", rgb(255, 127, 255), Kind::Tells),
             ("You told Ann, 'hi'", rgb(255, 127, 255), Kind::Tells),
+            ("Ann tells you: hi", rgb(255, 127, 255), Kind::Tells),
+            ("You tell Ann: hi", rgb(255, 127, 255), Kind::Tells),
             ("Ann whispers, 'psst'", rgb(255, 127, 255), Kind::Tells),
             ("Ann tells the group: pull", rgb(128, 128, 255), Kind::Group),
             ("Ann tells the raid: pull", rgb(255, 140, 0), Kind::Raid),
@@ -2394,6 +2404,7 @@ mod tests {
             ("[H] Ann tells the raid: hold", rgb(255, 170, 110), Kind::Raid),
             ("**** tells the raid: ready", rgb(255, 140, 0), Kind::Raid),
             ("Ann: the guild's line", rgb(64, 255, 204), Kind::Guild),
+            ("Ann tells the guild: hi", rgb(64, 255, 204), Kind::Guild),
             ("Powerbrick shouts: yrs?", rgb(63, 255, 63), Kind::Shouts),
             ("Ann rolls 42 (1 to 100).", rgb(255, 215, 64), Kind::Rolls),
             ("Ann rolls 42 (1 to 100).", rgb(255, 140, 0), Kind::Rolls),
@@ -2415,6 +2426,14 @@ mod tests {
         assert_eq!(kind_of("Bob: Ann tells the raid: hi", white), Kind::Say);
         assert_eq!(kind_of("Bob tells the group: Ann tells the raid: hi", rgb(128, 128, 255)), Kind::Group);
         assert_eq!(kind_of("Ann tells you, 'hi'", white), Kind::Tells);
+        assert_eq!(kind_of("Ann tells you: hi", white), Kind::Tells);
+        assert_eq!(kind_of("[GM] Ann tells you: hi", white), Kind::Tells);
+        assert_eq!(kind_of("You tell Ann: hi", white), Kind::Tells);
+        // and the same words said, or in a line of no speaker, are no tell
+        assert_eq!(kind_of("Bob: Ann tells you: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob: you tell Ann: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob tells the group: Ann tells you: hi", rgb(128, 128, 255)), Kind::Group);
+        assert_eq!(kind_of("You tell the captain your name.", white), Kind::System);
         // petitions 2271 and 5262: a say (or a quick chat's line said) with
         // a combat, loot or experience word in it is a say; the controls:
         // the same words in a line of no speaker are what they were
@@ -2741,6 +2760,7 @@ mod tests {
         routes[Kind::Combat.index()] = 2;
         c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
         c.add_line("You told Ann, 'hi'", tell, 0, width, &[]);
+        c.add_line("You tell Ann: hi", tell, 0, width, &[]);
         c.add_line("Automated reply: Ann has flagged themselves AFK.", tell, 0, width, &[]);
         c.add_line("You hit a rat for 4 damage.", [1.0; 4], 0, width, &[]);
         assert!(c.tabs.unread[1] && c.tabs.unread[2], "both tabs green");
@@ -2765,7 +2785,7 @@ mod tests {
 
         // `/tab` shows a tab by `show_tab`: the same
         assert!(c.show_tab(0));
-        c.add_line("Bob tells you, 'one more'", tell, 0, width, &[]);
+        c.add_line("Bob tells you: one more", tell, 0, width, &[]);
         assert!(c.tabs.told[1]);
         assert!(c.show_tab(1) && !c.tabs.told[1], "/tab puts it out");
 
@@ -3923,6 +3943,8 @@ mod tests {
         assert_eq!(who("Ann: hello there", W).as_deref(), Some("Ann"), "a say");
         assert_eq!(who("Ann shouts: LFG Highpass", shout).as_deref(), Some("Ann"), "a shout");
         assert_eq!(who("Ann tells you, 'hi'", tell).as_deref(), Some("Ann"), "a tell");
+        assert_eq!(who("Ann tells you: hi", tell).as_deref(), Some("Ann"), "a tell as the original worded it");
+        assert_eq!(who("[HC]Ann tells you: hi", tell).as_deref(), Some("Ann"), "its tag left out");
         assert_eq!(who("Ann whispers, 'hi'", tell).as_deref(), Some("Ann"), "a whisper");
         assert_eq!(who("Ann tells the group: pull", group).as_deref(), Some("Ann"), "the group");
         assert_eq!(who("Ann tells the raid: pull", raid).as_deref(), Some("Ann"), "the raid");
@@ -3942,6 +3964,7 @@ mod tests {
         assert_eq!(who("Usage: /tell <name> <text>", W), None, "a notice's word");
         assert_eq!(who("Note: the ferry is late", W), None, "a notice's word");
         assert_eq!(who("You told Ann, 'hi'", tell), None, "the player's own tell");
+        assert_eq!(who("You tell Ann: hi", tell), None, "the player's own tell as the original worded it");
         assert_eq!(who("You: hi", W), None);
         assert_eq!(who("Ann: hello", [1.0, 0.0, 0.0, 1.0]), None, "a say's form in an error's red");
         assert_eq!(who("ann: hello", W), None, "a say's lower-case head");
