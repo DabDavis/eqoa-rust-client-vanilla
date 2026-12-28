@@ -79,6 +79,9 @@ pub struct HudState {
     /// The minimap is up (`map::mini`, drawn by the map's own layer under
     /// the HUD): its place noted for a pointer, which opens the map there.
     pub minimap: bool,
+    /// The group finder's icon at the minimap's corner (`groupfinder`), while the
+    /// server has one: a pointer on it opens the finder.
+    pub finder: Option<crate::groupfinder::Icon>,
     /// The quest tracker's quests (`tracker`), none while it is not up: drawn
     /// under the minimap, a pointer on it opens the quest journal.
     pub tracker: Vec<net::session::TrackedQuest>,
@@ -692,6 +695,8 @@ pub enum Pick {
     RaidGroup(u8),
     /// the minimap (`map::mini`): the map opened
     Minimap,
+    /// the icon at the minimap's corner (`groupfinder`): the group finder opened
+    GroupFinder,
     /// the quest tracker (`tracker`): the quest journal opened
     Quests,
     Settings,
@@ -936,6 +941,10 @@ impl Hud {
             // drawn on the map's own layer: noted where it lies
             let (a, b) = (ui.ui.placed([f[0] as f32, f[1] as f32]), ui.ui.placed([f[2] as f32, f[3] as f32]));
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
+            if let Some(icon) = s.finder {
+                crate::groupfinder::draw_icon(vui, ui, icon);
+                self.note(ui, crate::groupfinder::icon_rect(), Pick::GroupFinder);
+            }
             crate::hudlayout::end(ui.ui, m);
             // The tooltip has a variable size and an automatic starting
             // position. Measure its offset from the screen's top left.

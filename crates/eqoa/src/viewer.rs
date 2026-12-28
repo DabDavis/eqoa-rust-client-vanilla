@@ -1022,6 +1022,8 @@ pub fn shot_with(
                             p.search_key(k, down);
                         } else if p.lfg_owns() {
                             p.lfg_key(k, down);
+                        } else if p.group_finder_owns() {
+                            p.group_finder_key(k, down);
                         } else if p.guild_list_owns() {
                             p.guild_list_key(k, down);
                         } else if p.bank_owns() {
@@ -1962,6 +1964,35 @@ pub(crate) fn window_chat_key(key: &Key, replies: bool) -> Option<&'static str> 
         Key::Character(c) if c.as_str() == "/" => Some("/"),
         Key::Character(c) if c.eq_ignore_ascii_case("t") => Some("/tell "),
         Key::Character(c) if c.eq_ignore_ascii_case("r") && replies => Some("/reply "),
+        _ => None,
+    }
+}
+
+/// The group finder's key for a keyboard's: the note's edit box's while it is
+/// typed (its letters come as text), else the window's.
+fn group_finder_key_of(key: &Key, typing: bool) -> Option<i32> {
+    use crate::startmenu::keys as K;
+    if typing {
+        return match key {
+            Key::Named(NamedKey::Backspace) => Some(8),
+            Key::Named(NamedKey::Escape) => Some(27),
+            Key::Named(NamedKey::Enter) => Some(13),
+            Key::Named(NamedKey::ArrowLeft) => Some(17),
+            Key::Named(NamedKey::ArrowRight) => Some(18),
+            _ => None,
+        };
+    }
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(K::UP),
+        Key::Named(NamedKey::ArrowDown) => Some(K::DOWN),
+        Key::Named(NamedKey::ArrowLeft) => Some(K::LEFT),
+        Key::Named(NamedKey::ArrowRight) => Some(K::RIGHT),
+        Key::Named(NamedKey::Enter) => Some(K::CROSS),
+        Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(K::ESCAPE),
+        Key::Named(NamedKey::Tab) => Some(crate::pointer::key::CIRCLE),
+        Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(K::CROSS),
+        Key::Character(c) if c.eq_ignore_ascii_case("q") => Some(crate::pointer::key::SQUARE),
+        Key::Character(c) if c.eq_ignore_ascii_case("c") => Some(crate::pointer::key::CIRCLE),
         _ => None,
     }
 }
@@ -6292,6 +6323,27 @@ impl App {
                 && !(down && event.repeat)
             {
                 p.bestiary_key(k, down);
+            }
+            return;
+        }
+        // The group finder (`groupfinderplay`): the arrows, Enter or E (X),
+        // Escape or Backspace (triangle), Q (square: every level), C or Tab
+        // (circle: the other page); its note's edit box takes the keyboard.
+        if let Some(p) = self.play.as_mut()
+            && p.typing.is_none()
+            && p.group_finder_owns()
+        {
+            let down = event.state == ElementState::Pressed;
+            let typing = p.group_finder_typing();
+            if let Some(k) = group_finder_key_of(&event.logical_key, typing) {
+                // held, the arrows repeat by the window's own clock
+                if typing || !(down && event.repeat) {
+                    p.group_finder_key(k, down);
+                }
+            } else if typing && down && let Some(t) = &event.text {
+                for k in crate::editbox::typed_keys(t) {
+                    p.group_finder_key(k, true);
+                }
             }
             return;
         }

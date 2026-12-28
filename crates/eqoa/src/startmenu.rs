@@ -136,7 +136,7 @@ pub struct Location {
 }
 
 /// `sClassIcons`: a class's icon in the stats column.
-const CLASS_ICONS: [(i32, i32); 15] = [(0, 23), (1, 19), (2, 18), (3, 21), (4, 16), (5, 11), (6, 20), (7, 13), (8, 22), (9, 12), (10, 15), (11, 17), (12, 14), (13, 24), (14, 251)];
+pub(crate) const CLASS_ICONS: [(i32, i32); 15] = [(0, 23), (1, 19), (2, 18), (3, 21), (4, 16), (5, 11), (6, 20), (7, 13), (8, 22), (9, 12), (10, 15), (11, 17), (12, 14), (13, 24), (14, 251)];
 
 /// `VIWndMainMenu`.
 pub struct MainMenu {
@@ -1112,6 +1112,23 @@ impl StartData {
         }
     }
 
+    /// Community > Group Finder (`groupfinder`), the client's own entry, put under
+    /// Group in every Community menu (title word 420) or taken out. Its words are set
+    /// at run time (`Menus::labels`): the game has none. The client shows it while the
+    /// server offers the finder (`groupfinderplay`).
+    pub fn set_group_finder(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::groupfinder::MSG_GROUP_FINDER;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::groupfinder::TITLE), ..Default::default() });
+        for m in self.menus.list.iter_mut().filter(|m| m.x04 == 420) {
+            m.entries.retain(|e| e.msg != msg);
+            if on {
+                let at = m.entries.iter().position(|e| e.word == 107).map_or(m.entries.len(), |k| k + 1);
+                m.entries.insert(at, MenuEntry { msg, id: 0, ..Default::default() });
+            }
+        }
+    }
+
     /// Character > Bestiary (`bestiary`), the client's own entry, put last in every
     /// Character menu (title word 415), after Combat Record when it is there, or taken
     /// out. Its words are set at run time (`Menus::labels`): the game has none. The
@@ -1691,6 +1708,31 @@ pub(crate) mod tests {
         for (i, original) in roots.iter().zip(originals) {
             assert_eq!(d.menus.list[*i].entries.iter().map(|e| (e.word, e.msg)).collect::<Vec<_>>(), original);
         }
+    }
+
+    /// Community > Group Finder: under Group in every Community menu, once however
+    /// often it is set, and gone when taken out.
+    #[test]
+    fn the_group_finder_entry_goes_under_group() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let community = |d: &StartData| -> Vec<Vec<(i32, u32)>> {
+            d.menus.list.iter().filter(|m| m.x04 == 420).map(|m| m.entries.iter().map(|e| (e.word, e.msg)).collect()).collect()
+        };
+        let disc = community(&d);
+        assert!(!disc.is_empty() && disc.iter().all(|m| m.iter().any(|e| e.0 == 107)), "the control: the disc's: {disc:?}");
+        d.set_group_finder(true);
+        d.set_group_finder(true);
+        for (m, before) in community(&d).iter().zip(&disc) {
+            let at = m.iter().position(|e| e.1 == crate::groupfinder::MSG_GROUP_FINDER).expect("put in");
+            assert_eq!((m.len(), m[at - 1].0), (before.len() + 1, 107));
+        }
+        d.set_group_finder(false);
+        assert_eq!(community(&d), disc, "taken out");
     }
 
     /// Community > Guild gains Find a Guild at its end while `set_guild_list` is

@@ -226,6 +226,7 @@ mod toys;
 mod record;
 mod bestiary;
 mod memoryboard;
+mod groupfinder;
 mod guildfinder;
 mod memoryform;
 mod alarm;
