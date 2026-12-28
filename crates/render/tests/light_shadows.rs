@@ -634,8 +634,11 @@ fn the_sun_and_a_light_shadow_together() {
     // the light's shadow (red, x 1.8 to 5) and the sun's (blue: the box's
     // shadow down the light, x 1.5 to 4)
     let px = |f: &[u8], (x, y): (u32, u32), c: usize| f[((y * SIZE + x) * 4) as usize + c] as f32 / 255.0;
+    // the sun's own by brightness: a shadow keeps the lit ground's hue
+    // (`sunshadow::SUN_TAKEN`), here a blue sun's
+    let bright = |f: &[u8], p: (u32, u32)| 0.299 * px(f, p, 0) + 0.587 * px(f, p, 1) + 0.114 * px(f, p, 2);
     assert!(px(&day, pixel(3.5, 0.0), 0) < 0.15, "the light's shadow by day: {}", px(&day, pixel(3.5, 0.0), 0));
-    assert!(px(&day, pixel(3.0, 0.0), 2) < 0.15, "the sun's: {}", px(&day, pixel(3.0, 0.0), 2));
+    assert!(bright(&day, pixel(3.0, 0.0)) < 0.11, "the sun's: {}", bright(&day, pixel(3.0, 0.0)));
     assert!(px(&day, pixel(-4.0, 0.0), 2) > 0.7, "the open floor in the sun: {}", px(&day, pixel(-4.0, 0.0), 2));
     let dark = shot(&g, &mut both, &night(view(Vec3::ZERO, &lights, None)), &items);
     let mut alone = renderer(&g, true, false, true);

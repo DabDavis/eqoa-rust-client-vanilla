@@ -468,7 +468,7 @@ struct CascadeUniform {
 /// The sun's line of lit.wgsl, and a radial flora plant's return, as the
 /// receivers change them (`receivers_wgsl`).
 const SUN_LINE: &str = "    light += frame.sun.rgb * sunlight * i.base.w;\n";
-const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * sunlight * min(i.base.w, sun_shadow(i, n));\n";
+const SUN_LINE_SHADOWED: &str = "    light = sun_taken(light, frame.sun.rgb * sunlight, i.base.w, min(i.base.w, sun_shadow(i, n)));\n";
 const PLANT_RETURN: &str = "        return min(light, vec3<f32>(1.0));\n";
 const PLANT_RETURN_SHADOWED: &str = "        return min(light - frame.sun.rgb * (0.15 * (1.0 - sun_shadow(i, vec3<f32>(0.0, 1.0, 0.0)))), vec3<f32>(1.0));\n";
 
@@ -482,8 +482,8 @@ pub(crate) fn receivers_wgsl() -> Option<String> {
     Some([include_str!("shader.wgsl"), &lit, include_str!("sunshadow.wgsl")].join("\n"))
 }
 
-/// lit.wgsl's text `lit` with its sun line and a plant's return taking the
-/// map's visibility, as the receivers have them (Light Shadows' with the
+/// lit.wgsl's text `lit` with its sun line (`SUN_TAKEN`) and a plant's return
+/// taking the map's visibility, as the receivers have them (Light Shadows' with the
 /// sun's too, `lightshadow::receivers_wgsl`, change this further).
 pub(crate) fn shadowed_lit(lit: &str) -> Option<String> {
     // its lines as the patterns end them, whatever the checkout's (`lf`)
@@ -491,8 +491,29 @@ pub(crate) fn shadowed_lit(lit: &str) -> Option<String> {
     if lit.matches(SUN_LINE).count() != 1 || lit.matches(PLANT_RETURN).count() != 1 {
         return None;
     }
-    Some(lit.replace(SUN_LINE, SUN_LINE_SHADOWED).replace(PLANT_RETURN, PLANT_RETURN_SHADOWED))
+    Some(lit.replace(SUN_LINE, SUN_LINE_SHADOWED).replace(PLANT_RETURN, PLANT_RETURN_SHADOWED) + SUN_TAKEN)
 }
+
+/// The light where a shadow takes the sun's away (`SUN_LINE_SHADOWED`): as
+/// dark as with the sun's light gone, its hue drawn most of the way to the lit
+/// surface's. What stays there is the game's sky light alone, which the console
+/// never showed on a sunlit ground, and over the snow it is blue: a shadow on it
+/// was 57, 68, 152 where the snow round it is 169, 184, 184 (Live petition 7858,
+/// "shadows from the sun appearing blue"). In step with the map's visibility: a
+/// surface no shadow is on keeps its light to the bit.
+const SUN_TAKEN: &str = "
+fn sun_taken(rest: vec3<f32>, sun: vec3<f32>, all: f32, seen: f32) -> vec3<f32> {
+    let left = rest + sun * seen;
+    if (seen >= all) {
+        return left;
+    }
+    let one = vec3<f32>(1.0);
+    let luma = vec3<f32>(0.299, 0.587, 0.114);
+    let lit = min(rest + sun * all, one);
+    let dark = dot(min(left, one), luma) / max(dot(lit, luma), 1e-4);
+    return mix(left, lit * dark, 0.85);
+}
+";
 
 /// The models' vertex buffers as `model_pipeline` lays them out: the
 /// vertex, its instance's matrix, its instance's static light.
@@ -1218,6 +1239,7 @@ mod tests {
         let s = receivers_wgsl().expect("lit.wgsl's sun line and plant return");
         assert!(s.contains("min(i.base.w, sun_shadow(i, n))") && s.contains(PLANT_RETURN_SHADOWED));
         assert!(!s.contains(SUN_LINE), "the unshadowed line gone");
+        assert!(s.contains(SUN_LINE_SHADOWED) && s.matches("fn sun_taken(").count() == 1, "a shadow keeps the ground's hue");
         assert!(s.contains("fn fs_lit_baked") && s.contains("fn sun_shadow") && CAST_WGSL.contains("fn fs_cast"));
     }
 

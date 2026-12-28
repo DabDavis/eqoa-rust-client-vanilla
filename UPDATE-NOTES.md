@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Shadows on snow are grey
+
+- **Fixed: Sun Shadows on snow were bright blue.** A shadow now keeps the colour of the ground round it, only darker, so
+  on snow it is grey. The same goes for every other ground that lay in a coloured shadow; where shadows looked right,
+  they look the same.
+
 ## 2026-12-28 · D turns right
 
 - **Fixed: with A/D Keys on Turn, D turned the view to the left and A to the right** in the Tether camera, unless you set
