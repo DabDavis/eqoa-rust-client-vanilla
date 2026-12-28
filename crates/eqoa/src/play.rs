@@ -7079,7 +7079,7 @@ impl Play {
         }
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
         let quads = debuff_quads(ui, assets, marks, size, crate::settings::buff_timers());
-        ui.quads.splice(0..0, quads);
+        ui.under(quads);
     }
 
     /// What floats over the world this frame, for two eyes to see (`vr::standing`):
@@ -7104,7 +7104,7 @@ impl Play {
             }
         }
         icons.append(&mut quads);
-        icons.extend(self.damage.standing(|id| self.drawn_at(id)).map(|(at, q)| (head.stand(at), q.to_vec())));
+        icons.extend(self.damage.standing(|id| self.drawn_at(id)).map(|(at, q)| (head.stand(at), q)));
         icons.extend(self.rime_standing(ui).into_iter().map(|(at, q)| (head.stand(at), q)));
         icons.extend(self.reticle_standing(ui).map(|(at, q)| (head.stand(at), q)));
         (names, icons)
@@ -7117,8 +7117,7 @@ impl Play {
             return;
         }
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
-        let quads = head_icon_quads(assets, marks, size);
-        ui.quads.splice(0..0, quads);
+        ui.under(head_icon_quads(assets, marks, size));
     }
 
     /// Mode 33 (R2 held): the chat box has the keys (`VIWndChat::OnKeyDown`
@@ -13864,7 +13863,8 @@ impl Play {
 
     /// The HUD on a frame drawn: on one of the game's (`step`, `frames.rs`)
     /// made again and kept, else the kept quads drawn again; and either way
-    /// the damage numbers under it, placed through this frame's view.
+    /// the damage numbers under it, as they are by this frame, placed through
+    /// its view.
     pub fn hud(&mut self, ui: &mut render::ui::Ui, walker: &Walker, time_ms: i64, view_proj: glam::Mat4, size: (u32, u32), step: bool) {
         self.hud_size = size;
         if self.cutscene.active() && !self.loading() {
@@ -13882,10 +13882,35 @@ impl Play {
             ui.again();
         }
         if !self.loading.up() {
-            let under = self.damage.place(view_proj, size, |id| self.drawn_at(id));
-            ui.quads.splice(0..0, under);
+            self.damage.between(time_ms);
+            self.draw_damage_rows(ui);
+            ui.under(self.damage.place(view_proj, size, |id| self.drawn_at(id)));
             self.draw_rime_marks(ui, view_proj, size);
         }
+    }
+
+    /// Combat Text at Split Rows (`damage`): its two rows' numbers, first
+    /// under the HUD as the game's own are, each row where its piece is
+    /// (`draw_hud` notes that, from its column). Every frame drawn: they move
+    /// between the game's.
+    pub(crate) fn draw_damage_rows(&self, ui: &mut render::ui::Ui) {
+        if crate::settings::combat_text() != crate::damage::Layout::Split || self.loading.up() {
+            return;
+        }
+        let (anchor, vertical) = (ui.anchor, ui.vertical);
+        (ui.anchor, ui.vertical) = (Anchor::Middle, Vertical::Middle);
+        let from = ui.quads.len();
+        for (side, piece) in [(0u8, crate::hudlayout::Piece::HitRow), (1, crate::hudlayout::Piece::TakenRow)] {
+            let m = crate::hudlayout::begin(ui, piece);
+            let m = crate::hudlayout::seal(ui, m); // none of them counted in the piece
+            for q in self.damage.row_numbers(side) {
+                ui.push(q);
+            }
+            crate::hudlayout::end(ui, m);
+        }
+        (ui.anchor, ui.vertical) = (anchor, vertical);
+        let rows = ui.quads.split_off(from);
+        ui.under(rows);
     }
 
     pub fn draw_dungeon_announcement(&self, ui: &mut render::ui::Ui, time_ms: i64) {
@@ -14091,22 +14116,17 @@ impl Play {
                 Some(crate::damage::Target { pos: e.actor_pos, slot4: puppets.get(k).and_then(|p| p.as_ref()).and_then(|p| p.slot4_at) })
             });
             let mut r = assets.raster(ui);
-            // Combat Text at Split Rows (`damage`): its two rows first, under
-            // the rest of the HUD as the game's numbers are, each a piece of
-            // its own to move (`/hud`): its column noted, then its numbers
-            // drawn at its place without counting (`hudlayout::seal`)
+            // Combat Text at Split Rows (`damage`): each row a piece of its own
+            // to move (`/hud`), its column noted; its numbers are drawn under
+            // the HUD at every frame (`draw_damage_rows`)
             if crate::settings::combat_text() == crate::damage::Layout::Split && !self.loading.up() {
                 let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
                 r.ui.anchor = Anchor::Middle;
                 r.ui.vertical = Vertical::Middle;
                 for (side, piece) in [(0u8, crate::hudlayout::Piece::HitRow), (1, crate::hudlayout::Piece::TakenRow)] {
-                    if let Some((column, numbers)) = self.damage.row_quads(side) {
+                    if let Some(column) = self.damage.row_column(side) {
                         let m = crate::hudlayout::begin(r.ui, piece);
                         r.ui.push(column);
-                        let m = crate::hudlayout::seal(r.ui, m);
-                        for q in numbers {
-                            r.ui.push(q);
-                        }
                         crate::hudlayout::end(r.ui, m);
                     }
                 }

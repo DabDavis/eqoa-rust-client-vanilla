@@ -19,6 +19,8 @@ is put on the page by `.github/workflows/notes.yml`.
 - Your group stays listed until it is full, you take it off, or you log out. The icon turns gold while you are listed or
   looking, and shows how many players are asking to join.
 - You see it on a server once that server has the Group Finder. The old group search and Register work as before.
+- **Damage numbers move at your frame rate.** They rose, grew and faded in 30 steps a second, as the original game's, so
+  they looked choppy on a fast display. Now they are drawn on their way at every frame, in both Combat Text styles.
 
 ## 2026-12-28 · No long stop when lights and water first appear
 

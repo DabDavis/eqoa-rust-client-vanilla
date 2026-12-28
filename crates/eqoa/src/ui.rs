@@ -622,6 +622,44 @@ pub(crate) mod tests {
         Some((ui, assets))
     }
 
+    /// Quads put under a frame's (the damage numbers, heads' icons) leave a
+    /// window's 3D where it was among the rest, and the frames between the
+    /// game's have it there again: the mercenary window's picture was hidden by
+    /// its own window's back while a number was up. Needs a graphics adapter.
+    #[test]
+    fn quads_put_under_leave_a_windows_picture_in_its_place() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((mut ui, assets)) = layer_with(&[]) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let mark = |x: f32| render::ui::Quad { tex: assets.white.unwrap(), blend: 3, pos: [[x, 0.0]; 4], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        ui.begin((640, 448));
+        ui.push(mark(1.0)); // the window's back
+        ui.push(mark(2.0));
+        ui.mark_split();
+        ui.push(mark(3.0)); // over the picture
+        ui.end();
+        ui.keep();
+        for numbers in [2, 0, 3] {
+            ui.under(vec![mark(9.0); numbers]);
+            ui.under(vec![mark(8.0)]);
+            let split = ui.split.unwrap();
+            assert_eq!((split, ui.quads.len()), (numbers + 3, numbers + 4));
+            assert_eq!((ui.quads[split - 1].pos[0][0], ui.quads[split].pos[0][0]), (2.0, 3.0));
+            ui.again();
+            assert_eq!((ui.split, ui.quads.len()), (Some(2), 3));
+        }
+        ui.lifted = Some(1..2);
+        ui.under(vec![mark(9.0)]);
+        assert_eq!(ui.lifted, Some(2..3));
+        ui.begin((640, 448));
+        ui.end();
+        ui.keep();
+        ui.under(vec![mark(9.0)]);
+        assert_eq!((ui.split, ui.lifted.clone()), (None, None), "the control: no picture");
+    }
+
     /// A name scrolled (`VIUITextScroll`: the viewport saved, cut to its
     /// window, set back) leaves the layer with no viewport, and a frame starts
     /// with none: a full-screen window's backdrop made after it runs a wide

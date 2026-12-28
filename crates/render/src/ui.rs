@@ -987,8 +987,10 @@ pub struct Ui {
     sided: Vec<(usize, f32)>,
     risen: Vec<(usize, f32)>,
     opaque: Vec<(usize, [f32; 4])>,
-    /// The quads `keep` kept, which `again` makes the frame's.
+    /// The quads `keep` kept, which `again` makes the frame's, and where the
+    /// 3D went among them (`split`).
     kept: Vec<Quad>,
+    kept_split: Option<usize>,
     /// Where a window's 3D goes among the quads (character select's and
     /// creation's scene, drawn into its viewport): the quads before it are
     /// under it, the rest over it. None: no 3D.
@@ -1063,7 +1065,7 @@ impl Ui {
         let sharp = set("ui sharp text", "fs_sharp_tested", "fs_sharp");
         let smooth = set("ui smooth text", "fs_smooth_tested", "fs_smooth");
         let art_sharp = set("ui sharp", "fs_art_sharp_tested", "fs_art_sharp");
-        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), kept_split: None, split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
     }
 
     /// The pipeline of `filter` (`TEXELS`) and blend `mode` under `covering`.
@@ -1134,11 +1136,22 @@ impl Ui {
     /// faster display draws the same quads in between.
     pub fn keep(&mut self) {
         self.kept.clone_from(&self.quads);
+        self.kept_split = self.split;
     }
 
     /// The kept quads made this frame's, in place of making them again.
     pub fn again(&mut self) {
         self.quads.clone_from(&self.kept);
+        self.split = self.kept_split;
+    }
+
+    /// Quads drawn under all those made so far; a window's 3D (`split`) and
+    /// the quads `lifted` stay where they are among the rest.
+    pub fn under(&mut self, quads: Vec<Quad>) {
+        let n = quads.len();
+        self.quads.splice(0..0, quads);
+        self.split = self.split.map(|s| s + n);
+        self.lifted = self.lifted.take().map(|r| r.start + n..r.end + n);
     }
 
     /// A texture for the layer: RGBA8, top row first. Its index.

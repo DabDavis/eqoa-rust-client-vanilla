@@ -9472,6 +9472,7 @@ impl App {
                         // the panel's: the HUD's own quads alone
                         if g.on_panel {
                             u.again();
+                            p.draw_damage_rows(u);
                             p.draw_rime_warning(u);
                         }
                         // the HUD's quads (the damage numbers under them) made,
