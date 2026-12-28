@@ -336,7 +336,8 @@ mod tests {
     #[test]
     fn a_card_beside_a_conversation_is_whole_in_a_wide_window() {
         let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut ui) = crate::ui::tests::layer() else {
+        // a card's backdrop
+        let Some((mut ui, assets)) = crate::ui::tests::layer_with(&[vi::ui::icon_id("black")]) else {
             eprintln!("SKIP: no graphics adapter");
             return;
         };
@@ -344,10 +345,13 @@ mod tests {
         crate::settings::set_ui_mode(false).unwrap();
         let mut p = play(true);
         p.mode = 7;
-        p.links.open(1, "Ring of Shifting Sands");
-        p.links.open(2, "Ring of Mighty Sands");
+        for (id, name) in [(1, "Ring of Shifting Sands"), (2, "Ring of Mighty Sands")] {
+            p.links.open(id, name);
+            let mut it = net::dump::NetItem::default();
+            it.item.name = name.into();
+            p.links.record(id, Some(it));
+        }
         let vui = crate::pointer::testing::vui();
-        let assets = crate::ui::UiAssets { white: Some(0), ..Default::default() };
         for (size, past) in [((1280, 720), true), ((640, 480), false)] {
             ui.begin(size);
             let first = ui.quads.len();

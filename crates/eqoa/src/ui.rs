@@ -603,10 +603,23 @@ pub(crate) mod tests {
     /// A layer on the machine's GPU (any backend), as a window lays itself out
     /// on it; None without an adapter.
     pub(crate) fn layer() -> Option<Ui> {
+        layer_with(&[]).map(|(ui, _)| ui)
+    }
+
+    /// `layer`, and what draws solid fills and these surfaces' blits on it
+    /// (each a white 32 by 32).
+    pub(crate) fn layer_with(ids: &[u32]) -> Option<(Ui, UiAssets)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
-        Some(Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT))
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let mut ui = Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT);
+        let mut assets = UiAssets::default();
+        assets.add_white(&mut ui, &device, &queue);
+        for &id in ids {
+            let tex = ui.add_texture(&device, &queue, 32, 32, &[255; 32 * 32 * 4]);
+            assets.surfaces.insert(id, tex);
+        }
+        Some((ui, assets))
     }
 
     /// A name scrolled (`VIUITextScroll`: the viewport saved, cut to its
