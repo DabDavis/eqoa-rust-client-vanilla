@@ -69,6 +69,10 @@ impl Headset {
         match *self {}
     }
 
+    pub fn lock(&mut self, _: bool) {
+        match *self {}
+    }
+
     pub fn recentre(&mut self) {
         match *self {}
     }

@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · VR: hold the view still, and talk to the game (early alpha)
+
+- **New VR option: View Lock.** The picture stays fixed to your head, so moving the headset moves nothing. Play lying down or
+  without moving; the stick or the mouse does all of the turning. **It can cause nausea**, so it is Off to start with and asks
+  twice. To let go at once, hold the camera button (Select, or the stick you point with pressed in) or press the , key.
+- **New VR option: Voice Commands**, in English. Hold the ; key (on motion controllers, hold the walking stick pressed in), say one
+  command, such as "next target" or "use slot one", and the game does what that key does. "Voice help" lists them all. It is Off
+  to start with. The microphone is open only while you hold the button, and what you say stays on your PC.
+- **Hide the screen from your controllers in VR:** hold the grip and press the stick in. The H key does it too, as before.
+- Both options are in Options > Extended > System > VR (Early Alpha). Their keys can be changed on the Controls page.
+
 ## 2026-12-27 · Web page: a game window behind another keeps its connection
 
 - Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.
