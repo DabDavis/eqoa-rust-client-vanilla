@@ -111,7 +111,7 @@ fn held_writes_draw_what_writes_made_at_once_draw() {
         } else {
             // as the frame's first commands, its own encoder's (the game's way)
             let mut enc = device.create_command_encoder(&Default::default());
-            assert_eq!(r.send_writes_in(&device, &mut enc), 6, "frame {k}: every write sent");
+            assert_eq!(r.send_writes_in(&device, &queue, &mut enc), 6, "frame {k}: every write sent");
             queue.submit([enc.finish()]);
         }
         let held = shot(&mut r);

@@ -2191,7 +2191,7 @@ impl Renderer {
             upload_budget: Default::default(),
             sweep: Default::default(),
             plain_bg,
-            held: Default::default(),
+            held: std::cell::RefCell::new(held::Held::of(device)),
             model_textures: Default::default(),
             model_pack_refresh: true,
             derived: Default::default(),
@@ -3190,8 +3190,8 @@ impl Renderer {
     /// `set_instances`, `set_static_lights`), and the groups' members'
     /// instances (`set_group_instances`), are held, then sent together:
     /// one staging buffer and a copy each, where `Queue::write_buffer` makes
-    /// and frees a staging buffer for every write (`held`). Natively only: in
-    /// a browser they are written at once, as ever. Until then work that
+    /// and frees a staging buffer for every write (`held`). Not on a page's
+    /// WebGL2: there they are written at once, as ever. Until then work that
     /// draws them is submitted only after them (`send_writes_in`).
     pub fn hold_writes(&self) {
         self.held.borrow_mut().hold();
@@ -3203,8 +3203,8 @@ impl Renderer {
     /// order, as its work begins. Nothing may write the models' buffers
     /// another way until `encoder` is submitted. From then on writes are made
     /// at once again. Returns how many were sent.
-    pub fn send_writes_in(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> usize {
-        self.held.borrow_mut().send_in(device, encoder)
+    pub fn send_writes_in(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> usize {
+        self.held.borrow_mut().send_in(device, queue, encoder)
     }
 
     /// Sends the writes held since `hold_writes` in a submission of their own,

@@ -10136,7 +10136,7 @@ impl App {
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 // the models' writes held since the play frame, the frame's
                 // first commands (`Renderer::send_writes_in`)
-                g.renderer.send_writes_in(&g.device, &mut enc);
+                g.renderer.send_writes_in(&g.device, &g.queue, &mut enc);
                 // the loading screen in place of the scene: its gears through its own view
                 let loading = self.play.as_ref().and_then(|p| p.loading_scene((g.config.width, g.config.height)));
                 // the options' Brightness: the scene through its curve (none
