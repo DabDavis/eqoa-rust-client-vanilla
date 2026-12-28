@@ -7905,11 +7905,12 @@ impl App {
             self.grab_pointer(false);
             return;
         }
-        // Escape with an item link's window up (`itemlink`), in play or the
-        // chat box's history: the newest closes, and nothing more
+        // Escape with an item link's window up (`itemlink`), in play, the
+        // chat box's history or beside a creature's words: the newest closes,
+        // and nothing more
         if event.state == ElementState::Pressed
             && event.logical_key == Key::Named(NamedKey::Escape)
-            && self.play.as_mut().is_some_and(|p| matches!(p.mode, 0 | 33 | 38) && p.typing.is_none() && p.close_link_window())
+            && self.play.as_mut().is_some_and(|p| matches!(p.mode, 0 | 7 | 9 | 33 | 38) && p.typing.is_none() && p.close_link_window())
         {
             return;
         }

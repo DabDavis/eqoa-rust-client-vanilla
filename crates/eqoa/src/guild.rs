@@ -87,6 +87,11 @@ pub struct Guild {
     pub show_chat: bool,
 }
 
+/// Whether a line of the guild's chat ("Name: text") is `own`'s own.
+pub fn own_line(text: &str, own: &str) -> bool {
+    !own.is_empty() && text.split_once(": ").is_some_and(|(who, _)| who.eq_ignore_ascii_case(own))
+}
+
 impl Guild {
     /// `Recv0468`: by its first byte.
     pub fn recv_0468(&mut self, data: &[u8]) -> Option<Out> {

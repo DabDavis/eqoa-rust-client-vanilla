@@ -47,8 +47,18 @@ impl PrivChat {
         let s = wide(&format!("|x{}", vui.words.get(280, vui.language)));
         self.window.text(vui, r, &s, 20, self.rows - 1, [1.0; 4], 1);
     }
+
+    /// Frame point `p` is on the box, as it was drawn last.
+    pub fn covers(&self, p: [f32; 2]) -> bool {
+        on(&self.window, p)
+    }
 }
 
+/// Frame point `p` is on window `w`.
+fn on(w: &Window, p: [f32; 2]) -> bool {
+    let (a, b) = (w.top_left(), w.bottom_right());
+    (0..2).all(|i| p[i] >= a[i] as f32 && p[i] < b[i] as f32)
+}
 
 /// `VIDialogBox`: the 0x0034 dialog, its text and options expanded.
 #[derive(Clone, Debug, Default)]
@@ -249,6 +259,11 @@ impl Response {
         let Some(&(index, _)) = self.hits.iter().find(|(_, r)| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y)) else { return false };
         self.sel = index;
         true
+    }
+
+    /// Frame point `p` is on the window, as it was drawn last.
+    pub fn covers(&self, p: [f32; 2]) -> bool {
+        on(&self.window, p)
     }
 
     /// `OnDrawSelf` (with `Build`'s sizing and the focus's open).

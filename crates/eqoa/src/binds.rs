@@ -1478,6 +1478,11 @@ impl Binds {
                 parts.push(format!("{} on {}", ROWS[r].id, if k.is_empty() { "nothing" } else { k }));
             }
         }
+        for (r, k) in self.pc_keys.iter().enumerate() {
+            if let Some(k) = k {
+                parts.push(format!("{} on {} in the PC interface", ROWS[r].id, if k.is_empty() { "nothing" } else { k }));
+            }
+        }
         for (r, b) in self.rows.iter().enumerate() {
             if let Some(b) = b {
                 parts.push(format!("{} on button {}", ROWS[r].id, BUTTONS[*b as usize].0));
@@ -2795,7 +2800,7 @@ mod tests {
         assert_eq!(PadEdge::default().frame(bit::RIGHT, false, true, &s).fields, bit::R3);
 
         // the keyboard's: → on the turn's row, the menus' left with none
-        let turn = row_named("turn_right").unwrap();
+        let turn = row_named("walk_right").unwrap();
         let next = row_named("menu_next").unwrap();
         let mut k = Binds::default();
         k.set_key(turn, Some("right".into()));
@@ -2837,12 +2842,12 @@ mod tests {
         assert_eq!(e.frame(bit::R3 | bit::L3, false, false, &b).rows, vec![(hide, true), (art, true)], "in the buttons' order");
         assert_eq!(e.frame(0, false, false, &b).rows, vec![(hide, false), (art, false)]);
         // a capture's press is the capture's
-        let f = e.frame(bit::R3, true, &b);
+        let f = e.frame(bit::R3, true, false, &b);
         assert_eq!((f.took, f.rows), (Some(r3), vec![]));
         assert_eq!(e.frame(0, false, false, &b).rows, vec![], "nothing to let go");
         // the control
         let mut c = PadEdge::default();
-        let f = c.frame(bit::R3 | bit::L3, false, &Binds::default());
+        let f = c.frame(bit::R3 | bit::L3, false, false, &Binds::default());
         assert_eq!((f.fields, f.rows), (bit::R3 | bit::L3, vec![]));
     }
 

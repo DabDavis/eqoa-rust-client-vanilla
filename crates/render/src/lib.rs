@@ -1643,7 +1643,8 @@ pub struct Renderer {
     water_seen: std::cell::Cell<bool>,
     /// Where the camera looks from this frame (`set_camera_focus`).
     camera_focus: std::cell::Cell<Option<Vec3>>,
-    /// The programs compiled ahead of their use (`ahead`).
+    /// The programs compiled ahead of their use (`ahead`; a page makes none).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ahead: ahead::Ahead,
 }
 

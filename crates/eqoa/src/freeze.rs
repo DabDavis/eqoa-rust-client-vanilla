@@ -10,7 +10,8 @@
 //! is written as a crash report (`crashfile`), which goes where a crash's does
 //! at the next start and login: which call it is, the last phase its frame
 //! finished and what it was at (`doing`), whether it waits for the sound's
-//! driver, the disc's read under way, and then the calls the game's thread is
+//! driver, the disc's read under way, the graphics lost before it and why
+//! (`gpulost::story`), and then the calls the game's thread is
 //! in and whether it waits or runs (`stackof`; the first of these reports a
 //! player's client wrote, Live 7583, named a part of the frame and nothing in
 //! it). [`STILL`] looks in, it is written again, with how far the driver had
@@ -516,6 +517,10 @@ fn watch() {
                 let disc = crate::stall::disc::going().map_or("no read under way".to_string(), |(what, d)| format!("{} read for {} ms, still under way", what.name(), d.as_millis()));
                 let reading = crate::stall::disc::going().is_some();
                 let mut facts = vec![("ran", since::line()), ("sound", sound), ("disc", disc)];
+                let lost = crate::gpulost::story();
+                if !lost.is_empty() {
+                    facts.push(("graphics", lost));
+                }
                 // the first is written before the game's thread is looked at:
                 // whatever comes of that, this much is kept
                 if file.is_none() {

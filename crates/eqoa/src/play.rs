@@ -848,6 +848,13 @@ pub struct Play {
     /// it sent dropped since (said once in the log).
     shouts_told: bool,
     shouts_dropped: bool,
+    /// Ignore Guild told the server this login (`tell_guild_chat`), a line of
+    /// the guild's dropped since (said once in the log), and the choice just
+    /// made, said here at once: the server's own answer to it, at most
+    /// `GUILD_ECHO_MS` later, says no more (`guild_word`).
+    guild_told: bool,
+    guild_dropped: bool,
+    guild_said: Option<(bool, u32)>,
     /// Chat lines `chat_line` dropped because this connection has no self id
     /// (CLIENT's `m_selfId == -1`: no world entry on it, or the server opened a
     /// new game connection after one, `ResetWorld`), and how many times that
@@ -977,6 +984,9 @@ const FAR_POSE_BUDGET: u32 = 50;
 /// marks and tracker before making its own (`Play::guide_on`): go-eqoa-server
 /// offers them at once, with the world entry's first replies.
 const GUIDE_WAIT_MS: u32 = 3000;
+/// How long after Ignore Guild or Restore Guild is chosen the server's answer to
+/// it says nothing again (`Play::guild_word`).
+const GUILD_ECHO_MS: u32 = 10_000;
 
 /// How long a monster's name and level stay in the target's info window from
 /// the server's answer to a press of □ or Q (`Play::mob_info_shown`): a tap is
@@ -5027,7 +5037,7 @@ impl Play {
         // from here the settings are this character's (`settings`)
         crate::settings::set_character(player.server_id, &dump.player.name);
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), reticle_at: None, reticle_shown: None, pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, guild_told: false, guild_dropped: false, guild_said: None, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), reticle_at: None, reticle_shown: None, pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -5489,11 +5499,7 @@ impl Play {
                 Event::Opcode { op: crate::mailattach::OP_MAIL_ATTACH, data } => self.mail_attach(&data),
                 Event::Opcode { op: crate::mailicon::OP_MAIL_STATUS, data } => self.mail_status(&data),
                 Event::Opcode { op: 0x1402, data } => self.cm_msgs.push(data),
-                Event::Opcode { op: 0x0468, data } => {
-                    if let Some(o) = self.guild.recv_0468(&data) {
-                        self.guild_out(o);
-                    }
-                }
+                Event::Opcode { op: 0x0468, data } => self.guild_word(&data),
                 Event::Opcode { op: 0x0579, data } => {
                     for o in crate::guild::Cmds::recv_0579(&data) {
                         self.guild_out(o);
@@ -6038,6 +6044,7 @@ impl Play {
             }
             self.options_tick();
             self.tell_shouts();
+            self.tell_guild_chat();
         }
         self.end_options_preview();
         // what the Options window asked of the sound device and the camera
@@ -8351,13 +8358,18 @@ impl Play {
         }
         // the item links' windows (`itemlink`): a click on one is theirs, on
         // its X it closes
-        if matches!(c, Click::Target(..) | Click::Interact(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
+        if matches!(c, Click::Target(..) | Click::Interact(..)) && self.links_up() && self.links.covers(f) {
             // a long description's "Page 1/2" foot turns its pages
             if self.links.page_click(f) {
                 self.cues.push(crate::sound::Cue::Ui(11));
             } else if self.links.point(f) {
                 self.cues.push(crate::sound::Cue::Ui(8));
             }
+            return true;
+        }
+        // a link in the chat box while a creature talks (its choice's rewards
+        // are named there), and a finger's tap on one in play
+        if matches!(c, Click::Target(..)) && self.link_tap((x, y), size, finger) {
             return true;
         }
         // in play; a server's player search over it is a window
@@ -8686,7 +8698,7 @@ impl Play {
     pub fn chat_wheel(&mut self, at: (f64, f64), size: (u32, u32), lines: f32) -> bool {
         let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
         // over an item link's window, its description (petition 2961)
-        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
+        if self.links_up() && self.links.covers(f) {
             self.links.wheel(f, lines);
             return true;
         }
@@ -10113,6 +10125,11 @@ impl Play {
         // play, and the manual camera (the game window's own keys)
         if self.mode == 0 || self.mode == 38 {
             return false;
+        }
+        // △ with an item link's window open beside a creature's words: that
+        // first, as in play
+        if key == 132 && down && self.links_up() && self.close_link_window() {
+            return true;
         }
         let k = match key {
             138 => Some(D::Up),
@@ -11967,7 +11984,7 @@ impl Play {
                 }
             }
             // m_p2EF24.SetChat: the guild's chat heard or not
-            0x0B05_100C => self.session.send(&crate::guild::Cmds::set_chat(arg != 0)),
+            0x0B05_100C => self.choose_guild_chat(arg != 0),
             // DefaultTextSets: the built-in quick-chat menus, sent
             0x0B08_0000 => {
                 for m in crate::quickchat::default_text_sets(&mut self.quick.sets) {
@@ -12991,6 +13008,60 @@ impl Play {
         }
     }
 
+    /// Ignore Guild or Restore Guild chosen (`SetChat`; Live petition 7671):
+    /// sent, kept (`settings::guild_chat`; the game keeps none, and the server
+    /// forgets at the next login) and said at once, by the game's own words
+    /// for the server's answer (647, 648), for a server that gives none.
+    fn choose_guild_chat(&mut self, heard: bool) {
+        self.session.send(&crate::guild::Cmds::set_chat(heard));
+        self.guild_told = true;
+        self.guild_said = Some((heard, self.session.now()));
+        self.guild.show_chat = heard;
+        self.show_word(if heard { 647 } else { 648 });
+        if let Err(e) = crate::settings::set_guild_chat(heard) {
+            eprintln!("chat: the guild's chat {}, not kept: {e}", if heard { "heard" } else { "ignored" });
+        }
+    }
+
+    /// Ignore Guild kept: the server told once a login, as `tell_shouts` does,
+    /// once the player is known to be in a guild.
+    fn tell_guild_chat(&mut self) {
+        if self.guild_told || !self.guild.in_guild {
+            return;
+        }
+        self.guild_told = true;
+        if !crate::settings::guild_chat() {
+            eprintln!("chat: the guild's chat ignored (kept): the server told again");
+            self.session.send(&crate::guild::Cmds::set_chat(false));
+        }
+    }
+
+    /// `Recv0468`, and what it says; but the server's answer to a choice this
+    /// client has just said itself (`choose_guild_chat`), and the others' lines
+    /// while Ignore Guild is kept, which a server that does not listen to the
+    /// choice still sends.
+    fn guild_word(&mut self, data: &[u8]) {
+        use crate::guild::Out;
+        let Some(o) = self.guild.recv_0468(data) else { return };
+        match &o {
+            Out::Msg(w @ (647 | 648)) => {
+                let heard = *w == 647;
+                if self.guild_said.take().is_some_and(|(said, at)| said == heard && self.session.now().wrapping_sub(at) < GUILD_ECHO_MS) {
+                    return;
+                }
+            }
+            Out::Chat(t) if !crate::settings::guild_chat() && !crate::guild::own_line(t, &self.player.name) => {
+                if !self.guild_dropped {
+                    eprintln!("chat: the guild's chat ignored (Ignore Guild, kept): the others' lines are not shown");
+                    self.guild_dropped = true;
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.guild_out(o);
+    }
+
     /// `Msg076F`: a buddy request. Busy (any window up) refuses it with
     /// word 649, a full list (32) with reason 8; else `ShowBuddyRequest`
     /// (mode 17).
@@ -13062,7 +13133,7 @@ impl Play {
             0x0B05_1009 => Cmds::can_create(g, self.dump.player.p34, self.group.in_group && self.group.count() == 4, self.group.leader),
             0x0B05_1007 | 0x0B05_100B => Cmds::can_lead(g, me),
             0x0B05_100C => {
-                self.session.send(&Cmds::set_chat(id != 0));
+                self.choose_guild_chat(id != 0);
                 return;
             }
             _ => return,
@@ -13864,7 +13935,8 @@ impl Play {
         self.tell_names();
         if self.pc_window().is_none() { self.pc_windows.clear(); }
         self.bar_follow_tick();
-        // the pieces this frame draws, where (`hudlayout`)
+        // the pieces this frame draws, where (`hudlayout`): this shape of screen's
+        crate::hudlayout::on_screen(crate::hudlayout::Beyond { side: ui.side(), top: ui.top() });
         crate::hudlayout::frame_begin();
         // LoadingProgress in place of the game's frame: no HUD, no windows
         if self.loading.up() {
@@ -14214,9 +14286,12 @@ impl Play {
                 self.run_rolls(vui, &mut r);
                 crate::hudlayout::end(r.ui, mark);
             }
-            // the item links' windows (`itemlink`), at the top middle
+            // the item links' windows (`itemlink`), at the top middle; while
+            // a creature talks, over its window (below)
             let side = crate::ui::Layout::side(&r);
-            self.run_links(vui, &mut r, side);
+            if !self.talking() {
+                self.run_links(vui, &mut r, side);
+            }
             // a creature's details (`mobwnd`), over the item links' band
             if self.mobwnd.is_open() && matches!(self.mode, 0 | 33 | 38) && !crate::hideui::hidden() {
                 self.mobwnd.draw(vui, &mut r, side);
@@ -14315,6 +14390,11 @@ impl Play {
             }
             if let Some(layer) = window_layer {
                 self.pc_windows.show(&mut r, layer, self.pc_window());
+            }
+            if self.talking() {
+                r.ui.anchor = Anchor::Middle;
+                r.ui.vertical = Vertical::Middle;
+                self.run_links(vui, &mut r, side);
             }
             r.ui.anchor = Anchor::Right;
             r.ui.vertical = Vertical::Top;
@@ -14911,7 +14991,7 @@ impl Play {
     pub fn hud_press(&mut self, at: [f32; 2], size: (u32, u32)) -> bool {
         use crate::hudlayout::{Beyond, Button, Press};
         let f = render::ui::frame_from_window(size, at);
-        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.press(f) { return true; }
+        if self.links_up() && self.links.press(f) { return true; }
         if self.bar_press(at, size) { return true; }
         let key = self.pc_window().map(|(id, _)| id);
         if self.pc_windows.press(key, f) { return true; }
@@ -19448,6 +19528,95 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// Ignore Guild (Live petition 7671): sent, said at once and kept; the
+    /// server's own answer to it says it no second time; the others' lines are
+    /// dropped, linked ones too, and the player's own shown; the next login
+    /// tells the server once, when it is known to be in a guild. Restored, all
+    /// as before.
+    #[test]
+    fn ignore_guild_is_kept_and_told_at_each_login() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        type Sent = std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>;
+        crate::settings::testing::reset(false);
+        let login = |sent: &Sent| {
+            let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+            s.self_id = Some(0x100);
+            let mut p = Play::new(s, Player { name: "Gnolie".into(), ..Default::default() }, Box::default());
+            p.session.flush();
+            sent.borrow_mut().clear();
+            p
+        };
+        let told = |p: &mut Play, sent: &Sent| -> Vec<Vec<u8>> {
+            p.session.flush();
+            let out = guaranteed(&sent.borrow()).into_iter().filter(|m| m.starts_with(&[0x78, 0x05, 13])).collect();
+            sent.borrow_mut().clear();
+            out
+        };
+        let line = |t: &str| {
+            let mut w = net::stream::Writer::default();
+            w.u8(5).u32(7).wide(t);
+            w.data
+        };
+        let sent: Sent = Default::default();
+        let words = |p: &Play, w: i32| p.words.as_ref().map_or_else(|| format!("(word {w})"), |x| x.get(w, 0).to_string());
+        // the control: heard, a login tells nothing and a line is shown
+        let mut p = login(&sent);
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "the control: nothing told");
+        p.guild_word(&line("Powerbrick: hi all"));
+        assert_eq!(last_line(&p), "Powerbrick: hi all");
+        // Ignore Guild
+        p.do_action(0x0B05_100C, 0);
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 0]], "the game's 0x0578 [13, 0]");
+        assert_eq!(last_line(&p), words(&p, 648), "said at once");
+        assert!(!crate::settings::guild_chat() && !p.guild.show_chat, "kept");
+        let lines = p.chat.len();
+        p.guild_word(&[14]);
+        assert_eq!(p.chat.len(), lines, "the server's answer says it no second time");
+        p.guild_word(&[14]);
+        assert_eq!(p.chat.len(), lines + 1, "one it was not asked for is shown");
+        p.guild_word(&line("Powerbrick: still there?"));
+        assert_eq!(p.chat.len(), lines + 1, "another's line is dropped");
+        p.guild_word(&line("Gnolie: brb"));
+        assert_eq!(last_line(&p), "Gnolie: brb", "the player's own is not");
+        p.guild_word(&[7]);
+        assert_eq!(last_line(&p), words(&p, 579), "nor what the guild itself says");
+        // the next login: told once, and not before the guild is known
+        let mut p = login(&sent);
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "in no guild yet");
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        p.tell_guild_chat();
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 0]], "told again, once");
+        p.guild_word(&line("Powerbrick: hello?"));
+        assert_eq!(last_line(&p), "", "dropped, should the server not listen");
+        // Restore Guild, by the start menu's own entry
+        p.guild_action(0x0B05_100C, 1);
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 1]]);
+        assert_eq!(last_line(&p), words(&p, 647));
+        assert!(crate::settings::guild_chat() && p.guild.show_chat);
+        // the answer to an older choice is no echo of this one
+        p.guild_word(&[14]);
+        assert_eq!(last_line(&p), words(&p, 648));
+        p.guild_word(&line("Powerbrick: wb"));
+        assert_eq!(last_line(&p), "Powerbrick: wb");
+        let mut p = login(&sent);
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "restored: the next login tells nothing");
+        crate::settings::testing::reset(false);
+    }
+
     #[test]
     fn the_stat_cap_comes_from_0x001c() {
         let mut p = play();
@@ -20690,9 +20859,9 @@ mod commands {
         p.lfg_channel_line("/l off", "off", &[]);
         assert!(!crate::settings::lfg_open());
         assert!(p.chat_pending.last().unwrap().5, "answered in the tab looked at");
-        let n = p.chat_pending.len();
+        let n = p.chat.len();
         p.server_line("Ann tells LFG: two".into(), blue);
-        assert_eq!(p.chat_pending.len(), n, "closed: dropped");
+        assert_eq!(p.chat.len(), n, "closed: dropped");
         p.server_line("Ann shouts: three".into(), [63.0 / 255.0, 1.0, 63.0 / 255.0, 1.0]);
         assert_eq!(last_line(&p), "Ann shouts: three");
         p.lfg_channel_line("/l hi", "hi", &[]);
@@ -21291,7 +21460,7 @@ mod commands {
         assert_eq!(p.chat.len(), before, "asked: nothing said until the answer");
         p.event_no += 1;
         p.inspect_gear(0x500, Some(("Bob".into(), vec![(2, 11, "Iron Helm".into()), (14, 12, "Rusty Sword".into())])));
-        let n = p.chat_pending.len();
+        let n = p.chat.len();
         let lines: Vec<_> = p.chat_pending[n - 3..].iter().map(|l| (l.0.clone(), l.3.clone())).collect();
         assert_eq!(lines[0], ("Bob's gear (click an item to see it):".to_string(), vec![]));
         assert_eq!(lines[1], ("  Iron Helm".to_string(), vec![net::itemlink::ChatLink { start: 2, len: 9, id: 11 }]));

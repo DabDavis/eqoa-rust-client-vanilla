@@ -46,6 +46,7 @@ pub struct Want {
     pub water: bool,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // a page makes none ahead
 impl Want {
     /// Without what is not drawn: the shadows with no lighting, what is
     /// traced with no sun's shadows, a traced reflection with no water.

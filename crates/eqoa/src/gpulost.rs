@@ -53,6 +53,9 @@ static QUICK_BEFORE: AtomicBool = AtomicBool::new(false);
 static LOST_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// How many recoveries this run.
 static RECOVERIES: AtomicU64 = AtomicU64::new(0);
+/// The losses of this run but those made on purpose (`planned`): how many,
+/// when the last was taken and why, for `story`.
+static LOSSES: Mutex<(u64, Option<Instant>, String)> = Mutex::new((0, None, String::new()));
 /// What a recovered device refused (the first), if it refused anything: an
 /// object of the lost device's left in use, so its frames would draw
 /// nothing; the recovery has failed.
@@ -330,6 +333,11 @@ pub fn mark(why: &str) {
         if let Ok(mut t) = LOST_AT.lock() {
             *t = Some(Instant::now());
         }
+        if !PLANNED.load(Ordering::SeqCst)
+            && let Ok(mut l) = LOSSES.lock()
+        {
+            *l = (l.0 + 1, Some(Instant::now()), one_line(why, WHY_CHARS));
+        }
         crate::say(&format!("graphics: the device was lost ({why}): a new one is made, the game going on"));
     }
 }
@@ -392,6 +400,19 @@ pub fn lost() -> bool {
 /// Why, as the device said it.
 pub fn why() -> String {
     WHY.lock().map(|w| w.clone()).unwrap_or_default()
+}
+
+/// The graphics lost this run: how often, how long ago the last was and why,
+/// and whether they are made again yet. Empty where they never were. A freeze's
+/// report says it (`freeze`), and a player's (`bugnote`): a driver that dropped
+/// out names itself here, and the report that followed said only where the game
+/// stood (Live petition 7681: three times in a quarter of an hour). It waits
+/// for no lock: the freeze's thread asks while the game's stands.
+pub fn story() -> String {
+    let Ok(l) = LOSSES.try_lock() else { return String::new() };
+    let (times, Some(at)) = (l.0, l.1) else { return String::new() };
+    let now = if lost() { "not made again yet" } else { "made again" };
+    format!("lost {times} time{} this run, the last {} s ago ({}), {now}", if times == 1 { "" } else { "s" }, at.elapsed().as_secs(), l.2)
 }
 
 /// Whether a loss now comes too soon after the last recovery to recover
@@ -678,6 +699,7 @@ mod tests {
         *REFUSED.lock().unwrap() = None;
         WHY.lock().unwrap().clear();
         RECOVERIES.store(0, Ordering::SeqCst);
+        *LOSSES.lock().unwrap() = (0, None, String::new());
         for flag in [&LOST, &QUICK_BEFORE, &PLANNED, &REBUILDING] {
             flag.store(false, Ordering::SeqCst);
         }
@@ -844,6 +866,34 @@ mod tests {
         recovered();
         mark("five");
         assert!(!again_soon(true), "the run of quick ones ended: one free again");
+    }
+
+    /// What a report says of the losses: each once with the first cause it was
+    /// taken for, on one line, whether the graphics are back; none, and one
+    /// made on purpose, say nothing.
+    #[test]
+    fn a_report_says_the_losses() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        assert_eq!(story(), "", "the control: none");
+        planned("Ray Tracing turned on");
+        assert_eq!(story(), "", "one on purpose is none");
+        recovered();
+        mark("Unknown: the driver\nstopped answering");
+        mark("a call refused after it");
+        assert_eq!(story(), "lost 1 time this run, the last 0 s ago (Unknown: the driver stopped answering), not made again yet");
+        recovered();
+        assert_eq!(story(), "lost 1 time this run, the last 0 s ago (Unknown: the driver stopped answering), made again");
+        mark("out of graphics memory");
+        assert_eq!(story(), "lost 2 times this run, the last 0 s ago (out of graphics memory), not made again yet");
+        LOSSES.lock().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(90));
+        recovered();
+        assert_eq!(story(), "lost 2 times this run, the last 90 s ago (out of graphics memory), made again");
+        // the lock held by a game that stands: nothing said, and nothing waited for
+        let held = LOSSES.lock().unwrap();
+        assert_eq!(story(), "");
+        drop(held);
+        reset();
     }
 
     /// wgpu's words reach the cause in one line (crash reports' "(Validation

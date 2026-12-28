@@ -9,6 +9,8 @@ const GUTTER: f32 = 10.0;
 const OVERFLOW_EPSILON: f32 = 0.01;
 const MIN_SIZE: [f32; 2] = [212.0, 80.0];
 const BODY: [f32; 4] = [0.07, 0.065, 0.05, 0.90];
+/// How far down its travel an item link's window starts while a creature talks.
+const TALK_DOWN: f32 = 0.2;
 const METAL: [f32; 4] = [0.48, 0.43, 0.29, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,17 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Window `key` before the player has moved it: where its content is
+    /// drawn, but for the item links' windows while a creature talks, which
+    /// keep to the picture's edges beside its words (`itemlink`).
+    fn start(key: i32) -> Self {
+        let position = match key {
+            crate::itemlink::TALK_RIGHT => Some([1.0, TALK_DOWN]),
+            crate::itemlink::TALK_LEFT => Some([0.0, TALK_DOWN]),
+            _ => None,
+        };
+        Self { position, ..Self::default() }
+    }
     fn resized_axes(self, source: Rect, screen: Rect) -> [bool; 2] {
         self.resized.unwrap_or_else(|| {
             let Some(size) = self.size else { return [false; 2] };
@@ -267,6 +280,11 @@ pub(crate) fn begin(r: &mut UiRaster) -> Layer {
 }
 
 impl Windows {
+    /// Window `key`'s layout: the player's, or the one it starts with.
+    fn layout(&self, key: i32) -> Layout {
+        self.saved.get(&key).copied().unwrap_or_else(|| Layout::start(key))
+    }
+
     fn sync_layouts(&mut self) {
         let cache = crate::settings::hud_cache_key();
         if self.cache != Some(cache) {
@@ -323,7 +341,7 @@ impl Windows {
         }
         // Animated glyphs and nested menus can change the drawn extent.
         // Keep the frame steady when previously visible content disappears.
-        let layout = self.saved.get(&key).copied().unwrap_or_default();
+        let layout = self.layout(key);
         let screen = Rect([-r.ui.side(), -r.ui.top(), 640.0+r.ui.side(), 448.0+r.ui.top()]);
         if !layout.resized_axes(source, screen).contains(&true) && let Some(v) = previous {
             source = source.union(v.source);
@@ -351,7 +369,7 @@ impl Windows {
     pub fn press(&mut self, key: Option<i32>, at: [f32; 2]) -> bool {
         let Some(v) = self.view.filter(|v| Some(v.key) == key && v.frame.has(at)) else { return false };
         let editing = v.editing && crate::hudlayout::unlocked();
-        let layout = self.saved.get(&v.key).copied().unwrap_or_default();
+        let layout = self.layout(v.key);
         let action = if editing && at[1] < v.body.0[1] {
             v.buttons().into_iter().find(|(b, _)| b.has(at)).map_or(Action::Move, |(_, k)| k)
         } else if editing && !layout.pinned && !fits_content(v.key) && v.grip().has(at) { Action::Resize }
@@ -361,7 +379,7 @@ impl Windows {
         let resized = layout.resized_axes(v.source, v.screen);
         match action {
             Action::Pin => {
-                let layout = self.saved.entry(v.key).or_default();
+                let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
                 layout.resized = Some(resized);
                 if !layout.pinned { layout.keep_frame(v); }
                 layout.pinned = !layout.pinned;
@@ -378,7 +396,7 @@ impl Windows {
             Action::Reset => { self.saved.remove(&v.key); drag_view.pan = [0.; 2]; self.view = Some(drag_view); }
             Action::Smaller | Action::Larger => {
                 let pct = (v.zoom * 100.).round() as u16;
-                let layout = self.saved.entry(v.key).or_default();
+                let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
                 layout.resized = Some(resized);
                 if matches!(action, Action::Smaller) {
                     layout.zoom = (pct.saturating_sub(1) / 10 * 10).max(50);
@@ -406,7 +424,7 @@ impl Windows {
                 current.pan[i] = (v.pan[i] + delta[i]/travel).clamp(0., 1.);
             }
         } else if matches!(drag.action, Action::Move | Action::Resize) && !self.saved.get(&v.key).is_some_and(|p| p.pinned) {
-            let layout = self.saved.entry(v.key).or_default();
+            let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
             let mut size = [v.frame.size(0), v.frame.size(1)];
             let mut pos = [v.frame.0[0], v.frame.0[1]];
             for i in 0..2 {
@@ -542,6 +560,25 @@ mod tests {
                 if !visible[i] { assert!(v.overflow(i) <= OVERFLOW_EPSILON, "unreachable content on axis {i}"); }
             }
         }
+    }
+
+    /// An item link's window starts at the picture's edges while a creature
+    /// talks, and stays where the player puts it from then on. The control: in
+    /// play it starts where its content is drawn.
+    #[test]
+    fn a_links_window_starts_at_the_edge_beside_a_conversation() {
+        use crate::itemlink::{TALK_LEFT, TALK_RIGHT};
+        let screen = Rect([-106., 0., 746., 448.]);
+        let source = Rect([200., 52., 420., 252.]);
+        let mut w = Windows::default();
+        let frame = |w: &Windows, key| View::new(key, screen, source, w.layout(key), [0.; 2], false).frame;
+        assert_eq!(frame(&w, TALK_RIGHT).0[2], 746.);
+        assert_eq!(frame(&w, TALK_LEFT).0[0], -106.);
+        assert_eq!(frame(&w, 1001).0, source.0, "the control");
+        w.saved.insert(TALK_RIGHT, Layout { position: Some([0.5, 0.0]), ..Layout::default() });
+        let f = frame(&w, TALK_RIGHT);
+        assert_eq!((f.0[0] + f.0[2]) / 2., 320., "the player's");
+        assert_eq!(frame(&w, TALK_LEFT).0[0], -106., "the other its own");
     }
 
     #[test]

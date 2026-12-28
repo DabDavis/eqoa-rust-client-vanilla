@@ -208,15 +208,24 @@ impl ControlsPage {
     }
 
     /// ✕: Defaults puts every key and button back (the macros keep what
-    /// is their own, `Binds::controls_defaults`); a row's key or button is
-    /// awaited; what cannot be moved says why.
+    /// is their own, `Binds::controls_defaults`), in the PC interface its own
+    /// keys first and, pressed again, the shared ones and the controller's
+    /// buttons (Live petition 7663: a controller's button stayed lost); a
+    /// row's key or button is awaited; what cannot be moved says why.
     fn select(&mut self, cues: &mut Vec<i32>) {
         if entry(self.row) == Entry::Defaults {
             let b = crate::settings::binds();
-            let d = b.controls_defaults_profile(crate::binds::pc_shortcuts());
+            let pc = crate::binds::pc_shortcuts();
+            let mut d = b.controls_defaults_profile(pc);
+            // the PC's own all back, `d` is `b`: the rest
+            let shared = pc && d != b;
+            if pc && !shared {
+                d = b.controls_defaults();
+            }
+            let more = shared && d.controls_defaults() != d;
             let lost = (0..binds::MACROS).filter(|&m| d.macros[m].triggers.len() != b.macros[m].triggers.len()).count();
             crate::settings::set_binds(d);
-            self.note = Some(if crate::binds::pc_shortcuts() { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
+            self.note = Some(if more { "PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons.".into() } else if shared { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
             cues.push(13);
             return;
         }
@@ -743,6 +752,38 @@ mod tests {
         page.row = defaults();
         page.key(key::CROSS, true, 0, &mut cues);
         assert!(settings::binds().is_default());
+        testing::reset(false);
+    }
+
+    /// Live petition 7663: in the PC interface Defaults puts back the keys
+    /// that are the PC's own, and pressed again the shared ones and the
+    /// controller's buttons too. The control: nothing shared moved, the first
+    /// press says it is done.
+    #[test]
+    fn defaults_in_the_pc_interface_reaches_the_controllers_buttons() {
+        testing::reset(false);
+        settings::set_ui_mode(true).unwrap();
+        assert!(crate::binds::pc_shortcuts());
+        let mut cues = Vec::new();
+        let mut page = ControlsPage { row: defaults(), ..Default::default() };
+        let mut b = settings::binds();
+        let autorun = binds::row_named("autorun").unwrap();
+        b.bind_key_profile(autorun, "y", true);
+        settings::set_binds(b.clone());
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset; shared bindings and macros are kept."), "the control");
+        let right = binds::bit_index(crate::input::bit::RIGHT).unwrap();
+        b.bind_row_button(binds::row_named("hide_ui").unwrap(), right);
+        settings::set_binds(b);
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert_eq!(settings::binds().describe(), "hide_ui on button right, pad right on nothing");
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons."));
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("Every key and button is back where it began."));
         testing::reset(false);
     }
 

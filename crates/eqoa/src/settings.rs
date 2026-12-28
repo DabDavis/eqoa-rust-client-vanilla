@@ -297,7 +297,7 @@ pub fn save_waypoints(w: &[(i32, [f32; 2])]) -> bool {
 // ---- the HUD's pieces where the player put them (`hudlayout`) ---------------------------
 
 /// The HUD's layout as this window keeps it (`hud.opt`, window n's
-/// `hud-<n>.opt`): `hudlayout::Layout::to_text`'s lines, empty when nothing
+/// `hud-<n>.opt`): `hudlayout::Shapes::to_text`'s lines, empty when nothing
 /// was moved. The client's own, kept the moment a drag ends or Reset HUD is
 /// chosen, never sent anywhere.
 pub fn hud_layout() -> String {
@@ -1029,8 +1029,8 @@ pub mod transfer {
                     Some(Keep::Client(if code { c.with_interface(device) } else { c }))
                 }
                 ("interface", Some(t)) => Some(Keep::Client(device.with_interface(ClientOptions::from_text(t)))),
-                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
-                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::clean_text(t))),
+                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::clean_text(t))),
                 ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
                 ("windows-controller", Some(t)) => Some(Keep::Both("windows-controller", crate::pcwindows::kept_text(t))),
                 ("interface-pc", Some(t)) => Some(Keep::Both("interface-pc", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
@@ -2181,6 +2181,11 @@ pub struct ClientOptions {
     /// is told again at each login (`Play::tell_shouts`) and any shout it
     /// still sends is dropped (`chat::is_shout`). Each window its own.
     pub shouts: bool,
+    /// The guild's chat heard: the game's Restore Guild (true) and Ignore
+    /// Guild (false), the quick chat's and the start menu's (0x0B05100C, Live
+    /// petition 7671), kept as `shouts` is and told at each login
+    /// (`Play::tell_guild_chat`); what the guild says all the same is dropped.
+    pub guild_chat: bool,
     /// Update Notices, one setting for every window: on, the game tells the
     /// player in a notice at the top of the screen once a newer build is in
     /// place, Restart now or Later (`update::Offer`); off, it never does, and
@@ -2803,6 +2808,7 @@ impl Default for ClientOptions {
             art: esf::Era::Frontiers,
             vsync: true,
             shouts: true,
+            guild_chat: true,
             update_notices: true,
             language: "en",
             language_auto: true,
@@ -3305,6 +3311,9 @@ impl ClientOptions {
         if !self.vsync {
             s.push_str("vsync=off\n");
         }
+        if !self.guild_chat {
+            s.push_str("guild_chat=off\n");
+        }
         if !self.shouts {
             s.push_str("shouts=off\n");
         }
@@ -3639,6 +3648,8 @@ impl ClientOptions {
                 ("background_sound", "off") => c.background_sound = false,
                 ("vsync", "on") => c.vsync = true,
                 ("vsync", "off") => c.vsync = false,
+                ("guild_chat", "on") => c.guild_chat = true,
+                ("guild_chat", "off") => c.guild_chat = false,
                 ("shouts", "on") => c.shouts = true,
                 ("shouts", "off") => c.shouts = false,
                 ("update_notices", "on") => c.update_notices = true,
@@ -5433,6 +5444,21 @@ pub fn set_shouts(heard: bool) -> Result<(), String> {
     save_client()
 }
 
+/// Whether the guild's chat is heard: Restore Guild, or Ignore Guild kept
+/// (`ClientOptions::guild_chat`).
+pub fn guild_chat() -> bool {
+    client().guild_chat
+}
+
+/// Ignore Guild (false) or Restore Guild (true), kept at once, as
+/// `set_shouts` is.
+pub fn set_guild_chat(heard: bool) -> Result<(), String> {
+    let mut c = client();
+    c.guild_chat = heard;
+    set_client(c);
+    save_client()
+}
+
 /// Whether the map is on (Extended's Map): the map, the minimap, the
 /// waypoints and the group's waypoint; off, none of them.
 pub fn map() -> bool {
@@ -6315,6 +6341,8 @@ mod tests {
         }
         assert_eq!(ClientOptions { shouts: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nshouts=off\n", "Shouts only when ignored");
         assert!(!ClientOptions::from_text("shouts=off").shouts && ClientOptions::from_text("shouts=on").shouts);
+        assert_eq!(ClientOptions { guild_chat: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nguild_chat=off\n", "the guild's only when ignored");
+        assert!(!ClientOptions::from_text("guild_chat=off").guild_chat && ClientOptions::from_text("guild_chat=on").guild_chat && ClientOptions::from_text("guild_chat=no").guild_chat);
         assert_eq!(ClientOptions { update_notices: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nupdate_notices=off\n", "Update Notices only when off");
         assert!(!ClientOptions::from_text("update_notices=off").update_notices && ClientOptions::from_text("update_notices=on").update_notices);
         for bad in ["shouts=no\nupdate_notices=0", "shouts=ignored\nupdate_notices=never"] {
@@ -8427,6 +8455,30 @@ mod tests {
         assert!(String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap().contains("language=fr\nlanguage_auto=off\n"));
         assert!(!String::from_utf8(testing::kept("client-2.opt").unwrap()).unwrap().contains("language"));
         set_place(Some(0));
+        testing::reset(false);
+    }
+
+    /// Ignore Guild is kept as Ignore Shouts is (below), beside it.
+    #[test]
+    fn ignore_guild_is_kept_at_once_for_its_window() {
+        use crate::multibox::testing::set_place;
+        testing::reset(false);
+        set_place(Some(0));
+        assert!(guild_chat(), "heard until ignored");
+        set_guild_chat(false).unwrap();
+        CLIENT.with(|c| c.set(None));
+        assert!(!guild_chat() && shouts(), "read back at the next start, the shouts still heard");
+        set_shouts(false).unwrap();
+        assert_eq!(String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap(), "lod=on\nbrightness=5\ncamera_distance=11\nguild_chat=off\nshouts=off\n");
+        // window 2 hears it: its own file
+        set_place(Some(1));
+        set_guild_chat(true).unwrap();
+        assert!(!String::from_utf8(testing::kept("client-2.opt").unwrap()).unwrap().contains("guild_chat"));
+        set_place(Some(0));
+        CLIENT.with(|c| c.set(None));
+        assert!(!guild_chat(), "the control: window 1's stays as it chose");
+        set_guild_chat(true).unwrap();
+        assert!(guild_chat() && !shouts());
         testing::reset(false);
     }
 

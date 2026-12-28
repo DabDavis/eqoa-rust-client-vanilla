@@ -147,6 +147,13 @@ pub fn stalls_line(stalls: &[String]) -> String {
     }
 }
 
+/// The keys and buttons the player moved (`Binds::describe`), 300 characters
+/// of them at most: a button that does nothing may be on another row (Live
+/// petition 7663). None with all of them the game's.
+fn controls_line(b: &crate::binds::Binds) -> Option<String> {
+    (!b.is_default()).then(|| format!("controls moved: {}", b.describe()).chars().take(300).collect())
+}
+
 /// The texture pack: how it is set, and the card's memory it takes.
 #[cfg(not(target_arch = "wasm32"))]
 fn pack_line(options: &crate::settings::ClientOptions) -> String {
@@ -184,6 +191,10 @@ pub fn compose(play: &[(&str, String)]) -> String {
     // lines, so a thousand bytes keep them: a freeze reported is the client's
     // (where its time went) or, with none, its frames' never were
     lines.push(stalls_line(&crate::stall::lately(web_time::Instant::now())));
+    let lost = crate::gpulost::story();
+    if !lost.is_empty() {
+        lines.push(format!("graphics: {lost}"));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     lines.push(pack_line(&crate::settings::client()));
     // the controllers and how each is read (its layout, where its d-pad
@@ -191,6 +202,9 @@ pub fn compose(play: &[(&str, String)]) -> String {
     let pads = crate::input::note();
     if !pads.is_empty() {
         lines.push(format!("controllers: {pads}"));
+    }
+    if let Some(moved) = controls_line(&crate::settings::binds()) {
+        lines.push(moved);
     }
     // Android's: every controller connected and what each last sent, read as
     // a controller or not
@@ -256,6 +270,24 @@ mod tests {
         assert_eq!(graphics_line("NVIDIA GeForce RTX 3070", "Vulkan", "NVIDIA", "566.36"), "NVIDIA GeForce RTX 3070 (Vulkan, NVIDIA 566.36)");
         assert_eq!(graphics_line("Intel(R) Graphics", "Dx12", "32.0.101.6078", ""), "Intel(R) Graphics (Dx12, 32.0.101.6078)");
         assert_eq!(graphics_line("", "BrowserWebGpu", "", ""), " (BrowserWebGpu)", "a page's, as it was");
+    }
+
+    // The controls' line: what the player moved, cut where a macro's list
+    // runs on; none with nothing moved.
+    #[test]
+    fn the_controls_line_says_what_was_moved() {
+        let mut b = crate::binds::Binds::default();
+        assert_eq!(controls_line(&b), None, "the control");
+        b.bind_key_profile(crate::binds::row_named("autorun").unwrap(), "y", true);
+        assert_eq!(controls_line(&b).unwrap(), "controls moved: autorun on y in the PC interface");
+        b = crate::binds::Binds::default();
+        b.bind_row_button(crate::binds::row_named("hide_ui").unwrap(), 9);
+        let line = controls_line(&b).unwrap();
+        assert!(line.starts_with("controls moved: hide_ui on button "), "{line}");
+        for m in &mut b.macros {
+            m.frequency = 4;
+        }
+        assert_eq!(controls_line(&b).unwrap().chars().count(), 300);
     }
 
     // The stalls' line: the last ones, newest first, or none said so.
