@@ -466,13 +466,14 @@ pub fn note_asked() {
 /// Whether F9 asked for the 2002 disc and one is in hand now: true once, for
 /// the window to press F9 again (the press that asked goes on).
 pub fn take_asked() -> bool {
-    take_asked_if(available())
+    take_asked_if(available)
 }
 
-/// `take_asked`, with whether a disc is in hand.
-fn take_asked_if(have: bool) -> bool {
+/// `take_asked`, with whether a disc is in hand: looked for (a file read)
+/// only once F9 has asked, as this is asked every frame.
+fn take_asked_if(have: impl FnOnce() -> bool) -> bool {
     ASKED.with(|c| {
-        let go = c.get() && have;
+        let go = c.get() && have();
         if go {
             c.set(false);
         }
@@ -507,11 +508,11 @@ mod page_tests {
     /// F9's ask goes on once, and only once a disc is in hand.
     #[test]
     fn an_ask_goes_on_once_the_disc_comes() {
-        assert!(!take_asked_if(true), "nothing asked: nothing goes on");
+        assert!(!take_asked_if(|| panic!("looked for with nothing asked")), "nothing asked: nothing goes on");
         note_asked();
-        assert!(!take_asked_if(false), "asked, no disc yet: it waits");
-        assert!(take_asked_if(true), "the disc came: it goes on");
-        assert!(!take_asked_if(true), "once");
+        assert!(!take_asked_if(|| false), "asked, no disc yet: it waits");
+        assert!(take_asked_if(|| true), "the disc came: it goes on");
+        assert!(!take_asked_if(|| true), "once");
     }
 }
 
