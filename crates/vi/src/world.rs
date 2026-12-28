@@ -210,6 +210,82 @@ pub struct World<M: Model> {
     /// Which of the scenes made (`World::load`) this is: an actor made in one
     /// is nothing in the next (a world change, F9's art).
     pub serial: u64,
+    /// The sweeps' answers kept ([`World::collide_sphere`]).
+    kept: Kept<M>,
+}
+
+/// The walk filters' sweeps kept from frame to frame: a town's creatures
+/// stand, and each is put on the ground under it every frame
+/// (`creature::extrapolate_ground`), by the same sweep to the same answer. One
+/// asked again, to the bit, is answered as it was while nothing it can hit has
+/// changed (`Kept::now`): neither those filters' skipped sprites (a `VICSprite`:
+/// every creature's own actor, moving about it) nor a sweep that met an
+/// animated sprite, whose pose is the clock's, is ever in it.
+#[derive(Clone, Debug)]
+struct Kept<M: Model> {
+    /// Counted up by whatever changes what those sweeps can hit: a zone come
+    /// in, an actor of any other sprite made, moved, changed or let go.
+    now: u64,
+    /// This sweep met a sprite posed by the clock (`SpriteKind::H`).
+    timed: bool,
+    /// The zones whose pre-translations this sweep set, in order.
+    zones: Vec<usize>,
+    /// By the sweep's hash, the last two with it: at its place and at the
+    /// place's neighbour (`at ^ 1`), the later first.
+    table: Vec<Option<Box<Sweep<M>>>>,
+    /// How many were answered from it (the tests').
+    answered: u64,
+}
+
+/// A sweep kept: what was asked, and what it left.
+#[derive(Clone, Debug)]
+struct Sweep<M: Model> {
+    now: u64,
+    asked: [u32; SWEEP_WORDS],
+    hit: bool,
+    s: CollSphere<M>,
+    hit_actor: i32,
+    hit_sprite: i32,
+    /// What it left on the collider (its world and the zones' translations).
+    world: (Matrix44<M>, Matrix44<M>),
+    zones: Vec<usize>,
+}
+
+const SWEEP_WORDS: usize = 29;
+/// Places in the table (a power of two): a few sweeps for each of the 100 or
+/// so creatures about.
+const SWEEPS: usize = 2048;
+
+impl<M: Model> Default for Kept<M> {
+    fn default() -> Self {
+        Kept { now: 1, timed: false, zones: Vec::new(), table: Vec::new(), answered: 0 }
+    }
+}
+
+/// Everything a sweep's answer depends on but the world, and its hash.
+fn asked<M: Model>(s: &CollSphere<M>, f: &Filter) -> ([u32; SWEEP_WORDS], usize) {
+    let r = &s.ray;
+    let mut k = [0u32; SWEEP_WORDS];
+    let mut n = 0;
+    let mut put = |v: u32| {
+        k[n] = v;
+        n += 1;
+    };
+    for v in [&r.start, &r.end, &r.delta, &r.dir, &r.dir2, &r.hit_normal] {
+        for x in [v.x, v.y, v.z] {
+            put(x.bits());
+        }
+    }
+    for x in [r.length, r.inv_length, r.hit_time, s.radius, s.inv_radius] {
+        put(x.bits());
+    }
+    for x in [r.hit_idx, f.kind as i32, f.actor, f.hit_actor, f.hit_sprite] {
+        put(x as u32);
+    }
+    // (the ends, the radius and whose it is tell sweeps apart; the rest
+    // follows from them)
+    let h = [0, 1, 2, 3, 4, 5, 21, 24, 25].iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &i| (h ^ k[i] as u64).wrapping_mul(0x0000_0100_0000_01B3));
+    (k, (h ^ h >> 29) as usize & (SWEEPS - 1))
 }
 
 /// The scenes made so far, for [`World::serial`].
@@ -493,6 +569,7 @@ impl<M: Model> World<M> {
             moving: HashMap::new(),
             free: Vec::new(),
             serial: SCENES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            kept: Kept::default(),
         };
         for zi in 0..n {
             w.zones.push(lib.zone(file, zi).map_or_else(Zone::default, |(zf, z)| Self::zone_base(lib.file(zf), z)));
@@ -521,6 +598,7 @@ impl<M: Model> World<M> {
             return false;
         }
         let Some((zf, z)) = lib.zone(file, zi) else { return false };
+        self.kept.now += 1;
         self.zones[zi] = Self::zone_base(lib.file(zf), z);
         self.touched.clear();
         let before = self.actors.len();
@@ -978,10 +1056,19 @@ impl<M: Model> World<M> {
         Some(self.buffers.len() - 1)
     }
 
+    /// Actor `i` changed, or about to: the sweeps kept are let go unless the
+    /// walk filters pass over it (a `VICSprite`'s, as every creature's).
+    fn stirred(&mut self, i: usize) {
+        if self.actors[i].sprite.is_some_and(|s| self.sprites[s].sprite_type != 5) {
+            self.kept.now += 1;
+        }
+    }
+
     /// `VIScene::UpdateActor`: the transform, the bound, out of the rooms it
     /// was in (`RemoveActor`), and into every room the world and zone trees
     /// put it in.
     fn update_actor(&mut self, i: usize) {
+        self.stirred(i);
         let Some(s) = self.actors[i].sprite else { return };
         let a = &mut self.actors[i];
         a.object_to_world = Matrix44::transform(&a.hpr, a.scale, &a.location);
@@ -1108,6 +1195,7 @@ impl<M: Model> World<M> {
     /// `VIScene::SetActorSprite` on an actor made in play: another sprite (of
     /// a CSprite a new copy, alive), then `UpdateActor`.
     pub fn set_actor_sprite(&mut self, i: usize, sprite: usize) {
+        self.stirred(i);
         self.actors[i].sprite = Some(sprite);
         self.actors[i].dead = false;
         self.update_actor(i);
@@ -1117,6 +1205,7 @@ impl<M: Model> World<M> {
     /// whose top the walk's floor probe stands on (`FLOOR_ONLY` in `m_p40`; a
     /// vehicle's deck walked onto: go-eqoa-server's walk-ons).
     pub fn set_actor_floor_only(&mut self, i: usize, on: bool) {
+        self.stirred(i);
         if on {
             self.actors[i].flags |= FLOOR_ONLY;
         } else {
@@ -1127,6 +1216,7 @@ impl<M: Model> World<M> {
     /// `VIScene::SetActorCollideable`: `m_p40`'s 0x10, which every collide
     /// passes over.
     pub fn set_actor_collideable(&mut self, i: usize, on: bool) {
+        self.stirred(i);
         if on {
             self.actors[i].flags &= !0x10;
         } else {
@@ -1144,6 +1234,7 @@ impl<M: Model> World<M> {
     /// and its place the next `create_actor`'s.
     pub fn release_actor(&mut self, i: usize) {
         if self.moving.contains_key(&i) {
+            self.stirred(i);
             self.remove_actor(i);
             self.moving.remove(&i);
             self.actors[i].sprite = None;
@@ -1294,9 +1385,47 @@ impl<M: Model> World<M> {
         }
     }
 
-    /// `VIScene::Collide(VICollSphere &, VISceneFilter &)`.
+    /// `VIScene::Collide(VICollSphere &, VISceneFilter &)`. A walk filter's
+    /// sweep asked again is answered as before while it stands ([`Kept`]):
+    /// the same hit, and the world left as the sweep leaves it.
     pub fn collide_sphere(&mut self, s: &mut CollSphere<M>, f: &mut Filter) -> bool {
-        self.collide_swept(s, f)
+        if f.kind == FilterKind::Scene {
+            return self.collide_swept(s, f);
+        }
+        let (k, at) = asked(s, f);
+        let had = [at, at ^ 1].into_iter().filter_map(|i| self.kept.table.get(i)?.as_deref()).find(|e| e.now == self.kept.now && e.asked == k);
+        if let Some(e) = had {
+            (*s, f.hit_actor, f.hit_sprite) = (e.s, e.hit_actor, e.hit_sprite);
+            for &z in &e.zones {
+                self.collide.set_pretranslations(&self.zones[z].pretrans);
+            }
+            (self.collide.world, self.collide.inv_world) = e.world;
+            self.state += 1;
+            self.stamp += 1;
+            self.kept.answered += 1;
+            return e.hit;
+        }
+        let hit = self.collide_swept(s, f);
+        if !self.kept.timed {
+            if self.kept.table.is_empty() {
+                self.kept.table.resize_with(SWEEPS, || None);
+            }
+            let e = Sweep { now: self.kept.now, asked: k, hit, s: *s, hit_actor: f.hit_actor, hit_sprite: f.hit_sprite, world: (self.collide.world, self.collide.inv_world), zones: self.kept.zones.clone() };
+            // (the one there before kept beside it, over the older)
+            self.kept.table.swap(at, at ^ 1);
+            match &mut self.kept.table[at] {
+                Some(b) => **b = e,
+                none => *none = Some(Box::new(e)),
+            }
+        }
+        hit
+    }
+
+    /// Every sweep kept let go, so that the next of each is swept again; and
+    /// how many were answered from those kept so far. For a test's comparison.
+    pub fn forget_sweeps(&mut self) -> u64 {
+        self.kept.now += 1;
+        self.kept.answered
     }
 
     /// `VIScene::Collide(VICollRay &, VISceneFilter &)`: the same walks with
@@ -1306,6 +1435,8 @@ impl<M: Model> World<M> {
     }
 
     fn collide_swept<S: Swept<M>>(&mut self, s: &mut S, f: &mut Filter) -> bool {
+        self.kept.timed = false;
+        self.kept.zones.clear();
         let (start, end) = s.ends();
         let mut v = Vars { start, end, radius: s.radius(), stamp: self.state };
         let hit = if self.nodes.is_empty() { self.world_node(LEAF, &mut v, s, f) } else { self.world_node(0, &mut v, s, f) };
@@ -1329,8 +1460,8 @@ impl<M: Model> World<M> {
 
     fn zone_collide<S: Swept<M>>(&mut self, z: usize, v: &mut Vars<M>, s: &mut S, f: &mut Filter) -> bool {
         if !self.zones[z].pretrans.is_empty() {
-            let pt = self.zones[z].pretrans.clone();
-            self.collide.set_pretranslations(&pt);
+            self.collide.set_pretranslations(&self.zones[z].pretrans);
+            self.kept.zones.push(z);
         }
         if self.zones[z].leaves.is_empty() {
             return false;
@@ -1491,6 +1622,7 @@ impl<M: Model> World<M> {
             // VIHSprite::Collide: the pose for now, the centre transform on the
             // collider's world, and each node attachment under its node.
             SpriteKind::H(i) => {
+                self.kept.timed = true;
                 self.anims.time = self.time;
                 let world = self.collide.world;
                 let (h, attach) = &mut self.hsprites[i];

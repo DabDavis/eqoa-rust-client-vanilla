@@ -93,7 +93,20 @@ fn worlds() -> Option<(World<Ieee>, World<Ieee>, World<Ieee>, Vec<usize>, Vec<us
     let mut part = World::<Ieee>::load(&lib, f).unwrap();
     for &zi in later.iter().rev() {
         install(&mut lib, zi, &mut src);
+        // a sweep over its ground made before it is in is not kept past that
+        let b = part.zone_bounds[zi];
+        let mut under = |w: &mut World<Ieee>| {
+            (1..8).flat_map(|i| (1..8).map(move |j| (i as f32 / 8.0, j as f32 / 8.0))).filter(|&(i, j)| {
+                let mut s = CollSphere::<Ieee>::default();
+                let (x, z) = (b.min.x.0 + (b.max.x.0 - b.min.x.0) * i, b.min.z.0 + (b.max.z.0 - b.min.z.0) * j);
+                s.init(Vect3::of(x, 2000.0, z), Vect3::of(x, -2000.0, z), F::new(0.001));
+                w.collide_sphere(&mut s, &mut Filter::new(FilterKind::WalkFloor, -1))
+            }).count()
+        };
+        let before = under(&mut part);
         assert!(part.add_zone(&lib, f, zi));
+        let after = under(&mut part);
+        assert!(after > before, "zone {zi}: ground at {before} of 49 places before it came, {after} after");
         assert!(!part.add_zone(&lib, f, zi), "a zone is added once");
     }
     let left_out: Vec<usize> = (0..full.zones.len()).filter(|z| !part.loaded[*z]).collect();
