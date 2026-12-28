@@ -27,6 +27,12 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Fixed: in third person the view could stick looking down on your character**, and the mouse would not move it until you zoomed into first person and back out. It started on steep ground. The mouse now moves the view from there at once, and back on flat ground the view returns to the angle you chose.
 - On a steep hill the camera now rises only as far as the ground makes it, once you have tilted the view yourself. It used to jump to nearly overhead.
 
+## 2026-12-28 · VR: no more black bars on the PC screen
+
+- **In VR, the game's window on your PC is now filled**, so recordings and streams have no black bars at the sides. The
+  top and bottom of the view are trimmed to fit. What you see in the headset is the same as before.
+- Prefer the whole view with the bars? Turn **Fill Window** off (Options > Extended > System > VR (Early Alpha)).
+
 ## 2026-12-27 · Busy places run faster on a computer
 
 - **Towns, raids and other busy places run faster when you play on a computer**, with nothing looking different. The game

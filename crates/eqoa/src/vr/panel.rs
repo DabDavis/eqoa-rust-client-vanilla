@@ -25,6 +25,13 @@ pub fn metres() -> (f32, f32) {
     (WIDTH, WIDTH * SIZE.1 as f32 / SIZE.0 as f32)
 }
 
+/// Where its middle is in the picture of an eye that sees `tan` (`Eye::tan`)
+/// and looks straight at the seat's ahead: parts of the width and height.
+pub fn seen_at([l, r, u, d]: [f32; 4]) -> [f32; 2] {
+    let m = middle();
+    [(m.x / -m.z - l) / (r - l), (u - m.y / -m.z) / (u - d)]
+}
+
 /// Its corners in `eye`'s picture (clip space): top left, top right, bottom
 /// left, bottom right.
 fn corners(eye: &Eye) -> [[f32; 4]; 4] {
@@ -165,6 +172,16 @@ mod tests {
             let c = corners(&Eye { tan: [-1.0, 1.0, 1.0, -1.0], offset: Vec3::new(k * ipd, 0.0, 0.0), turn: Quat::IDENTITY });
             c[0][0] / c[0][3]
         })
+    }
+
+    /// Its middle in a lopsided eye's picture, as its corners have it.
+    #[test]
+    fn seen_where_its_corners_are() {
+        let tan = [-1.2, 0.9, 0.8, -1.1];
+        let c = corners(&Eye { tan, offset: Vec3::ZERO, turn: Quat::IDENTITY });
+        let mid = [0, 1].map(|k| (c[0][k] / c[0][3] + c[3][k] / c[3][3]) * 0.5);
+        let at = seen_at(tan);
+        assert!((at[0] - (mid[0] + 1.0) * 0.5).abs() < 1e-5 && (at[1] - (1.0 - mid[1]) * 0.5).abs() < 1e-5, "{at:?} {mid:?}");
     }
 
     /// The panel stands where its constants say, by where its corners fall,

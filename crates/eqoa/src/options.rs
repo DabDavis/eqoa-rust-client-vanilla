@@ -186,7 +186,8 @@
 //!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
 //!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Motion
 //!   Controllers (Right Hand by default, Left Hand, Off: the hand that
-//!   points, `vr::hands`);
+//!   points, `vr::hands`) and Fill Window (On by default: the desktop window
+//!   filled with the left eye's picture; Off: all of it, between black bars);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -1605,6 +1606,8 @@ impl WndOptions {
                     }
                     // Voice Commands: from the next hold (`vr::voice`)
                     VR_VOICE => c.vr_voice = !c.vr_voice,
+                    // Fill Window: from the next frame (`vr::headset`)
+                    VR_FILL => c.vr_fill = !c.vr_fill,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -2807,6 +2810,7 @@ impl WndOptions {
                 VR_HAND => "The hand that points",
                 VR_LOCK => "Moving your head moves nothing",
                 VR_VOICE => "Say \"voice help\" for the list",
+                VR_FILL => "No black bars on the PC screen",
                 _ => "Turning in the headset",
             }.to_string()),
             Note::Movement => match self.item {
@@ -3438,6 +3442,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (VR_LOCK, "View Lock"),
     #[cfg(windows)]
     (VR_VOICE, "Voice Commands"),
+    #[cfg(windows)]
+    (VR_FILL, "Fill Window"),
     (DARK_PLACES, "Dark Places"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
@@ -3623,12 +3629,14 @@ pub(crate) const TRACED_LIGHT: i32 = 404;
 pub(crate) const TRACED_REFLECTIONS: i32 = 405;
 /// The VR Headset page's items (Extended > System, on Windows): the game in a
 /// VR headset from its next start (`vr`), and how far a push turns in it
-/// (`vr::snap`). 530 to 532: 507 is Were Form Armor's, and others below are open branches'.
+/// (`vr::snap`). 530 to 533: 507 is Were Form Armor's, and others below are open branches'.
 const VR_HEADSET: i32 = 530;
 const SNAP_TURN: i32 = 531;
 /// The hand that points (`vr::hands`).
 const VR_HAND: i32 = 532;
-/// The picture held to the head (`vr::lock`), and `vr::voice`. (533 to 540 are
+/// The desktop window filled with an eye's picture (`vr::headset`).
+const VR_FILL: i32 = 533;
+/// The picture held to the head (`vr::lock`), and `vr::voice`. (534 to 540 are
 /// near other open branches'.)
 const VR_LOCK: i32 = 550;
 const VR_VOICE: i32 = 551;
@@ -4288,7 +4296,7 @@ const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW]
 /// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
 /// else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE];
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
 
@@ -4587,6 +4595,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         VR_HEADSET => on_off(c.vr_headset),
         VR_LOCK => on_off(c.vr_lock),
         VR_VOICE => on_off(c.vr_voice),
+        VR_FILL => on_off(c.vr_fill),
         VR_HAND => wide(match c.vr_hand {
             crate::vr::hands::Main::Right => "Right Hand",
             crate::vr::hands::Main::Left => "Left Hand",
@@ -7552,7 +7561,7 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7626,10 +7635,15 @@ mod tests {
         assert_eq!((w.item, client().vr_voice, w.page_note(page).unwrap().as_str()), (VR_VOICE, false, "Say \"voice help\" for the list"));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(client().vr_voice);
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str(), client().vr_fill), (VR_FILL, "No black bars on the PC screen", true));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_fill);
         let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
         assert!(!kept().contains("vr_headset"), "the control");
         save(&o);
-        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n"), "{}", kept());
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_fill=off\n"), "{}", kept());
         testing::reset(false);
     }
 

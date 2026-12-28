@@ -4,7 +4,7 @@
 //! of the loop, and each frame begun, shown the world or the flat picture,
 //! and ended. A failure is said once and ends VR; the game goes on flat.
 
-use super::blit::{Blit, fitted};
+use super::blit::{Blit, filled, fitted};
 use super::eyes::Eye;
 use super::hands::Hands;
 use super::panel::{self, Panel};
@@ -364,14 +364,17 @@ impl Headset {
 
     /// The world, drawn into `targets`, shown by this frame, the 2D layer
     /// (`panel`, none with nothing on it) before it, and the left eye of both
-    /// in the window (`window`, its size; none covered).
-    pub fn show_world(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, window: Option<(&wgpu::TextureView, (u32, u32))>, panel: Option<&Panel>) {
+    /// in the window (`window`, its size; none covered): all of it, or with
+    /// `fill` as much as covers the window, the panel's middle in its middle.
+    pub fn show_world(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, window: Option<(&wgpu::TextureView, (u32, u32))>, panel: Option<&Panel>, fill: bool) {
         let Some(f) = &self.frame else { return };
         if let Some(w) = window {
             let e = &f.eyes[0];
-            self.blit.lay(device, enc, (&e.view, e.size), w);
+            let seen = eye(e.fov, e.position, e.orientation);
+            let at = if fill { filled(e.size, w.1, panel::seen_at(seen.tan), device.limits().max_texture_dimension_2d) } else { fitted(e.size, w.1) };
+            self.blit.lay_at(device, enc, &e.view, w.0, at);
             if let Some(p) = panel {
-                p.draw_over(device, enc, w.0, fitted(e.size, w.1), &eye(e.fov, e.position, e.orientation));
+                p.draw_over(device, enc, w.0, at, &seen);
             }
         }
         self.shown = Shown::World;

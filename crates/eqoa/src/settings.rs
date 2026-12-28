@@ -868,7 +868,7 @@ pub mod transfer {
     /// as the graphics are: Output Device (Other > Sound), a sound device by
     /// its name, which another computer does not have, and the VR Headset
     /// page's.
-    pub const DEVICE_KEYS: [&str; 6] = ["output", "vr_headset", "snap_turn", "vr_hand", "vr_lock", "vr_voice"];
+    pub const DEVICE_KEYS: [&str; 7] = ["output", "vr_headset", "snap_turn", "vr_hand", "vr_lock", "vr_voice", "vr_fill"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -904,7 +904,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
         }
     }
 
@@ -1576,6 +1576,11 @@ pub struct ClientOptions {
     /// what its key does in the headset (`vr::voice`). Off by default, and no
     /// microphone opened.
     pub vr_voice: bool,
+    /// Fill Window: the desktop window filled with the left eye's picture, its
+    /// edges past the window's, rather than all of it between black bars
+    /// (`vr::headset::Headset::show_world`). On by default; what the headset
+    /// shows is the same either way.
+    pub vr_fill: bool,
     /// First Person Body (Heirloom ticket 4021: "see your arms and
     /// weapons in first person"): in first person the player's own body
     /// drawn, its head left out, with what its hands hold
@@ -2852,6 +2857,7 @@ impl Default for ClientOptions {
             vr_hand: Default::default(),
             vr_lock: false,
             vr_voice: false,
+            vr_fill: true,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             max_brightness: MAX_BRIGHTNESS_MAX,
@@ -3475,6 +3481,9 @@ impl ClientOptions {
         if self.vr_voice {
             s.push_str("vr_voice=on\n");
         }
+        if !self.vr_fill {
+            s.push_str("vr_fill=off\n");
+        }
         // Traced Reflections only when on
         if self.traced_reflections {
             s.push_str("traced_reflections=on\n");
@@ -3631,6 +3640,8 @@ impl ClientOptions {
                 ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
                 ("vr_lock", "on") => c.vr_lock = true,
                 ("vr_voice", "on") => c.vr_voice = true,
+                ("vr_fill", "on") => c.vr_fill = true,
+                ("vr_fill", "off") => c.vr_fill = false,
                 ("snap_turn", "smooth") => c.snap_turn = 0,
                 ("snap_turn", v) => {
                     if let Some(d) = v.parse::<u8>().ok().filter(|d| *d != 0 && SNAP_TURNS.contains(d)) {
@@ -7923,20 +7934,20 @@ mod tests {
         assert_eq!(bad, d);
     }
 
-    /// VR Headset off and Snap Turn at 30 by default and not written; each
+    /// VR Headset off, Snap Turn at 30 and Fill Window on by default and not written; each
     /// other choice written and read back, a value that is none left at the
     /// default, and both the device's own: in no set, and kept as one is
     /// loaded. The control: A/D Keys is in the set.
     #[test]
     fn vr_rows_are_kept_and_the_devices_own() {
         let d = ClientOptions::default();
-        assert_eq!((d.vr_headset, d.snap_turn), (false, 30));
+        assert_eq!((d.vr_headset, d.snap_turn, d.vr_fill), (false, 30, true));
         assert!(!d.to_text().contains("vr_") && !d.to_text().contains("snap"));
         for (vr_headset, snap_turn, text) in [(true, 30, "vr_headset=on\n"), (false, 0, "snap_turn=smooth\n"), (true, 45, "vr_headset=on\nsnap_turn=45\n")] {
             let c = ClientOptions { vr_headset, snap_turn, ad_turn: true, ..d };
             assert!(c.to_text().contains(text), "{}", c.to_text());
             assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
-            let set = transfer::without_graphics(&ClientOptions { vr_hand: crate::vr::hands::Main::Left, ..c }.to_text());
+            let set = transfer::without_graphics(&ClientOptions { vr_hand: crate::vr::hands::Main::Left, vr_fill: false, ..c }.to_text());
             assert!(!set.contains("vr_") && !set.contains("snap") && set.contains("ad_keys"), "{set}");
         }
         for (vr_hand, text) in [(crate::vr::hands::Main::Left, "vr_hand=left\n"), (crate::vr::hands::Main::Off, "vr_hand=off\n")] {
@@ -7950,7 +7961,10 @@ mod tests {
             assert_eq!(ClientOptions::from_text(&c.to_text()), c);
             assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         }
-        for bad in ["vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+        let c = ClientOptions { vr_fill: false, ..d };
+        assert!(c.to_text().contains("vr_fill=off\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        for bad in ["vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
         }
     }
