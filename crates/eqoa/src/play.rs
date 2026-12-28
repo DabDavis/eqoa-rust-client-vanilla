@@ -10288,6 +10288,9 @@ impl Play {
         }
         self.keyboard = false;
         self.touched = false;
+        if down {
+            self.gem_tooltip_away();
+        }
         if self.action_menu_key(key, down) {
             return;
         }
@@ -14709,6 +14712,9 @@ impl Play {
             }
             // Move HUD (`hudlayout`): the pieces outlined and named, the bar
             // at the top with Lock and Reset, over everything but the fade
+            if self.hud_moving() {
+                self.draw_gem_tooltip_sample(vui, &mut r, size);
+            }
             crate::hudlayout::frame_end();
             if self.hud_moving() {
                 crate::hudlayout::draw_moving(&mut r);

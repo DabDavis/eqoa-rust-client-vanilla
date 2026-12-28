@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Move the spell tooltip
+
+- **New: `/hud` moves the spell tooltip**, in the PC and the Controller interface. Type **/hud**, drag the **Spell Tooltip**
+  sample where you want it, or drag a corner to resize it (50% to 200%), then press **Lock**. Every spell's description
+  then shows there. Until you move it, it stays by the spell bar. Each interface keeps its own place.
+- **The Controller interface shows spell descriptions too**: rest the mouse on a spell in the quick menu or on the
+  stacked spell bars. Pressing a button puts it away.
+
 ## 2026-12-28 · The web page brings itself up to date
 
 - **Fixed: a tab brought back from days ago could say "The client did not load"** and leave the reload to you. Such a page

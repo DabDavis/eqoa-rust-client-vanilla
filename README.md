@@ -122,7 +122,9 @@ or a browser (each described where it lives below):
   to move it or drag a gold corner arrow to scale it from **50% to 200%**.
   Each interface keeps its own sizes, positions and pins. **Map Tooltip** appears
   beside the minimap by default. Drag or pin it independently of **Quick Bars**
-  to choose where map details appear. Use **Resize** on Chat to change
+  to choose where map details appear. **Spell Tooltip**, what a spell on the bars
+  says with the mouse on it, moves and scales the same way in both interfaces
+  (by its bar until placed; `spellgems::tip_rect`). Use **Resize** on Chat to change
   its width and row count. Click **Pin** to lock a piece against dragging,
   **Unpin** to edit it again, and **Lock** at the top to return to play.
   In Controller mode press **L3** to toggle the editor cursor, move it with the

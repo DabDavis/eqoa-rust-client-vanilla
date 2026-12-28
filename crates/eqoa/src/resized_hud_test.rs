@@ -569,6 +569,68 @@ fn offline_map_tooltip_and_bars_move_independently() {
     }
 }
 
+/// The spells' tooltip in Move HUD on both interfaces, the Controller's with
+/// its quick menus and its stacked bars: a sample to drag and size, and then
+/// a real spell's where it was put.
+#[test]
+#[ignore = "manual real-disc offline GPU, PC and Controller"]
+fn offline_spell_tooltip_moves() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    let mut p = fixture_play();
+    for a in p.abilities.values_mut() {
+        a.desc = "Calls down a burning bolt that strikes the target at once, then burns for a while after. The heat grows with the caster's skill, and a target weak to fire takes more.".into();
+    }
+    let mut world = World::new(lib, &source, &mut p);
+    let size = (960, 540);
+    let tip = Piece::SpellTooltip;
+    let black = p.hud.as_ref().unwrap().1.surface(vi::ui::icon_id("black")).unwrap();
+    // the tooltip's backdrop as drawn: none is up without one
+    let card = |world: &World| world.renderer.ui.as_ref().unwrap().quads.iter().rev().find(|q| q.tex == black && q.color[3] == 0.85)
+        .map(|q| [q.pos[0][0], q.pos[0][1], q.pos[2][0], q.pos[2][1]]);
+    for (name, pc, stacked) in [("pc", true, false), ("menus", false, false), ("stacked", false, true)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: stacked, ..crate::settings::client() });
+        hudlayout::testing_reset();
+        hudlayout::reset();
+        let save = |world: &mut World, p: &Play, what: &str| crate::texpack::write_png(&out.join(format!("spell-tip-{name}-{what}.png")), size.0, size.1, &world.pixels(p, size)).unwrap();
+        for _ in 0..8 { world.frame(&mut p, size); }
+        let bars = if pc || stacked { Piece::SpellBars } else { Piece::QuickMenus };
+        assert!(hudlayout::drawn(tip).is_none() && card(&world).is_none(), "{name}: no pointer, no tooltip");
+        let r = rect(bars);
+        let gem = (0..40).flat_map(|x| (0..40).map(move |y| [x as f32 / 40.0, y as f32 / 40.0])).map(|[x, y]| in_rect(r, x, y))
+            .find(|&at| { p.spell_hover(Some(pixel(size, at)), size); world.frame(&mut p, size); card(&world).is_some() })
+            .expect("a spell under the pointer");
+        save(&mut world, &p, "hover");
+        p.chat_line("/hud move");
+        for _ in 0..3 { world.frame(&mut p, size); }
+        save(&mut world, &p, "move");
+        let auto = rect(tip);
+        let from = in_rect(auto, 0.5, 0.6);
+        let to = [from[0] - (auto[0] - 40.0), from[1] - (auto[1] - 150.0)];
+        if pc {
+            assert!(p.hud_press(pixel(size, from), size));
+            assert_eq!(hudlayout::dragged(), Some(tip));
+            assert!(p.hud_drag(pixel(size, to), size) && p.hud_release());
+        } else {
+            p.test_pad_drag(size, from, to);
+        }
+        world.frame(&mut p, size);
+        assert_eq!(&rect(tip)[..2], &[40.0, 150.0], "{name}");
+        resize(&mut world, &mut p, size, tip);
+        let placed = rect(tip);
+        p.chat_line("/hud lock");
+        hudlayout::testing_reset();
+        p.spell_hover(Some(pixel(size, gem)), size);
+        world.frame(&mut p, size);
+        let shown = card(&world).expect("the spell's tooltip");
+        assert!((shown[0] - placed[0]).abs() <= 1.0 && (shown[1] - placed[1]).abs() <= 1.0, "{name}: {shown:?} at {placed:?}");
+        assert!(hudlayout::drawn(tip).is_none(), "{name}: not a piece in play");
+        save(&mut world, &p, "placed");
+        p.spell_hover(None, size);
+    }
+}
+
 #[test]
 #[ignore = "manual real-disc offline GPU, Controller"]
 fn offline_controller_hud_edits_and_raid_input() {
@@ -748,7 +810,7 @@ fn offline_mail_icon() {
         assert!(icon[0] > (screen[0] + screen[2]) * 0.5, "{name}: at the right, {icon:?}");
         assert!(icon[1] > (screen[1] + screen[3]) * 0.5, "{name}: low, {icon:?}");
         for (piece, r) in hudlayout::drawn_all() {
-            let transient = piece.clicks_through() || matches!(piece, Piece::MapTooltip | Piece::TargetInfo | Piece::RaidPrompts | Piece::Focus);
+            let transient = piece.clicks_through() || matches!(piece, Piece::MapTooltip | Piece::SpellTooltip | Piece::TargetInfo | Piece::RaidPrompts | Piece::Focus);
             assert!(transient || !overlaps(icon, r), "{name}: {piece:?} {r:?} under {icon:?}");
         }
         for r in crate::touch::covered() {

@@ -92,6 +92,10 @@ pub enum Piece {
     Focus,
     /// The minimap's hover card. It follows the mark until placed in Move HUD.
     MapTooltip,
+    /// A spell's description under the mouse on the bars (`spellgems`; jibrish,
+    /// 2026-12-28: "make sure spell tooltips are moveable with /hud on both
+    /// ui's"). It goes by its bar until placed. Move HUD shows a sample.
+    SpellTooltip,
     /// Combat Text's left row, the player's hits (`damage`, Split Rows;
     /// jibrish, 2026-12-11: "make sure these are moveable in /hud"): its
     /// column is noted whether or not a number is up, so it is outlined and
@@ -108,11 +112,11 @@ pub enum Piece {
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 30] = [
+pub const PIECES: [Piece; 31] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
     Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
-    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
+    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip, Piece::SpellTooltip,
     Piece::HitRow, Piece::TakenRow, Piece::Mail, Piece::OneHand,
 ];
 const N: usize = PIECES.len();
@@ -209,6 +213,7 @@ impl Piece {
             Piece::Stats => "stats",
             Piece::Focus => "focus",
             Piece::MapTooltip => "maptip",
+            Piece::SpellTooltip => "spelltip",
             Piece::HitRow => "combat-out",
             Piece::TakenRow => "combat-in",
             Piece::Mail => "mail",
@@ -245,6 +250,7 @@ impl Piece {
             Piece::Stats => "Stat Window",
             Piece::Focus => "Focus Target",
             Piece::MapTooltip => "Map Tooltip",
+            Piece::SpellTooltip => "Spell Tooltip",
             Piece::HitRow => "Your Hits",
             Piece::TakenRow => "Hits on You",
             Piece::Mail => "Mail",
@@ -256,7 +262,7 @@ impl Piece {
     /// across a wider window and up or down a taller one.
     pub fn own(self) -> (Edge, Edge) {
         match self {
-            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip => (Edge::Start, Edge::Start),
+            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip | Piece::SpellTooltip => (Edge::Start, Edge::Start),
             Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
@@ -1275,10 +1281,11 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let Some(n) = s.natural[i] else { return };
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
-        // The tooltip's zero is the screen corner. None follows the minimap.
+        // A tooltip's zero is the screen corner. None follows the minimap or
+        // the spell's bar.
         // Nor the pet's while it is under the group: none goes back there. Nor
         // the mail icon's while it is up off the corner, the same way.
-        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0)
+        let kept = matches!(d.piece, Piece::MapTooltip | Piece::SpellTooltip) || (d.piece == Piece::Pet && s.pet_stack != 0.0)
             || (d.piece == Piece::Mail && s.mail_stack != [0.0; 2]);
         let place = (to != [0.0; 2] || kept).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
@@ -1844,7 +1851,7 @@ mod tests {
         let r = at(FOUR);
         assert!(r[1] == natural[1] as f32 && r[2] <= 600.0 && r[2] > 560.0, "a column left: {r:?}");
         // a window over it and Combat Text's numbers do not move it
-        for p in [Piece::TargetInfo, Piece::HitRow, Piece::MapTooltip] {
+        for p in [Piece::TargetInfo, Piece::HitRow, Piece::MapTooltip, Piece::SpellTooltip] {
             drawn(p, [0.0, 0.0, 640.0, 448.0]);
             stack_mail(natural, FOUR, &[]);
             assert_eq!(shift(Piece::Mail, FOUR), [0.0; 2], "{p:?}");
