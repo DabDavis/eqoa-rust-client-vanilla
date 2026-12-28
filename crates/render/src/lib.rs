@@ -1153,7 +1153,9 @@ impl Drop for GpuModel {
 ///
 /// The members are recorded in runs of `RUN` (in their order, so the order
 /// they are drawn in is the order given) and a run wholly outside the view is
-/// skipped (`Run::bounds`).
+/// skipped (`Run::bounds`). In a page a zone's terrain, one member the zone's
+/// size, is recorded in pieces of its own (`Part`), so that it too is drawn
+/// only where it is in view.
 pub struct GpuGroup {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -1194,8 +1196,86 @@ static GROUP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// a smaller run leaves more of those out.
 const RUN: usize = if cfg!(target_arch = "wasm32") { 8 } else { 32 };
 
-/// Consecutive members of a group, recorded and drawn as one.
+/// Triangles a piece of a terrain (`parts_of`): whole chunks.
+const PIECE_TRIS: usize = CHUNK_TRIS * 16;
+
+/// What a run draws: consecutive members of the group, or a piece of one.
+#[derive(Clone, Debug, PartialEq)]
+struct Part {
+    span: std::ops::Range<usize>,
+    /// Of the one member `span` is, these batches alone.
+    batches: Option<std::ops::Range<usize>>,
+    /// Of the one batch those are, this layer alone, and these indices.
+    slice: Option<(usize, std::ops::Range<u32>)>,
+    bounds: Option<(Vec3, Vec3)>,
+}
+
+/// The runs `members` are recorded in: `RUN` at a time, and with `pieces` on
+/// a terrain (a member cut into chunks) by itself in pieces, each with the box
+/// its own triangles cover: a batch of up to `PIECE_TRIS` with its neighbours
+/// up to as many, a larger one layer by layer, each layer in its triangles'
+/// order. The draws are the same triangles in the same order either way, so a
+/// piece out of view left out changes nothing. A water batch is whole and
+/// keeps the member's box: its shader may move it.
+fn parts_of(members: &[Member], pieces: bool) -> Vec<Part> {
+    let join = |a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>| match (a, b) {
+        (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+        (a, b) => a.or(b),
+    };
+    let whole = |span: std::ops::Range<usize>| Part { bounds: members[span.clone()].iter().fold(None, |b, m| join(b, m.bounds)), span, batches: None, slice: None };
+    if !pieces {
+        return (0..members.len()).step_by(RUN).map(|at| whole(at..(at + RUN).min(members.len()))).collect();
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (k, m) in members.iter().enumerate() {
+        if m.chunks.is_empty() {
+            if k + 1 - from == RUN {
+                out.push(whole(from..k + 1));
+                from = k + 1;
+            }
+            continue;
+        }
+        if from < k {
+            out.push(whole(from..k));
+        }
+        from = k + 1;
+        let cover = |chunks: &[Chunk]| chunks.iter().fold(None, |b, c| join(b, Some((c.lo, c.hi))));
+        // the small batches gathered so far, and their triangles
+        let (mut small, mut tris) = (0..0, 0);
+        for (b, (range, passes)) in m.batches.iter().enumerate() {
+            let n = range.len() / 3;
+            let water = m.water.get(b).copied().unwrap_or(false);
+            if !small.is_empty() && (water || tris + n > PIECE_TRIS) {
+                out.push(Part { span: k..k + 1, bounds: small.clone().fold(None, |x, b| join(x, cover(&m.chunks[b]))), batches: Some(small.clone()), slice: None });
+                small = 0..0;
+            }
+            if water {
+                out.push(Part { span: k..k + 1, batches: Some(b..b + 1), slice: None, bounds: m.bounds });
+            } else if n > PIECE_TRIS {
+                for layer in 0..passes.len() {
+                    for c in m.chunks[b].chunks(PIECE_TRIS / CHUNK_TRIS) {
+                        out.push(Part { span: k..k + 1, batches: Some(b..b + 1), slice: Some((layer, c[0].range.start..c[c.len() - 1].range.end)), bounds: cover(c) });
+                    }
+                }
+            } else {
+                (small, tris) = if small.is_empty() { (b..b + 1, n) } else { (small.start..b + 1, tris + n) };
+            }
+        }
+        if !small.is_empty() {
+            out.push(Part { span: k..k + 1, bounds: small.clone().fold(None, |x, b| join(x, cover(&m.chunks[b]))), batches: Some(small), slice: None });
+        }
+    }
+    if from < members.len() {
+        out.push(whole(from..members.len()));
+    }
+    out
+}
+
+/// Consecutive members of a group, or a piece of one, recorded and drawn as
+/// one.
 struct Run {
+    part: Part,
     /// What they can cover in the world: the static ones' transformed bounds,
     /// and round each moving one's instances a sphere of its size and
     /// `MOVING_SLACK` more.
@@ -1658,6 +1738,8 @@ pub struct Renderer {
     /// Whether the models' draws are kept as bundles (`bundles`), and the device
     /// they are recorded on.
     pub(crate) keeps: bool,
+    /// Whether a group's terrain is recorded in pieces (`parts_of`).
+    pieces: bool,
     kept_drawn: std::cell::Cell<u64>,
     device: wgpu::Device,
     /// The models' writes held to be sent together (`hold_writes`).
@@ -2201,6 +2283,7 @@ impl Renderer {
             upload_budget: Default::default(),
             sweep: Default::default(),
             plain_bg,
+            pieces: cfg!(target_arch = "wasm32"),
             keeps: cfg!(target_arch = "wasm32") && device_info(device).backend == wgpu::Backend::BrowserWebGpu,
             kept_drawn: Default::default(),
             device: device.clone(),
@@ -4048,6 +4131,12 @@ impl Renderer {
         self.keeps = on;
     }
 
+    /// Whether a group uploaded from now on has its terrain recorded in pieces
+    /// (`parts_of`): so in a browser, unless set.
+    pub fn set_pieces(&mut self, on: bool) {
+        self.pieces = on;
+    }
+
     /// How many kept bundles have been drawn so far.
     pub fn kept_drawn(&self) -> u64 {
         self.kept_drawn.get()
@@ -4286,12 +4375,11 @@ impl Renderer {
         let bounds = members.iter().filter_map(|m| m.bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
         let id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let holds = self.end_holds(outer);
-        let uses = Self::uses_of(&members);
+        let runs = parts_of(&members, self.pieces);
+        let uses = Self::uses_of(&members, runs.iter().map(|p| p.span.clone()));
         let mut g = GpuGroup { vertices, indices, instances, statics, members, runs: Vec::new(), sun: None, id, bounds, holds, part_holds: Vec::new(), uses, sun_gen: self.sun_gen };
-        for at in (0..parts.len()).step_by(RUN) {
-            let span = at..(at + RUN).min(parts.len());
-            let bounds = parts[span.clone()].iter().filter_map(part_bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
-            g.runs.push(self.record_group_run(device, &g, span, bounds));
+        for part in runs {
+            g.runs.push(self.record_group_run(device, &g, part));
         }
         // and its casters
         g.sun = self.sun_drawn().map(|(_, s)| s.casters(self, device, &g));
@@ -4312,10 +4400,9 @@ impl Renderer {
         }
         group.holds = self.end_holds(outer);
         group.part_holds.clear();
-        group.uses = Self::uses_of(&group.members);
+        group.uses = Self::uses_of(&group.members, group.runs.iter().map(|r| r.part.span.clone()));
         for k in 0..group.runs.len() {
-            let span = k * RUN..((k + 1) * RUN).min(group.members.len());
-            group.runs[k] = self.record_group_run(device, group, span, group.runs[k].bounds);
+            group.runs[k] = self.record_group_run(device, group, group.runs[k].part.clone());
         }
         // Cached light shadow maps depend on the group's alpha masks.
         group.id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4323,20 +4410,27 @@ impl Renderer {
         group.sun_gen = self.sun_gen;
     }
 
-    fn record_group_run(&self, device: &wgpu::Device, group: &GpuGroup, span: std::ops::Range<usize>, bounds: Option<(Vec3, Vec3)>) -> Run {
-        let drawn = group.members[span.clone()].iter().filter(|m| m.instances > 0 && !m.batches.is_empty()).count() as u32;
-        let (bundles, n) = self.record(device, group, span.clone(), Shade::Ps2);
-        let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, span.clone(), Shade::Lit(l)).0);
-        let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, span.clone(), Shade::Sun(s)).0);
-        let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, span.clone(), sh).0));
-        let wet = group.members[span].iter().any(|m| m.instances > 0 && !m.water.is_empty());
-        Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
+    fn record_group_run(&self, device: &wgpu::Device, group: &GpuGroup, part: Part) -> Run {
+        let members = &group.members[part.span.clone()];
+        // a member in pieces is counted with its first
+        let first = part.batches.as_ref().is_none_or(|b| b.start == 0) && part.slice.as_ref().is_none_or(|(l, r)| *l == 0 && r.start == members[0].batches[0].0.start);
+        let drawn = members.iter().filter(|m| first && m.instances > 0 && !m.batches.is_empty()).count() as u32;
+        let (bundles, n) = self.record(device, group, &part, Shade::Ps2);
+        let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, &part, Shade::Lit(l)).0);
+        let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, &part, Shade::Sun(s)).0);
+        let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, &part, sh).0));
+        let water = |m: &Member| match &part.batches {
+            Some(b) => m.water.get(b.clone()).is_some_and(|w| w.contains(&true)),
+            None => !m.water.is_empty(),
+        };
+        let wet = members.iter().any(|m| m.instances > 0 && water(m));
+        Run { bounds: part.bounds, part, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
     }
 
     /// The bundles of a group's members `span` for the two passes (none for
     /// a pass they draw nothing in), and each pass's draw calls, through
     /// `shade`'s pipelines.
-    fn record(&self, device: &wgpu::Device, g: &GpuGroup, span: std::ops::Range<usize>, shade: Shade) -> ([Option<wgpu::RenderBundle>; 2], [u32; 2]) {
+    fn record(&self, device: &wgpu::Device, g: &GpuGroup, part: &Part, shade: Shade) -> ([Option<wgpu::RenderBundle>; 2], [u32; 2]) {
         let (mut bundles, mut drawn) = ([None, None], [0, 0]);
         for deferred in [false, true] {
             let mut e = device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
@@ -4346,7 +4440,7 @@ impl Renderer {
                 sample_count: 1,
                 multiview: None,
             });
-            let n = self.encode_run(&mut e, g, &g.members[span.clone()], deferred, shade);
+            let n = self.encode_run(&mut e, g, part, deferred, shade);
             if n > 0 {
                 bundles[deferred as usize] = finish_bundle(device, e, "group");
             }
@@ -4765,21 +4859,21 @@ impl Renderer {
         let sun = self.sun.as_ref().filter(|_| self.sun_on);
         let [points, both] = self.points_shades();
         for k in 0..g.runs.len() {
-            let span = k * RUN..((k + 1) * RUN).min(g.members.len());
+            let part = g.runs[k].part.clone();
             if g.runs[k].lit.is_none() {
-                let (bundles, _) = self.record(device, g, span.clone(), Shade::Lit(l));
+                let (bundles, _) = self.record(device, g, &part, Shade::Lit(l));
                 g.runs[k].lit = Some(bundles);
             }
             // and Sun Shadows' while they are on
             if let Some(s) = sun.filter(|_| g.runs[k].sun.is_none()) {
-                g.runs[k].sun = Some(self.record(device, g, span.clone(), Shade::Sun(s)).0);
+                g.runs[k].sun = Some(self.record(device, g, &part, Shade::Sun(s)).0);
             }
             // and Light Shadows' while they are on
             if let Some(sh) = points.filter(|_| g.runs[k].points.is_none()) {
-                g.runs[k].points = Some(self.record(device, g, span.clone(), sh).0);
+                g.runs[k].points = Some(self.record(device, g, &part, sh).0);
             }
             if let Some(sh) = both.filter(|_| g.runs[k].both.is_none()) {
-                g.runs[k].both = Some(self.record(device, g, span, sh).0);
+                g.runs[k].both = Some(self.record(device, g, &part, sh).0);
             }
         }
         if let Some(s) = sun.filter(|_| g.sun.is_none()) {
@@ -4889,8 +4983,7 @@ impl Renderer {
         let mut n = 0;
         for k in 0..g.runs.len() {
             if g.runs[k].wet && g.runs[k].water_gen != self.water_gen {
-                let span = k * RUN..((k + 1) * RUN).min(g.members.len());
-                g.runs[k] = self.record_group_run(device, g, span, g.runs[k].bounds);
+                g.runs[k] = self.record_group_run(device, g, g.runs[k].part.clone());
                 n += 1;
             }
         }
@@ -4929,7 +5022,7 @@ impl Renderer {
     /// The commands of some of a group's members for one of the two passes,
     /// as `encode_model` issues a model's, through `shade`'s pipelines.
     /// Returns the draw calls.
-    fn encode_run<'a>(&'a self, e: &mut wgpu::RenderBundleEncoder<'a>, g: &'a GpuGroup, members: &'a [Member], deferred: bool, shade: Shade<'a>) -> u32 {
+    fn encode_run<'a>(&'a self, e: &mut wgpu::RenderBundleEncoder<'a>, g: &'a GpuGroup, part: &Part, deferred: bool, shade: Shade<'a>) -> u32 {
         let in_pass = |passes: &[Material]| passes.first().is_some_and(|p| (p.blend != 0) == deferred);
         e.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
         e.set_bind_group(2, &self.identity_palette, &[]);
@@ -4942,20 +5035,26 @@ impl Renderer {
         e.set_vertex_buffer(1, g.instances.slice(..));
         e.set_vertex_buffer(2, g.statics.slice(..));
         e.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let batches = |m: &Member| part.batches.clone().unwrap_or(0..m.batches.len());
         let mut current = usize::MAX;
         let mut draws = 0;
         // group 0 is the water's own while a water layer is drawn (`water`)
         let mut wet = false;
-        for m in members.iter().filter(|m| m.instances > 0) {
-            if !m.batches.iter().any(|(_, passes)| in_pass(passes)) {
+        for m in g.members[part.span.clone()].iter().filter(|m| m.instances > 0) {
+            if !m.batches[batches(m)].iter().any(|(_, passes)| in_pass(passes)) {
                 continue;
             }
-            for (bi, (range, passes)) in m.batches.iter().enumerate() {
+            for (bi, (range, passes)) in m.batches.iter().enumerate().take(batches(m).end).skip(batches(m).start) {
                 if !in_pass(passes) {
                     continue;
                 }
                 let water = m.water.get(bi).copied().unwrap_or(false);
                 for (li, p) in passes.iter().enumerate() {
+                    let range = match &part.slice {
+                        Some((layer, _)) if *layer != li => continue,
+                        Some((_, some)) => some,
+                        None => range,
+                    };
                     let through = if water && li == 0 { self.water_of(m.baked, shade) } else { None };
                     if through.is_some() != wet {
                         wet = through.is_some();

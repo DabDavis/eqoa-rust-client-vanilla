@@ -3,7 +3,9 @@
 //! times their surfaces' size, 10 to 800 units off, and the ground under them
 //! in chunks, walked up to and past, with Texture Filtering off and at 8. The
 //! parts take a fraction of the memory. The control: the parts left as they
-//! were bound at the start of the walk draw another picture at its end.
+//! were bound at the start of the walk draw another picture at its end. And all
+//! of it again with the ground recorded in pieces (`Renderer::set_pieces`), each
+//! of which is to be bound to what is found for it.
 //! Needs a graphics adapter (any backend); without one it says so and passes.
 
 use glam::{Mat4, Vec3};
@@ -113,6 +115,13 @@ fn a_zone_bound_by_parts_draws_what_the_whole_textures_draw() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).unwrap();
+    for pieces in [false, true] {
+        walk(&adapter, &device, &queue, pieces);
+    }
+}
+
+/// The walk, the ground recorded whole or in `pieces`.
+fn walk(adapter: &wgpu::Adapter, device: &wgpu::Device, queue: &wgpu::Queue, pieces: bool) {
     let pack = Arc::new(Queue(Default::default()));
     // the walls to either side by turns, so that none hides the next
     let walls: Vec<esf::Model> = WALLS.iter().enumerate().map(|(i, &d)| square(i as i32 + 1, 1, d * 0.5, Mat4::from_translation(Vec3::new(d * if i % 2 == 0 { -0.35 } else { 0.35 }, d * 0.1, -d)), 4.0)).collect();
@@ -125,15 +134,16 @@ fn a_zone_bound_by_parts_draws_what_the_whole_textures_draw() {
         View { eye, view_proj: proj * at, camera: Some((proj, at)), sun: Vec3::ZERO, ambient: Vec3::ONE, ..View::daylight(proj) }
     };
     let (whole, by_parts) = (Source { parts: None }, Source { parts: Some(pack.clone()) });
-    let mut a = Renderer::new(&device, &queue, render::TARGET_FORMAT);
-    let ga = a.upload_group(&device, &queue, &parts, &whole);
+    let mut a = Renderer::new(device, queue, render::TARGET_FORMAT);
+    let ga = a.upload_group(device, queue, &parts, &whole);
     render::set_pack(Some(pack.clone()));
-    let mut b = Renderer::new(&device, &queue, render::TARGET_FORMAT);
-    let mut gb = b.upload_group(&device, &queue, &parts, &by_parts);
-    let shot = |r: &mut Renderer, g: &render::GpuGroup, eye: Vec3| render::capture(&device, &queue, r, 640, 360, &scene(eye), &[Draw::Group(g)], None);
+    let mut b = Renderer::new(device, queue, render::TARGET_FORMAT);
+    b.set_pieces(pieces);
+    let mut gb = b.upload_group(device, queue, &parts, &by_parts);
+    let shot = |r: &mut Renderer, g: &render::GpuGroup, eye: Vec3| render::capture(device, queue, r, 640, 360, &scene(eye), &[Draw::Group(g)], None);
     let mut frame = |b: &mut Renderer, g: &mut render::GpuGroup, eye: Vec3| {
-        b.take_stand_ins(&device, &queue);
-        b.tend_detail(&device, &queue, std::iter::once(&mut *g), eye, &by_parts);
+        b.take_stand_ins(device, queue);
+        b.tend_detail(device, queue, std::iter::once(&mut *g), eye, &by_parts);
         shot(b, g, eye)
     };
     let differ = |x: &[u8], y: &[u8]| x.iter().zip(y).filter(|(p, q)| p != q).count();
@@ -155,7 +165,7 @@ fn a_zone_bound_by_parts_draws_what_the_whole_textures_draw() {
             let now = frame(&mut b, &mut gb, eye);
             if step % 20 == 0 {
                 let n = differ(&shot(&mut a, &ga, eye), &now);
-                assert_eq!(n, 0, "{n} bytes differ {} units on, filtering {filtering}", -eye.z);
+                assert_eq!(n, 0, "{n} bytes differ {} units on, filtering {filtering}, pieces {pieces}", -eye.z);
                 checked += 1;
             }
         }
