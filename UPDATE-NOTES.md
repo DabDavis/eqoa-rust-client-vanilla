@@ -5,6 +5,23 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · No long stop when lights and water first appear
+
+- **Fixed: the game could stand still for 2 to 13 seconds as you came into the world, or after an update**, with lights,
+  shadows or Improved Water on (Windows, Linux and Android, except with DirectX 12). Your graphics driver was building what
+  they are drawn with, and the game waited for it. That now happens beside the game: the world is there at once, and the
+  lights and the water come on by themselves a few seconds later.
+- **The HUD keeps its places for each shape of the window.** What you move in full screen stays in full screen, and the
+  window's arrangement comes back with the window.
+- **"Ignore Guild" stays on** when you log in again. Until now every login turned guild chat back on.
+- **The arrow keys and the controller's d-pad always work in menus**, whatever the Controls page says. One could lose
+  "right" there and then not get to it again. Defaults on that page also puts lost keys of the PC interface back.
+- **Item links in the chat can be clicked while a character's question is open**, so you can look at a quest's rewards
+  before you choose one.
+- The game knows guild chat and tells in the words of the original game's servers ("Name tells the guild: ..."), which the
+  servers will use from their next updates on.
+- **Bug reports now say why the graphics were lost**, and how often, when your graphics driver gave up.
+
 ## 2026-12-27 · Busy places run faster on a computer
 
 - **Towns, raids and other busy places run faster when you play on a computer**, with nothing looking different. The game
