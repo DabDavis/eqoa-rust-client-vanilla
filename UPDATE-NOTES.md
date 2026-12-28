@@ -7,7 +7,8 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-28 · Advanced Weather runs faster, and storms clear slowly
 
-- **Storms take less of your graphics card's time** at On and Ultra, and look the same.
+- **Storms take less of your graphics card's time** at On and Ultra, and look the same, but for one thing: in heavy rain
+  you see a little less far.
 - **When a storm ends, the sky clears over about 8 seconds** instead of 2. Puddles, snow and sand still take their own time
   to go.
 - On most computers, turning it on for the first time no longer holds the game up: the storm appears once it is ready.
