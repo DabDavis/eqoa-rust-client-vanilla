@@ -1259,6 +1259,35 @@ struct Member {
     chunks: Vec<Vec<Chunk>>,
 }
 
+impl Member {
+    /// What puts the member into a shadow map: the index ranges of its solid
+    /// layers, drawn as depth alone (a batch's once, however many of its
+    /// layers are solid, as each writes the same depth; and neighbours in the
+    /// index buffer in one range), then those whose alpha is tested, a layer
+    /// each. The batches whose first layer is opaque, of a terrain the chunks
+    /// that `keep` keeps.
+    fn cast_runs(&self, keep: impl Fn(&Chunk) -> bool) -> (Vec<std::ops::Range<u32>>, Vec<(std::ops::Range<u32>, &Material)>) {
+        let (mut solid, mut tested): (Vec<std::ops::Range<u32>>, Vec<_>) = Default::default();
+        for (b, (indices, passes)) in self.batches.iter().enumerate().filter(|(_, (_, p))| p.first().is_some_and(|p| p.blend == 0)) {
+            let ranges = match self.chunks.get(b) {
+                Some(c) => Chunk::visible(c, &keep),
+                None => vec![indices.clone()],
+            };
+            let opaque = || passes.iter().filter(|p| p.blend == 0);
+            if opaque().any(|p| p.solid) {
+                for r in &ranges {
+                    match solid.last_mut() {
+                        Some(last) if last.end == r.start => last.end = r.end,
+                        _ => solid.push(r.clone()),
+                    }
+                }
+            }
+            tested.extend(opaque().filter(|p| !p.solid).flat_map(|p| ranges.iter().map(move |r| (r.clone(), p))));
+        }
+        (solid, tested)
+    }
+}
+
 /// Triangles a terrain's chunk (`Member::chunks`).
 const CHUNK_TRIS: usize = 128;
 
@@ -4821,6 +4850,10 @@ impl Renderer {
             e.set_bind_group(3, bg, &[]);
         }
         e.set_vertex_buffer(0, g.vertices.slice(..));
+        // (every member's instances in the one buffer, each drawn from its
+        // first: a buffer set again a member cost as much as its draws)
+        e.set_vertex_buffer(1, g.instances.slice(..));
+        e.set_vertex_buffer(2, g.statics.slice(..));
         e.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut current = usize::MAX;
         let mut draws = 0;
@@ -4830,9 +4863,6 @@ impl Renderer {
             if !m.batches.iter().any(|(_, passes)| in_pass(passes)) {
                 continue;
             }
-            let (i0, n) = (m.instance0 as u64, m.instances as u64);
-            e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
-            e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
             for (bi, (range, passes)) in m.batches.iter().enumerate() {
                 if !in_pass(passes) {
                     continue;
@@ -4858,7 +4888,7 @@ impl Renderer {
                         current = key;
                     }
                     e.set_bind_group(1, &p.bg, &[]);
-                    e.draw_indexed(range.clone(), 0, 0..m.instances);
+                    e.draw_indexed(range.clone(), 0, m.instance0..m.instance0 + m.instances);
                     draws += 1;
                 }
             }

@@ -64,7 +64,7 @@
 //! nothing here is made or run, and every frame is the build's before it,
 //! byte for byte.
 
-use crate::{Chunk, Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
+use crate::{Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
@@ -1235,41 +1235,32 @@ impl Points {
             }
             if bound != Some(gr as *const GpuGroup) {
                 pass.set_vertex_buffer(0, gr.vertices.slice(..));
+                pass.set_vertex_buffer(1, gr.instances.slice(..));
+                pass.set_vertex_buffer(2, gr.statics.slice(..));
                 pass.set_index_buffer(gr.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound = Some(gr as *const GpuGroup);
             }
-            let (i0, n) = ((m.instance0 as usize + first) as u64, n as u64);
-            pass.set_vertex_buffer(1, gr.instances.slice(i0 * 64..(i0 + n) * 64));
-            pass.set_vertex_buffer(2, gr.statics.slice(i0 * 16..(i0 + n) * 16));
-            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
-                // a terrain's chunks (`Member::chunks`): those in the face
-                // alone, from the light (0) rather than NEAR along its axis,
-                // as a vertex turned from the light is put back up to
-                // BACK_PUSH along its ray (`light_cast_clip`) and its
-                // triangle may then reach past NEAR; nothing past the far
-                // plane or a side is ever drawn, so the face is the same
-                let ranges = match m.chunks.get(b) {
-                    Some(c) => Chunk::visible(c, |c| in_face_from(face, (c.lo - at, c.hi - at), 0.0, range, g)),
-                    _ => vec![indices.clone()],
-                };
-                if ranges.is_empty() {
-                    continue;
+            // a terrain's chunks (`Member::chunks`): those in the face
+            // alone, from the light (0) rather than NEAR along its axis,
+            // as a vertex turned from the light is put back up to
+            // BACK_PUSH along its ray (`light_cast_clip`) and its
+            // triangle may then reach past NEAR; nothing past the far
+            // plane or a side is ever drawn, so the face is the same
+            let (solid, tested) = m.cast_runs(|c| in_face_from(face, (c.lo - at, c.hi - at), 0.0, range, g));
+            // a solid layer's vertex reads no layer: any bound will do
+            let any = m.batches.iter().flat_map(|(_, p)| p).next();
+            let i0 = m.instance0 + first as u32;
+            for (r, p) in solid.into_iter().map(|r| (r, None)).chain(tested.into_iter().map(|(r, p)| (r, Some(p)))) {
+                if *current != Some(p.is_none()) {
+                    pass.set_pipeline(if p.is_none() { &self.solid } else { &self.caster });
+                    *current = Some(p.is_none());
                 }
-                for p in passes.iter().filter(|p| p.blend == 0) {
-                    if *current != Some(p.solid) {
-                        pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
-                        *current = Some(p.solid);
-                    }
-                    // a solid layer's vertex reads no layer: any bound will do
-                    if !p.solid || !layer_bound {
-                        pass.set_bind_group(1, &p.bg, &[]);
-                        layer_bound = true;
-                    }
-                    for r in &ranges {
-                        pass.draw_indexed(r.clone(), 0, 0..n as u32);
-                        draws += 1;
-                    }
+                if let Some(p) = p.or(any.filter(|_| !layer_bound)) {
+                    pass.set_bind_group(1, &p.bg, &[]);
+                    layer_bound = true;
                 }
+                pass.draw_indexed(r, 0, i0..i0 + n as u32);
+                draws += 1;
             }
         }
         draws
