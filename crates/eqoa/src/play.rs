@@ -9131,12 +9131,16 @@ impl Play {
             self.send_channel_line(self.channel, text, &l);
             return;
         }
-        // `/autotarget` (`autocast`), the client's own: longer than the
-        // game's ten characters of a command's word
-        if let Some((word, rest)) = text.split_once(' ').or(Some((text, "")))
-            && word.eq_ignore_ascii_case("/autotarget")
-        {
+        // the client's own that are longer than the game's ten characters of a
+        // command's word: `/autotarget` (`autocast`), and a local look at the
+        // regional weather (`weather_zones`), never sent
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        if word.eq_ignore_ascii_case("/autotarget") {
             self.autotarget_command(rest);
+            return;
+        }
+        if word.eq_ignore_ascii_case("/weatherpreview") {
+            self.weather_preview_command(rest);
             return;
         }
         // The command: up to ten characters, to a space, A-Z lowered.
@@ -9198,8 +9202,6 @@ impl Play {
                     self.add_chat(mark.to_string(), FREECAM_WORDS);
                 }
             }
-            // a local look at the regional weather (`weather_zones`), never sent
-            "/weatherpreview" => self.weather_preview_command(&rest),
             // the chat tabs' (`chat`, ticket 1951), the client's own
             "/tab" => self.tab_command(&rest),
             "/tabname" => self.tabname_command(&rest),
@@ -22064,6 +22066,27 @@ mod tempest_tests {
             let after = run(&mut p, &mut wx, 150);
             assert!(close(&after, &before), "off at once: {before:?} {after:?}");
         }
+    }
+
+    /// `/weatherpreview` as it is typed: longer than the ten characters a
+    /// command's word has here, it was cut to them, met no command of the
+    /// client's and went to the server, which answered "Unrecognized command",
+    /// from the day it came. The control: the ten characters are none.
+    #[test]
+    fn a_weather_preview_is_typed() {
+        let mut p = super::commands::play();
+        // in the world: before it no line goes (`chat_line_linked`)
+        assert!(p.session.self_id.is_some());
+        let said = |p: &Play, words: &str| p.chat.iter().any(|(l, _)| l.contains(words));
+        p.chat_line("/weatherpreview sand light");
+        let up = p.regional.preview.expect("a preview is up");
+        assert_eq!((up.kind, up.strength), (net::weather::SAND, 0.15));
+        p.chat_line("/WeatherPreview");
+        assert!(said(&p, "Usage: /weatherpreview") && p.regional.preview.is_some(), "no word: how it goes, and nothing changes");
+        p.chat_line("/weatherpreview off");
+        assert!(p.regional.preview.is_none());
+        p.chat_line("/weatherpr sand");
+        assert!(p.regional.preview.is_none());
     }
 
     /// Every loading screen holds the storm: the login's, a port's in the

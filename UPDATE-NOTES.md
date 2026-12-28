@@ -14,6 +14,9 @@ is put on the page by `.github/workflows/notes.yml`.
 - It uses the lighting you have on: Sun Shadows cut the light through the storm, and with Ray Tracing the puddles'
   reflections are traced. It costs some frame rate while there is weather, and nothing when it is clear.
 - In a VR headset the storms are the game's own for now.
+- **To look at one now, type /weatherpreview rain** (or snow, sand, whiteout; light, moderate or heavy): a storm on your
+  own screen only, until **/weatherpreview off**. The command had answered "Unrecognized command" ever since it came; it
+  works now.
 
 ## 2026-12-28 · The game wakes up with the PC
 
