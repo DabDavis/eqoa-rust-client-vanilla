@@ -2381,10 +2381,9 @@ fn draw_flat(
         }
     });
     if let Some(p) = play.filter(|p| p.mercenary_portrait_visible()) {
-        // The preview writes the renderer's camera uniform. Submit
-        // the world first so that write cannot change its camera.
-        queue.submit([enc.finish()]);
-        enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mercenary preview") });
+        // The preview writes the renderer's camera uniform: a view of
+        // its own, so that write cannot change the world's camera.
+        render::pieces::next_view(device, queue, &mut enc);
         p.draw_mercenary_portrait(r, device, queue, &mut enc, color, depth, size);
     }
     // the map up, over the whole frame (laid out on the window
@@ -2400,9 +2399,9 @@ fn draw_flat(
 }
 
 /// The world drawn for each of `rig`'s eyes into its target, the left first,
-/// `view` the frame's (its lights, fog and eye). Each eye is submitted before
-/// the next is drawn, whose uniforms are written over its own; `enc` goes with
-/// the first, and the encoder given back follows the last. `particles`: the
+/// `view` the frame's (its lights, fog and eye). Each eye is a view of its own
+/// (`render::pieces::next_view`), as the next one's uniforms are written over
+/// its own; `enc` goes with the first, and the encoder given back follows the last. `particles`: the
 /// frame has the billboards' view. `standing` lies before each as it sees it.
 #[allow(clippy::too_many_arguments)]
 fn draw_eyes(
@@ -2433,8 +2432,7 @@ fn draw_eyes(
         r.curve.apply(queue, &mut enc, t.color);
         r.set_overlay(device, queue, view.from_eye(), &standing.rings, w.textures);
         r.draw_before_eye(device, &mut enc, t.color, t.depth, t.size, &standing.seen(&to_clip, t.size));
-        queue.submit([enc.finish()]);
-        enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("after an eye") });
+        render::pieces::next_view(device, queue, &mut enc);
     }
     r.set_eye(0, 1, None);
     enc
@@ -9313,6 +9311,8 @@ impl App {
                         return;
                     }
                 };
+                // the frame's commands are finished in pieces, on threads
+                render::pieces::begin(&g.device);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 // the models' writes held since the play frame, the frame's
                 // first commands (`Renderer::send_writes_in`)
@@ -9449,7 +9449,7 @@ impl App {
                 }
                 mark(&mut self.perf, 11);
                 crate::freeze::doing("the frame's work given to the graphics card");
-                let sent = g.queue.submit([enc.finish()]);
+                let sent = render::pieces::submit(&g.queue, enc);
                 // to the headset before the window, which may keep it waiting
                 if let Some(h) = self.headset.as_mut() {
                     h.end();

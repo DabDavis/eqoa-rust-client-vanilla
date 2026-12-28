@@ -252,7 +252,7 @@ impl Ao {
             mode: [s.mode as u32, t.shift, 0, 0],
             levels: t.levels,
         };
-        queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &g.uniforms, 0, bytemuck::bytes_of(&u));
         let pass = |encoder: &mut wgpu::CommandEncoder, into: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, pipeline: &wgpu::RenderPipeline, reads: &wgpu::BindGroup| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ambient occlusion"),

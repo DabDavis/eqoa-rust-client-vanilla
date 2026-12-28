@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-27 · Busy places run faster on a computer
+
+- **Towns, raids and other busy places run faster when you play on a computer**, with nothing looking different. The game
+  now spreads a frame's drawing work over several of your processor's cores; until now one core did nearly all of it. In
+  Freeport's busiest room on our test laptop a frame took about a third less time. How much you gain depends on your
+  computer, and most of it is where your processor, not your graphics card, holds the game back.
+- **Creatures cost less to show**, everywhere.
+- VR gains as much. The web page's and Android's drawing works as before.
+
 ## 2026-12-27 · Web page: a game window behind another keeps its connection
 
 - Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.

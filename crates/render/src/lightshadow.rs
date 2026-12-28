@@ -948,7 +948,10 @@ impl Points {
                 _ => {}
             }
         }
+        let mut before = 0;
         for (k, slot) in st.slots.iter_mut().enumerate() {
+            crate::pieces::cut(encoder, drawn.draws - before);
+            before = drawn.draws;
             let Some(s) = slot else { continue };
             let l = lights[s.j];
             // drawn again from where the light is (on its leash) and as far
@@ -1062,10 +1065,11 @@ impl Points {
                 s.dirty[face] = !here.is_empty();
             }
         }
+        crate::pieces::cut(encoder, drawn.draws - before);
         if drawn.maps > 0 {
-            queue.write_buffer(&self.faces, 0, &faces);
+            crate::pieces::write(queue, &self.faces, 0, &faces);
         }
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
         self.drawn.set(drawn);
     }
 

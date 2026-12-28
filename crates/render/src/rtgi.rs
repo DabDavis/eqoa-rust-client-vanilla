@@ -393,7 +393,7 @@ impl GiGpu {
                 [off[0] + o.x, off[1] + o.y, off[2] + o.z, 1.0]
             }),
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.uniform, 0, bytemuck::bytes_of(&u));
         let t = self.targets.borrow();
         let Some(t) = t.as_ref() else { return };
         let g0 = p.group0.borrow();
