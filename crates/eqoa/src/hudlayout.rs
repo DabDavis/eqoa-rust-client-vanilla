@@ -103,15 +103,17 @@ pub enum Piece {
     /// The mail icon (`mailicon`), at the lowest free spot of the right edge
     /// until placed (`stack_mail`); a click there in play goes through.
     Mail,
+    /// One-Handed Mode's button strip (`onehand`)
+    OneHand,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 29] = [
+pub const PIECES: [Piece; 30] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
     Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
-    Piece::HitRow, Piece::TakenRow, Piece::Mail,
+    Piece::HitRow, Piece::TakenRow, Piece::Mail, Piece::OneHand,
 ];
 const N: usize = PIECES.len();
 
@@ -210,6 +212,7 @@ impl Piece {
             Piece::HitRow => "combat-out",
             Piece::TakenRow => "combat-in",
             Piece::Mail => "mail",
+            Piece::OneHand => "onehand",
         }
     }
 
@@ -245,6 +248,7 @@ impl Piece {
             Piece::HitRow => "Your Hits",
             Piece::TakenRow => "Hits on You",
             Piece::Mail => "Mail",
+            Piece::OneHand => "One-Handed Buttons",
         }
     }
 
@@ -256,6 +260,8 @@ impl Piece {
             Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
+            // the side the hand is on (`onehand::Layout::left`)
+            Piece::OneHand => (if crate::onehand::current().layout.left() { Edge::Start } else { Edge::End }, Edge::Middle),
             Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
             Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Chat4 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
             Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
@@ -972,6 +978,8 @@ pub fn scale(piece: Piece, b: Beyond) -> HudScale {
     let (corner, offset) = anchor(piece, b);
     let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo) && !crate::settings::pc_mode();
     let global = if windowed { 1.0 } else { crate::settings::client().display_ui().hud_scale as f32 / 100.0 };
+    // On-Screen Button Size
+    let global = if piece == Piece::OneHand { global * f32::from(crate::onehand::current().size) / 100.0 } else { global };
     HudScale { origin: [corner[0] + offset[0], corner[1] + offset[1]], factor: global * (f32::from(piece_scale_percent(piece)) / 100.0) }
 }
 
@@ -1891,7 +1899,9 @@ mod tests {
     fn controller_hud_scale_sizes_and_points_at_every_piece() {
         testing_reset();
         crate::settings::testing::reset(false);
-        let legacy = crate::settings::ClientOptions { pc_mode: false, hud_scale: 75, ..Default::default() };
+        // (One-Handed Mode's strip has a size of its own over this one)
+        let onehand = crate::onehand::Settings { size: 100, ..Default::default() };
+        let legacy = crate::settings::ClientOptions { pc_mode: false, hud_scale: 75, onehand, ..Default::default() };
         crate::settings::set_client(legacy);
         let local = [40.0, 20.0];
         for b in [FOUR, WIDE, TALL] {

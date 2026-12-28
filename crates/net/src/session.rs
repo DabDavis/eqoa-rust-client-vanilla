@@ -1402,7 +1402,9 @@ pub const OP_VANILLA_UI: u16 = 0x7EA0;
 /// spells of the player's book, a u32 id and a u8 kind each
 /// ([`Automation::kinds`]). Flag 1 begins the list anew (a long one comes in
 /// parts, a spell learned comes alone); flag 2 says [`OP_VANILLA_UI`]'s
-/// auto-cast bit is there only for a client that cannot read this.
+/// auto-cast bit is there only for a client that cannot read this; flag 4 that
+/// this account's Smart Button (One-Handed Mode) may cast, a press at a time
+/// (without it, it shows the next ability and casts nothing: an older server's).
 pub const OP_AUTOMATION: u16 = 0x7EA4;
 
 /// What [`OP_AUTOMATION`] said.
@@ -1411,6 +1413,8 @@ pub struct Automation {
     pub off: u32,
     /// `OP_VANILLA_UI`'s auto-cast bit is this message's own
     pub splits: bool,
+    /// the Smart Button may cast at a press
+    pub pressed: bool,
     /// each spell's kind, as the server reads what it does; one not here may
     /// not be cast by the client itself
     pub kinds: std::sync::Arc<std::collections::BTreeMap<i64, u8>>,
@@ -4152,7 +4156,7 @@ impl Session {
                     let was = self.automation.take().unwrap_or_default();
                     let mut kinds = if flags & 1 != 0 { Default::default() } else { was.kinds };
                     std::sync::Arc::make_mut(&mut kinds).extend(spells);
-                    self.automation = Some(Automation { off, splits: flags & 2 != 0, kinds });
+                    self.automation = Some(Automation { off, splits: flags & 2 != 0, pressed: flags & 4 != 0, kinds });
                 }
             }
             // the NPCs' roles (at the bug report answer): the spell merchants

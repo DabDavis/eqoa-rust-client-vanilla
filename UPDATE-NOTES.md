@@ -5,6 +5,23 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · One-Handed Mode
+
+- **Play with one hand.** Options > Extended > Accessibility > One-Handed. Pick a layout: Mouse, the left or right side of
+  the keyboard, the number pad, or either half of a controller. Every key can be changed on the Controls page, and
+  Off brings your own keys back just as they were.
+- **Smart Button:** each press uses your next ready ability, and it is outlined on your bar before you press. Choose what
+  it uses in the Action Menu. On Slagbreath it shows your next ability; to have it cast, ask for control assistance
+  under Support.
+- **Go To Target** walks the last few steps to a nearby target you picked, and stops in reach, or at spell range for
+  casters and archers.
+- **Action Menu:** large buttons for everything else, from spells and items to your group, the camera, the map and
+  chat. Chat opens the on-screen keyboard when your layout has no letters.
+- **On-screen buttons** for the main actions, on the side your hand is on. Move them with Move HUD and make them larger on
+  the same page.
+- **Fewer holds:** attack and chat history are a tap on and a tap off, and Steering Lock turns with the mouse with nothing
+  held down.
+
 ## 2026-12-28 · Group Finder
 
 - **New: the Group Finder.** Click the three people at the corner of the minimap, or use Community > Group Finder in the

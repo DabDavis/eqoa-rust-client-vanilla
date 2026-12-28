@@ -1057,6 +1057,7 @@ impl WndOptions {
                 o.compact = s.compact;
                 o.no_damage = s.no_damage;
                 crate::settings::set_client(self.saved_client);
+                crate::settings::drop_one_hand_changes();
                 crate::settings::set_binds(self.saved_binds.clone());
                 if self.spell_bar_scale_edited {
                     crate::hudlayout::set_piece_scale_percent(crate::hudlayout::Piece::SpellBars, self.saved_spell_bar_scale);
@@ -1275,6 +1276,7 @@ impl WndOptions {
                     item if crate::accessibility::Vision::item(item) => {
                         c.vision.change(item, d);
                     }
+                    item if crate::onehand::Settings::item(item) => cues.push(if c.onehand.change(item, d) { 11 } else { 9 }),
                     pc_cursor::SYSTEM..=pc_cursor::ARROW => c.pc_cursor.select(self.item),
                     CURSOR_SIZE => cues.push(if c.pc_cursor.step_size(d) { 11 } else { 9 }),
                     12 => c.lod = !c.lod,
@@ -2902,6 +2904,7 @@ impl WndOptions {
             },
             Note::ColorVision => Some(if self.item == SLOT_HIGHLIGHT { "The chosen slot on the bars" } else { "Auto follows mode or contrast" }.to_string()),
             Note::CustomColors => Some("Editing enables Custom".to_string()),
+            Note::OneHand => Some("Controls page changes its keys".to_string()),
             Note::None => None,
             Note::Language => Some(crate::language::note(crate::settings::language())),
             Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
@@ -3164,6 +3167,15 @@ const CENTER: [i32; 2] = [320, 246];
 /// and shown on the page of the category that lists it (`CATEGORIES`).
 const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (600, "Colorblind Mode"),
+    (crate::onehand::LAYOUT, "One-Handed Mode"),
+    (crate::onehand::BUTTON, "Smart Button"),
+    (crate::onehand::BARS, "Smart Button Uses"),
+    (crate::onehand::HEAL, "Heal Below"),
+    (crate::onehand::ATTACK, "Starts the Attack"),
+    (crate::onehand::REACH, "Go To Target Stops"),
+    (crate::onehand::STRIP, "On-Screen Buttons"),
+    (crate::onehand::SIZE, "On-Screen Button Size"),
+    (crate::onehand::HISTORY, "Chat History Key"),
     (601, "High Contrast"),
     (602, "Con labels"),
     (603, "Combat signs"),
@@ -3900,6 +3912,8 @@ const SLOW_UNFOCUSED: i32 = 82;
 enum Note {
     /// that the language chosen is the next start's (`language::note`)
     Language,
+    /// where a one-handed layout's keys are changed (`onehand`)
+    OneHand,
     ColorVision,
     CustomColors,
     None,
@@ -3995,7 +4009,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 50] = [
+const ALL_CATEGORIES: [Category; 51] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -4085,6 +4099,7 @@ const ALL_CATEGORIES: [Category; 50] = [
     Category { name: "VR (Early Alpha)", items: VR, note: Note::Vr, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
+    Category { name: "One-Handed", items: crate::onehand::ITEMS, note: Note::OneHand, folder: F_ACCESS },
     // Slot Highlight (petition 7366) with the colours, though no mode moves it
     Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608, SLOT_HIGHLIGHT], note: Note::ColorVision, folder: F_ACCESS },
     Category { name: "Name Tags", items: &[646, 647, 648, 649, 650], note: Note::ColorVision, folder: F_ACCESS },
@@ -4474,6 +4489,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
     let on_off = |on: bool| wide(vui.words.get(if on { 551 } else { 552 }, vui.language));
     Some(match item {
         i if crate::accessibility::Vision::item(i) => wide(c.vision.value(i)),
+        i if crate::onehand::Settings::item(i) => wide(&c.onehand.value(i)),
         pc_cursor::SYSTEM..=pc_cursor::ARROW => wide(if item == c.pc_cursor.row() { "Selected" } else { "Select" }),
         CURSOR_SIZE => return None,
         12 => on_off(c.lod),
@@ -8175,6 +8191,7 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let by_name = |n: &str| CATEGORIES.iter().position(|c| c.name == n).unwrap();
         for (page, kind) in [
+            ("One-Handed", Note::OneHand),
             ("Color Vision", Note::ColorVision),
             ("Name Tags", Note::ColorVision),
             ("Custom Con Colors", Note::CustomColors),
@@ -8213,7 +8230,7 @@ mod tests {
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 30 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 31 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

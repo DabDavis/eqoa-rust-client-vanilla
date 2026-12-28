@@ -216,16 +216,18 @@ impl ControlsPage {
         if entry(self.row) == Entry::Defaults {
             let b = crate::settings::binds();
             let pc = crate::binds::pc_shortcuts();
-            let mut d = b.controls_defaults_profile(pc);
+            // a one-handed layout's own set goes back to that layout's
+            let hand = crate::onehand::current().layout;
+            let mut d = if hand.on() { crate::onehand::defaults(hand, &b) } else { b.controls_defaults_profile(pc) };
             // the PC's own all back, `d` is `b`: the rest
-            let shared = pc && d != b;
-            if pc && !shared {
+            let shared = pc && !hand.on() && d != b;
+            if pc && !hand.on() && !shared {
                 d = b.controls_defaults();
             }
             let more = shared && d.controls_defaults() != d;
             let lost = (0..binds::MACROS).filter(|&m| d.macros[m].triggers.len() != b.macros[m].triggers.len()).count();
             crate::settings::set_binds(d);
-            self.note = Some(if more { "PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons.".into() } else if shared { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
+            self.note = Some(if hand.on() { "The layout's keys and buttons are back where they began; macros are kept.".into() } else if more { "PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons.".into() } else if shared { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
             cues.push(13);
             return;
         }

@@ -93,6 +93,55 @@ fn offline_color_vision() {
     assert_eq!(settings::client().vision.value(crate::accessibility::MODE), "Custom");
 }
 
+/// One-Handed Mode: the strip on either side in both interfaces and at the
+/// sizes' ends, what it asks, the Action Menu's pages and the options' pages.
+#[test]
+#[ignore = "manual real-disc offline GPU, One-Handed Mode"]
+fn offline_one_handed() {
+    use crate::onehand::{Layout, Press, Settings};
+    use crate::settings;
+    let (lib, source, out) = offline_assets();
+    settings::testing::reset(false);
+    hudlayout::testing_reset();
+    settings::set_ui_mode(false).unwrap();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    let mut world = World::new(lib, &source, &mut p);
+    let set = |s: Settings| settings::set_client(settings::ClientOptions { onehand: s, ..settings::client() });
+    let mut capture = |p: &mut Play, size: Size, file: &str| {
+        for _ in 0..12 {
+            p.one_hand_frame(glam::Vec3::ZERO);
+            world.frame(p, size);
+        }
+        crate::texpack::write_png(&out.join(file), size.0, size.1, &world.pixels(p, size)).unwrap();
+    };
+    let on = |layout| Settings { layout, ..Default::default() };
+    capture(&mut p, (960, 540), "oh-off.png");
+    for (l, name) in [(Layout::Mouse, "mouse"), (Layout::LeftKeys, "left"), (Layout::RightPad, "rightpad")] {
+        set(on(l));
+        capture(&mut p, (960, 540), &format!("oh-{name}.png"));
+    }
+    set(Settings { size: 200, ..on(Layout::RightKeys) });
+    capture(&mut p, (640, 480), "oh-largest-4x3.png");
+    set(on(Layout::Mouse));
+    p.action_menu();
+    for page in 0..5 {
+        capture(&mut p, (960, 540), &format!("oh-menu{page}.png"));
+        p.one_hand_press(Press::Page(1));
+    }
+    p.action_menu();
+    settings::set_ui_mode(true).unwrap();
+    set(on(Layout::Mouse));
+    capture(&mut p, (1920, 1080), "oh-pc.png");
+    // what it asks, where the server limits it
+    p.session.automation = Some(net::session::Automation { off: 0x3F, splits: true, pressed: true, ..Default::default() });
+    p.one_hand_ask();
+    capture(&mut p, (960, 540), "oh-asks.png");
+    p.session.automation = None;
+    p.open_options();
+    capture(&mut p, (640, 480), "oh-options.png");
+}
+
 // Keep one static world, camera and GPU for every input and timed observation.
 // This also makes the terrain behind each chat pane a stable pixel reference.
 pub(super) struct World {

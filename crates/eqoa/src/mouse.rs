@@ -393,6 +393,8 @@ pub struct Mouse {
     press: Option<Press>,
     /// the left and the right button held
     held: [bool; 2],
+    /// the right button is as if held (`steer_lock`)
+    locked: bool,
     last_click: Option<((f64, f64), Instant)>,
     /// the look since the last frame (pixels of motion)
     look: (f64, f64),
@@ -537,6 +539,13 @@ impl Mouse {
     /// held) undragged. The other button pressed meanwhile makes it no click
     /// (both: a run), and letting go of one of two goes on with the other.
     pub fn button(&mut self, right: bool, down: bool, now: Instant) -> Option<Click> {
+        // the right button itself ends the lock, clicking nothing
+        if self.locked && right {
+            if down {
+                self.release_all();
+            }
+            return None;
+        }
         self.held[right as usize] = down;
         if down {
             match self.press.as_mut() {
@@ -563,6 +572,28 @@ impl Mouse {
         }
         self.last_click = Some(((x, y), now));
         Some(Click::Target(x, y))
+    }
+
+    /// Steering Lock (`onehand`): the mouse steers as with the right button
+    /// held, with nothing held, until this is asked again or whatever lets
+    /// go of a held button (Escape, a window, the focus lost). A left button
+    /// then runs, as both do. True when it is on.
+    pub fn steer_lock(&mut self, now: Instant) -> bool {
+        if self.locked {
+            self.release_all();
+        } else {
+            let _ = self.button(true, true, now);
+            if let Some(p) = self.press.as_mut() {
+                // no click when it ends, and the pointer is taken at once
+                p.dragged = true;
+            }
+            self.locked = true;
+        }
+        self.locked
+    }
+
+    pub fn steer_locked(&self) -> bool {
+        self.locked
     }
 
     /// Both buttons held: the client's run forward.
@@ -654,6 +685,7 @@ impl Mouse {
     /// come), clicking nothing.
     pub fn release_all(&mut self) {
         self.held = [false; 2];
+        self.locked = false;
         self.press = None;
     }
 
@@ -1204,6 +1236,33 @@ pub fn to_segment(p: glam::Vec2, a: glam::Vec2, b: glam::Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steering Lock (`onehand`): the mouse looks and steers with nothing
+    /// held, a click of the right button or asking again ends it, and
+    /// neither clicks on anything. The control: with no lock a move is a move.
+    #[test]
+    fn a_steering_lock_steers_with_nothing_held() {
+        let t0 = Instant::now();
+        let mut m = Mouse::default();
+        m.moved(100.0, 100.0);
+        m.moved(140.0, 90.0);
+        assert_eq!(m.look, (0.0, 0.0));
+        assert!(m.steer_lock(t0));
+        m.moved(170.0, 80.0);
+        assert_eq!(m.look, (30.0, -10.0));
+        assert!(m.steer_locked() && m.dragging());
+        assert_eq!(m.button(true, true, t0 + Duration::from_millis(500)), None);
+        assert!(!m.steer_locked() && !m.dragging());
+        assert_eq!(m.button(true, false, t0 + Duration::from_millis(550)), None, "no right click");
+        assert!(m.steer_lock(t0 + Duration::from_millis(600)));
+        assert!(!m.steer_lock(t0 + Duration::from_millis(700)), "asked again");
+        // whatever lets go of a held button ends it
+        m.steer_lock(t0 + Duration::from_millis(800));
+        m.release_all();
+        assert!(!m.steer_locked());
+        assert_eq!(m.button(true, true, t0 + Duration::from_millis(900)), None);
+        assert_eq!(m.button(true, false, t0 + Duration::from_millis(950)), Some(Click::Right(170.0, 80.0)), "a right click again");
+    }
 
     #[test]
     fn a_still_press_clicks_a_moved_one_drags() {
