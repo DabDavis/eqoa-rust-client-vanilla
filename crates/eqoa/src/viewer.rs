@@ -2224,12 +2224,16 @@ pub fn shot_body() -> u32 {
 /// The walker's controls from the keys `held` (by their default names, the
 /// Controls page's moves undone): W/S forward, A/D strafe, I/J/K/L a right
 /// stick. With `ad_turn` (A/D Keys at Turn, petition 2909, and the mouse not
-/// steering) A and D are J and L, the right stick's push to the side: first
-/// person and the Follow camera turn the body, the orbits swing round.
-pub(crate) fn key_controls(held: impl Fn(&str) -> bool, ad_turn: bool) -> Controls {
+/// steering) A and D are the right stick's push to the side too: first person
+/// and the Follow camera turn the body, the orbits swing round. It is the push
+/// D makes, the one that turns the view to the right: in the orbits the
+/// stick's own push to the right turns it to the left, which J and L keep, and
+/// a player whose D turned left (Live petition 7854) had to turn the Camera
+/// Pitch Axis round, and the mouse with it.
+pub(crate) fn key_controls(held: impl Fn(&str) -> bool, ad_turn: Option<f32>) -> Controls {
     let k = |a: &str, b: &str| held(a) as i32 as f32 - held(b) as i32 as f32;
-    if ad_turn {
-        return Controls { fwd: k("w", "s"), strafe: 0.0, orbit: (k("l", "j") + k("d", "a")).clamp(-1.0, 1.0), pitch: k("k", "i") };
+    if let Some(right) = ad_turn {
+        return Controls { fwd: k("w", "s"), strafe: 0.0, orbit: (k("l", "j") + k("d", "a") * right).clamp(-1.0, 1.0), pitch: k("k", "i") };
     }
     Controls { fwd: k("w", "s"), strafe: k("d", "a"), orbit: k("l", "j"), pitch: k("k", "i") }
 }
@@ -4129,8 +4133,16 @@ impl App {
             let t = self.clock.elapsed().as_millis() as i64;
             return segs.iter().find(|s| t <= s.1).map_or(Controls::default(), |s| s.0);
         }
-        let steering = self.walker.as_ref().is_some_and(|w| self.mouse.steer(w.cam.camera_mode));
-        key_controls(|k| self.held.contains(k), crate::settings::ad_turn() && !steering)
+        let mode = self.walker.as_ref().map(|w| w.cam.camera_mode);
+        let steering = mode.is_some_and(|m| self.mouse.steer(m));
+        // the push D makes: the view's to the right in every camera, whichever
+        // way the Camera Pitch Axis is (`mouse::pad_turn`)
+        let right = (crate::settings::ad_turn() && !steering).then(|| {
+            let looks = crate::freecam::on() || self.play.as_ref().is_some_and(|p| p.aiming());
+            let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
+            crate::mouse::pad_turn(1.0, true, looks, mode.unwrap_or(0), inverted)
+        });
+        key_controls(|k| self.held.contains(k), right)
     }
 
     /// The game's UI sounds asked for outside a window of its own (the
@@ -9958,22 +9970,29 @@ mod tests {
     use super::*;
 
     /// A/D Keys (petition 2909): Strafe, A and D are the left stick's
-    /// sideways push; Turn, they are J and L's right stick (the turn in first
-    /// person and the Follow camera, the swing round in the orbits), W and S
-    /// left as they are; A with L held cancels as J with L does. The control:
-    /// nothing held is still at rest either way.
+    /// sideways push; Turn, they are the right stick's (the turn in first
+    /// person and the Follow camera, the swing round in the orbits) by the push
+    /// that turns the view to the right (Live petition 7854), J and L's or its
+    /// opposite, W and S left as they are; A with L held cancels as J with L
+    /// does. The control: nothing held is still at rest either way.
     #[test]
     fn a_and_d_turn_when_chosen() {
         let held = |keys: &'static [&'static str]| move |k: &str| keys.contains(&k);
-        let strafe = key_controls(held(&["w", "d"]), false);
+        let strafe = key_controls(held(&["w", "d"]), None);
         assert_eq!(strafe.axes(), [0.0, 0.0, 1.0, -1.0], "D strafes right, W forward");
-        let turn = key_controls(held(&["w", "d"]), true);
+        let on = Some(1.0);
+        let turn = key_controls(held(&["w", "d"]), on);
         assert_eq!(turn.axes(), [1.0, 0.0, 0.0, -1.0], "D is L: the right stick right");
-        assert_eq!(turn.axes(), key_controls(held(&["w", "l"]), false).axes());
-        assert_eq!(key_controls(held(&["a"]), true).axes(), key_controls(held(&["j"]), true).axes(), "A is J");
-        assert_eq!(key_controls(held(&["a", "l"]), true).axes(), [0.0; 4], "A against L");
-        assert_eq!(key_controls(held(&["d", "l"]), true).axes()[0], 1.0, "both right: full, not past it");
-        assert_eq!(key_controls(held(&[]), true).axes(), key_controls(held(&[]), false).axes());
+        assert_eq!(turn.axes(), key_controls(held(&["w", "l"]), None).axes());
+        assert_eq!(key_controls(held(&["a"]), on).axes(), key_controls(held(&["j"]), on).axes(), "A is J");
+        assert_eq!(key_controls(held(&["a", "l"]), on).axes(), [0.0; 4], "A against L");
+        assert_eq!(key_controls(held(&["d", "l"]), on).axes()[0], 1.0, "both right: full, not past it");
+        assert_eq!(key_controls(held(&[]), on).axes(), key_controls(held(&[]), None).axes());
+        let orbits = Some(-1.0);
+        assert_eq!(key_controls(held(&["w", "d"]), orbits).axes(), [-1.0, 0.0, 0.0, -1.0], "the orbits': D the other way");
+        assert_eq!(key_controls(held(&["a"]), orbits).axes()[0], 1.0, "and A");
+        assert_eq!(key_controls(held(&["l"]), orbits).axes(), key_controls(held(&["l"]), None).axes(), "L the stick's still");
+        assert_eq!(key_controls(held(&["d", "j"]), orbits).axes()[0], -1.0, "D with J: full, not past it");
     }
 
     #[test]
@@ -10001,7 +10020,7 @@ mod tests {
             };
             let down = dispatch(KeyIn { code: Some(KeyCode::KeyD), ..KeyIn::named("d", true) });
             let mut held = held_name(&down.logical_key).into_iter().collect::<std::collections::HashSet<_>>();
-            assert_eq!(key_controls(|key| held.contains(key), true).orbit, 1.0);
+            assert_eq!(key_controls(|key| held.contains(key), Some(1.0)).orbit, 1.0);
 
             let repeat = dispatch(KeyIn { logical_key: Key::Character("x".into()), repeat: true, code: Some(KeyCode::KeyD), ..KeyIn::named("d", true) });
             assert_eq!(held_name(&repeat.logical_key).as_deref(), Some("d"));
@@ -10010,7 +10029,7 @@ mod tests {
             if let Some(name) = held_name(&up.logical_key) {
                 held.remove(&name);
             }
-            assert_eq!(key_controls(|key| held.contains(key), true).orbit, 0.0);
+            assert_eq!(key_controls(|key| held.contains(key), Some(1.0)).orbit, 0.0);
             assert!(names.is_empty());
         }
     }

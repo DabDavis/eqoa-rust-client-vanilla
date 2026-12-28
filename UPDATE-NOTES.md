@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · D turns right
+
+- **Fixed: with A/D Keys on Turn, D turned the view to the left and A to the right** in the Tether camera, unless you set
+  the Camera Pitch Axis to Inverted, and that turned the mouse round as well. D now turns the view to the right and A to
+  the left in every camera, with either setting. J, L and the controller's stick keep the original game's way.
+
 ## 2026-12-28 · One-Handed Mode
 
 - **Play with one hand.** Options > Extended > Accessibility > One-Handed. Pick a layout: Mouse, the left or right side of

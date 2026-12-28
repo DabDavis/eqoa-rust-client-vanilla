@@ -1984,6 +1984,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// A/D Keys at Turn (`viewer::key_controls`): D held turns the view to the
+    /// right and A to the left, in every camera and with the Camera Pitch Axis
+    /// either way (Live petition 7854). The control: L, the stick's push, turns
+    /// the orbits' view to the left with the axis at Normal.
+    #[test]
+    fn d_turns_the_view_to_the_right() {
+        use crate::controls::Client;
+        use crate::viewer::key_controls;
+        let ahead = |w: &Walker| Vec3::from(w.eye.direction.to_array());
+        for mode in [0, 1, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                let push = crate::mouse::pad_turn(1.0, true, false, mode, inverted);
+                // how far to the right of where it looked the view went
+                let went = |key: &str| -> Option<f32> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    (1..30).for_each(|n| { w.frame_with([0.0; 4], t0 + n * 33, &c, true); });
+                    let was = ahead(&w);
+                    let axes = key_controls(|k| k == key, Some(push)).axes();
+                    (30..40).for_each(|n| { w.frame_with(axes, t0 + n * 33, &c, true); });
+                    Some(ahead(&w).dot(was.cross(Vec3::Y).normalize()))
+                };
+                let Some(d) = went("d") else { return };
+                let a = went("a").unwrap();
+                assert!(d > 0.05 && a < -0.05, "mode {mode}, inverted {inverted}: D {d}, A {a}");
+                let l = went("l").unwrap();
+                let left = matches!(mode, 1 | 3) && !inverted;
+                assert!(if left { l < -0.05 } else { l > 0.05 }, "the control, mode {mode}, inverted {inverted}: L {l}");
+            }
+        }
+    }
+
     /// A controller's stick in a headset (`mouse::pad_turn`) turns the view to the
     /// right pushed right, held or a snap at a time, in every camera and with
     /// the Camera Pitch Axis turned round. The control: the game's own push
