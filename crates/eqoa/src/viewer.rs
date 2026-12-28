@@ -39,6 +39,11 @@ fn hour(start: Instant) -> f32 {
 /// `VIClient::UpdateTimeOfDay` keeps it (`Session::time_of_day`: 0x0013's
 /// clock B on the local timer); else, before the server set it, `hour`'s.
 pub fn game_hour(play: Option<&crate::play::Play>, start: Instant) -> f32 {
+    // night over the New Year's show while the ball drops (`newyear`)
+    crate::newyear::hour(play, clock_hour(play, start))
+}
+
+fn clock_hour(play: Option<&crate::play::Play>, start: Instant) -> f32 {
     // the GM's day-night entry stopped `UpdateTimeOfDay` (`adminplay`)
     if std::env::var_os("EQOA_HOUR").is_none()
         && let Some(h) = play.and_then(|p| p.frozen_hour())
@@ -2309,6 +2314,8 @@ fn image_finish(r: &mut render::Renderer, world: bool) {
         r.wetness = 0.0;
     }
     r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
+    // and a glass of New Year's champagne (`newyear`)
+    r.curve.finish.woozy = if world { crate::newyear::woozy(c.screen_shake) } else { None };
 }
 
 /// What a page's WebGL2 refused of the lighting and the weather since last
@@ -9854,6 +9861,8 @@ impl App {
                 let rig = rig.filter(|_| loading.is_none());
                 if rig.is_some() {
                     g.renderer.curve.finish.set(false, render::finish::GlowLook::Off);
+                    // nor the champagne: a headset's view never sways
+                    g.renderer.curve.finish.woozy = None;
                 }
                 // its Texture Pack Memory: a pack's budget from the next
                 // texture made (`render::packmem`)

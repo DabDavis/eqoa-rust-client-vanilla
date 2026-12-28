@@ -5223,6 +5223,10 @@ impl Play {
         if let Some(d) = self.session.decor.take() {
             crate::decorlights::set(d);
         }
+        // the New Year's show, a firework near, a glass of champagne (`newyear`)
+        for p in std::mem::take(&mut self.session.party) {
+            crate::newyear::take(p);
+        }
         // the pets' dyes (`petdye`): the pets whose dyes changed made again in
         // them (`apply`)
         if let Some(d) = self.session.pet_dyes.take() {
@@ -6091,6 +6095,12 @@ impl Play {
                 crate::say(&format!("arena music: {}", arena.as_deref().unwrap_or("off")));
                 s.arena = arena;
             }
+            // midnight's song at the New Year's show (`newyear`)
+            let party = if self.loading() { None } else { crate::newyear::music(self.player.world) };
+            if party != s.party {
+                crate::say(&format!("new year's song: {}", party.as_deref().unwrap_or("off")));
+                s.party = party;
+            }
             // the Music Player's track in the zone music's place, the next
             // one as it ends (`jukebox`)
             let c = crate::settings::client();
@@ -6890,6 +6900,8 @@ impl Play {
         let ear = crate::lod::ear(&walker.cam, &walker.eye);
         spells.frame(&mut bodies, &casts, if has_self { SELF } else { -1 }, Some(&mut walker.cam.effect), game_ms, &ear, lib, sound);
         self.rumbles.append(&mut spells.rumbles);
+        // the New Year's dragons' breaths, players of their own (`newyear`)
+        crate::newyear::breathe(lib, self.player.world, &ear, game_ms);
     }
 
     /// The projectiles in flight (`Spells::flying`), each drawn as
@@ -15906,11 +15918,14 @@ impl Play {
         // the art the looks and the pets' looks draw, read once
         // (`decorlights::poll_assets`)
         crate::decorlights::poll_assets();
-        if !crate::decorlights::any() {
-            return Vec::new();
+        let mut out = Vec::new();
+        if crate::decorlights::any() {
+            let holders = self.decor_holders();
+            out = crate::decorlights::batches(&holders, self.player.world, eye, ms);
         }
-        let holders = self.decor_holders();
-        crate::decorlights::batches(&holders, self.player.world, eye, ms)
+        // the New Year's ball, its fireworks and its confetti (`newyear`)
+        out.extend(crate::newyear::batches(self.player.world, eye));
+        out
     }
 
     /// The decorations' model bulbs this frame (`decorlights::globes`), drawn
@@ -15982,10 +15997,10 @@ impl Play {
     /// The Strings of Lights' glass this frame (`toys::glass`), unlit.
     pub fn worn_light_glass(&self, walker: &Walker, matrix: [[f32; 4]; 4], ms: i64) -> Vec<render::billboard::Strips> {
         let d = self.worn_lights(walker, matrix);
-        if d.strings.is_empty() {
-            return Vec::new();
-        }
-        crate::toys::glass(&d, ms)
+        let mut out = if d.strings.is_empty() { Vec::new() } else { crate::toys::glass(&d, ms) };
+        // the New Year's ball's crystals and its signs, their own light (`newyear`)
+        out.extend(crate::newyear::panels(self.player.world, walker.eye_position().to_array()));
+        out
     }
 
     /// The creatures drawn a string may hang on (`decorlights::Holder`).

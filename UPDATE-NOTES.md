@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Ready for New Year's Eve
+
+- **New: this build can draw a New Year's party at Muniel's Tea Garden in Freeport.** Nothing shows until a server turns
+  the event on. When it does: a ball comes down its rod at each time zone's midnight, with signs that count down, big
+  fireworks, dragon breath rockets, and confetti from the Party Poppers you use on each other.
+- **Champagne makes the screen sway** for ten seconds a glass. With Screen Shake off, the picture stays still.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
