@@ -1266,6 +1266,18 @@ impl Points {
         draws
     }
 
+    /// The draws `movers` gives a body but the light's own, in their order
+    /// (`bundles`).
+    fn model_cmds<'a>(&'a self, r: &Renderer, m: &'a GpuModel, out: &mut Vec<crate::bundles::Cmd<'a>>) {
+        out.clear();
+        for (indices, range, p, solid) in m.cast_draws(false) {
+            // (a solid one's reads no layer: not one of the model's, whose
+            // texture it would keep)
+            let layer = if !solid { Some(p.bind_group()) } else { out.is_empty().then(|| r.plain_bg.clone()) };
+            out.push(crate::bundles::Cmd { pipeline: if solid { &self.mover_solid } else { &self.mover }, layer, indices, range });
+        }
+    }
+
     /// The movers `here` into a face (its uniform `layer`): a model's opaque
     /// layers of the level it draws, a prop's instances whose boxes `inside`
     /// the face takes (`Member::posed_each`; the rest would draw nothing in
@@ -1275,8 +1287,6 @@ impl Points {
         if here.is_empty() {
             return 0;
         }
-        pass.set_bind_group(0, &r.frame_bg, &[]);
-        pass.set_bind_group(3, &self.face_bgs[layer], &[]);
         // the movers' own pipelines (held on the near plane): what the
         // statics set is not theirs, and theirs is not the statics'; and the
         // player's own body under the personal light (`own`) its own
@@ -1294,7 +1304,34 @@ impl Points {
         *current = None;
         let mut draws = 0;
         let mut layer_bound = false;
-        for m in here {
+        // the bodies whose draws are the last frame's first, each its bundle
+        // (`bundles`), all in one call; then the rest. (Depth alone, the nearest
+        // kept: their order does not show)
+        let mut kept = vec![false; if r.keeps { here.len() } else { 0 }];
+        if r.keeps {
+            let (mut next, mut cmds) = (Vec::new(), Vec::new());
+            for (m, kept) in here.iter().zip(&mut kept) {
+                let Mover::Model(m) = **m else { continue };
+                if own.is_some_and(|at| under_personal(m, at)) {
+                    continue;
+                }
+                self.model_cmds(r, m, &mut cmds);
+                if let Some(b) = crate::bundles::bundle(r.pack.frame(), &r.device, m, crate::bundles::LAMPS + layer as u32, [Some(&r.frame_bg), Some(&self.face_bgs[layer])], &cmds, None, FORMAT) {
+                    next.push(b);
+                    draws += cmds.len() as u32;
+                    *kept = true;
+                }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
+            }
+        }
+        pass.set_bind_group(0, &r.frame_bg, &[]);
+        pass.set_bind_group(3, &self.face_bgs[layer], &[]);
+        for (k, m) in here.iter().enumerate() {
+            if kept.get(k) == Some(&true) {
+                continue;
+            }
             match **m {
                 Mover::Model(m) => {
                     let mine = own.is_some_and(|at| under_personal(m, at));

@@ -1042,6 +1042,9 @@ impl Sun {
             let mut current: Option<bool> = None;
             // some layer bound in group 1 (`encode_model`)
             let mut layer = false;
+            // the bundles to execute next, given to the pass in one call
+            let mut next: Vec<wgpu::RenderBundle> = Vec::new();
+            let mut cmds = Vec::new();
             for item in items {
                 match item {
                     Draw::Group(g) => {
@@ -1052,13 +1055,19 @@ impl Sun {
                         }).collect();
                         if !bundles.is_empty() {
                             runs += bundles.len() as u32;
-                            pass.execute_bundles(bundles);
+                            next.extend(bundles.into_iter().cloned());
+                            pass.execute_bundles(&next);
+                            next.clear();
                             bound = false;
                             current = None;
                             layer = false;
                         }
                         // and its terrains, as far as they reach the cascade
                         if let Some(s) = g.sun.as_ref().filter(|s| !s.chunked.is_empty()) {
+                            if !next.is_empty() {
+                                pass.execute_bundles(&next);
+                                next.clear();
+                            }
                             draws += self.draw_chunks(r, &mut pass, g, &s.chunked, c, cascade);
                             bound = false;
                             current = None;
@@ -1077,6 +1086,23 @@ impl Sun {
                         if m.posed_box().is_some_and(|b| !cascade.reaches_chunk(b) || !cascade.sampled(b)) {
                             continue;
                         }
+                        // its bundle, where its draws are the last frame's
+                        if r.keeps {
+                            self.model_cmds(r, m, &mut cmds);
+                            if cmds.is_empty() {
+                                continue;
+                            }
+                            if let Some(b) = crate::bundles::bundle(r.pack.frame(), &r.device, m, crate::bundles::SUN + c as u32, [Some(&r.frame_bg), Some(&self.cascades[c])], &cmds, None, crate::DEPTH_FORMAT) {
+                                next.push(b);
+                                draws += cmds.len() as u32;
+                                continue;
+                            }
+                            if !next.is_empty() {
+                                pass.execute_bundles(&next);
+                                next.clear();
+                                (bound, layer) = (false, false);
+                            }
+                        }
                         if !bound {
                             pass.set_bind_group(0, &r.frame_bg, &[]);
                             pass.set_bind_group(3, &self.cascades[c], &[]);
@@ -1088,6 +1114,9 @@ impl Sun {
                     // the radial flora casts nothing
                     Draw::Instances(..) => {}
                 }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
             }
             drop(pass);
             crate::pieces::cut(encoder, draws - before);
@@ -1108,6 +1137,21 @@ impl Sun {
         let mut u = ShadowUniform::zeroed();
         u.params = [0.0, FADE_FROM, RANGE, 1.0 / self.size as f32];
         crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
+    }
+
+    /// The draws `encode_model` gives a model drawn into a cascade alone, in
+    /// their order (`bundles`).
+    fn model_cmds<'a>(&'a self, r: &Renderer, m: &'a GpuModel, out: &mut Vec<crate::bundles::Cmd<'a>>) {
+        out.clear();
+        if !Renderer::draws_anything(m) {
+            return;
+        }
+        for (indices, range, p, solid) in m.cast_draws(false) {
+            // (a solid one's reads no layer: not one of the model's, whose
+            // texture it would keep)
+            let layer = if !solid { Some(p.bind_group()) } else { out.is_empty().then(|| r.plain_bg.clone()) };
+            out.push(crate::bundles::Cmd { pipeline: if solid { &self.solid } else { &self.caster }, layer, indices, range });
+        }
     }
 
     /// One model's opaque layers into a cascade (groups 0 and 3 set; the

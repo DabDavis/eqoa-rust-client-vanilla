@@ -19,6 +19,7 @@ extern crate locals;
 pub mod ahead;
 pub mod ao;
 pub mod billboard;
+mod bundles;
 pub mod curve;
 pub mod dropped;
 pub mod fans;
@@ -907,6 +908,8 @@ pub struct GpuModel {
     /// for the box its vertices can reach in it (`posed_box`); none for every
     /// other model.
     pose: Option<std::cell::RefCell<Pose>>,
+    /// Its draws kept as bundles while they stay the same (`bundles`).
+    kept: std::cell::RefCell<Vec<bundles::Kept>>,
 }
 
 /// Where a skinned model's vertices can be as its palette places them: each
@@ -1650,6 +1653,11 @@ pub struct Renderer {
     bc: bool,
     /// One frame's allowance shared by ready and deferred replacement copies.
     upload_budget: standin::UploadBudget,
+    /// Whether the models' draws are kept as bundles (`bundles`), and the device
+    /// they are recorded on.
+    pub(crate) keeps: bool,
+    kept_drawn: std::cell::Cell<u64>,
+    device: wgpu::Device,
     /// The models' writes held to be sent together (`hold_writes`).
     held: std::cell::RefCell<held::Held>,
     model_textures: modeltex::Stream,
@@ -2191,6 +2199,9 @@ impl Renderer {
             upload_budget: Default::default(),
             sweep: Default::default(),
             plain_bg,
+            keeps: cfg!(target_arch = "wasm32") && device_info(device).backend == wgpu::Backend::BrowserWebGpu,
+            kept_drawn: Default::default(),
+            device: device.clone(),
             held: std::cell::RefCell::new(held::Held::of(device)),
             model_textures: Default::default(),
             model_pack_refresh: true,
@@ -2833,6 +2844,7 @@ impl Renderer {
             look,
             gone: Default::default(),
             pose: m.skinned.then(|| std::cell::RefCell::new(Pose::of(&verts, instances))),
+            kept: Default::default(),
         }
     }
 
@@ -3362,6 +3374,14 @@ impl Renderer {
                 h.store(frame, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        // (and what the models keep for passes that no longer draw them)
+        if self.keeps {
+            for item in items {
+                if let Draw::Model(m) = item {
+                    bundles::let_go(m, frame);
+                }
+            }
+        }
         // where the world is seen from, for the zones' textures (`detail`),
         // and how near each layer of the models is drawn, for theirs
         let cos = view.camera.as_ref().and_then(|(proj, _)| detail::widest(proj));
@@ -3665,6 +3685,7 @@ impl Renderer {
         };
         // the draws before this pass began
         let mut from = 0;
+        let mut cmds = Vec::new();
         for deferred in [false, true] {
             if deferred && (ao || copy || gi.is_some() || storm) {
                 drop(pass);
@@ -3707,6 +3728,8 @@ impl Renderer {
             // the pass's state, unset again by each bundle it executes
             let mut bound = false;
             let mut current = usize::MAX;
+            // the bundles to execute next, given to the pass in one call
+            let mut next: Vec<wgpu::RenderBundle> = Vec::new();
             for item in items {
                 // (a long pass goes on in another, over what this one drew,
                 // so that no piece of the frame is long: `pieces`)
@@ -3720,6 +3743,26 @@ impl Renderer {
                     Draw::Model(m) => {
                         if !seen(m) {
                             continue;
+                        }
+                        // its bundle, where its draws are the last frame's
+                        // (one with a shell or trims is drawn as ever)
+                        if self.keeps && m.shell.is_none() && m.trim.is_none() {
+                            self.model_cmds(m, deferred, shade, &mut cmds);
+                            if cmds.is_empty() {
+                                continue;
+                            }
+                            let groups = [Some(shade.group0().unwrap_or(&self.frame_bg)), shade.group3()];
+                            if let Some(b) = bundles::bundle(frame, &self.device, m, bundles::WORLD + deferred as u32, groups, &cmds, Some(self.format), DEPTH_FORMAT) {
+                                next.push(b);
+                                self.kept_drawn.set(self.kept_drawn.get() + 1);
+                                draws += cmds.len() as u32;
+                                continue;
+                            }
+                        }
+                        if !next.is_empty() {
+                            pass.execute_bundles(&next);
+                            next.clear();
+                            bound = false;
                         }
                         if !bound {
                             pass.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
@@ -3761,6 +3804,11 @@ impl Renderer {
                         if !Self::draws_anything(m) || r.is_empty() {
                             continue;
                         }
+                        if !next.is_empty() {
+                            pass.execute_bundles(&next);
+                            next.clear();
+                            bound = false;
+                        }
                         if !bound {
                             pass.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
                             if let Some(bg) = shade.group3() {
@@ -3794,13 +3842,20 @@ impl Renderer {
                                 _ => earlier,
                             };
                             if let Some(b) = &bundles[deferred as usize] {
-                                pass.execute_bundles([b]);
-                                bound = false;
+                                if self.keeps {
+                                    next.push(b.clone());
+                                } else {
+                                    pass.execute_bundles([b]);
+                                    bound = false;
+                                }
                             }
                             draws += r.drawn.1[deferred as usize];
                         }
                     }
                 }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
             }
         }
         self.drawn.set((drawn_models, draws));
@@ -3981,6 +4036,36 @@ impl Renderer {
         for deferred in [false, true] {
             for m in models {
                 self.encode_model(&mut pass, m, deferred, &mut current, 0..m.instance_count, shade);
+            }
+        }
+    }
+
+    /// Whether the models' draws are kept as bundles from now on (`bundles`): so
+    /// in a browser on WebGPU, unless set.
+    pub fn set_keeps(&mut self, on: bool) {
+        self.keeps = on;
+    }
+
+    /// How many kept bundles have been drawn so far.
+    pub fn kept_drawn(&self) -> u64 {
+        self.kept_drawn.get()
+    }
+
+    /// The draws `encode_model` gives a model in one of the two passes, all
+    /// its instances', in their order (`bundles`).
+    fn model_cmds<'a>(&'a self, m: &'a GpuModel, deferred: bool, shade: Shade<'a>, out: &mut Vec<bundles::Cmd<'a>>) {
+        out.clear();
+        for (i, (own, count, passes, lod)) in m.batches.iter().enumerate() {
+            if !passes.first().is_some_and(|p| (p.blend != 0) == deferred) || !level_drawn(*lod, m.level) {
+                continue;
+            }
+            let (indices, range) = match &m.joined {
+                Some((all, at)) => (all, at[i].clone()),
+                None => (own, 0..*count),
+            };
+            for p in passes.iter().take(m.passes_used) {
+                p.stamp_replacement(self.pack.frame());
+                out.push(bundles::Cmd { pipeline: self.pipeline_of(p.blend, m.baked, shade).1, layer: Some(p.bind_group()), indices, range: range.clone() });
             }
         }
     }
