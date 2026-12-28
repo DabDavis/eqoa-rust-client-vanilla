@@ -1311,22 +1311,16 @@ impl Points {
                     pass.set_vertex_buffer(1, m.instances.slice(..));
                     pass.set_vertex_buffer(2, m.statics.slice(..));
                     pass.set_bind_group(2, &m.palette_bg, &[]);
-                    for (indices, count, passes, lod) in &m.batches {
-                        if !passes.first().is_some_and(|p| p.blend == 0) || !crate::level_drawn(*lod, m.level) {
-                            continue;
-                        }
+                    // the own body's fragments are cut: every layer bound
+                    for (indices, range, p, solid) in m.cast_draws(mine) {
                         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
-                            // the own body's fragments are cut: its layer bound
-                            let solid = p.solid() && !mine;
-                            set_pipeline(pass, solid, mine);
-                            if !solid || !layer_bound {
-                                pass.set_bind_group(1, &p.bind_group(), &[]);
-                                layer_bound = true;
-                            }
-                            pass.draw_indexed(0..*count, 0, 0..m.instance_count);
-                            draws += 1;
+                        set_pipeline(pass, solid, mine);
+                        if !solid || !layer_bound {
+                            pass.set_bind_group(1, &p.bind_group(), &[]);
+                            layer_bound = true;
                         }
+                        pass.draw_indexed(range, 0, 0..m.instance_count);
+                        draws += 1;
                     }
                 }
                 Mover::Prop(gr, p) => {
@@ -1600,6 +1594,86 @@ mod tests {
             let differ = every.iter().zip(&bare).filter(|(a, b)| a != b).count();
             assert!(differ > every.len() / 2, "the control: shadows seen in {differ} of {}", every.len());
         }
+    }
+
+    /// A body cast with its solid batches joined (`GpuModel::cast_draws`) is
+    /// the picture of it with every batch cast apart, by the sun and by a
+    /// fire, at each level of detail: batches in no level and in two, one of
+    /// two layers, one cut by its texture's alpha, one blended (casting
+    /// nothing), one of no layer drawn (`passes_used`). The controls: fewer
+    /// draws; the levels differ; with no shadows the picture does.
+    #[test]
+    fn a_body_cast_joined_is_the_same_as_apart() {
+        const SIZE: u32 = 192;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        // the texture 7: clear on its left half
+        let leaf = |id: i32| (id == 7).then(|| esf::Image { width: 8, height: 8, rgba: (0..64).flat_map(|k| [255, 255, 255, if k % 8 < 4 { 0 } else { 255 }]).collect(), alpha: true });
+        let layer = |texture, blend| esf::Layer { flags: 0, texture, wrap: 1, blend, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] };
+        // upright squares side by side, a part each, seen from both sides
+        let mut body = esf::Model::default();
+        for (k, (lod, layers)) in [
+            (Some(1), vec![layer(0, 0)]),
+            (None, vec![layer(0, 0)]),
+            (Some(0), vec![layer(0, 0), layer(0, 0)]),
+            (None, vec![layer(7, 0)]),
+            (Some(0), vec![layer(0, 0)]),
+            (None, vec![layer(0, 1)]),
+            (None, vec![layer(7, 0), layer(0, 0)]),
+            (Some(1), vec![layer(0, 0)]),
+            (None, vec![layer(0, 0)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = k as f32 - 4.5;
+            let base = body.pos.len() as u32;
+            for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                body.pos.push([x + a * 0.8, 0.3 + b * (1.0 + 0.2 * k as f32), 0.0]);
+                body.uv.push([a, b]);
+                body.normal.push([0.0, 0.0, 1.0]);
+                body.color.push([0.0, 0.0, 0.0, 1.0]);
+            }
+            body.batches.push(esf::Batch { material: k as _, layers, indices: [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i).to_vec(), lod });
+        }
+        let none = |_: i32| None;
+        let mut flat = esf::Model { pos: vec![[-12.0, 0.0, -12.0], [-12.0, 0.0, 12.0], [12.0, 0.0, 12.0], [12.0, 0.0, -12.0]], uv: vec![[0.0; 2]; 4], normal: vec![[0.0, 1.0, 0.0]; 4], color: vec![[0.0, 0.0, 0.0, 1.0]; 4], ..Default::default() };
+        flat.batches = vec![esf::Batch { material: 0, layers: vec![layer(0, 0)], indices: vec![0, 1, 2, 0, 2, 3], lod: None }];
+        let eye = Vec3::new(0.0, 14.0, 6.0);
+        let vp = glam::camera::rh::proj::directx::perspective(80f32.to_radians(), 1.0, 0.3, 800.0) * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let fire = lit::PointLight { at: Vec3::new(0.5, 4.0, 5.0), range: 25.0, color: Vec3::new(0.7, 0.3, 0.2), fixed: true, over_bake: false, key: 5 };
+        let shot = |apart: bool, shadows: bool, level: u8, used: usize| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_sun_shadows(&device, shadows);
+            r.set_light_shadows(&device, shadows);
+            let ground = r.upload(&device, &queue, &flat, &[crate::IDENTITY], &none);
+            let mut b = r.upload(&device, &queue, &body, &[crate::IDENTITY], &leaf);
+            (b.level, b.passes_used) = (Some(level), used);
+            if apart {
+                b.joined = None;
+            }
+            let view = View { eye, sun: Vec3::splat(0.35), sun_dir: Vec3::new(0.2, -1.0, -0.9).normalize(), ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lit::Lights::new(&[fire])), ..View::daylight(vp) };
+            let px = crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view, &[Draw::Model(&ground), Draw::Model(&b)], None);
+            (px, b.cast_draws(false).len(), b.cast_draws(true).len())
+        };
+        let mut levels = Vec::new();
+        for level in [0, 1] {
+            for used in [usize::MAX, 1] {
+                let (apart, each, tested) = shot(true, true, level, used);
+                let (joined, few, tested_too) = shot(false, true, level, used);
+                assert!(apart == joined, "level {level}, {used} layers");
+                assert!(few < each && few >= 2, "{few} draws for {each}");
+                assert_eq!(tested, tested_too, "cut fragments: every layer apart still");
+                assert!(shot(false, false, level, used).0 != joined, "the control: shadows seen");
+                levels.push(joined);
+            }
+        }
+        assert!(levels[0] != levels[2], "the control: the levels are two shapes");
     }
 
     /// A terrain's chunk is left out of a face (`statics`, `Member::chunks`)

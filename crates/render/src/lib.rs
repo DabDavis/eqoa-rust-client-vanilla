@@ -839,6 +839,11 @@ pub struct GpuModel {
     /// Each batch's indices and their count, its layer passes and its LOD
     /// level (`esf::Batch::lod`).
     batches: Vec<(wgpu::Buffer, u32, Vec<Pass>, Option<u8>)>,
+    /// Every batch's indices in one buffer, those of a level together, and
+    /// where each batch's are in it: one index buffer to set for a body, and
+    /// its solid batches drawn into a shadow map at once (`cast_draws`). None
+    /// for one batch, or for ground and flora layers.
+    joined: Option<(wgpu::Buffer, Vec<std::ops::Range<u32>>)>,
     /// Bounds of the model itself, before any instance transform.
     pub bounds: (Vec3, Vec3),
     /// Part of the sky: drawn first, through `View::sky_view_proj`, with no
@@ -1083,6 +1088,43 @@ impl GpuModel {
         [&self.vertices, &self.palette, &self.instances, &self.statics]
             .into_iter()
             .chain(self.batches.iter().flat_map(|(indices, _, passes, _)| std::iter::once(indices).chain(passes.iter().map(|p| &p.uniform))))
+            .chain(self.joined.as_ref().map(|(b, _)| b))
+    }
+
+    /// The draws that put the model into a shadow map: its indices, which of
+    /// them, the layer whose alpha is tested and whether it is solid (then
+    /// drawn as depth alone, no layer read: any bound will do). The batches
+    /// of its level whose first layer is opaque, each by its opaque layers;
+    /// but a batch's solid ones once (each writes the same depth), and
+    /// neighbours in `joined` such in one draw. `tested`:
+    /// every layer apart, none taken as solid (its fragments are cut).
+    fn cast_draws(&self, tested: bool) -> Vec<(&wgpu::Buffer, std::ops::Range<u32>, &Pass, bool)> {
+        let mut out: Vec<(&wgpu::Buffer, std::ops::Range<u32>, &Pass, bool)> = Vec::new();
+        let mut runs: Vec<(std::ops::Range<u32>, &Pass)> = Vec::new();
+        for (i, (indices, count, passes, lod)) in self.batches.iter().enumerate() {
+            if !passes.first().is_some_and(|p| p.blend == 0) || !level_drawn(*lod, self.level) {
+                continue;
+            }
+            let opaque = || passes.iter().take(self.passes_used).filter(|p| p.blend == 0);
+            match (self.joined.as_ref().filter(|_| !tested), opaque().find(|p| p.solid())) {
+                (Some((_, at)), Some(p)) => {
+                    runs.push((at[i].clone(), p));
+                    out.extend(opaque().filter(|p| !p.solid()).map(|p| (indices, 0..*count, p, false)));
+                }
+                _ => out.extend(opaque().map(|p| (indices, 0..*count, p, p.solid() && !tested))),
+            }
+        }
+        if let Some((all, _)) = &self.joined {
+            runs.sort_unstable_by_key(|r| r.0.start);
+            let first = out.len();
+            for (r, p) in runs {
+                match out[first..].last_mut() {
+                    Some(last) if last.1.end == r.start => last.1.end = r.end,
+                    _ => out.push((all, r, p, true)),
+                }
+            }
+        }
+        out
     }
 }
 
@@ -2705,6 +2747,20 @@ impl Renderer {
             });
             batches.push((indices, b.indices.len() as u32, passes, b.lod));
         }
+        let joined = (batches.len() > 1 && layer_kind == 0.0).then(|| {
+            let drawn: Vec<&esf::Batch> = m.batches.iter().filter(|b| !b.indices.is_empty()).collect();
+            let mut order: Vec<usize> = (0..drawn.len()).collect();
+            order.sort_by_key(|&i| drawn[i].lod);
+            let mut all: Vec<u32> = Vec::with_capacity(drawn.iter().map(|b| b.indices.len()).sum());
+            let mut at = vec![0..0; drawn.len()];
+            for i in order {
+                let start = all.len() as u32;
+                all.extend_from_slice(&drawn[i].indices);
+                at[i] = start..all.len() as u32;
+            }
+            let buf = device.buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("joined indices"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX });
+            (buf, at)
+        });
         let lo = m.pos.iter().fold(Vec3::splat(f32::MAX), |a, p| a.min(Vec3::from(*p)));
         let hi = m.pos.iter().fold(Vec3::splat(f32::MIN), |a, p| a.max(Vec3::from(*p)));
         let instance_buf = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2727,6 +2783,7 @@ impl Renderer {
             statics,
             instance_count: instances.len() as u32,
             batches,
+            joined,
             bounds: (lo, hi),
             sky: false,
             visible: true,
@@ -3911,12 +3968,23 @@ impl Renderer {
         e.set_vertex_buffer(1, Some(m.instances.slice(..)));
         e.set_vertex_buffer(2, Some(m.statics.slice(..)));
         e.set_bind_group(2, Some(&m.palette_bg), &[]);
+        // every batch's indices in one buffer (`GpuModel::joined`), set once
+        let joined = m.joined.as_ref();
+        if let Some((all, _)) = joined {
+            e.set_index_buffer(all.slice(..), wgpu::IndexFormat::Uint32);
+        }
         let mut draws = 0;
-        for (indices, count, passes, lod) in &m.batches {
+        for (i, (indices, count, passes, lod)) in m.batches.iter().enumerate() {
             if !in_pass(passes, *lod) {
                 continue;
             }
-            e.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            let at = match joined {
+                Some((_, at)) => at[i].clone(),
+                None => {
+                    e.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    0..*count
+                }
+            };
             for p in passes.iter().take(m.passes_used) {
                 let (key, pipeline) = self.pipeline_of(p.blend, m.baked, shade);
                 if key != *current {
@@ -3925,7 +3993,7 @@ impl Renderer {
                 }
                 p.stamp_replacement(self.pack.frame());
                 e.bind_layer(&p.bind_group());
-                e.draw_indexed(0..*count, 0, range.clone());
+                e.draw_indexed(at.clone(), 0, range.clone());
                 draws += 1;
             }
         }

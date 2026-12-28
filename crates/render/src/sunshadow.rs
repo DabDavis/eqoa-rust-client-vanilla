@@ -1136,8 +1136,8 @@ impl Sun {
         if !Renderer::draws_anything(m) {
             return 0;
         }
-        let cast = |passes: &[crate::Pass], lod: Option<u8>| passes.first().is_some_and(|p| p.blend == 0) && crate::level_drawn(lod, m.level);
-        if !m.batches.iter().any(|(_, _, passes, lod)| cast(passes, *lod)) {
+        let casts = m.cast_draws(false);
+        if casts.is_empty() {
             return 0;
         }
         pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -1145,24 +1145,18 @@ impl Sun {
         pass.set_vertex_buffer(2, m.statics.slice(..));
         pass.set_bind_group(2, &m.palette_bg, &[]);
         let mut draws = 0;
-        for (indices, count, passes, lod) in &m.batches {
-            if !cast(passes, *lod) {
-                continue;
-            }
+        for (indices, range, p, solid) in casts {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
-                let solid = p.solid();
-                if *current != Some(solid) {
-                    pass.set_pipeline(if solid { &self.solid } else { &self.caster });
-                    *current = Some(solid);
-                }
-                if !solid || !*layer {
-                    pass.set_bind_group(1, &p.bind_group(), &[]);
-                    *layer = true;
-                }
-                pass.draw_indexed(0..*count, 0, 0..m.instance_count);
-                draws += 1;
+            if *current != Some(solid) {
+                pass.set_pipeline(if solid { &self.solid } else { &self.caster });
+                *current = Some(solid);
             }
+            if !solid || !*layer {
+                pass.set_bind_group(1, &p.bind_group(), &[]);
+                *layer = true;
+            }
+            pass.draw_indexed(range, 0, 0..m.instance_count);
+            draws += 1;
         }
         draws
     }
