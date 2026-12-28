@@ -243,7 +243,9 @@ impl Weather {
     pub fn set_regional(&mut self, server: Option<crate::weather_zones::Sample>, now_ms: i64) {
         let s = server.or_else(|| self.preview.map(|p| p.sample(now_ms))).unwrap_or_default();
         self.drawn = match self.drawn_at {
-            Some(t) => crate::weather_zones::hold(&self.drawn, &s, ((now_ms - t).max(0) as f32 / 1000.0).min(1.0)),
+            // (Advanced Weather's sky clears more slowly than the game's, as
+            // what its storm left on the ground goes slowly: `tempest`)
+            Some(t) => crate::weather_zones::hold(&self.drawn, &s, ((now_ms - t).max(0) as f32 / 1000.0).min(1.0) * if crate::tempest::on() { crate::tempest::clearing(self.drawn.intensity()) } else { 1.0 }),
             None => s,
         };
         self.drawn_at = Some(now_ms);
@@ -799,7 +801,7 @@ mod tests {
     #[test]
     fn the_puddles_drain_and_the_mist_goes_with_them() {
         let _o = crate::tempest::tests::Options::set(1, 100);
-        for (what, rain, secs, least, most) in [("a storm", 1.0, 40, 74.0, 78.0), ("a light rain", 0.15, 60, 30.0, 34.0), ("a short storm", 1.0, 10, 35.0, 40.0), ("a shower", 1.0, 5, 20.0, 25.0)] {
+        for (what, rain, secs, least, most) in [("a storm", 1.0, 40, 74.0, 78.0), ("a light rain", 0.15, 60, 30.0, 34.0), ("a short storm", 1.0, 10, 45.0, 49.0), ("a shower", 1.0, 5, 35.0, 40.0)] {
             for fps in [30, 165] {
                 let mut world = crate::tempest::tests::world(Some(40.0));
                 let mut w = Weather::new(&mut Library::new(), 0);
@@ -821,6 +823,38 @@ mod tests {
                 eprintln!("{what} at {fps}: puddles {pools:.1} s, mist {mist:.1} s");
                 assert!((least..most).contains(&pools), "{what} at {fps}: puddles {pools} s");
                 assert!(mist <= pools + 0.1, "{what} at {fps}: mist {mist} s, puddles {pools} s");
+            }
+        }
+    }
+
+    /// A heavy storm a server ends at once is still a storm for 8 seconds, the
+    /// slower the thinner, and what it left on the ground is there after.
+    /// The control, the option off: the game's own 2 seconds.
+    #[test]
+    fn a_storm_that_ends_clears_slowly() {
+        for (level, secs) in [(1, 8.0f32), (0, 2.0)] {
+            let _o = crate::tempest::tests::Options::set(level, 100);
+            for fps in [30, 165] {
+                let mut world = crate::tempest::tests::world(Some(40.0));
+                let mut w = Weather::new(&mut Library::new(), 0);
+                let mut now = 0;
+                blow(&mut w, &mut world, &mut now, fps, 30, 1.0, 0.0, |_, _| ());
+                let (mut last, mut over) = (1.0f32, 0.0f32);
+                blow(&mut w, &mut world, &mut now, fps, 12, 0.0, 0.0, |w, t| {
+                    let rain = w.regional.rain;
+                    // (heavy, a quarter of it a second at the most; the last of it a twentieth)
+                    let most = if level > 0 { 0.2 * (0.25 + last) } else { 0.5 };
+                    assert!(last - rain <= (1.0 / fps as f32 + 0.0011) * most + 1e-4, "{fps}: {last} to {rain} in a frame");
+                    if rain > 0.0 {
+                        over = t;
+                    }
+                    last = rain;
+                });
+                assert!((over - secs).abs() < 0.25, "level {level} at {fps}: the rain over after {over} s");
+                if level > 0 {
+                    let s = w.tempest.storm(&render::View::daylight(glam::Mat4::IDENTITY)).expect("the ground still wet");
+                    assert!(s.pools > 0.5 && s.wet > 0.3 && s.rain == 0.0, "{s:?}");
+                }
             }
         }
     }

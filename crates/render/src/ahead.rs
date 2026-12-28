@@ -1,5 +1,5 @@
-//! Dynamic Lighting's, the shadows' and Improved Water's drawing programs
-//! (their pipelines), compiled before a frame needs them, on a thread of
+//! Dynamic Lighting's, the shadows', Improved Water's and Advanced Weather's
+//! drawing programs (their pipelines), compiled before a frame needs them, on a thread of
 //! their own.
 //!
 //! A driver compiles a pipeline the first time it sees it, and these are the
@@ -44,6 +44,8 @@ pub struct Want {
     pub reflect: bool,
     /// Improved Water.
     pub water: bool,
+    /// Advanced Weather, through whichever sun there is.
+    pub storm: bool,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // a page makes none ahead
@@ -53,7 +55,7 @@ impl Want {
     fn drawn(self) -> Want {
         let sun = self.lit && self.sun;
         let traced = sun && self.traced;
-        Want { lit: self.lit, sun, points: self.lit && self.points, traced, gi: self.gi.filter(|_| traced), reflect: traced && self.water && self.reflect, water: self.water }
+        Want { lit: self.lit, sun, points: self.lit && self.points, traced, gi: self.gi.filter(|_| traced), reflect: traced && self.water && self.reflect, water: self.water, storm: self.storm }
     }
 
     /// Whether what was made for it holds every program `o` takes (`drawn`,
@@ -67,6 +69,8 @@ impl Want {
         };
         (!o.lit || self.lit)
             && (!o.water || self.water)
+            // (its light is the sun's: none, the maps' or the rays')
+            && (!o.storm || self.storm && (!o.sun || self.sun && self.traced == o.traced))
             && (!o.sun || self.sun && self.traced == o.traced && gi && self.reflect == o.reflect)
             && (!o.points || o.traced || self.points && !self.traced)
     }
@@ -106,7 +110,7 @@ impl crate::Renderer {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::Want;
-    use crate::{lightshadow, lit, pipecache, sunshadow, water};
+    use crate::{lightshadow, lit, pipecache, sunshadow, tempest, water};
     use std::cell::Cell;
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -188,7 +192,7 @@ mod native {
         /// (`pipecache::keeps`): the frame makes them then.
         pub fn programs_ready(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, want: Want) -> bool {
             let want = want.drawn();
-            if !want.lit && !want.water || !pipecache::keeps(device) {
+            if !want.lit && !want.water && !want.storm || !pipecache::keeps(device) {
                 return true;
             }
             if let Some(j) = self.ahead.job.take_if(|j| j.over.load(Ordering::Acquire)) {
@@ -253,6 +257,9 @@ mod native {
                 }
             }
         }
+        if want.storm && on() {
+            tempest::Tempest::new(p.format).make(device, &p.queue, layouts, sun.as_ref());
+        }
         let whole = on();
         let mut refused = None;
         for s in scopes.into_iter().rev() {
@@ -263,7 +270,7 @@ mod native {
             }
         }
         eprintln!(
-            "graphics: the lighting's and the water's drawing programs {} ahead of their use ({:.0?}){}",
+            "graphics: the lighting's, the water's and the storms' drawing programs {} ahead of their use ({:.0?}){}",
             if whole { "compiled" } else { "left" },
             began.elapsed(),
             refused.as_ref().map(|e| format!(", refused: {e}")).unwrap_or_default()

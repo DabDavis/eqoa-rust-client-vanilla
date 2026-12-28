@@ -9284,8 +9284,10 @@ impl App {
                     let ready = g.renderer.programs_ready(
                         &g.device,
                         &g.queue,
-                        render::ahead::Want { lit: dynamic, sun: sun_shadows, points: light_shadows, traced: ray_tracing && g.renderer.ray_traceable(), gi: traced, reflect, water },
+                        render::ahead::Want { lit: dynamic, sun: sun_shadows, points: light_shadows, traced: ray_tracing && g.renderer.ray_traceable(), gi: traced, reflect, water, storm: crate::tempest::asked() && !crate::vr::on() },
                     );
+                    // Advanced Weather's too: the game's own weather until then
+                    g.renderer.tempest.programs = ready;
                     if ready
                         && (g.renderer.dynamic_lighting() != dynamic
                             || g.renderer.sun_shadows() != sun_shadows
@@ -9867,13 +9869,13 @@ impl App {
                 // the curve's texture (`render::fog16`)
                 // (and Advanced Weather's ground: the storm set first; its
                 // passes made under the loading screen)
-                if crate::tempest::on() {
+                if crate::tempest::on() && g.renderer.tempest.programs {
                     g.renderer.warm_tempest(&g.device, &g.queue);
                     say_refusals(&mut g.renderer);
                 }
-                // refused, or drawn for two eyes, which its passes are not
-                // made for: the game's own weather
-                crate::tempest::set_refused(g.renderer.tempest_refused() || rig.is_some());
+                // refused, not compiled yet, or drawn for two eyes, which its
+                // passes are not made for: the game's own weather
+                crate::tempest::set_refused(g.renderer.tempest_refused() || !g.renderer.tempest.programs || rig.is_some());
                 storm_to(&mut g.renderer, self.weather.as_mut().filter(|_| loading.is_none()), &view);
                 if loading.is_none() && rig.is_none() {
                     g.renderer.read_frame_through(&f.color);
@@ -10384,7 +10386,7 @@ fn programs_wanted(r: &Renderer, device: &render::wgpu::Device) -> render::ahead
     let apple = shadows_refused(i.backend, &i.name);
     let (sun, points, vr) = (c.sun_shadows && !apple, c.light_shadows && !apple, crate::vr::on());
     let traced = crate::vr::traces(c.ray_tracing, sun || points, r.ray_traceable()) && !apple && r.ray_traceable();
-    render::ahead::Want { lit: c.dynamic_lighting, sun, points, traced, gi: traced_gi().filter(|_| traced && !vr), reflect: traced_reflect() && traced && !vr, water: c.improved_water && !vr }
+    render::ahead::Want { lit: c.dynamic_lighting, sun, points, traced, gi: traced_gi().filter(|_| traced && !vr), reflect: traced_reflect() && traced && !vr, water: c.improved_water && !vr, storm: crate::tempest::asked() && !vr }
 }
 
 /// Whether the player was told `shadows_refused` (once a run).

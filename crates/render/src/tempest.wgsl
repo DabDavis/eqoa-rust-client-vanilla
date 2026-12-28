@@ -58,8 +58,8 @@ struct Tempest {
 @group(0) @binding(6) var air: texture_2d<f32>;
 @group(0) @binding(7) var grain: texture_2d<f32>;
 @group(0) @binding(8) var again: sampler;
-@group(0) @binding(9) var movers: texture_2d<f32>;
-@group(0) @binding(10) var ripples: texture_2d<f32>;
+@group(0) @binding(9) var ripples: texture_2d<f32>;
+@group(0) @binding(10) var even: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -354,9 +354,13 @@ fn mirror_on_frame(at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
 @fragment
 fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
+    // the opaque half of the frame; a body's alpha is 0 (`Tempest::mask`)
+    let scene_there = textureLoad(scene, p, 0);
+    let was = scene_there.rgb;
+    let as_it_was = vec4<f32>(was, 1.0);
     let d = depth_at(p);
     if (d >= 1.0) {
-        discard;
+        return as_it_was;
     }
     let z = before_camera(d);
     let way = ray(vec2<f32>(p) + 0.5);
@@ -364,12 +368,12 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at);
     let clear_of_fog = fog_left_at(z, far);
     if (clear_of_fog <= 0.0 || far > 400.0) {
-        discard;
+        return as_it_was;
     }
     let n = facing(p, at, way, d);
     let up = smoothstep(0.35, 0.85, n.y);
     if (up <= 0.0) {
-        discard;
+        return as_it_was;
     }
     // the map's cells are as wide as a stride: their edges broken up, and a
     // wall's foot not bare for a cell's width
@@ -379,13 +383,12 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let open = smoothstep(0.05, 0.6, sky.x) * (1.0 - smoothstep(300.0, 400.0, far));
     // a body, or a thing of its own (`Tempest::mask`): it gets wet, and is no
     // ground for a pool or for snow to lie on
-    let mover = textureLoad(movers, p, 0).r > 0.5;
+    let mover = scene_there.a < 0.5;
     if (open <= 0.01) {
-        discard;
+        return as_it_was;
     }
     // what stands over the ground there (a head, a branch) takes less
     let lying = 1.0 - 0.75 * smoothstep(0.7, 1.3, sky.y);
-    let was = textureLoad(scene, p, 0).rgb;
     let v = -at / far;
     var rgb = was;
 
@@ -429,6 +432,9 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         var glint = vec3<f32>(0.0);
         let tight = mix(22.0, 260.0, pool);
         let strong = mix(0.22 * wet, 1.3, pool);
+        let upon = dot(m, v);
+        // (0.01 by the power `tight`)
+        let least = exp2(-6.6438562 / tight);
         for (var j = 0u; j < u32(u.ambient.w); j++) {
             let lamp = u.lamps[j * 2u];
             let l = lamp.xyz - at;
@@ -437,13 +443,15 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let reach = lamp.w * 1.8;
             let l2 = dot(l, l);
             if (l2 < reach * reach && l2 > 1e-6) {
-                let ld = sqrt(l2);
-                let h = normalize(l / ld + v);
-                // (less than 0.8 is nothing by the 22nd power)
-                let turned = dot(m, h);
-                if (turned < 0.8) {
+                // how near the slope is to half way between the lamp and the
+                // eye, by the angles alone; farther off it is nothing by
+                // that power
+                let near = inverseSqrt(l2);
+                let turned = (dot(m, l) * near + upon) * inverseSqrt(max(2.0 + 2.0 * dot(l, v) * near, 1e-6));
+                if (turned < least) {
                     continue;
                 }
+                let ld = l2 * near;
                 let s = pow(turned, tight);
                 if (s > 0.01) {
                     glint += u.lamps[j * 2u + 1u].rgb * s * strong * (1.0 - ld / reach) * lamp_seen(at + n * 0.05, l / ld, ld, j);
@@ -557,8 +565,7 @@ fn clouds(dir: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(rgb, cover * min(u.wind.w * 1.4, 1.0) * smoothstep(0.015, 0.12, dir.y));
 }
 
-@fragment
-fn fs_air(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn air_at(pos: vec4<f32>) -> vec4<f32> {
     let at_full = pos.xy * u.size.xy / u.size.zw;
     let p = vec2<i32>(at_full);
     let d = depth_at(p);
@@ -652,6 +659,43 @@ fn fs_air(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(sum, left);
 }
 
+// The air alone, where a device draws into no half floats (WebGL2).
+@fragment
+fn fs_air(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return air_at(pos);
+}
+
+// One over how far before the camera the small size's pixel `p` looks: over a
+// plane it goes evenly from pixel to pixel.
+fn nearness(p: vec2<f32>) -> f32 {
+    let at = clamp(p, vec2<f32>(0.0), u.size.zw - 1.0);
+    let d = textureSampleLevel(depth, nearest, (at + 0.5) / u.size.zw, 0.0).r;
+    return min(d, 0.9999) * u.air_eye.y + u.air_eye.w;
+}
+
+// How far the two pixels `way` from `p` are from even with it.
+fn off(p: vec2<f32>, way: vec2<f32>, c: f32) -> f32 {
+    return abs(nearness(p + way) + nearness(p - way) - 2.0 * c);
+}
+
+struct Air {
+    @location(0) air: vec4<f32>,
+    // `nearness`, and 1 where the pixels round it are not one even surface
+    @location(1) even: vec2<f32>,
+};
+
+@fragment
+fn fs_air_even(@builtin(position) pos: vec4<f32>) -> Air {
+    let p = floor(pos.xy);
+    let c = nearness(p);
+    var bend = 0.0;
+    bend = max(bend, off(p, vec2<f32>(1.0, 0.0), c));
+    bend = max(bend, off(p, vec2<f32>(0.0, 1.0), c));
+    bend = max(bend, off(p, vec2<f32>(1.0, 1.0), c));
+    bend = max(bend, off(p, vec2<f32>(1.0, -1.0), c));
+    return Air(air_at(pos), vec2<f32>(c, select(0.0, 1.0, bend > c * 0.04)));
+}
+
 // How bright the bolt makes the pixel at `at`.
 fn bolt_light(at: vec2<f32>) -> f32 {
     var most = 0.0;
@@ -673,10 +717,7 @@ fn bolt_light(at: vec2<f32>) -> f32 {
 // The air over the frame: from nine of the small size's pixels, near in place
 // and in depth, as the march's start is spread over just such a square (four
 // leave a weave on what stands in the haze).
-@fragment
-fn fs_lay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = depth_at(vec2<i32>(pos.xy));
-    let mine = before_camera(min(d, 0.9999));
+fn air_near(pos: vec4<f32>, mine: f32) -> vec4<f32> {
     let g = pos.xy * u.size.zw / u.size.xy - 0.5;
     let i = round(g);
     let most = u.size.zw - 1.0;
@@ -699,7 +740,46 @@ fn fs_lay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             weight += w;
         }
     }
-    var a = sum / weight;
+    return sum / weight;
+}
+
+@fragment
+fn fs_lay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = depth_at(vec2<i32>(pos.xy));
+    let mine = before_camera(min(d, 0.9999));
+    return laid(pos, d, mine, air_near(pos, mine));
+}
+
+// The same where most of a frame is even surfaces and sky (`fs_air_even`):
+// there the nine are as far off as the pixel, and four reads between them
+// give their sum.
+@fragment
+fn fs_lay_even(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = depth_at(vec2<i32>(pos.xy));
+    let mine = before_camera(min(d, 0.9999));
+    let g = pos.xy * u.size.zw / u.size.xy;
+    let one = 1.0 / u.size.zw;
+    let here = textureSampleLevel(even, smooth_s, g * one, 0.0).xy;
+    // (and the pixel on that surface: no pole or leaf before it)
+    if (here.y > 0.0 || abs(here.x * mine - 1.0) > 0.04) {
+        return laid(pos, d, mine, air_near(pos, mine));
+    }
+    let i = floor(g) + 0.5;
+    let f = g - i;
+    let before = exp((f + 1.0) * (f + 1.0) * -0.55);
+    let at = exp(f * f * -0.55);
+    let after = exp((f - 1.0) * (f - 1.0) * -0.55);
+    let two = before + at;
+    let a = (i - before / two) * one;
+    let b = (i + 1.0) * one;
+    let sum = (textureSampleLevel(air, smooth_s, a, 0.0) * two.x + textureSampleLevel(air, smooth_s, vec2<f32>(b.x, a.y), 0.0) * after.x) * two.y
+        + (textureSampleLevel(air, smooth_s, vec2<f32>(a.x, b.y), 0.0) * two.x + textureSampleLevel(air, smooth_s, b, 0.0) * after.x) * after.y;
+    return laid(pos, d, mine, sum / ((two.x + after.x) * (two.y + after.y)));
+}
+
+// `air` with what stands in it: the bolt and the rainbow.
+fn laid(pos: vec4<f32>, d: f32, mine: f32, there: vec4<f32>) -> vec4<f32> {
+    var a = there;
     if (u.bolt_at.w > 0.0) {
         let far = length(u.bolt_at.xyz);
         if (d >= 1.0 || mine > far) {
