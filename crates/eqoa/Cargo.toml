@@ -115,7 +115,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverIn
 # versions and features wgpu already brings.
 ash = "=0.38.0"
 openxr = { version = "=0.23.0", default-features = false }
-windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_Security", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole"] }
 
 # The browser build (`web/build.sh`): the page hands over the player's disc
 # image and the login; sockets go through a WebSocket relay; wgpu falls back

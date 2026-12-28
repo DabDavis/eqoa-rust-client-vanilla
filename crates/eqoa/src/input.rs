@@ -596,9 +596,10 @@ impl Script {
 }
 
 /// The scripts that press the game's keys in a run of the client's own.
-const SCRIPTS: [&str; 20] = [
+const SCRIPTS: [&str; 21] = [
     "EQOA_PAD",
     "EQOA_VR_HANDS",
+    "EQOA_VOICE",
     "EQOA_KEYS",
     "EQOA_PLAY_KEYS",
     "EQOA_MOUSE",

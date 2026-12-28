@@ -13555,6 +13555,12 @@ impl Play {
         self.add_chat(if crate::settings::quest_helper() { HELPER_ON } else { HELPER_OFF }.into(), [1.0; 4]);
     }
 
+    /// The headset's own lines (`viewer::App::vr_frame`): View Lock's and
+    /// Voice Commands', to the player alone.
+    pub fn vr_line(&mut self, text: String) {
+        self.add_chat(text, [1.0; 4]);
+    }
+
     /// The quest marks for the map and the minimap now (`quest_marks_of`).
     fn quest_marks(&self, now: u32) -> Option<&[net::session::QuestMark]> {
         quest_marks_of(&self.session, &self.guide, self.guide_on(now))

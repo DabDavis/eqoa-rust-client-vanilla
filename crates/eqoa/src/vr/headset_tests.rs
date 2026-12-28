@@ -97,7 +97,7 @@ fn the_headsets_eyes_make_the_rig() {
     let at = Vec3::new(120.0, 7.0, -35.0);
     let game = |aspect: f32| (crate::walker::projection(aspect), glam::camera::rh::view::look_to_mat4(at, Vec3::NEG_Z, Vec3::Y));
     let off = |eyes: [Eye; 2]| {
-        let rig = super::super::rig(true, Some(eyes), game, 1.5, at).unwrap();
+        let rig = super::super::rig(true, Some(eyes), game, 1.5, at, false).unwrap();
         let mut worst = 0f32;
         for k in 0..2 {
             let c = rig.camera(k);
@@ -117,7 +117,7 @@ fn the_headsets_eyes_make_the_rig() {
         assert!(off(wrong) > 0.02, "the control, {what}: {}", off(wrong));
     }
     // in the headset with no world to show: flat, never the window's pair
-    assert!(super::super::rig(true, None, game, 1.5, at).is_none());
+    assert!(super::super::rig(true, None, game, 1.5, at, false).is_none());
 }
 
 /// Every frame begun is ended, whatever way the game's frame went. The
@@ -400,6 +400,67 @@ fn a_recentre_makes_where_the_head_is_the_seat_on(gpu: Gpu) {
         assert!(panel.abs_diff_eq(at + level * Vec3::new(0.0, -0.15, -2.0), 1e-4) && panel != first, "{panel}");
         assert!(faces.dot(level).abs() > 0.99999, "level, facing the seat: {faces}");
     }
+    drop(h);
+    fake::check_debug_layer(&gpu);
+}
+
+/// View Lock: however the head turns, tilts and moves, the eyes, the panel and
+/// the hand stay as they were to it, and the runtime is given both layers in
+/// the head's own space, so that it turns neither back. Off again, where the
+/// player then looks is ahead. The controls: before it and after it the same
+/// move is seen, and the layers are the room's.
+#[test]
+fn view_lock_holds_the_picture_to_the_head() {
+    on_each_api(view_lock_holds_the_picture_to_the_head_on);
+}
+
+fn view_lock_holds_the_picture_to_the_head_on(gpu: Gpu) {
+    let mut h = open(&gpu);
+    let p = Panel::new(&gpu.device, xr::EYE_FORMAT);
+    h.poll();
+    let frame = |h: &mut Headset| {
+        h.begin();
+        let eyes = h.eyes().unwrap();
+        let hand = h.hands().hand[1].aim.unwrap();
+        draw_with_panel(&gpu, h, &p, [0.2, 0.2, 0.0, 0.4]);
+        h.end();
+        let layers = fake::last_frame();
+        let [Layer::World { poses, .. }, Layer::Panel { pose, .. }] = &layers[..] else { panic!("{layers:?}") };
+        let place = |p: &openxr::sys::Posef| Vec3::new(p.position.x, p.position.y, p.position.z);
+        (eyes, hand, place(&poses[0]), place(pose), mock(|m| m.spaces.clone()))
+    };
+    let lying = (Vec3::new(0.3, -0.9, 0.4), Quat::from_rotation_y(0.8) * Quat::from_rotation_x(1.4) * Quat::from_rotation_z(0.3));
+    let sitting = mock(|m| m.head);
+    // the hand moves with the body
+    let put = |(at, turn): (Vec3, Quat)| mock(|m| {
+        m.head = (at, turn);
+        m.aims[1] = (at + turn * Vec3::new(0.2, -0.3, -0.3), turn);
+    });
+    put(sitting);
+    let before = frame(&mut h);
+    assert_eq!(before.4, [fake::SEAT; 2]);
+    h.lock(true);
+    let first = frame(&mut h);
+    assert_eq!(first.4, [fake::HEAD; 2], "both held to the head");
+    for (k, x) in [(0, -0.5), (1, 0.5)] {
+        assert!(first.0[k].offset.abs_diff_eq(Vec3::new(x * fake::EYE_GAP, 0.0, 0.0), 1e-5) && first.0[k].turn.abs_diff_eq(Quat::IDENTITY, 1e-5), "{:?}", first.0[k]);
+    }
+    assert!(first.3.abs_diff_eq(panel::middle(), 1e-5), "straight ahead of the eyes: {}", first.3);
+    put(lying);
+    let second = frame(&mut h);
+    for k in 0..2 {
+        assert!(second.0[k].offset.abs_diff_eq(first.0[k].offset, 1e-5) && second.0[k].turn.abs_diff_eq(first.0[k].turn, 1e-4), "nothing moved: {:?}", second.0[k]);
+    }
+    assert!(second.2.abs_diff_eq(first.2, 1e-5) && second.3.abs_diff_eq(first.3, 1e-5) && second.1.0.abs_diff_eq(first.1.0, 1e-4), "{second:?}");
+    h.lock(false);
+    let after = frame(&mut h);
+    assert_eq!(after.4, [fake::SEAT; 2]);
+    let middle = (after.0[0].offset + after.0[1].offset) / 2.0;
+    let ahead = after.0[0].turn * Vec3::NEG_Z;
+    assert!(middle.length() < 1e-4 && ahead.x.abs() < 1e-3 && ahead.y > 0.5, "made ahead where they are, still looking up: {middle} {ahead}");
+    put(sitting);
+    let control = frame(&mut h);
+    assert!((control.0[0].offset - after.0[0].offset).length() > 0.3, "the control: moved, and seen");
     drop(h);
     fake::check_debug_layer(&gpu);
 }

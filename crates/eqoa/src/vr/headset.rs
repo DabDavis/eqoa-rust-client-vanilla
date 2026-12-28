@@ -106,6 +106,8 @@ pub struct Headset {
     shown: Shown,
     /// Where the last frame's flat picture was, for the pointer.
     board: Option<Board>,
+    /// View Lock on (`lock`).
+    locked: bool,
     /// A failure said: VR is over at the next `poll`.
     over: bool,
     /// Until the first picture is shown.
@@ -240,6 +242,7 @@ impl Headset {
             frame: None,
             shown: Shown::Nothing,
             board: None,
+            locked: false,
             over: false,
             marker: None,
             session,
@@ -294,7 +297,7 @@ impl Headset {
         if self.over || !showing() {
             return;
         }
-        match self.session.begin_frame() {
+        match self.session.begin_frame(self.locked) {
             Ok(f) => self.frame = Some(f),
             Err(e) => self.fail(e),
         }
@@ -433,6 +436,14 @@ impl Headset {
         self.session.recentre();
     }
 
+    /// View Lock (`vr::lock`) on or off, from the next frame begun. Off, the
+    /// player may have moved a long way since: where they look is ahead.
+    pub fn lock(&mut self, on: bool) {
+        if std::mem::replace(&mut self.locked, on) && !on {
+            self.recentre();
+        }
+    }
+
     /// The game quits: the runtime asked to close the session, and empty
     /// frames given it while it does, a second at most.
     pub fn quit(mut self) {
@@ -446,7 +457,7 @@ impl Headset {
                 XrStatus::Ended(_) => break,
                 XrStatus::Waiting => std::thread::sleep(Duration::from_millis(5)),
                 XrStatus::Running => {
-                    let ended = self.session.begin_frame().and_then(|f| self.session.end_frame(f, false, None));
+                    let ended = self.session.begin_frame(false).and_then(|f| self.session.end_frame(f, false, None));
                     if ended.is_err() {
                         break;
                     }

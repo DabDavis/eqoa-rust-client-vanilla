@@ -259,6 +259,8 @@ pub const ROWS: &[Row] = &[
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
     row("freecam", "Freecam", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 56 away (31 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /freecam, brings the camera back; a notice at the top says so, which H hides."),
     row("vr_recentre", "VR: recentre", &["."], Pad::None, "In a VR headset (Windows, Extended > System > VR (Early Alpha)): where you look now becomes straight ahead, for the world and the HUD together, level with the ground. The headset's own recentring does it too."),
+    row("vr_lock", "VR: View Lock", &[","], Pad::None, "In a VR headset: lets go of View Lock at once, or puts it back on. It is first turned on in Extended > System > VR (Early Alpha). With it on, moving your head moves nothing, and the stick or the mouse does all the turning: it can cause nausea. Holding the camera's button (Select, or the stick you point with pressed in) does the same."),
+    row("vr_talk", "VR: voice (hold)", &[";"], Pad::None, "In a VR headset with Extended > System > VR (Early Alpha) > Voice Commands on: hold it and say one command, such as \"next target\" or \"use slot one\". \"Voice help\" lists them in the chat. The microphone is open only while you hold it, and what you say stays on this PC. On motion controllers, hold the walking stick pressed in."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
     row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
     row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
@@ -1317,12 +1319,12 @@ impl Binds {
                 if v.is_empty() {
                     b.clear_key(r);
                 } else if valid_name(v) {
-                    // a file from before `vr_recentre` gives its key to
+                    // a file from before these rows gives a key of theirs to
                     // another row: as then, nothing is given back for it
                     // (a macro's trigger may be on that row's old key)
-                    let new = row_named("vr_recentre").filter(|&o| !b.moved(o));
+                    let new = ["vr_recentre", "vr_lock", "vr_talk"].map(|n| row_named(n).filter(|&o| !b.moved(o)));
                     if let Moved::Swapped(o) = b.bind_key(r, v)
-                        && Some(o) == new
+                        && new.contains(&Some(o))
                     {
                         b.clear_key(o);
                     }
@@ -2234,6 +2236,11 @@ mod tests {
         assert!(matches!(b.bind_key(set, "."), Moved::Swapped(o) if o == vr));
         assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("[")), "the control");
         assert_eq!(Binds::from_text(&b.to_text()), b, "the control");
+        for (id, key) in [("vr_lock", ","), ("vr_talk", ";")] {
+            let row = row_named(id).unwrap();
+            let b = Binds::from_text(&format!("key.focus_set={key}\nmacro.1.trigger=key:[\n"));
+            assert_eq!((b.key(set), b.key(row), b.alias("[")), (Some(key), Some(""), Alias::Macro), "{id}");
+        }
     }
 
     /// The default table is today's layout: every key the client's keyboard

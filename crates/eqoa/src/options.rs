@@ -1593,6 +1593,18 @@ impl WndOptions {
                         let at = all.iter().position(|&v| v == c.vr_hand).unwrap_or(0) as i32;
                         c.vr_hand = all[(at + d.signum()).rem_euclid(3) as usize];
                     }
+                    // View Lock: off at once, on at a second press, as it can
+                    // make one sick; from the next frame (`vr::lock`)
+                    VR_LOCK => {
+                        if c.vr_lock {
+                            c.vr_lock = false;
+                        } else if self.arm(cues) {
+                            c.vr_lock = true;
+                            cues.push(8);
+                        }
+                    }
+                    // Voice Commands: from the next hold (`vr::voice`)
+                    VR_VOICE => c.vr_voice = !c.vr_voice,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -2782,6 +2794,8 @@ impl WndOptions {
                 "Press again to apply"
             } else if self.item == VR_HEADSET {
                 "Press again if you accept"
+            } else if self.item == VR_LOCK {
+                "Can cause nausea: press again"
             } else {
                 "Press again to reset"
             }
@@ -2791,6 +2805,8 @@ impl WndOptions {
             Note::Vr => Some(match self.item {
                 VR_HEADSET => "Takes effect at next start",
                 VR_HAND => "The hand that points",
+                VR_LOCK => "Moving your head moves nothing",
+                VR_VOICE => "Say \"voice help\" for the list",
                 _ => "Turning in the headset",
             }.to_string()),
             Note::Movement => match self.item {
@@ -3418,6 +3434,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SNAP_TURN, "Snap Turn"),
     #[cfg(windows)]
     (VR_HAND, "Motion Controllers"),
+    #[cfg(windows)]
+    (VR_LOCK, "View Lock"),
+    #[cfg(windows)]
+    (VR_VOICE, "Voice Commands"),
     (DARK_PLACES, "Dark Places"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
@@ -3608,6 +3628,10 @@ const VR_HEADSET: i32 = 530;
 const SNAP_TURN: i32 = 531;
 /// The hand that points (`vr::hands`).
 const VR_HAND: i32 = 532;
+/// The picture held to the head (`vr::lock`), and `vr::voice`. (533 to 540 are
+/// near other open branches'.)
+const VR_LOCK: i32 = 550;
+const VR_VOICE: i32 = 551;
 /// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
 /// need to CLEARLY say this is an early alpha"): its heading, and its words in
 /// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
@@ -4264,7 +4288,7 @@ const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW]
 /// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
 /// else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND];
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
 
@@ -4561,6 +4585,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         RAY_TRACING => on_off(c.ray_tracing),
         TRACED_REFLECTIONS => on_off(c.traced_reflections),
         VR_HEADSET => on_off(c.vr_headset),
+        VR_LOCK => on_off(c.vr_lock),
+        VR_VOICE => on_off(c.vr_voice),
         VR_HAND => wide(match c.vr_hand {
             crate::vr::hands::Main::Right => "Right Hand",
             crate::vr::hands::Main::Left => "Left Hand",
@@ -7526,7 +7552,7 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7585,6 +7611,21 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert_eq!(hand(), "Left Hand");
         assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
+        // View Lock asks too, and is off again at once; Voice Commands turns
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_lock, w.page_note(page).unwrap().as_str()), (VR_LOCK, false, "Moving your head moves nothing"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_lock, w.page_note(page).unwrap().as_str()), (false, "Can cause nausea: press again"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_lock);
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_lock, "off at once");
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_voice, w.page_note(page).unwrap().as_str()), (VR_VOICE, false, "Say \"voice help\" for the list"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_voice);
         let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
         assert!(!kept().contains("vr_headset"), "the control");
         save(&o);

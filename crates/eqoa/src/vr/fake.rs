@@ -93,6 +93,8 @@ pub struct Mock {
     pub tracked: bool,
     pub head: (Vec3, Quat),
     pub frames: Vec<Vec<Layer>>,
+    /// The space each layer of the last frame was given in.
+    pub spaces: Vec<u64>,
     pub calls: Vec<&'static str>,
     pub lose_session: bool,
     /// The next session end is a pause, not the exit.
@@ -127,6 +129,9 @@ pub fn mock<T>(f: impl FnOnce(&mut Mock) -> T) -> T {
 }
 
 pub const EYE_GAP: f32 = 0.064;
+/// The two spaces: the room's, and the head's own, which moves with it.
+pub const SEAT: u64 = 3;
+pub const HEAD: u64 = 4;
 
 impl Mock {
     fn poses(&self) -> [sys::Posef; 2] {
@@ -339,8 +344,11 @@ unsafe extern "system" fn create_session(_: sys::Instance, info: *const sys::Ses
 
 unsafe extern "system" fn create_space(_: sys::Session, info: *const sys::ReferenceSpaceCreateInfo, out: *mut sys::Space) -> R {
     unsafe {
-        assert_eq!((*info).reference_space_type, sys::ReferenceSpaceType::LOCAL);
-        *out = sys::Space::from_raw(3);
+        *out = sys::Space::from_raw(match (*info).reference_space_type {
+            sys::ReferenceSpaceType::LOCAL => SEAT,
+            sys::ReferenceSpaceType::VIEW => HEAD,
+            other => panic!("{other:?}"),
+        });
     }
     OK
 }
@@ -506,9 +514,18 @@ unsafe extern "system" fn begin_frame(_: sys::Session, _: *const sys::FrameBegin
     })
 }
 
-unsafe extern "system" fn locate_views(_: sys::Session, _: *const sys::ViewLocateInfo, state: *mut sys::ViewState, room: u32, count: *mut u32, out: *mut sys::View) -> R {
+unsafe extern "system" fn locate_views(_: sys::Session, info: *const sys::ViewLocateInfo, state: *mut sys::ViewState, room: u32, count: *mut u32, out: *mut sys::View) -> R {
     use sys::ViewStateFlags as F;
-    let (tracked, poses) = mock(|m| (m.tracked, m.poses()));
+    let of_head = unsafe { (*info).space.into_raw() } == HEAD;
+    let (tracked, poses) = mock(|m| {
+        let room = m.head;
+        if of_head {
+            m.head = (Vec3::ZERO, Quat::IDENTITY);
+        }
+        let poses = m.poses();
+        m.head = room;
+        (m.tracked, poses)
+    });
     unsafe { (*state).view_state_flags = if tracked { F::ORIENTATION_VALID | F::POSITION_VALID } else { F::EMPTY } };
     let view = |i: usize| sys::View { ty: sys::View::TYPE, next: std::ptr::null_mut(), pose: poses[i], fov: Mock::fovs()[i] };
     unsafe { fill(&[view(0), view(1)], room, count, out) }
@@ -522,10 +539,11 @@ unsafe extern "system" fn end_frame(_: sys::Session, info: *const sys::FrameEndI
         }
         assert_eq!(info.environment_blend_mode, sys::EnvironmentBlendMode::OPAQUE);
         let mut layers = Vec::new();
+        m.spaces.clear();
         for i in 0..info.layer_count as usize {
             unsafe {
                 let layer = *info.layers.add(i);
-                assert_eq!((*layer).space.into_raw(), 3);
+                m.spaces.push((*layer).space.into_raw());
                 let check = |s: &sys::SwapchainSubImage| {
                     let c = &m.chains[s.swapchain.into_raw() as usize - 1];
                     assert!(c.released.is_some() && c.acquired.is_none());
@@ -709,8 +727,11 @@ unsafe extern "system" fn action_space(_: sys::Session, info: *const sys::Action
 
 unsafe extern "system" fn locate_space(space: sys::Space, base: sys::Space, _: sys::Time, out: *mut sys::SpaceLocation) -> R {
     use sys::SpaceLocationFlags as F;
-    assert_eq!(base.into_raw(), 3);
-    let (seen, (at, q)) = mock(|m| (m.focused && m.tracked, m.aims[space.into_raw() as usize - 10]));
+    let (seen, (at, q)) = mock(|m| {
+        let (at, q) = m.aims[space.into_raw() as usize - 10];
+        let (head, turn) = if base.into_raw() == HEAD { m.head } else { (Vec3::ZERO, Quat::IDENTITY) };
+        (m.focused && m.tracked, (turn.inverse() * (at - head), turn.inverse() * q))
+    });
     unsafe {
         (*out).location_flags = if seen { F::ORIENTATION_VALID | F::POSITION_VALID } else { F::EMPTY };
         (*out).pose = sys::Posef { orientation: sys::Quaternionf { x: q.x, y: q.y, z: q.z, w: q.w }, position: sys::Vector3f { x: at.x, y: at.y, z: at.z } };
@@ -1089,6 +1110,7 @@ pub fn set_up(luid: AdapterLuid) {
         tracked: true,
         head: (Vec3::new(1.0, 1.5, 2.0), Quat::from_rotation_y(1.2)),
         frames: Vec::new(),
+        spaces: Vec::new(),
         calls: Vec::new(),
         lose_session: false,
         pause: false,

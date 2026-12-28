@@ -2472,6 +2472,37 @@ struct VrHands {
     script: Option<crate::vr::hands::Script>,
 }
 
+/// The headset's View Lock and Voice Commands between frames (`vr::lock`,
+/// `vr::voice`).
+#[derive(Default)]
+struct VrExtras {
+    held: crate::vr::lock::Held,
+    talk: crate::vr::voice::Talk,
+    /// The voice key is down, and the motion controllers' button.
+    key: bool,
+    hand: bool,
+    /// A command's pad button, and until when it is tapped.
+    tap: Option<(u16, i64)>,
+    /// `EQOA_VOICE=<phrase>@<ms>[;...]`: commands as if they were heard then,
+    /// for a scripted run (Voice Commands on or off, no microphone).
+    script: Vec<(i64, usize)>,
+}
+
+impl VrExtras {
+    fn from_env() -> VrExtras {
+        let all = std::env::var("EQOA_VOICE").unwrap_or_default();
+        let one = |s: &str| {
+            let (say, at) = s.rsplit_once('@')?;
+            let i = crate::vr::voice::phrases().find(|p| p.1 == say.trim())?.0;
+            Some((at.trim().parse().ok()?, i))
+        };
+        VrExtras { script: all.split(';').filter_map(one).collect(), ..Default::default() }
+    }
+}
+
+/// How long a command holds its pad button, in ms (`vr::hands`' tap).
+const VR_VOICE_TAP: i64 = 70;
+
 impl VrHands {
     /// The controllers and the panel to go by this frame: the headset's
     /// (`seen`); with it gone, none once, or as long as anything of theirs is
@@ -2510,6 +2541,14 @@ enum Hold {
     Click([f32; 2]),
     /// the world's (done as it came down), or nothing's
     Done,
+}
+
+/// Voice Commands' ears, where the system has some (`vr::listen`).
+fn ears() -> Box<dyn crate::vr::voice::Ears> {
+    #[cfg(windows)]
+    return Box::new(crate::vr::listen::Mic::open());
+    #[cfg(not(windows))]
+    Box::new(crate::vr::voice::Deaf::default())
 }
 
 /// How far the pointer may slide between a press and its let-go for it to be
@@ -3336,6 +3375,8 @@ struct App {
     snap: crate::vr::snap::Snap,
     /// Whether it took this frame's turning.
     snapping: bool,
+    /// Its View Lock and Voice Commands (`vr_frame`).
+    extras: VrExtras,
     /// The headset's motion controllers (`vr_hands`).
     hands: VrHands,
     /// the window's coming to the front, said in the log once (`arrival`),
@@ -3567,6 +3608,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         run_hold: Default::default(),
         snap: Default::default(),
         snapping: false,
+        extras: VrExtras::from_env(),
         hands: VrHands { script: crate::vr::hands::Script::from_env(), ..Default::default() },
         arrival: Default::default(),
         stall: Default::default(),
@@ -4243,6 +4285,10 @@ impl App {
             report.merge(&self.hands.report);
             connected = true;
         }
+        // the headset's View Lock and Voice Commands (none without one)
+        if self.vr_buttons(&mut report) {
+            connected = true;
+        }
         // the player's macros (`macros`, the client's): the pad as they and
         // every source set it (PCSX2's), the game's frames their clock;
         // none while a page waits for a key, a button or a trigger
@@ -4303,6 +4349,143 @@ impl App {
         }
     }
 
+    /// What the game has up, as the headset's controllers and commands take it.
+    fn vr_place(&mut self) -> crate::vr::hands::Place {
+        use crate::vr::hands::Place;
+        match self.play.as_mut() {
+            _ if self.host.is_some() => Place::Window,
+            None => Place::Window,
+            Some(p) if p.map.open => Place::Map,
+            Some(p) if p.mode == 30 => Place::Quick,
+            Some(p) => if p.in_the_world() { Place::Play } else { Place::Window },
+        }
+    }
+
+    /// The pad's report with a voice command's tap in it, and the camera's
+    /// button held taken for View Lock (`vr::lock::Held`), in the headset in
+    /// play. Whether a tap is in it.
+    fn vr_buttons(&mut self, report: &mut crate::input::Report) -> bool {
+        let now = self.clock.elapsed().as_millis() as i64;
+        let vr = crate::vr::on();
+        let tap = self.extras.tap.filter(|t| vr && now < t.1);
+        let locks = vr && crate::vr::lock::seen(crate::vr::locked()) && self.vr_place() == crate::vr::hands::Place::Play;
+        let (buttons, long) = self.extras.held.frame(now, report.buttons, locks);
+        report.buttons = buttons | tap.map_or(0, |t| t.0);
+        if long {
+            self.vr_lock_press();
+        }
+        tap.is_some()
+    }
+
+    /// View Lock's key, its held button or its command (`vr::lock::press`).
+    fn vr_lock_press(&mut self) {
+        use crate::vr::lock::{self, Press};
+        let on = crate::vr::locked();
+        let line = match lock::press(on, lock::seen(on)) {
+            Press::Leave => {
+                crate::settings::set_vr_lock(false);
+                "View Lock is off: the view follows your head again."
+            }
+            Press::Enter => {
+                crate::settings::set_vr_lock(true);
+                "View Lock is on: moving your head moves nothing. Hold the camera button to turn it off. Stop if you feel unwell."
+            }
+            Press::NotYet => "View Lock is off. To turn it on: Options > Extended > System > VR (Early Alpha).",
+        };
+        if let Some(p) = self.play.as_mut() {
+            p.vr_line(line.to_string());
+        }
+    }
+
+    /// The headset's frame but its controllers', after them and before the
+    /// game reads its input: Voice Commands. A command is one press, as its
+    /// key's or button's.
+    fn vr_frame(&mut self, el: &ActiveEventLoop) {
+        use crate::vr::voice::{self, Said};
+        let vr = crate::vr::on();
+        let locked = crate::vr::locked();
+        crate::vr::lock::seen(locked);
+        let now = self.clock.elapsed().as_millis() as i64;
+        let on = vr && crate::settings::client().vr_voice && self.play.is_some();
+        let held = self.extras.key || self.extras.hand;
+        let mut said = self.extras.talk.frame(now, on, held, ears);
+        if vr {
+            said.extend(self.extras.script.extract_if(.., |s| s.0 <= now).map(|s| Said::Do(s.1)));
+        }
+        for said in said {
+            let shake = |s: &App, strength, ms| {
+                if let Some(h) = &s.headset {
+                    h.shake(strength, ms);
+                }
+            };
+            match said {
+                Said::Listening => shake(self, 0.3, 30),
+                Said::Unclear => self.vr_line("Voice: I didn't catch that. Say \"voice help\" for the list."),
+                Said::Failed(why) => self.vr_line(&format!("Voice Commands stopped: {why} Turn them off and on to try again.")),
+                Said::Do(i) => {
+                    let c = &voice::COMMANDS[i];
+                    let place = self.vr_place();
+                    crate::say(&format!("voice: {}{}", c.say[0], if voice::fits(c, place) { "" } else { ": not here" }));
+                    if voice::fits(c, place) {
+                        shake(self, 0.5, 60);
+                        self.vr_do(el, c.does);
+                    }
+                }
+            }
+        }
+    }
+
+    fn vr_line(&mut self, text: &str) {
+        if let Some(p) = self.play.as_mut() {
+            p.vr_line(text.to_string());
+        }
+    }
+
+    /// A command's one press.
+    fn vr_do(&mut self, el: &ActiveEventLoop, does: crate::vr::voice::Does) {
+        use crate::input::bit;
+        use crate::vr::voice::Does;
+        let Some((fights, runs)) = self.play.as_ref().map(|p| (p.auto_attack, p.autorun)) else { return };
+        let pad = match does {
+            Does::Pad(b) => Some(b),
+            Does::Attack(on) => (fights != on).then_some(bit::CROSS),
+            Does::Run(on) => (runs != on).then_some(bit::L3),
+            Does::Row(id) => {
+                if let Some(row) = crate::binds::row_named(id) {
+                    self.pad_rows(el, &[(row, true), (row, false)]);
+                }
+                None
+            }
+            Does::Slot(bar, slot) => {
+                if let Some(p) = self.play.as_mut() {
+                    p.bar_slot_key(bar, slot);
+                }
+                None
+            }
+            Does::Ui(hide) => {
+                if crate::hideui::hidden() != hide {
+                    crate::hideui::toggle();
+                }
+                None
+            }
+            Does::Lock(on) => {
+                if crate::vr::locked() != on {
+                    self.vr_lock_press();
+                }
+                None
+            }
+            Does::Help => {
+                for l in crate::vr::voice::help() {
+                    self.vr_line(&l);
+                }
+                None
+            }
+        };
+        if let Some(b) = pad {
+            self.extras.tap = Some((b, self.clock.elapsed().as_millis() as i64 + VR_VOICE_TAP));
+        }
+    }
+
     /// The motion controllers' frame: their buttons for the pad's port, the
     /// client's keys they press, and the main hand's pointer. On the panel it
     /// is a mouse there; past it, it points into the world itself. Before the
@@ -4310,7 +4493,7 @@ impl App {
     /// Its mouse's events go to `handle_window_event`: after
     /// `window_event` the headset's frame, begun already, is ended.
     fn vr_hands(&mut self, el: &ActiveEventLoop) {
-        use crate::vr::hands::{Place, Pull};
+        use crate::vr::hands::Pull;
         let now = self.clock.elapsed().as_millis() as i64;
         let script = self.hands.script.as_ref().map(|s| s.at(now));
         let seen = match (self.headset.as_ref(), script) {
@@ -4320,15 +4503,12 @@ impl App {
             _ => None,
         };
         let Some((hands, board)) = self.hands.given(seen) else { return };
-        let main = crate::settings::client().vr_hand;
-        let place = match self.play.as_mut() {
-            _ if self.host.is_some() => Place::Window,
-            None => Place::Window,
-            Some(p) if p.map.open => Place::Map,
-            Some(p) if p.mode == 30 => Place::Quick,
-            Some(p) => if p.in_the_world() { Place::Play } else { Place::Window },
-        };
+        let c = crate::settings::client();
+        let main = c.vr_hand;
+        let place = self.vr_place();
+        self.hands.controls.voice = c.vr_voice;
         let out = self.hands.take(now, &hands, main, place);
+        self.extras.hand = out.talk;
         if self.hands.live {
             self.touch.hide();
         }
@@ -4706,6 +4886,8 @@ impl App {
         if let Some(p) = self.play.as_mut() {
             p.spell_gem_leave();
         }
+        // the voice key's let-go goes to another window
+        self.extras.key = false;
         let held = self.mouse.lose_focus();
         if let Some(g) = &self.gfx {
             if held || cfg!(windows) {
@@ -5881,6 +6063,11 @@ impl App {
             && let Some(n) = held_name(&event.logical_key)
         {
             self.held.remove(&n);
+            // the voice key, whatever came up while it was held
+            // (with Shift by then too)
+            if n == ";" || n == ":" {
+                self.extras.key = false;
+            }
         }
         // F9 (`era`): the art swapped, whatever window is up
         if event.state == ElementState::Pressed && !event.repeat && event.logical_key == Key::Named(NamedKey::F9) {
@@ -6718,6 +6905,17 @@ impl App {
                         h.recentre();
                         crate::say("VR: recentred");
                     }
+                    return;
+                }
+                // , : View Lock (`vr::lock`), for two eyes alone
+                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.as_str() == "," && !event.repeat && crate::vr::on() => {
+                    self.vr_lock_press();
+                    return;
+                }
+                // ; : the voice key (`vr::voice`), held; let go in `keyboard`'s
+                // opening
+                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.as_str() == ";" && !event.repeat && crate::vr::on() => {
+                    self.extras.key = true;
                     return;
                 }
                 // N: Extended's Minimap turned, kept (the client's own,
@@ -8304,10 +8502,15 @@ impl App {
                 }
                 // the headset's frame begun once it wants one, before the
                 // game moves: where the eyes will be is known from here
+                // (View Lock's for the whole of it: where the eyes are and
+                // what they are drawn from go together)
+                let locked = crate::vr::locked();
                 if let Some(h) = self.headset.as_mut() {
+                    h.lock(locked);
                     h.begin();
                 }
                 self.vr_hands(el);
+                self.vr_frame(el);
                 let vr = self.headset.as_ref().is_some_and(|h| h.begun());
                 let seen = self.headset.as_ref().and_then(|h| h.eyes());
                 // the 2002 disc's files, read since (`era`)
@@ -8920,7 +9123,7 @@ impl App {
                     // that sees what both do; in the headset the loading
                     // screen and a cutscene are flat
                     let seen = seen.filter(|_| !loading && !touring);
-                    if let Some(r) = crate::vr::rig(vr, seen, |a| w.view(a), aspect, w.eye_position()) {
+                    if let Some(r) = crate::vr::rig(vr, seen, |a| w.view(a), aspect, w.eye_position(), locked) {
                         (proj, v) = r.cull();
                         rig = Some(r);
                     }

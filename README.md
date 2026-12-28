@@ -224,7 +224,12 @@ or a browser (each described where it lives below):
   Water and Character Reflections keep one view's history or size and are off in it. Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
   only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). One window has the headset, the first
   (`multibox`). Scripted: `EQOA_VR=1|0` over the row, `EQOA_VR_API=vulkan|dx12`, `EQOA_STEREO=<eyes apart in m>[,<fov>]`
-  (two eyes side by side with no headset), `EQOA_VR_HANDS` (`vr::hands::Script`). `vr/fake.rs` is a runtime for the tests.
+  (two eyes side by side with no headset), `EQOA_VR_HANDS` (`vr::hands::Script`), `EQOA_VOICE=<phrase>@<ms>[;...]`.
+  **View Lock** (Off, a second press to turn it on; `vr::lock`) holds the picture to the head: the headset's motion turns
+  nothing, the camera's tilt is drawn, the layers are given in OpenXR's VIEW space; `,` or the camera's button held lets it go.
+  **Voice Commands** (Off; `vr::voice`, `vr::listen`): `;` held (the walking stick held in, on motion controllers) opens the
+  microphone for one phrase of a fixed list, heard by Windows' own recogniser (SAPI) on this PC; one hold is one key's press at most.
+  With the main grip held, the main stick pressed in is Hide UI. `vr/fake.rs` is a runtime for the tests.
 - **Color vision** (Extended > Accessibility, `accessibility.rs`). Colorblind Mode
   offers Off, Protanopia, Deuteranopia, Tritanopia and Custom. High Contrast
   adds brighter HUD colors and dark backings to combat numbers and chat.

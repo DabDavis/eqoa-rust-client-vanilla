@@ -868,7 +868,7 @@ pub mod transfer {
     /// as the graphics are: Output Device (Other > Sound), a sound device by
     /// its name, which another computer does not have, and the VR Headset
     /// page's.
-    pub const DEVICE_KEYS: [&str; 4] = ["output", "vr_headset", "snap_turn", "vr_hand"];
+    pub const DEVICE_KEYS: [&str; 6] = ["output", "vr_headset", "snap_turn", "vr_hand", "vr_lock", "vr_voice"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -904,7 +904,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, ..self }
         }
     }
 
@@ -1569,6 +1569,13 @@ pub struct ClientOptions {
     /// Motion Controllers: the hand that points in the headset, or none
     /// (`vr::hands`).
     pub vr_hand: crate::vr::hands::Main,
+    /// View Lock: the headset's picture held to the head, whose moves then
+    /// turn nothing (`vr::lock`). Off by default.
+    pub vr_lock: bool,
+    /// Voice Commands: the voice button held, a phrase of a fixed list does
+    /// what its key does in the headset (`vr::voice`). Off by default, and no
+    /// microphone opened.
+    pub vr_voice: bool,
     /// First Person Body (Heirloom ticket 4021: "see your arms and
     /// weapons in first person"): in first person the player's own body
     /// drawn, its head left out, with what its hands hold
@@ -2837,6 +2844,8 @@ impl Default for ClientOptions {
             vr_headset: false,
             snap_turn: SNAP_TURN_DEFAULT,
             vr_hand: Default::default(),
+            vr_lock: false,
+            vr_voice: false,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             max_brightness: MAX_BRIGHTNESS_MAX,
@@ -3451,6 +3460,12 @@ impl ClientOptions {
             crate::vr::hands::Main::Left => s.push_str("vr_hand=left\n"),
             crate::vr::hands::Main::Off => s.push_str("vr_hand=off\n"),
         }
+        if self.vr_lock {
+            s.push_str("vr_lock=on\n");
+        }
+        if self.vr_voice {
+            s.push_str("vr_voice=on\n");
+        }
         // Traced Reflections only when on
         if self.traced_reflections {
             s.push_str("traced_reflections=on\n");
@@ -3605,6 +3620,8 @@ impl ClientOptions {
                 ("vr_headset", "off") => c.vr_headset = false,
                 ("vr_hand", "left") => c.vr_hand = crate::vr::hands::Main::Left,
                 ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
+                ("vr_lock", "on") => c.vr_lock = true,
+                ("vr_voice", "on") => c.vr_voice = true,
                 ("snap_turn", "smooth") => c.snap_turn = 0,
                 ("snap_turn", v) => {
                     if let Some(d) = v.parse::<u8>().ok().filter(|d| *d != 0 && SNAP_TURNS.contains(d)) {
@@ -5547,6 +5564,15 @@ pub fn toggle_quest_helper() {
         crate::say(&format!("quest helper {}, not kept: {e}", if on { "shown" } else { "hidden" }));
     }
     crate::say(&format!("quest helper {}", if on { "shown" } else { "hidden" }));
+}
+
+/// View Lock (`vr::lock`) on or off, from its key or its button, kept.
+pub fn set_vr_lock(on: bool) {
+    let mut c = client();
+    c.vr_lock = on;
+    set_client(c);
+    let kept = save_client().map_or_else(|e| format!(", not kept: {e}"), |()| String::new());
+    crate::say(&format!("VR: View Lock {}{kept}", if on { "on" } else { "off" }));
 }
 
 /// Whether the game asks to restart into a newer build (Update Notices).
@@ -7890,7 +7916,13 @@ mod tests {
             assert!(c.to_text().contains(text));
             assert_eq!(ClientOptions::from_text(&c.to_text()), c);
         }
-        for bad in ["vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+        assert!(!d.vr_lock && !d.vr_voice, "both off until asked for");
+        for (c, text) in [(ClientOptions { vr_lock: true, ..d }, "vr_lock=on\n"), (ClientOptions { vr_voice: true, ..d }, "vr_voice=on\n")] {
+            assert!(c.to_text().contains(text));
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+            assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
+        }
+        for bad in ["vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
         }
     }
