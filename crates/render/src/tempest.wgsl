@@ -830,5 +830,5 @@ fn fs_drop(i: Drop) -> @location(0) vec4<f32> {
     }
     let across = 1.0 - i.uv.x * i.uv.x;
     let along = 1.0 - i.uv.y * i.uv.y;
-    return vec4<f32>(i.color.rgb, i.color.a * across * sqrt(along));
+    return vec4<f32>(i.color.rgb, i.color.a * across * sqrt(max(along, 0.0)));
 }

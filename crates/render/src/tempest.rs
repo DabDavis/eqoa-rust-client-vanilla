@@ -267,8 +267,6 @@ pub struct Tempest {
     /// `prepare` readied this frame; and what `ground` left for `air`
     armed: Cell<bool>,
     frame: Cell<Option<Light>>,
-    /// a frame came with no sun drawn, and the passes for one not made
-    plain_wanted: Cell<bool>,
 }
 
 struct Passes {
@@ -282,11 +280,9 @@ struct Gpu {
     rings: wgpu::RenderPipeline,
     rings_view: wgpu::TextureView,
     layout: wgpu::BindGroupLayout,
-    /// the lay's, the drops' and the rings' text, and the plain light's
-    module: wgpu::ShaderModule,
-    /// with no sun drawn; each light's made where it is first wanted: their
-    /// programs are long, and a page stands still while one is made
-    plain: Option<Passes>,
+    /// with no sun drawn: made with the rest, as the sun goes down in the
+    /// middle of a storm
+    plain: Passes,
     maps: Option<(wgpu::BindGroupLayout, Passes)>,
     rays: Option<(wgpu::BindGroupLayout, Passes)>,
     lay: wgpu::RenderPipeline,
@@ -318,7 +314,7 @@ struct Targets {
 
 impl Tempest {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Tempest { format, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(true), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None), plain_wanted: Cell::new(false) }
+        Tempest { format, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(true), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None) }
     }
 
     /// The storm from this frame on; `None` (the option off, or no weather)
@@ -347,8 +343,7 @@ impl Tempest {
     /// Whether a pipeline it needs, under this sun, is still to make.
     pub(crate) fn unmade(&self, sun: Option<&sunshadow::Sun>) -> bool {
         let Some(g) = &self.gpu else { return true };
-        let sunless = sun.is_none() || self.plain_wanted.get();
-        self.mask.is_none() || (sunless && g.plain.is_none()) || sun.is_some_and(|s| if s.rt.is_some() { g.rays.is_none() } else { g.maps.is_none() })
+        self.mask.is_none() || sun.is_some_and(|s| if s.rt.is_some() { g.rays.is_none() } else { g.maps.is_none() })
     }
 
     /// The device refused one of its shaders: nothing made, nothing drawn.
@@ -453,11 +448,7 @@ impl Tempest {
     /// Makes what a storm lit by `sun` is drawn with, where it is new.
     pub(crate) fn make_light(&mut self, device: &wgpu::Device, sun: Option<&sunshadow::Sun>) {
         let format = self.format;
-        let Some(g) = self.gpu.as_mut() else { return };
-        if (sun.is_none() || self.plain_wanted.get()) && g.plain.is_none() {
-            g.plain = Some(passes(device, &g.module, &[&g.layout], format, g.air_format));
-        }
-        let Some(s) = sun else { return };
+        let (Some(g), Some(s)) = (self.gpu.as_mut(), sun) else { return };
         if s.rt.is_some() {
             if g.rays.is_none() {
                 g.rays = Some(g.lit_passes(device, format, Light::Rays));
@@ -505,11 +496,6 @@ impl Tempest {
             Some(x) if x.rt.is_none() && g.maps.is_some() => Light::Maps,
             _ => Light::Plain,
         };
-        if light == Light::Plain && g.plain.is_none() {
-            // made before the next frame
-            self.plain_wanted.set(true);
-            return;
-        }
         if self.shelter_new.replace(false) {
             queue.write_texture(
                 g.shelter.as_image_copy(),
@@ -821,14 +807,14 @@ impl Gpu {
         };
         let lay = pipeline(device, &module, &[&layout], ("vs_main", "fs_lay"), format, Some(over(wgpu::BlendFactor::One)), false);
         let drops = pipeline(device, &module, &[&drops_layout], ("vs_drop", "fs_drop"), format, Some(over(wgpu::BlendFactor::SrcAlpha)), true);
+        let plain = passes(device, &module, &[&layout], format, air_format);
         let rings = pipeline(device, &module, &[&drops_layout], ("vs_main", "fs_rings"), wgpu::TextureFormat::Rg8Unorm, None, false);
         Gpu {
             device: device.clone(),
             rings,
             rings_view,
             layout,
-            module,
-            plain: None,
+            plain,
             maps: None,
             rays: None,
             lay,
@@ -862,15 +848,14 @@ impl Gpu {
             Light::Maps => self.maps.as_ref(),
             Light::Rays => self.rays.as_ref(),
         };
-        let (made, group) = match (made, sun) {
+        let (passes, group) = match (made, sun) {
             (Some((layout, p)), Some(s)) => {
                 let tlas = s.rt.as_ref().map(|r| r.tlas.borrow());
                 let entries: Vec<_> = s.sun_bind_group_entries(tlas.as_deref()).into_iter().filter(|e| e.binding < 10).collect();
-                (Some(p), Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("advanced weather's light"), layout, entries: &entries })))
+                (p, Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("advanced weather's light"), layout, entries: &entries })))
             }
-            _ => (self.plain.as_ref(), None),
+            _ => (&self.plain, None),
         };
-        let Some(passes) = made else { return };
         let mut pass = color_pass(encoder, target, load, None);
         pass.set_pipeline(if ground { &passes.ground } else { &passes.air });
         pass.set_bind_group(0, reads, &[]);

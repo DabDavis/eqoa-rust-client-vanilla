@@ -175,6 +175,30 @@ fn snow_lies_on_the_ground_and_on_no_body() {
     assert!((s.light(&clear, DECAL) - s.light(&clear, OPEN)).abs() < 25.0, "with no fog: {} {}", s.light(&clear, DECAL), s.light(&clear, OPEN));
 }
 
+/// Sun Shadows on and the sun down: a storm's first frame is drawn, not left
+/// out while its passes for no sun are made; and the sun gone in the middle
+/// of a storm leaves none out either.
+#[test]
+fn a_storm_is_there_as_the_sun_goes_down() {
+    for risen in [false, true] {
+        let Some(mut s) = scene() else { return };
+        s.r.set_dynamic_lighting(&s.device, true);
+        s.r.set_sun_shadows(&s.device, true);
+        s.view.lights = Some(render::lit::Lights::default());
+        s.cover(AT.y);
+        let bare = s.shot(None);
+        if risen {
+            s.view.sun = Vec3::splat(0.5);
+            s.shot(Some(snow()));
+            s.view.sun = Vec3::ZERO;
+        }
+        let first = s.shot(Some(snow()));
+        let more = s.light(&first, OPEN) - s.light(&bare, OPEN);
+        assert!(more > 20.0, "the first frame, risen before {risen}: {more}");
+        assert!(s.shot(Some(snow())) == first, "and the next the same");
+    }
+}
+
 #[test]
 fn nothing_lies_under_a_roof_or_the_sea() {
     let Some(mut s) = scene() else { return };
