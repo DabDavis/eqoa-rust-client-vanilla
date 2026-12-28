@@ -521,7 +521,7 @@ const VERTEX: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32
 const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
 const STATIC: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![10 => Float32x4];
 
-fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+pub(crate) fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
     let layout = |stride: usize, step_mode, attributes| Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode, attributes });
     [
         layout(size_of::<crate::Vertex>(), wgpu::VertexStepMode::Vertex, &VERTEX[..]),
@@ -980,7 +980,9 @@ impl Sun {
         let lamps = self.rt.is_some() && r.lamps_traced() && view.lights.is_some();
         // and Improved Water's reflections traced (`waterrt.wgsl`)
         let reflect = self.water_rf && r.water();
-        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect {
+        // and Advanced Weather's puddles (`tempest`)
+        let storm = self.rt.is_some() && r.tempest.wants_rays();
+        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect && !storm {
             // traced, the structure Light Shadows' receivers still bind is
             // built once, if empty
             if let Some(rt) = &self.rt {

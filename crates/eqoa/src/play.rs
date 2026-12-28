@@ -21998,5 +21998,143 @@ mod stacked_pad_tests {
 }
 
 #[cfg(test)]
+mod tempest_tests {
+    use super::*;
+    use crate::tempest::tests::{Options, known, world};
+    use crate::weather::Weather;
+    use render::tempest::{LIQUID, Storm};
+
+    fn storm(wx: &Weather) -> Storm {
+        wx.tempest.storm(&render::View::daylight(glam::Mat4::IDENTITY)).unwrap_or_default()
+    }
+
+    /// `/weatherpreview` started, changed and ended, over a server's light
+    /// rain and over its blown sand: each kind alone while it is up, and once
+    /// it is off the server's own storm as it was before, with nothing of a
+    /// preview's left. The control: each preview is seen.
+    #[test]
+    fn a_weather_preview_leaves_nothing_stuck() {
+        let _o = Options::set(1, 100);
+        for sandy in [false, true] {
+            let mut land = world(Some(40.0));
+            let mut wx = Weather::new(&mut Library::new(), 0);
+            // no sky off a disc: the atmosphere's weather runs without it
+            wx.atm.initialised = true;
+            let mut p = super::commands::play();
+            p.regional.set_world(p.world_id());
+            if sandy {
+                let phase = |at_ms| net::weather::Phase { at_ms, kind: net::weather::SAND, strength: 255 };
+                let timeline = net::weather::Timeline { squares: !0, revision: 1, seed: 7, wind: [3.0, 0.0], phases: vec![phase(-1000), phase(i32::MAX)] };
+                p.regional.take(vec![net::weather::Zone { world: p.world_id() as u8, col: 12, row: 7, timelines: vec![timeline] }], 0);
+            } else {
+                p.retail_weather = 1;
+                p.weather.push(Atmos::Weather(1, true));
+            }
+            let at = Vect3::of(25_000.0, 58.0, 15_000.0);
+            let eye = vi::camera::Eye { position: Vect3::of(25_000.0, 60.0, 15_000.0), direction: Vect3::of(0.0, 0.0, 1.0) };
+            let mut now = 0;
+            let mut run = |p: &mut Play, wx: &mut Weather, secs: i64| {
+                for _ in 0..secs * 10 {
+                    now += 100;
+                    wx.take(&mut p.weather, &land, &eye, false);
+                    wx.set_regional(Some(p.weather_sample(at.x.0, at.z.0)), now);
+                    wx.frame(&mut land, None, &eye, &at, now, 12.0);
+                }
+                let s = storm(wx);
+                [s.rain, s.snow, s.sand, s.whiteout, s.wet, s.pools, s.snow_lying, s.sand_lying, s.mist, s.clouds, s.rainbow]
+            };
+            let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+            let before = run(&mut p, &mut wx, 150);
+            assert!(close(&before[..4], &if sandy { [0.0, 0.0, 1.0, 0.0] } else { [0.15, 0.0, 0.0, 0.0] }), "the server's: {before:?}");
+            for (arg, falls) in [("snow", [0.0, 1.0, 0.0, 0.0]), ("rain", [1.0, 0.0, 0.0, 0.0]), ("sand", [0.0, 0.0, 1.0, 0.0]), ("whiteout", [0.0, 0.0, 0.0, 1.0]), ("snow light", [0.0, 0.15, 0.0, 0.0])] {
+                p.weather_preview_command(arg);
+                let s = run(&mut p, &mut wx, 150);
+                // a sand preview leaves the game's own rain, the server's byte
+                let falls = if arg == "sand" && !sandy { [0.15, 0.0, 1.0, 0.0] } else { falls };
+                assert!(close(&s[..4], &falls), "{arg}: {s:?}");
+            }
+            p.weather_preview_command("off");
+            assert!(p.regional.preview.is_none());
+            let after = run(&mut p, &mut wx, 150);
+            assert!(close(&after, &before), "the server's again: {before:?} {after:?}");
+            // and off a moment after it began, the change still under way
+            p.weather_preview_command("snow");
+            run(&mut p, &mut wx, 1);
+            p.weather_preview_command("off");
+            let after = run(&mut p, &mut wx, 150);
+            assert!(close(&after, &before), "off at once: {before:?} {after:?}");
+        }
+    }
+
+    /// Every loading screen holds the storm: the login's, a port's in the
+    /// same world, a respawn's and another world's, by `Play::loading` as the
+    /// window's frame hands it over; then the map is the ground's and the
+    /// puddles are there. Needs the disc.
+    #[test]
+    fn the_storm_waits_for_every_loading_screen() {
+        let _o = Options::set(1, 100);
+        let (x, z) = (25275.0f32, 15766.0f32);
+        let there = || crate::walker::tests::tunaria_round(x, z);
+        let Some(scene) = there() else { return };
+        // the window's frame hands it over, before the weather's own
+        let source = include_str!("viewer.rs");
+        let handed = source.find("wx.tempest.loading = play.as_ref().is_some_and(|p| p.loading());").expect("handed over");
+        assert!(source[handed..].find("wx.frame(").is_some_and(|n| n < 200), "just before the frame");
+        assert_eq!(source.matches("wx.frame(").count(), 1, "the window's one frame");
+        let mut walker = Walker::arrive(scene, Spawn::ground(x, z, 0.0));
+        let mut wx = Weather::new(&mut Library::new(), 0);
+        let mut p = super::commands::play();
+        p.player.world = 0;
+        let mut now = 0;
+        let mut frames = |p: &mut Play, walker: &mut Walker, wx: &mut Weather, n: usize| {
+            for _ in 0..n {
+                now += 33;
+                let pending = p.world_pending();
+                wx.take(&mut p.weather, &walker.scene, &walker.eye, pending);
+                wx.set_regional(Some(crate::weather_zones::Sample { rain: 1.0, wind: [4.0, 1.0], ..Default::default() }), now);
+                wx.tempest.loading = p.loading();
+                let at = walker.cam.walk.phys.position;
+                wx.frame(&mut walker.scene, None, &walker.eye, &at, now, 12.0);
+            }
+            (known(&wx.tempest), storm(wx).pools)
+        };
+        let ago = |p: &Play| p.session.now() as i64 - crate::loading::FAR_HOLD_MS;
+        for what in ["the login", "a port", "a respawn", "the server's move", "another world"] {
+            let pos = [x, 60.0, z];
+            match what {
+                "a port" => {
+                    p.teleport(&mut walker, 0, pos, [0.0; 3], ago(&p));
+                }
+                "a respawn" => {
+                    p.teleport_as(&mut walker, 0, pos, [0.0; 3], ago(&p), Placing::Respawn);
+                }
+                "the server's move" => p.msg_00b2(&mut walker, 0, pos, [0.0; 3], 7, ago(&p)),
+                "another world" => {
+                    p.teleport(&mut walker, 2, pos, [0.0; 3], ago(&p));
+                    assert!(p.world_pending());
+                    assert_eq!(frames(&mut p, &mut walker, &mut wx, 5), (0, 0.0), "while its file is read");
+                    let (_, spawn) = p.take_world_change().unwrap();
+                    // Tunaria stands in for it
+                    walker = Walker::arrive(there().unwrap(), spawn);
+                    p.world_entered(&mut walker);
+                }
+                _ => {}
+            }
+            assert!(p.loading(), "{what}: the screen is up");
+            assert_eq!(frames(&mut p, &mut walker, &mut wx, 30), (0, 0.0), "{what}: nothing under it");
+            p.loading_step(&mut walker, true);
+            assert!(!p.loading());
+            let (cells, pools) = frames(&mut p, &mut walker, &mut wx, 1);
+            assert_eq!(cells, 300, "{what}: the first cells");
+            assert!((pools - 0.8).abs() < 0.01, "{what}: the puddles there at once: {pools}");
+            frames(&mut p, &mut walker, &mut wx, 200);
+            let map = wx.tempest.shelter.take_new(true).unwrap();
+            let ground = map.iter().filter(|&&h| h > 0.0 && (h < 300.0 || h > LIQUID)).count();
+            assert_eq!(ground, map.len(), "{what}: every cell something of the world's");
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "offline_hud_test.rs"]
 mod offline_hud_test;

@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Advanced Weather: storms you can stand in
+
+- **New: Options > Extended > Graphics > Effects > Advanced Weather** (Off, On or Ultra; off until you turn it on).
+  Rain soaks the ground and fills puddles that ripple and mirror what stands over them. Snow and sand settle on the
+  ground and go again after. The fog drifts in banks and catches the sun, the lamps and the lightning, which now
+  strikes in forked bolts. Nothing falls under a roof, and a rainbow may follow the rain.
+- It uses the lighting you have on: Sun Shadows cut the light through the storm, and with Ray Tracing the puddles'
+  reflections are traced. It costs some frame rate while there is weather, and nothing when it is clear.
+- In a VR headset the storms are the game's own for now.
+
 ## 2026-12-28 · Shadows on snow are grey
 
 - **Fixed: Sun Shadows on snow were bright blue.** A shadow now keeps the colour of the ground round it, only darker, so

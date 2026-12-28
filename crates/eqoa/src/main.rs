@@ -299,6 +299,7 @@ mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;
+mod tempest;
 mod winplace;
 // Windows' Xbox controllers, read in the background (its mapping checked
 // natively by its tests)

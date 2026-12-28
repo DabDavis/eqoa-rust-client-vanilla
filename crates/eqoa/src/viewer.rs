@@ -81,13 +81,15 @@ pub fn lit(
     if let Some(flash) = weather.as_deref_mut().and_then(|w| w.lightning()) {
         (sun, dir) = tod.flash(&sun, flash, outdoors);
     }
+    // Advanced Weather's strike lights the world from where it stands
+    let struck = weather.as_deref().and_then(|w| w.tempest.flash_light());
     let rgb = |c: [F<Ee>; 3]| Vec3::new(c[0].0, c[1].0, c[2].0);
     let mut v = View {
         view_proj,
         camera: Some((proj, view)),
         // the camera, which the models are drawn relative to
         eye: view.inverse().w_axis.truncate(),
-        sun_dir: Vec3::from(dir.to_array()),
+        sun_dir: struck.unwrap_or(Vec3::from(dir.to_array())),
         sun: rgb(sun),
         ambient: rgb(amb),
         fog: None,
@@ -139,6 +141,10 @@ pub fn lit(
             // the sky into the storm too: its horizon is not the world's,
             // past the far plane, and the distance fog leaves it be
             v.sky_fog = f.sky;
+        }
+        // Advanced Weather's air stops at a liquid's surface
+        if let Some(w) = weather.as_deref_mut() {
+            w.tempest.under = crate::weather_zones::in_liquid(flags);
         }
         let mut c = tod.sky(hour, o, b);
         // the sky (the dome's colour and the clear) toward the storm's by its
@@ -1484,6 +1490,7 @@ pub fn shot_with(
             crate::sky::update(&mut renderer, &device, &queue, &mut gpu, at, f, &textures);
         }
         view = frame.0;
+        storm_to(&mut renderer, Some(&mut weather), &view);
         // the last frame's bolts lit by the shot's lights, its trails unlit
         // after them (`spells::light_bolts`)
         crate::spells::light_bolts(&mut shot_bolts, &view, fx.as_ref().map_or(Vec3::ZERO, |f| f.raster_normal()));
@@ -2297,10 +2304,39 @@ fn image_finish(r: &mut render::Renderer, world: bool) {
     render::set_anisotropy(c.texture_filtering);
     render::set_hdr(c.hdr_lighting);
     r.material_detail = world && c.material_detail;
-    if !world || !c.wet_surfaces {
+    // Advanced Weather soaks the ground itself (`render::tempest`)
+    if !world || !c.wet_surfaces || crate::tempest::on() {
         r.wetness = 0.0;
     }
     r.curve.finish.set(world && c.edge_smoothing, if world { c.glow } else { render::finish::GlowLook::Off });
+}
+
+/// What a page's WebGL2 refused of the lighting and the weather since last
+/// asked: said, and left off (`Renderer::refusals`).
+fn say_refusals(r: &mut Renderer) {
+    for r in r.refusals() {
+        crate::say(&format!("lighting refused by the browser's WebGL2: {r}"));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (what, why) = r.split_once(": ").unwrap_or((r.as_str(), ""));
+            crate::web::problem(
+                "lighting",
+                &format!("{what} left off: this browser's graphics (WebGL2) would not take it ({why}). The rest of the game draws as before."),
+            );
+        }
+    }
+}
+
+/// Advanced Weather (`tempest`) for the frame `view`: the storm and the
+/// shelter map to the renderer, or none.
+fn storm_to(r: &mut Renderer, weather: Option<&mut crate::weather::Weather>, view: &View) {
+    let storm = weather.as_deref().and_then(|w| w.tempest.storm(view));
+    if storm.is_some()
+        && let Some(cells) = weather.and_then(|w| w.tempest.shelter.take_new(r.tempest.unsheltered()))
+    {
+        r.tempest.set_shelter(cells);
+    }
+    r.tempest.set(storm);
 }
 
 /// The options' Ambient Occlusion, unless `EQOA_AO` (in a page, `?ao=`)
@@ -2374,21 +2410,29 @@ fn draw_world(
     // the effect volumes' fans, then the particles over them,
     // all in the scene (the Brightness curve takes them too)
     let finishing = r.curve.finishing();
+    let stormy = w.world && r.tempest.over_plates();
     if w.world {
         r.draw_fans(device, queue, enc, t.color, t.depth, view);
         // the name plates where VIScene::Render draws them: the
         // particles and the rest after, over them; with Edge
         // Smoothing or Glow after their passes, over the
         // particles, so a name is neither blurred nor glows
-        if !finishing && plates {
+        if !finishing && !stormy && plates {
             r.draw_plates(device, enc, t.color, t.depth, t.size);
         }
     }
     if let Some(c) = &billboards {
         r.draw_billboards_and_shadows(device, queue, enc, t.color, t.depth, c.view, c.proj, w.batches, w.textures, view);
     }
-    if finishing {
+    // Advanced Weather's air, and past Edge Smoothing what falls in it
+    if stormy {
+        r.draw_tempest(enc, t.color, t.depth);
+    }
+    if finishing || stormy {
         r.curve.finish_scene(queue, enc);
+        if stormy {
+            r.draw_tempest_drops(enc, t.color, t.depth);
+        }
         if plates {
             r.draw_plates(device, enc, t.color, t.depth, t.size);
         }
@@ -9261,19 +9305,7 @@ impl App {
                         if let Some(s) = streamer.as_mut() {
                             s.relight(&g.renderer, &g.device);
                         }
-                        // what a page's WebGL2 refused of them: said, and
-                        // left off (`Renderer::refusals`)
-                        for r in g.renderer.refusals() {
-                            crate::say(&format!("lighting refused by the browser's WebGL2: {r}"));
-                            #[cfg(target_arch = "wasm32")]
-                            {
-                                let (what, why) = r.split_once(": ").unwrap_or((r.as_str(), ""));
-                                crate::web::problem(
-                                    "lighting",
-                                    &format!("{what} left off: this browser's graphics (WebGL2) would not take it ({why}). The rest of the game draws as before."),
-                                );
-                            }
-                        }
+                        say_refusals(&mut g.renderer);
                         if let Some(f) = g.renderer.light_shadow_filter().filter(|_| light_shadows && dynamic) {
                             crate::say(&format!("light shadows' filter: {f:?}"));
                         }
@@ -9390,6 +9422,8 @@ impl App {
                         if let Some(p) = play.as_mut() {
                             p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
                         }
+                        // Advanced Weather's shelter is asked of the zones: none yet
+                        wx.tempest.loading = play.as_ref().is_some_and(|p| p.loading());
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }
                     g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
@@ -9831,6 +9865,16 @@ impl App {
                 // the ground fog a PS2 frame keeps reads the frame: a target
                 // that cannot be copied (a page's canvas) draws the scene in
                 // the curve's texture (`render::fog16`)
+                // (and Advanced Weather's ground: the storm set first; its
+                // passes made under the loading screen)
+                if crate::tempest::on() {
+                    g.renderer.warm_tempest(&g.device, &g.queue);
+                    say_refusals(&mut g.renderer);
+                }
+                // refused, or drawn for two eyes, which its passes are not
+                // made for: the game's own weather
+                crate::tempest::set_refused(g.renderer.tempest_refused() || rig.is_some());
+                storm_to(&mut g.renderer, self.weather.as_mut().filter(|_| loading.is_none()), &view);
                 if loading.is_none() && rig.is_none() {
                     g.renderer.read_frame_through(&f.color);
                 } else {
@@ -9853,6 +9897,10 @@ impl App {
                 // recorded again where that, or the option, changed them
                 if loading.is_none() {
                     g.renderer.prepare_water(&g.device, st, &f.depth);
+                }
+                // Advanced Weather's passes readied for it (`tempest`)
+                if loading.is_none() && rig.is_none() {
+                    g.renderer.prepare_tempest(&g.device, &g.queue, &f, st);
                 }
                 if let Some(s) = self.streamer.as_mut() {
                     s.rewater(&g.renderer, &g.device);

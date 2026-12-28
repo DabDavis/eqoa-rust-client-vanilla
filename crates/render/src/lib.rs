@@ -41,6 +41,7 @@ mod modeltex;
 pub mod pieces;
 pub mod sunshadow;
 pub mod tattoo;
+pub mod tempest;
 pub mod text;
 pub mod trimart;
 pub mod trimglow;
@@ -1249,6 +1250,8 @@ struct Material {
     bg: wgpu::BindGroup,
     /// No texel fails its alpha test (`solid`).
     solid: bool,
+    /// `Renderer::material`'s
+    decal: bool,
 }
 
 /// A model as `upload_group` takes it: the mesh, a matrix per instance
@@ -1628,6 +1631,8 @@ pub struct Renderer {
     pub curve: curve::Curve,
     /// The options' Ambient Occlusion (`ao`): off until set.
     pub ao: ao::Ao,
+    /// the options' Advanced Weather (`tempest`)
+    pub tempest: tempest::Tempest,
     /// The aura shells' pipeline (`shell`), made at the first shell.
     shell: Option<shell::Pipeline>,
     /// The trims' auras' pipelines (`trimglow`), made at the first trim.
@@ -2088,6 +2093,7 @@ impl Renderer {
             scale: scale::Scale::new(format),
             curve: curve::Curve::new(format),
             ao: ao::Ao::new(format),
+            tempest: tempest::Tempest::new(format),
             shell: None,
             trim: None,
             water: None,
@@ -3158,9 +3164,14 @@ impl Renderer {
                 Some((_, _, c)) => c.extend(1.0).to_array(),
                 None => [0.0; 4],
             },
-            fog: match view.fog {
-                Some((n, f, _)) => [n, f.max(n + 1e-3), 0.0, view.storm_fog.clamp(0.0, 1.0)],
-                None => [0.0, 1.0, 0.0, 0.0],
+            fog: {
+                // z: how far Advanced Weather's snow hides the zones' decals,
+                // fog or none
+                let under = if rect.is_none() { self.tempest.decals_under() } else { 0.0 };
+                match view.fog {
+                    Some((n, f, _)) => [n, f.max(n + 1e-3), under, view.storm_fog.clamp(0.0, 1.0)],
+                    None => [0.0, 1.0, under, 0.0],
+                }
             },
             point: match view.point {
                 Some((p, r, _)) => p.extend(r).to_array(),
@@ -3398,10 +3409,14 @@ impl Renderer {
         // goes between them, over what the first wrote, in passes of its own
         // (`ao`: the frame `prepare` readied it for, never part of one).
         let ao = rect.is_none() && self.ao.take(depth);
+        // Advanced Weather's ground after it (`tempest`)
+        let storm = rect.is_none() && self.tempest.take(depth);
         // Traced Light's passes go there too, over the same depth (`rtgi`):
         // drawn through Sun Shadows' traced receivers, which read them
         // the frame's time, for Traced Light's eye (its step by the seconds passed)
         let time = self.time();
+        // (Advanced Weather's in doubles: hours in, a float's step is a drop's)
+        let clock = self.scroll_time.or(self.eye_time).map_or_else(|| self.start.elapsed().as_secs_f64(), f64::from);
         let gi = match (shade, lit, rt::gi()) {
             (Shade::Sun(s), Some(l), Some(g)) if rect.is_none() => s.rt.as_ref().and_then(|r| r.gi.as_ref().filter(|x| x.take()).map(|x| (r, x, l, g))),
             _ => None,
@@ -3409,7 +3424,7 @@ impl Renderer {
         // the draws before this pass began
         let mut from = 0;
         for deferred in [false, true] {
-            if deferred && (ao || copy || gi.is_some()) {
+            if deferred && (ao || copy || gi.is_some() || storm) {
                 drop(pass);
                 pieces::cut(encoder, draws - from);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
@@ -3418,6 +3433,22 @@ impl Renderer {
                 }
                 if ao {
                     self.ao.run(queue, encoder, target, rel, view.fog);
+                }
+                if storm {
+                    // the bodies marked, so the storm's ground is not taken for
+                    // on a leg that turns up as it runs
+                    if let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
+                        mask.set_pipeline(pipeline);
+                        mask.set_bind_group(0, &self.frame_bg, &[]);
+                        for item in items {
+                            let Draw::Model(m) = item else { continue };
+                            let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < tempest::MOVERS_REACH);
+                            if near && seen(m) {
+                                self.encode_mask(&mut mask, m);
+                            }
+                        }
+                    }
+                    self.tempest.ground(queue, encoder, target, rel, view, sun, clock);
                 }
                 // the water's copy of what the opaque layers drew (and the
                 // occlusion darkened), which its blended layer reads
@@ -3745,18 +3776,40 @@ impl Renderer {
         draws
     }
 
+    /// A model's opaque batches into Advanced Weather's mask (`tempest`), its
+    /// first layer's shape.
+    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) {
+        let opaque = |p: &[Pass], lod: Option<u8>| p.first().is_some_and(|p| p.blend == 0) && level_drawn(lod, m.level);
+        if m.sky || !m.batches.iter().any(|(_, _, p, lod)| opaque(p, *lod)) {
+            return;
+        }
+        pass.set_vertex_buffer(0, m.vertices.slice(..));
+        pass.set_vertex_buffer(1, m.instances.slice(..));
+        pass.set_vertex_buffer(2, m.statics.slice(..));
+        pass.set_bind_group(2, &m.palette_bg, &[]);
+        for (indices, count, passes, lod) in &m.batches {
+            if opaque(passes, *lod) {
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(1, passes[0].bind_group(), &[]);
+                pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+            }
+        }
+    }
+
     /// The shared bind group of a layer (cached by texture, sampler and
     /// uniform), and its blend mode.
-    fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures) -> Material {
+    fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures, decal: bool) -> Material {
         let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
         let (blend, mut base, si) = layer_state(l, view.is_some());
         // World groups only. Single models (including player gear) keep 0.
-        base.flags[3] = -1.0;
+        // -1.25 for a flat decal over the ground, which lying snow hides
+        // (`snowed`, shader.wgsl); alike else.
+        base.flags[3] = if decal { -1.25 } else { -1.0 };
         base.flags[2] += shift.unwrap_or(0.0);
         let solid = solid(if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 }, base.tint[3]);
         let key = (textures.key(l.texture), si, bytemuck::cast(base));
         if let Some(bg) = self.materials.get(&key) {
-            return Material { layer: l.clone(), blend, bg: bg.clone(), solid };
+            return Material { layer: l.clone(), blend, bg: bg.clone(), solid, decal };
         }
         let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
@@ -3773,7 +3826,7 @@ impl Renderer {
             ],
         });
         self.materials.insert(key, bg.clone());
-        Material { layer: l.clone(), blend, bg, solid }
+        Material { layer: l.clone(), blend, bg, solid, decal }
     }
 
     /// Uploads `parts` as one [`GpuGroup`], drawn as `draw` would draw them
@@ -3823,7 +3876,12 @@ impl Renderer {
                 }
                 // rebased here: WebGL2 has no base vertex
                 part_indices.extend(b.indices.iter().map(|&i| i + base));
-                let passes: Vec<Material> = layers_of(b).iter().map(|l| self.material(device, queue, l, textures)).collect();
+                // blended over the ground, still and unlit of itself: no water,
+                // no glow; the terrain's own only, where the ground's snow is:
+                // a rug or a floor's marks in a room stay
+                let still = |l: &esf::Layer| l.blend == 3 && l.uv_rate == [0.0; 2] && l.emissive[..3].iter().all(|&e| e == 0);
+                let decal = chunked && !p.model.water_batches.get(bi).copied().unwrap_or(false) && !p.moves && layers_of(b).iter().all(still);
+                let passes: Vec<Material> = layers_of(b).iter().map(|l| self.material(device, queue, l, textures, decal)).collect();
                 if self.rt_device {
                     cut.push(self.rt_cut(b, &passes, &verts, textures));
                     let layers: Vec<(usize, bool, esf::Layer)> = passes.iter().map(|p| (p.blend, p.solid, p.layer.clone())).collect();
@@ -3889,7 +3947,7 @@ impl Renderer {
         for member in &mut group.members {
             for (_, passes) in &mut member.batches {
                 for pass in passes {
-                    *pass = self.material(device, queue, &pass.layer, textures);
+                    *pass = self.material(device, queue, &pass.layer, textures, pass.decal);
                 }
             }
         }
@@ -4275,6 +4333,55 @@ impl Renderer {
         Some((self.lit.as_ref().filter(|_| self.lit_on)?, self.sun.as_ref().filter(|_| self.sun_on)?))
     }
 
+    /// Readies Advanced Weather for this frame's scene (`tempest`), after
+    /// `curve.scene_target`; nothing with none.
+    pub fn prepare_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &scale::Targets, scene: &wgpu::TextureView) {
+        if self.tempest.wanted() {
+            self.make_tempest(device, queue);
+        }
+        self.tempest.prepare(device, queue, f, scene);
+    }
+
+    /// Advanced Weather's pipelines, those not made yet, unless refused
+    /// (`guarded`): then there is no storm.
+    fn make_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let sun = self.sun.as_ref().filter(|_| self.lit_on && self.sun_on);
+        if !self.refused.contains(&TEMPEST) && self.tempest.unmade(sun) {
+            let (t, layouts) = (&mut self.tempest, [&self.frame_layout, &self.material_layout, &self.palette_layout]);
+            guarded(device, &mut self.refused, &mut self.refusals, TEMPEST, || {
+                t.warm(device, queue);
+                t.make_mask(device, layouts);
+                t.make_light(device, sun);
+                Some(())
+            });
+        }
+        if self.refused.contains(&TEMPEST) {
+            self.tempest.refuse();
+        }
+    }
+
+    /// Whether the device would not take Advanced Weather (`guarded`).
+    pub fn tempest_refused(&self) -> bool {
+        self.refused.contains(&TEMPEST)
+    }
+
+    /// Advanced Weather's passes made while the option is on, before there is
+    /// a storm to draw.
+    pub fn warm_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.make_tempest(device, queue);
+    }
+
+    /// What falls in Advanced Weather's air, after `curve.finish_scene`.
+    pub fn draw_tempest_drops(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        self.tempest.drops(encoder, target, depth);
+    }
+
+    /// Advanced Weather's air (`tempest`), after the particles and before the
+    /// name plates.
+    pub fn draw_tempest(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        self.tempest.air(encoder, target, depth, self.sun_drawn().map(|(_, s)| s));
+    }
+
     /// Whether Dynamic Lighting is on (`set_dynamic_lighting`).
     pub fn dynamic_lighting(&self) -> bool {
         self.lit_on
@@ -4616,6 +4723,7 @@ const POINTS: &str = "Light Shadows";
 const SHELL: &str = "Aura shells";
 const TRIM: &str = "Trim auras";
 const WATER: &str = "Improved Water";
+const TEMPEST: &str = "Advanced Weather";
 
 /// What `make` makes (a lighting feature's maps, samplers and pipelines),
 /// unless a page's WebGL2 refuses it. A browser's GL driver may refuse a
@@ -4775,7 +4883,7 @@ impl Renderer {
         // and Improved Water's copy reads it as a texture (`water`), while
         // the last frame had water in view (the first frame of some has
         // no copy: its shoreline and the scene's reflection a frame late)
-        let through = (self.fans_read_frame() && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+        let through = ((self.fans_read_frame() || self.tempest.reads_frame()) && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
         self.curve.set_through(through);
     }
 }
@@ -4863,6 +4971,7 @@ pub fn capture_around(
     // and Improved Water's copy, while it is on (`water`)
     renderer.prepare_water(device, st, &f.depth);
     renderer.note_frame(&f);
+    renderer.prepare_tempest(device, queue, &f, st);
     renderer.draw(queue, &mut enc, st, &f.depth, view, items);
     if let Some((v, p, batches, textures)) = sky {
         renderer.draw_sky_billboards(device, queue, &mut enc, st, &f.depth, v, p, batches, textures);
@@ -4873,14 +4982,18 @@ pub fn capture_around(
     renderer.draw_fans(device, queue, &mut enc, st, &f.depth, view);
     // with Edge Smoothing or Glow the plates after their passes (`finish`)
     let finishing = renderer.curve.finishing();
-    if !finishing {
+    // and with Advanced Weather after its air
+    let late = finishing || renderer.tempest.over_plates();
+    if !late {
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     if let Some((v, p, batches, textures)) = particles {
         renderer.draw_billboards_and_shadows(device, queue, &mut enc, st, &f.depth, v, p, batches, textures, view);
     }
-    if finishing {
+    renderer.draw_tempest(&mut enc, st, &f.depth);
+    if late {
         renderer.curve.finish_scene(queue, &mut enc);
+        renderer.draw_tempest_drops(&mut enc, st, &f.depth);
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     renderer.curve.apply(queue, &mut enc, &f.color);

@@ -336,6 +336,32 @@ fn ground_alpha(a: f32, rel: vec3<f32>) -> f32 {
     return a;
 }
 
+// How much of a zone's flat decal, or a strip where two grounds meet, shows through Advanced Weather's snow
+// (`tempest`: frame.fog.z, 0 without, below it for sand): one facing up is
+// under it.
+fn snowed(normal: vec3<f32>, rel: vec3<f32>) -> f32 {
+    if (frame.fog.z == 0.0 || (layer.flags.w != -1.25 && layer.flags.w != -2.0)) {
+        return 1.0;
+    }
+    let up = normal.y * inverseSqrt(max(dot(normal, normal), 1e-12));
+    // as far as the snow is laid (`fs_ground`)
+    let near = 1.0 - smoothstep(300.0, 400.0, length(rel));
+    return 1.0 - abs(frame.fog.z) * smoothstep(0.6, 0.9, up) * near;
+}
+
+// A radial plant (or its pebbles) or a grown blade of grass under the same
+// snow or sand: dusted with it, the shades of its own colour `own` showing
+// through. The storm's ground pass is before the plants and takes a blade
+// for a body, so it reaches neither.
+fn dusted(rgb: vec3<f32>, own: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    if (frame.fog.z == 0.0 || (layer.flags.w < 0.5 && layer.flags.w != -3.0)) {
+        return rgb;
+    }
+    let dust = select(vec3<f32>(0.72, 0.57, 0.36), vec3<f32>(0.90, 0.94, 1.0), frame.fog.z > 0.0);
+    let shade = 0.65 + 0.7 * dot(own, vec3<f32>(0.299, 0.587, 0.114));
+    return mix(rgb, dust * min(light * 1.4 * shade, vec3<f32>(1.0)), abs(frame.fog.z) * 0.72);
+}
+
 // Darkening of a rain-soaked diffuse surface plus the sky's broad
 // reflection at grazing angles. Avoid adding light to unlit areas.
 fn wet_ground(rgb: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
@@ -456,10 +482,12 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    var rgb = ground_colour(tinted(texel.rgb), i.uv) * i.light;
+    let own = ground_colour(tinted(texel.rgb), i.uv);
+    var rgb = own * i.light;
     rgb = wet_ground(rgb, i.rel, select(face, -face, dot(face, i.rel) > 0.0));
+    rgb = dusted(rgb, own, i.light);
     if (frame.fog_color.w > 0.5) {
         rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
     }
-    return vec4<f32>(rgb, alpha);
+    return vec4<f32>(rgb, alpha * snowed(select(face, -face, dot(face, i.rel) > 0.0), i.rel));
 }

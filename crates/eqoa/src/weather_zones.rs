@@ -342,8 +342,13 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         return None;
     }
     let k = s.rain * s.rain / 200.0 + s.snow * s.snow / 100.0 + s.sand * s.sand / 40.0 + s.whiteout * s.whiteout / 20.0;
-    let far = (1.0 / k.max(1e-5)).min(800.0);
+    let mut far = (1.0 / k.max(1e-5)).min(800.0);
     let sum = s.rain + s.snow + s.sand + s.whiteout;
+    // Advanced Weather draws the storm's own banks (`tempest`): the flat fog
+    // stands farther off behind them
+    if crate::tempest::on() {
+        far = (far * (s.rain * 2.6 + s.snow * 2.6 + s.sand * 2.4 + s.whiteout * 1.8) / sum).min(800.0);
+    }
     let mut color = [0.0f32; 3];
     for (kind, c) in COLORS {
         let w = match kind {

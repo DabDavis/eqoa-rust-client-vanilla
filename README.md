@@ -490,6 +490,16 @@ or a browser (each described where it lives below):
   tapered blades on gently sloped terrain whose local texture looks grassy.
   Fixed world cells keep the roots in place as the camera moves. The tips
   sway in the wind. Turning Foliage Shown all the way down hides them.
+- **Advanced Weather** (Graphics > Effects, `advanced_weather=on` or `ultra`, off by default; `render::tempest`,
+  `eqoa/src/tempest.rs`) draws a storm on the world and in the air in place of the flat fog and the sprites:
+  puddles that ring under the drops and mirror the scene, snow and sand that gather and go, fog marched as a
+  volume and lit by the sun, the lamps and the lightning, clouds, forked bolts as far off as their thunder says,
+  and rain, snow and sand that stop at a roof. Shafts are cut by Sun Shadows' maps, or by rays with Ray Tracing,
+  which the puddles and the lamps' glints take too; without either it still draws. The storms' flat fog stands
+  farther off while it is on, and Wet Surfaces waits. The fog is marched at half the frame's size on Ultra and a third on On (half of
+  that past 1,440 lines), and the rings are drawn once a frame into a tile the ground reads. In a VR headset the game's own
+  weather is drawn: its passes are for one view. When and where it storms, its strength and its sound are
+  the game's and the server's as before.
 - **Wet Surfaces** (Graphics > World, `wet_surfaces=on`) darkens upward
   facing world surfaces and adds a sky sheen in rain. The effect follows
   local outdoor exposure and shelter around the player, with gradual drying.
