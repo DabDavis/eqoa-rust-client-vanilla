@@ -169,7 +169,7 @@ impl Finish {
         let Some(b) = &g.buffers else { return false };
         if let Some(gl) = b.glow.as_ref().filter(|_| self.glowing()) {
             let halo = if self.glow == GlowLook::Halo { 1.0 } else { 0.0 };
-            queue.write_buffer(&g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0] }));
+            crate::pieces::write(queue, &g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0] }));
             pass(encoder, &g.extract, &gl.extract, &gl.half[0].view, "glow extract");
             pass(encoder, &g.blur_h, &gl.half_h, &gl.half[1].view, "glow half across");
             pass(encoder, &g.blur_v, &gl.half_v, &gl.half[0].view, "glow half down");

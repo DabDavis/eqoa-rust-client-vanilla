@@ -807,12 +807,12 @@ impl Renderer {
             *kept = Some(Kept { verts, capacity, frames });
         }
         let Some(kept) = bb.slots[slot as usize].as_ref() else { return };
-        queue.write_buffer(&kept.verts, 0, bytes);
+        crate::pieces::write(queue, &kept.verts, 0, bytes);
         // an opaque run alpha-tests at 128 (the TEST of an unblended layer)
         for (i, opaque) in [true, false].into_iter().enumerate() {
             if draws.iter().any(|d| (d.0.0 == 0) == opaque) {
                 let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
-                queue.write_buffer(&kept.frames[i].0, 0, bytemuck::bytes_of(&u));
+                crate::pieces::write(queue, &kept.frames[i].0, 0, bytemuck::bytes_of(&u));
             }
         }
         for (_, _, _, id, tex, _) in &draws {

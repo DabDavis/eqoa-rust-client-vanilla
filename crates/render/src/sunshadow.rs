@@ -986,7 +986,7 @@ impl Sun {
             }
             // Traced Reflections' debug view (`rt::reflect_debug`)
             u.lamps[2] = rt::reflect_debug();
-            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+            crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
             let t = rt.traced.get();
             let _ = t;
             self.drawn.set((0, 0));
@@ -996,14 +996,15 @@ impl Sun {
         let ends = ends(r.shadow_scale);
         let cascades = fit_to(r.eyes_see.unwrap_or(view.view_proj), view.eye, dir, self.size, &mut grid, ends);
         self.grid.set(grid);
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, k, self.size, ends)));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, k, self.size, ends)));
         for (c, cascade) in cascades.iter().enumerate() {
             let push = [(BACK_PUSH / cascade.depth as f64) as f32, 0.0, 0.0, 0.0];
             let u = CascadeUniform { m: cascade.m.to_cols_array_2d(), push };
-            queue.write_buffer(&self.cascade_buf, c as u64 * self.stride, bytemuck::bytes_of(&u));
+            crate::pieces::write(queue, &self.cascade_buf, c as u64 * self.stride, bytemuck::bytes_of(&u));
         }
         let (mut runs, mut draws) = (0u32, 0u32);
         for (c, cascade) in cascades.iter().enumerate() {
+            let before = draws;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sun shadow cascade"),
                 color_attachments: &[],
@@ -1072,6 +1073,8 @@ impl Sun {
                     Draw::Instances(..) => {}
                 }
             }
+            drop(pass);
+            crate::pieces::cut(encoder, draws - before);
         }
         self.drawn.set((runs, draws));
         true
@@ -1083,12 +1086,12 @@ impl Sun {
     /// then the strip programs' alone.
     pub(crate) fn unshadowed(&self, queue: &wgpu::Queue) {
         if self.rt.is_some() {
-            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
+            crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
             return;
         }
         let mut u = ShadowUniform::zeroed();
         u.params = [0.0, FADE_FROM, RANGE, 1.0 / self.size as f32];
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
     }
 
     /// One model's opaque layers into a cascade (groups 0 and 3 set; the

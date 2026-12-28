@@ -147,7 +147,8 @@ struct Puppet {
     /// The world box of its posed skeleton's nodes this frame (min, max),
     /// which a mouse click hits as well as its upright (`creature_at_for`:
     /// a drake's wings, a horse's length, a giant's breadth; Heirloom 4502).
-    pick_box: Option<([f32; 3], [f32; 3])>,
+    /// Made when asked for (`Puppet::pick_box`); whether it has one.
+    boxed: bool,
     /// Slot 4's place this frame (`CalcSlotWorldTransform(4)`), which a
     /// damage number floats from.
     slot4_at: Option<[f32; 3]>,
@@ -1733,6 +1734,14 @@ fn pick_head(foot: glam::Vec3, name_at: Option<[f32; 3]>) -> glam::Vec3 {
     head
 }
 
+impl Puppet {
+    /// Its `boxed` box: its skeleton and its place are as this frame drew them
+    /// until the next one poses it, which takes `boxed` back first.
+    fn pick_box(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.sprite.as_ref().filter(|_| self.boxed).and_then(|cs| node_box(cs, &self.centre))
+    }
+}
+
 /// The world box (min, max) of a posed sprite's nodes under the actor's
 /// transform `m`: what the mouse picks besides its upright
 /// (`Play::creature_at_for`). None with no nodes.
@@ -2172,7 +2181,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, boxed: false, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
                     p.set_casts();
                     Some(p)
                 })
@@ -6217,7 +6226,7 @@ impl Play {
             // where a creature was (Heirloom 4556: a treant elder clicked, a
             // diviner of another camp picked)
             if let Some(p) = self.puppets[slot].as_mut() {
-                p.pick_box = None;
+                p.boxed = false;
             }
             // each one as the game draws it: its `GetModel()` as `Changed`
             // last set it (`drawn_model`)
@@ -6399,6 +6408,7 @@ impl Play {
                     // Feet on Slopes (`feet`): the legs fitted to the ground
                     // under each foot, for a body standing near the eye; drawing
                     // only, after the pose and before what reads its nodes
+                    let mut fitted = false;
                     if pose {
                         let standing = e.creature.as_ref().is_some_and(|c| {
                             let walk = self.walks[slot].as_ref().map(|(_, w)| w).filter(|_| c.p255 != 0);
@@ -6412,14 +6422,15 @@ impl Play {
                             && !crate::seabody::swims(cs)
                             && crate::lod::within(&at, &eye, crate::feet::NEAR);
                         p.treads = treads(can, shown, p.wisp, e.creature.as_ref());
-                        p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
+                        fitted = p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
                     }
                     if hidden {
                         crate::trails::stop(&mut self.trails, &mut p.trail);
                     } else {
                         crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &m, game_ms);
                     }
-                    if pose {
+                    // (its palette was made with its pose, `posemany`)
+                    if fitted {
                         cs.h.set_blend_matrices();
                     }
                     for (node, gpu) in &p.attached {
@@ -6443,7 +6454,7 @@ impl Play {
                         a.to_array()
                     });
                     p.slot4_at = slot_point(cs, 4, &m);
-                    p.pick_box = node_box(cs, &m);
+                    p.boxed = true;
                     (m.to_cols(), if pose { cs.h.blend.iter().map(|m| m.to_cols()).collect::<Vec<_>>() } else { Vec::new() })
                 }
                 None => {
@@ -8119,7 +8130,7 @@ impl Play {
             let boxed_how = match puppet {
                 None => "no body".to_string(),
                 Some(p) if !p.shown => "not shown".to_string(),
-                Some(p) => match p.pick_box {
+                Some(p) => match p.pick_box() {
                     None => "no box".to_string(),
                     Some(bx) if !box_fits(bx, foot, head) => {
                         let c = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5 - foot;
@@ -8157,7 +8168,7 @@ impl Play {
             let depth = if (near_window(a) || near_window(b)) && crate::mouse::to_segment(cursor, a, b) <= reach {
                 depth
             } else {
-                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).filter(|&bx| box_fits(bx, foot, head));
+                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box()).filter(|&bx| box_fits(bx, foot, head));
                 let met = bx.zip(ray).and_then(|(bx, (n, f))| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW).map(|at| (bx, at)));
                 let Some((bx, at)) = met else { continue };
                 let middle = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5;
@@ -14609,7 +14620,7 @@ impl Play {
     /// with none.
     pub(crate) fn body_size(&self, id: u32) -> f32 {
         let slot = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == id));
-        let b = slot.and_then(|s| self.puppets.get(s)).and_then(|p| p.as_ref()).and_then(|p| p.pick_box);
+        let b = slot.and_then(|s| self.puppets.get(s)).and_then(|p| p.as_ref()).and_then(|p| p.pick_box());
         b.map_or(0.0, |(lo, hi)| (glam::Vec3::from(hi) - glam::Vec3::from(lo)).length())
     }
 

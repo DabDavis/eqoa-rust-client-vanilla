@@ -1452,7 +1452,7 @@ impl Rt {
                 movers.places = Some((buf, bg, size));
             }
             let (places_buf, places_bg, _) = movers.places.as_ref().expect("made above");
-            queue.write_buffer(places_buf, 0, &bytes);
+            crate::pieces::write(queue, places_buf, 0, &bytes);
             let (_, out, _) = movers.buf.as_ref().expect("made above");
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ray tracing skin"), timestamp_writes: None });
             pass.set_pipeline(&self.skin);
