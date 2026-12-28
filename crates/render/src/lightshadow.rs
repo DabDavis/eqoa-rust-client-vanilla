@@ -389,6 +389,26 @@ pub fn in_face_from(k: usize, (lo, hi): (Vec3, Vec3), near: f32, far: f32, g: f3
     })
 }
 
+/// The view's planes, relative to its eye (inside: over 0; unit normals), for
+/// [`face_seen`]: its four sides, its far end and the plane of the eye.
+pub fn view_planes(m: Mat4) -> [Vec4; 6] {
+    let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    [w + x, w - x, w + y, w - y, w - z, w].map(|p| p / p.truncate().length().max(1e-12))
+}
+
+/// Whether a fragment in the view (`view_planes`) may read face `k` of the
+/// map of a light at `at` (less the eye) reaching `range`: any of the face's
+/// pyramid, a tenth wider than the 90 degrees it is looked up in (a point is
+/// looked up a few texels off its surface) and a little more, in the view.
+/// Never false for a face that is read; it may be true for one that is not.
+pub fn face_seen(planes: &[Vec4; 6], k: usize, at: Vec3, range: f32) -> bool {
+    let (f, u) = FACES[k];
+    let (r, u) = (f.cross(u) * 1.1, u * 1.1);
+    let margin = 0.1 + 0.02 * range;
+    let far = [r + u, r - u, u - r, -r - u].map(|c| at + (f + c) * range);
+    planes.iter().all(|p| p.truncate().dot(at) + p.w >= -margin || far.iter().any(|c| p.truncate().dot(*c) + p.w >= -margin))
+}
+
 /// Whether the box `b` meets the sphere at `c` of radius `r`.
 pub fn meets(b: (Vec3, Vec3), c: Vec3, r: f32) -> bool {
     let q = c.clamp(b.0, b.1);
@@ -446,6 +466,9 @@ pub struct Drawn {
     pub whole: u32,
     pub cached: u32,
     pub copied: u32,
+    /// And how many were left as they were, nothing in the view reading them
+    /// (`face_seen`).
+    pub unseen: u32,
     /// Draw calls in all.
     pub draws: u32,
 }
@@ -683,6 +706,9 @@ pub(crate) struct Points {
     filter: Filter,
     state: std::cell::RefCell<State>,
     pub(crate) drawn: std::cell::Cell<Drawn>,
+    /// Every face drawn, those no fragment of the view reads too (`face_seen`),
+    /// for a test's comparison: the frame is the same.
+    pub(crate) all_faces: std::cell::Cell<bool>,
 }
 
 impl Points {
@@ -854,6 +880,7 @@ impl Points {
             filter,
             state: Default::default(),
             drawn: Default::default(),
+            all_faces: Default::default(),
         };
         if let Some(s) = sun {
             p.attach_sun(device, layouts, lit, s, format);
@@ -948,6 +975,14 @@ impl Points {
                 _ => {}
             }
         }
+        // what the frame sees: two eyes', together (`Renderer::set_eye`; all
+        // of it where that is not given)
+        let planes = match (r.eyes_see, r.eye_pass.1 > 1) {
+            _ if self.all_faces.get() => None,
+            (Some(m), true) => Some(view_planes((m.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3())).as_mat4())),
+            (None, true) => None,
+            _ => Some(view_planes(view.from_eye())),
+        };
         let mut before = 0;
         for (k, slot) in st.slots.iter_mut().enumerate() {
             crate::pieces::cut(encoder, drawn.draws - before);
@@ -976,6 +1011,11 @@ impl Points {
                 faces[at..at + size_of::<FaceUniform>()].copy_from_slice(bytemuck::bytes_of(&f));
             }
             let (at, range) = (s.at, s.range);
+            // (what the light reaches from where it is, its map from where it
+            // was drawn)
+            let lit_to = range.max(l.range + (l.at - at).length());
+            let seen: [bool; 6] = std::array::from_fn(|face| planes.as_ref().is_none_or(|p| face_seen(p, face, at - view.eye, lit_to)));
+            drawn.unseen += seen.iter().filter(|s| !**s).count() as u32;
             let reached: Vec<&GpuGroup> = groups.iter().copied().filter(|g| g.bounds.is_some_and(|b| meets(b, at, range))).collect();
             let ids: Vec<u64> = reached.iter().map(|g| g.id).collect();
             let personal = s.key == lit::PERSONAL_KEY;
@@ -1014,7 +1054,7 @@ impl Points {
             if s.still < SETTLE {
                 // still moving: drawn whole, every face
                 let near = near(&reached, at, range);
-                for face in 0..6 {
+                for face in (0..6).filter(|&f| seen[f]) {
                     let here: Vec<&&Mover> = casting.iter().filter(|m| in_face(face, m)).collect();
                     let mut pass = self.pass(encoder, &self.live[k * 6 + face]);
                     let mut current = None;
@@ -1037,6 +1077,10 @@ impl Points {
                 s.dirty = [true; 6];
             }
             for face in 0..6 {
+                // not read: left as it is, and as `dirty` as it was
+                if !seen[face] {
+                    continue;
+                }
                 let here: Vec<&&Mover> = casting.iter().filter(|m| in_face(face, m)).collect();
                 if here.is_empty() && !s.dirty[face] {
                     continue;
@@ -1355,6 +1399,208 @@ fn opaque(passes: &[Material]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A solid box from `lo` to `hi`.
+    fn block(lo: Vec3, hi: Vec3) -> esf::Model {
+        let mut m = esf::Model::default();
+        let (c, h) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        let mut indices = Vec::new();
+        for (f, u) in FACES {
+            let r = f.cross(u);
+            let base = m.pos.len() as u32;
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                m.pos.push((c + (f + r * a + u * b) * h).to_array());
+                m.uv.push([0.0; 2]);
+                m.normal.push(f.to_array());
+                m.color.push([0.0, 0.0, 0.0, 1.0]);
+            }
+            indices.extend([0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+        let layer = esf::Layer { flags: 0, texture: 0, wrap: 1, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] };
+        m.batches = vec![esf::Batch { material: 0, layers: vec![layer], indices, lod: None }];
+        m
+    }
+
+    /// Faces left out (`face_seen`) with a light that moves on its leash (`leash`) and off it while
+    /// its faces are out of view and come into it, and with another view drawn
+    /// into part of the screen after each frame (`draw_viewport`), which looks
+    /// the other way and reads faces the frame left out: every picture is the
+    /// one with every face drawn. The controls: faces are left out by both
+    /// views, the light's map moves in some frames and stays in more, and the
+    /// shadows are seen.
+    #[test]
+    fn a_face_left_out_is_right_when_next_seen() {
+        const SIZE: u32 = 160;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let none = |_: i32| None;
+        let origin = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let at = |v: Vec3| Mat4::from_translation(origin + v).to_cols_array_2d();
+        let run = |all: bool, maps: bool, parts: bool| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_light_shadows(&device, maps);
+            if let Some(p) = r.points.as_ref() {
+                p.all_faces.set(all);
+            }
+            let (floor, post) = (block(Vec3::new(-30.0, -1.0, -30.0), Vec3::new(30.0, 0.0, 30.0)), block(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 3.0, 0.4)));
+            let posts: Vec<_> = [(-6.0, -4.0), (5.0, -6.0), (7.0, 5.0), (-4.0, 7.0), (0.0, -9.0), (-10.0, 1.0)].iter().map(|&(x, z)| at(Vec3::new(x, 0.0, z))).collect();
+            let part = |model, instances| crate::GroupPart { model, instances, statics: &[], moves: false, baked: false };
+            let here = [at(Vec3::ZERO)];
+            let group = r.upload_group(&device, &queue, &[part(&floor, &here[..]), part(&post, &posts[..])], &none);
+            let walker = r.upload(&device, &queue, &post, &here, &none);
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::TARGET_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let (tv, depth) = (t.create_view(&Default::default()), crate::depth_view(&device, SIZE, SIZE));
+            let (mut frames, mut unseen, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+            for k in 0..96 {
+                let t_s = k as f32 / 15.0;
+                r.scroll_time = Some(t_s);
+                r.set_instances(&queue, &walker, &[at(Vec3::new(3.0 * (t_s * 2.0).cos(), 0.0, 5.0 * (t_s * 1.3).sin()))]);
+                // a light of the moment swaying within its leash, and a step
+                // off it every 13 frames; and a fire
+                let step = (k / 13) as f32;
+                let sway = Vec3::new((t_s * 9.0).sin(), 0.0, (t_s * 7.0).cos()) * (MOMENT_HOLD * 0.3);
+                let moment = lit::PointLight { at: origin + Vec3::new(-3.0 + step * 0.9, 2.0, 3.0 - step * 0.7) + sway, range: 14.0, color: Vec3::new(0.3, 0.5, 0.9), fixed: false, over_bake: false, key: (1 << 40) | 3 };
+                let fire = lit::PointLight { at: origin + Vec3::new(6.0, 2.5, -2.0), range: 14.0, color: Vec3::new(0.9, 0.5, 0.3), fixed: true, over_bake: false, key: 2 };
+                let lights = lit::Lights::new(&[moment, fire]);
+                let view = |turn: f32, eye: Vec3| {
+                    let eye = origin + eye;
+                    let camera = (glam::camera::rh::proj::directx::perspective(50f32.to_radians(), 1.0, 0.1, 800.0), glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(turn.sin(), -0.25, turn.cos()), Vec3::Y));
+                    View { eye, camera: Some(camera), sun: Vec3::ZERO, ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lights), ..View::daylight(camera.0 * camera.1) }
+                };
+                let turn = k as f32 * std::f32::consts::TAU / 40.0;
+                let items = [Draw::Group(&group), Draw::Model(&walker)];
+                for p in 0..1 + parts as usize {
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    if p == 0 {
+                        r.draw(&queue, &mut enc, &tv, &depth, &view(turn, Vec3::new(1.0, 2.0, 0.5)), &items);
+                    } else {
+                        r.draw_viewport(&queue, &mut enc, &tv, &depth, &view(turn + std::f32::consts::PI, Vec3::new(-2.0, 2.0, 1.0)), &items, [50, 30, 90, 90]);
+                    }
+                    let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (SIZE * SIZE * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+                    enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 4), rows_per_image: None } }, t.size());
+                    queue.submit([enc.finish()]);
+                    back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    frames.push(back.slice(..).get_mapped_range().unwrap().to_vec());
+                    if let Some(d) = r.light_shadow_drawn() {
+                        unseen.push(d.unseen);
+                        whole.push(d.whole);
+                    }
+                }
+            }
+            (frames, unseen, whole)
+        };
+        for parts in [false, true] {
+            let (every, ..) = run(true, true, parts);
+            let (seen, unseen, whole) = run(false, true, parts);
+            for (k, (a, b)) in every.iter().zip(&seen).enumerate() {
+                let off = a.iter().zip(b).filter(|(a, b)| a != b).count();
+                assert_eq!(off, 0, "picture {k} (into part of the screen too: {parts}): bytes that differ");
+            }
+            let step = 1 + parts as usize;
+            for p in 0..step {
+                let out = unseen.iter().skip(p).step_by(step).filter(|n| **n > 0).count();
+                assert!(out > 48, "the control: faces left out in {out} of 96 by view {p}");
+            }
+            let moved = whole.iter().filter(|n| **n > 0).count();
+            assert!(moved >= 6 && moved < whole.len() / 2, "the control: a map drawn whole in {moved} of {}", whole.len());
+            let (bare, ..) = run(true, false, parts);
+            let differ = every.iter().zip(&bare).filter(|(a, b)| a != b).count();
+            assert!(differ > every.len() / 2, "the control: shadows seen in {differ} of {}", every.len());
+        }
+    }
+
+    /// A light's faces nothing in the view reads are not drawn (`face_seen`)
+    /// and no pixel shows it: a camera turning all the way round among three
+    /// lights (one that never stands still, so drawn whole; two from their
+    /// caches), a mover walking about them and a fourth light passing, every
+    /// frame the one with every face drawn, for one view and for two eyes.
+    /// The controls: faces are left out in most frames, none with every face
+    /// asked for; and the shadows are there to be wrong (the maps off, the
+    /// frames differ).
+    #[test]
+    fn faces_out_of_view_are_left_out_of_the_same_picture() {
+        const SIZE: u32 = 160;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let none = |_: i32| None;
+        let origin = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let at = |v: Vec3| Mat4::from_translation(origin + v).to_cols_array_2d();
+        let run = |all: bool, maps: bool, eyes: bool| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_light_shadows(&device, maps);
+            if let Some(p) = r.points.as_ref() {
+                p.all_faces.set(all);
+            }
+            let (floor, post) = (block(Vec3::new(-30.0, -1.0, -30.0), Vec3::new(30.0, 0.0, 30.0)), block(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 3.0, 0.4)));
+            let posts: Vec<_> = [(-6.0, -4.0), (5.0, -6.0), (7.0, 5.0), (-4.0, 7.0), (0.0, -9.0), (-10.0, 1.0)].iter().map(|&(x, z)| at(Vec3::new(x, 0.0, z))).collect();
+            let part = |model, instances| crate::GroupPart { model, instances, statics: &[], moves: false, baked: false };
+            let here = [at(Vec3::ZERO)];
+            let group = r.upload_group(&device, &queue, &[part(&floor, &here[..]), part(&post, &posts[..])], &none);
+            let walker = r.upload(&device, &queue, &post, &here, &none);
+            let (mut frames, mut unseen, mut whole, mut copied) = (Vec::new(), Vec::new(), 0, 0);
+            for k in 0..48 {
+                let t = k as f32 / 15.0;
+                r.scroll_time = Some(t);
+                let turn = k as f32 * std::f32::consts::TAU / 32.0;
+                r.set_instances(&queue, &walker, &[at(Vec3::new(3.0 * (t * 2.0).cos(), 0.0, 5.0 * (t * 1.3).sin()))]);
+                let fire = |v: Vec3, key| lit::PointLight { at: origin + v, range: 14.0, color: Vec3::new(0.9, 0.5, 0.3), fixed: true, over_bake: false, key };
+                let lights = lit::Lights::new(&[fire(Vec3::new(-8.0, 2.0, -6.0), 1), fire(Vec3::new(8.0, 2.5, 2.0), 2), fire(Vec3::new((t * 3.0).sin() * 4.0, 2.2, 8.0), 3), fire(Vec3::new(t * 6.0 - 9.0, 1.8, -2.0), 4)]);
+                let eye = origin + Vec3::new(1.0, 2.0, 0.5);
+                let look = Vec3::new(turn.sin(), -0.25, turn.cos());
+                let proj = |fov: f32| glam::camera::rh::proj::directx::perspective(fov.to_radians(), 1.0, 0.1, 800.0);
+                let side = look.cross(Vec3::Y).normalize() * 0.05;
+                let from = |a: Vec3| glam::camera::rh::view::look_at_mat4(a, a + look, Vec3::Y);
+                let view = |a: Vec3| View { eye, camera: Some((proj(60.0), from(a))), sun: Vec3::ZERO, ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lights), ..View::daylight(proj(60.0) * from(a)) };
+                let items = [Draw::Group(&group), Draw::Model(&walker)];
+                let both = proj(64.0) * from(eye - look.normalize() * 0.2);
+                let n = if eyes { 2 } else { 1 };
+                for e in 0..n {
+                    r.set_eye(e, n, eyes.then_some(both));
+                    let a = if eyes { eye + side * (e as f32 * 2.0 - 1.0) } else { eye };
+                    frames.push(crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view(a), &items, None));
+                }
+                r.set_eye(0, 1, None);
+                if let Some(d) = r.light_shadow_drawn() {
+                    unseen.push(d.unseen);
+                    (whole, copied) = (whole + d.whole, copied + d.copied);
+                }
+            }
+            (frames, unseen, whole, copied)
+        };
+        for eyes in [false, true] {
+            let (every, none_out, whole, copied) = run(true, true, eyes);
+            let (seen, out, whole_seen, copied_seen) = run(false, true, eyes);
+            for (k, (a, b)) in every.iter().zip(&seen).enumerate() {
+                let worst = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert_eq!(worst, Some(0), "picture {k} (two eyes: {eyes})");
+            }
+            assert!(none_out.iter().all(|n| *n == 0) && out.iter().filter(|n| **n >= 4).count() > out.len() / 2, "faces left out: {none_out:?}, {out:?}");
+            assert!(whole_seen < whole && copied_seen <= copied, "whole {whole_seen} of {whole}, copied {copied_seen} of {copied}");
+            let (bare, ..) = run(true, false, eyes);
+            let differ = every.iter().zip(&bare).filter(|(a, b)| a != b).count();
+            assert!(differ > every.len() / 2, "the control: shadows seen in {differ} of {}", every.len());
+        }
+    }
 
     /// A terrain's chunk is left out of a face (`statics`, `Member::chunks`)
     /// only where none of it lands in the face's map: points all round a
