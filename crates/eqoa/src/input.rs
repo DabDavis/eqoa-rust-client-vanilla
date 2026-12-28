@@ -150,6 +150,30 @@ pub fn stick_byte(v: f32) -> u8 {
     ((v * 1.33).clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8
 }
 
+/// Where `ScaleStick` lets a push to the side count on a DualShock 2, of the
+/// stick's travel (its bytes 88 and 167, 40 of 127.5 either way), and where the
+/// 1.33 brings that to.
+const SIDE_EDGE: f32 = 40.0 / 127.5;
+const SIDE_EDGE_SCALED: f32 = SIDE_EDGE / 1.33;
+
+/// The left stick's push to the side, its way straight ahead as wide as a
+/// DualShock 2's. The 1.33 (which a modern stick's diagonal needs) also brings
+/// the game's own dead zone in from 0.31 of the travel to 0.24, so a thumb
+/// pushing up ran straight only within 13 degrees of it where the PS2's pad
+/// allowed 18, and a thumb that leaned a little more bent the run to that side,
+/// the camera coming round after it and bending it further. Up to the PS2's
+/// edge the push reads as the game's rest; from there it catches up with the
+/// stick's own, the same at three quarters of the travel, where the 1.33 ends.
+pub fn sideways(v: f32) -> f32 {
+    const END: f32 = 1.0 / 1.33;
+    let a = v.abs();
+    if a >= END {
+        return v;
+    }
+    let to = if a <= SIDE_EDGE { a * (SIDE_EDGE_SCALED / SIDE_EDGE) } else { SIDE_EDGE_SCALED + (a - SIDE_EDGE) * (END - SIDE_EDGE_SCALED) / (END - SIDE_EDGE) };
+    to.copysign(v)
+}
+
 /// The host's dead zone on a gamepad's stick, radial, on the stick's own
 /// travel: inside it the stick is at rest, outside it passes as it is, so
 /// the game's own dead zone and response are what they were. `ScaleStick`
@@ -350,7 +374,8 @@ impl Report {
         d[2] = !(self.buttons as u8);
         d[3] = !((self.buttons >> 8) as u8);
         for i in 0..4 {
-            d[4 + i] = stick_byte(self.sticks[i]);
+            // (the left stick's push to the side: `sideways`)
+            d[4 + i] = stick_byte(if i == 2 { sideways(self.sticks[i]) } else { self.sticks[i] });
         }
         d
     }
@@ -2389,6 +2414,30 @@ mod tests {
         // a full diagonal runs: each axis past the 0.7 the walk runs above
         let d = vi::pad::scale_stick::<Ee>(stick_byte(std::f32::consts::FRAC_1_SQRT_2)).0;
         assert!((2.0 * d * d).sqrt() > 0.7, "{d}");
+    }
+
+    /// The left stick's push to the side counts from the DualShock 2's own edge
+    /// (`sideways`), the same both ways, never falls as the push grows, and is
+    /// all of it where it was: a diagonal still runs, a full push is full. The
+    /// control: without it a lean of 16 degrees is a push to the side.
+    #[test]
+    fn a_push_ahead_may_lean_as_on_a_dualshock_2() {
+        let game = |v: f32| {
+            let d = Report { sticks: [0.0, 0.0, v, 0.0], ..Report::default() }.data();
+            vi::pad::scale_stick::<Ee>(d[6]).0
+        };
+        for lean in [14.0f32, 16.0, 18.0] {
+            let v = lean.to_radians().sin();
+            assert_eq!((game(v), game(-v)), (0.0, 0.0), "{lean} degrees");
+        }
+        let v = 16f32.to_radians().sin();
+        assert!(vi::pad::scale_stick::<Ee>(stick_byte(v)).0 > 0.05, "the control");
+        assert!(game(0.34) > 0.0 && game(-0.34) < 0.0);
+        assert_eq!((game(0.76), game(-0.76), game(1.0), game(-1.0)), (1.0, -1.0, 1.0, -1.0));
+        let all: Vec<f32> = (0..=1000).map(|i| game(i as f32 / 1000.0)).collect();
+        assert!(all.windows(2).all(|p| p[1] >= p[0] && p[1] - p[0] < 0.03), "no step in it");
+        let d = game(std::f32::consts::FRAC_1_SQRT_2);
+        assert!(d > 0.85, "a diagonal: {d}");
     }
 
     /// A stick resting as far off its middle as Microsoft allows (0.265 of

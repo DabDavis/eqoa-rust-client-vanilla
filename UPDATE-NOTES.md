@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Running straight on a controller
+
+- **Fixed: a controller no longer pulls your run to one side** when your thumb leans a little off straight up. The stick now
+  has the same room for that as a PS2 controller. Turning, diagonals and full sidesteps work as before; a light sidestep takes a slightly firmer push.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
