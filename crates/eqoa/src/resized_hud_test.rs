@@ -800,12 +800,12 @@ fn offline_group_finder() {
     let healer = 0b11_1000_0000;
     let mut groups = vec![
         group(1, "Kardinal", (1, 60), "Lower Guk, bring a light. Two hours or so"),
-        group(2, "Bramblefoot", (1, 60), "Need a bard!"),
-        group(3, "Yulia", (1, 60), ""),
-        group(4, "Ponce", (1, 60), "Class quest help, then XP till late tonight ok"),
-        group(5, "Xandar", (1, 60), "2 healers and a tank for Permafrost"),
-        group(6, "Shadowmender", (1, 60), "All damage welcome"),
-        group(7, "Last", (1, 60), "Scrolled off"),
+        group(2, "Bramblefoot", (15, 27), "Need a bard!"),
+        group(3, "Yulia", (38, 52), ""),
+        group(4, "Ponce", (45, 60), "Class quest help, then XP till late tonight ok"),
+        group(5, "Xandar", (50, 60), "2 healers and a tank for Permafrost"),
+        group(6, "Shadowmender", (52, 60), "All damage welcome"),
+        group(7, "Last", (5, 12), "Scrolled off"),
     ];
     groups[1].at_once = true;
     groups[3].asked = true;
@@ -851,7 +851,7 @@ fn offline_group_finder() {
         shot(&mut p, "list");
         p.group_finder_key(crate::pointer::key::LEFT, true);
         p.group_finder_key(crate::pointer::key::LEFT, false);
-        shot(&mut p, "other-level");
+        shot(&mut p, "low-first");
         p.group_finder_key(crate::pointer::key::RIGHT, true);
         p.group_finder_key(crate::pointer::key::RIGHT, false);
         p.group_finder_data(&list(3, &[]));

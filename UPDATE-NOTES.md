@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Group Finder: every group in one list
+
+- **Find a Group shows every group looking for players**, each with the levels it takes. You no longer step through the
+  levels one at a time.
+- **Sort by level**, highest first or lowest first, with the button over the list, or left and right on a controller.
+- **Type `/lfg` to open the Group Finder** right on Look for group. `/lfg on` puts you on its looking for
+  group list, and `/lfg off` takes you off.
+- **Community > Group > Register still works.** Players who use it show in the Group Finder too, so groups can invite
+  them. Players in the Group Finder show in the old search. (This and `/lfg on` start
+  on each server with its next update.)
+
 ## 2026-12-28 · The web page brings itself up to date
 
 - **Fixed: a tab brought back from days ago could say "The client did not load"** and leave the reload to you. Such a page

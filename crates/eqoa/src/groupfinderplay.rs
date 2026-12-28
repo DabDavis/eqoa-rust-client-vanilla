@@ -17,6 +17,8 @@ pub struct GroupFinder {
     wnd: FinderWnd,
     /// the window to open with the next HUD frame, which has the raster
     open: bool,
+    /// it is `/lfg` that opens it: on Look for group
+    looking: bool,
     /// the server was told the window is open
     told: bool,
     /// a standing came that the window has not taken
@@ -61,9 +63,18 @@ impl Play {
     pub(super) fn open_group_finder(&mut self) {
         if self.session.group_finder {
             self.group_finder.open = true;
+            self.group_finder.looking = false;
             self.group_finder.keys.clear();
             self.mode = MODE;
         }
+    }
+
+    /// `/lfg` alone: the window on Look for group. False on a server without the
+    /// finder (the line goes on as typed).
+    pub(super) fn group_finder_command(&mut self) -> bool {
+        self.open_group_finder();
+        self.group_finder.looking = self.session.group_finder;
+        self.session.group_finder
     }
 
     /// The icon at the minimap's corner, none on a server without the finder.
@@ -136,7 +147,11 @@ impl Play {
             self.session.send(&ask_open(up));
         }
         if std::mem::take(&mut g.open) {
-            g.wnd.open(vui, r, &g.data, &v);
+            if std::mem::take(&mut g.looking) {
+                g.wnd.open_looking(vui, r, &g.data, &v);
+            } else {
+                g.wnd.open(vui, r, &g.data, &v);
+            }
         }
         if std::mem::take(&mut g.fresh) {
             g.wnd.take(&g.data, &v);
@@ -194,6 +209,44 @@ mod tests {
         p.run_group_finder(&vui, &mut r);
         p.run_group_finder(&vui, &mut r);
         assert_eq!(sent(&mut p), [ask_open(false)], "once");
+    }
+
+    /// `/lfg` typed in the chat box opens the window, which stays as the box closes;
+    /// nothing is sent but that it is open. `/lfg on` and `off` go to the server as typed,
+    /// which puts the player on the finder's list. The controls: with no finder `/lfg` goes
+    /// as typed, and `/lfg on` is the group search's register.
+    #[test]
+    fn slash_lfg_opens_the_window() {
+        let mut p = play();
+        let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let sent = |p: &mut super::Play| p.session.record.as_mut().map(|r| r.drain(..).map(|(_, d)| d.to_vec()).collect::<Vec<_>>()).unwrap();
+        let say = |p: &mut super::Play, s: &str| {
+            p.mode = 0;
+            p.edit.text = crate::ui::wide(s);
+            p.edit_done(0x0B0F_0000);
+        };
+        say(&mut p, "/lfg");
+        assert!(!p.group_finder_owns() && sent(&mut p).len() == 1, "no finder: as typed");
+        p.session.group_finder = true;
+        for line in ["/lfg", "/LFG "] {
+            say(&mut p, line);
+            assert!(p.group_finder_owns(), "{line}");
+            p.run_group_finder(&vui, &mut r);
+            assert_eq!(sent(&mut p), [ask_open(true)], "{line}");
+            p.mode = 0;
+            p.run_group_finder(&vui, &mut r);
+            assert_eq!(sent(&mut p), [ask_open(false)]);
+        }
+        crate::live::set_features(crate::live::Features(Some(0x1B)));
+        for line in ["/lfg on", "/lfg OFF", "/lfg auto"] {
+            say(&mut p, line);
+            let typed = sent(&mut p);
+            assert!(!p.group_finder_owns() && typed.len() == 1 && typed[0][..2] != [0x01, 0x08], "{line}: {typed:?}");
+        }
+        p.session.group_finder = false;
+        say(&mut p, "/lfg on");
+        assert_eq!(sent(&mut p), [[0x01, 0x08, 2]], "the control");
+        crate::live::set_features(crate::live::Features(None));
     }
 
     /// An invitation as the window is up: the window makes way for its box, but not while
