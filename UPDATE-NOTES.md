@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · VR: no more black bars on the PC screen
+
+- **In VR, the game's window on your PC is now filled**, so recordings and streams have no black bars at the sides. The
+  top and bottom of the view are trimmed to fit. What you see in the headset is the same as before.
+- Prefer the whole view with the bars? Turn **Fill Window** off (Options > Extended > System > VR (Early Alpha)).
+
 ## 2026-12-27 · Web page: a game window behind another keeps its connection
 
 - Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.

@@ -49,7 +49,7 @@ fn draw(gpu: &Gpu, h: &mut Headset, world: bool) {
         for t in h.targets().unwrap() {
             fill(&mut enc, t.color, [0.0, 1.0, 0.0, 1.0]);
         }
-        h.show_world(&gpu.device, &mut enc, None, None);
+        h.show_world(&gpu.device, &mut enc, None, None, false);
     } else {
         let v = h.picture(&gpu.device, FLAT);
         fill(&mut enc, &v, [1.0, 0.2, 0.0, 0.0]);
@@ -76,9 +76,53 @@ fn draw_with_panel(gpu: &Gpu, h: &mut Headset, p: &Panel, flat: [f64; 4]) -> wgp
         fill(&mut enc, t.color, [0.0, 1.0, 0.0, 1.0]);
     }
     fill(&mut enc, &p.color, flat);
-    h.show_world(&gpu.device, &mut enc, Some((&window.create_view(&Default::default()), (40, 44))), Some(p));
+    h.show_world(&gpu.device, &mut enc, Some((&window.create_view(&Default::default()), (40, 44))), Some(p), false);
     gpu.queue.submit([enc.finish()]);
     window
+}
+
+/// A wide window with Fill Window: the eye's picture over all of it, the 2D
+/// layer where the eye has it; the control, off: black at the sides. With no
+/// panel it is covered too.
+#[test]
+fn the_window_is_filled() {
+    on_each_api(the_window_is_filled_on);
+}
+
+fn the_window_is_filled_on(gpu: Gpu) {
+    let mut h = open(&gpu);
+    let p = Panel::new(&gpu.device, xr::EYE_FORMAT);
+    h.poll();
+    let size = (128u32, 72u32);
+    for (fill_it, paneled) in [(true, true), (true, false), (false, true)] {
+        h.begin();
+        let window = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: xr::EYE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        for t in h.targets().unwrap() {
+            fill(&mut enc, t.color, [0.0, 1.0, 0.0, 1.0]);
+        }
+        fill(&mut enc, &p.color, [1.0, 0.0, 0.0, 1.0]);
+        h.show_world(&gpu.device, &mut enc, Some((&window.create_view(&Default::default()), size)), paneled.then_some(&p), fill_it);
+        gpu.queue.submit([enc.finish()]);
+        h.end();
+        let bytes = fake::read_texture(&gpu, &window);
+        let at = |x: u32, y: u32| { let i = ((y * size.0 + x) * 4) as usize; [bytes[i], bytes[i + 1], bytes[i + 2]] };
+        for (x, y) in [(0, 0), (127, 0), (0, 71), (127, 71)] {
+            assert_eq!(at(x, y), if fill_it { [0, 255, 0] } else { [0, 0, 0] }, "{x},{y} fill {fill_it}");
+        }
+        assert_eq!(at(64, 36), if paneled { [255, 0, 0] } else { [0, 255, 0] }, "the middle");
+    }
+    drop(h);
+    fake::check_debug_layer(&gpu);
 }
 
 /// Frames begun and not ended.
@@ -454,12 +498,16 @@ fn recentre_pictures() {
             blit.lay(&gpu.device, &mut enc, (&world.create_view(&Default::default()), t.size), (t.color, t.size));
         }
         fill(&mut enc, &p.color, [0.4, 0.4, 0.4, 0.5]);
-        let size = (640, 704);
-        let window = texture(size, wgpu::TextureUsages::COPY_SRC);
-        h.show_world(&gpu.device, &mut enc, Some((&window.create_view(&Default::default()), size)), Some(&p));
+        let windows = [("", (640, 704), false), ("-bars", (1280, 720), false), ("-filled", (1280, 720), true)].map(|(end, size, fill)| {
+            let window = texture(size, wgpu::TextureUsages::COPY_SRC);
+            h.show_world(&gpu.device, &mut enc, Some((&window.create_view(&Default::default()), size)), Some(&p), fill);
+            (end, size, window)
+        });
         gpu.queue.submit([enc.finish()]);
         h.end();
-        crate::viewer::write_png(&format!("{out}/{name}.png"), size.0, size.1, &fake::read_texture(&gpu, &window)).unwrap();
+        for (end, size, window) in windows {
+            crate::viewer::write_png(&format!("{out}/{name}{end}.png"), size.0, size.1, &fake::read_texture(&gpu, &window)).unwrap();
+        }
     };
     picture(&mut h, "d3-recentre-start");
     mock(|m| {

@@ -9442,7 +9442,7 @@ impl App {
                 if let Some(h) = self.headset.as_mut().filter(|_| vr) {
                     let window = window.as_ref().map(|w| (w, size));
                     if rig.is_some() {
-                        h.show_world(&g.device, &mut enc, window, panel);
+                        h.show_world(&g.device, &mut enc, window, panel, crate::settings::client().vr_fill);
                     } else {
                         h.show_picture(&g.device, &mut enc, window);
                     }
