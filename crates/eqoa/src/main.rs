@@ -142,6 +142,7 @@ mod numcolor;
 mod numsize;
 mod minimapcolor;
 mod autocast;
+mod onehand;
 mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;

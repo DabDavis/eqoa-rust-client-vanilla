@@ -176,12 +176,16 @@ pub struct Mate {
     pub effects: Vec<String>,
 }
 
-/// Below `HEAL_PCT` of 255.
-fn mate_low(hp: u8) -> bool {
-    hp > 0 && i32::from(hp) * 100 < HEAL_PCT * 255
+/// Below `pct` of 255.
+fn mate_low(hp: u8, pct: i32) -> bool {
+    hp > 0 && i32::from(hp) * 100 < pct * 255
 }
 /// The same slot is not tried again sooner than this after it was tried.
 pub const RETRY_MS: i64 = 3000;
+/// At a press (the Smart Button, `onehand`) not sooner than this after its
+/// cast is over: enough for the server to refuse it or start its timer, and
+/// no longer, or one with a single attack would wait on nothing.
+pub const PRESS_RETRY_MS: i64 = 1000;
 /// A buff's effect, or a pet, not seen this long after the cast's time: a
 /// miss.
 pub const SEE_MS: i64 = 8000;
@@ -221,7 +225,7 @@ fn heals(d: &str) -> bool {
 /// Sacrifice of the Combat Masteries. A heal at a friend, so Mouseover
 /// Casting's, and never auto: an auto heal goes to the player for being hurt,
 /// and the price is paid first and can kill.
-fn pays_own_health(a: &Ability) -> bool {
+pub fn pays_own_health(a: &Ability) -> bool {
     let d = a.desc.to_lowercase();
     a.scope == 1 && (has(&d, &["your health to the target", "costs the caster", "heals the target. costs the target"]) || (d.starts_with("target, increase hitpoints by") && d.contains("decrease") && has(&d, &["to self", "self only"])))
 }
@@ -678,6 +682,10 @@ pub struct Now<'a> {
     /// attacks take turns, the one sent longest ago first; off, the bars'
     /// order, the first ready slot first
     pub take_turns: bool,
+    /// The Smart Button's choice (`onehand`), made at a press: a friend is
+    /// healed below this percent, and the wait between two auto casts is the
+    /// player's own. None: auto-cast's.
+    pub pressed: Option<i32>,
 }
 
 /// An auto cast to send: the ability (its id), and whether at the player
@@ -733,7 +741,7 @@ pub struct Seen {
 }
 
 /// The auto slots of the character played, and what they need between frames.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AutoCast {
     /// by the ability's id
     pub on: BTreeMap<i64, Kind>,
@@ -1059,7 +1067,7 @@ impl AutoCast {
         if now.dead || stale || now.casting || now.window || now.invisible || self.on.is_empty() {
             return None;
         }
-        if self.last.is_some_and(|t| now.ms - t < GAP_MS) {
+        if now.pressed.is_none() && self.last.is_some_and(|t| now.ms - t < GAP_MS) {
             return None;
         }
         let fighting = now.attacking || now.foe.is_some() && self.fights.values().any(|f| [f.on_me, f.on_friend, f.by_us].into_iter().flatten().any(|t| now.ms - t < FIGHT_MS));
@@ -1108,7 +1116,7 @@ impl AutoCast {
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
         let watch = matches!(kind, Kind::Buff | Kind::Pet | Kind::Potion).then_some(now.ms + cast_ms + SEE_MS);
         let misses = self.tries.get(&a.id).map_or(0, |t| t.misses);
-        self.tries.insert(a.id, Try { next: now.ms + RETRY_MS, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
+        self.tries.insert(a.id, Try { next: now.ms + if now.pressed.is_some() { cast_ms + PRESS_RETRY_MS } else { RETRY_MS }, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
         // a buff cast again before its end begins again
         if kind == Kind::Buff
             && let Some(e) = now.effects.iter().find(|e| effect_is(e, &a.name))
@@ -1127,13 +1135,14 @@ impl AutoCast {
     /// caster alone (scope 0) is the player's; a group heal (scope 2) is cast
     /// at the player when any of them is low.
     fn heal_at(a: &Ability, now: &Now) -> Option<Option<u32>> {
-        let me_low = now.hp_max > 0 && now.hp * 100 < HEAL_PCT * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
+        let pct = now.pressed.unwrap_or(HEAL_PCT);
+        let me_low = now.hp_max > 0 && now.hp * 100 < pct * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
         if !now.group_heals || a.scope == 0 {
             return me_low.then_some(None);
         }
         // the server's reach at a friend: the range, no allowance (`Foe`)
         let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range;
-        let low = now.mates.iter().filter(|m| mate_low(m.hp) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
+        let low = now.mates.iter().filter(|m| mate_low(m.hp, pct) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
         if a.scope == 2 {
             return (me_low || low.count() > 0).then_some(None);
         }

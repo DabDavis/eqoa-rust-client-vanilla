@@ -446,6 +446,17 @@ pub fn auto_cast_file() -> String {
     store::read(crate::autocast::FILE).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
+/// A file of One-Handed Mode's in play (`onehandplay`).
+pub fn one_hand_file(name: &str) -> String {
+    store::read(name).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+pub fn save_one_hand_file(name: &str, text: &str) {
+    if let Err(e) = store::write(name, text.as_bytes()) {
+        crate::say(&format!("{name} was not kept: {e}"));
+    }
+}
+
 /// Keeps the auto slots' file: whether it was kept.
 pub fn save_auto_cast_file(text: &str) -> bool {
     match store::write(crate::autocast::FILE, text.as_bytes()) {
@@ -943,7 +954,7 @@ pub mod transfer {
         }
         if kind == Kind::Keys {
             // even the defaults' (no text): the code then puts the defaults back
-            out.push(("keys", super::binds().to_text().into_bytes()));
+            out.push(("keys", super::own_binds().to_text().into_bytes()));
         }
         if matches!(kind, Kind::Options | Kind::Keys) {
             return out;
@@ -978,7 +989,7 @@ pub mod transfer {
             }
         }
         if kind == Kind::Account {
-            let keys = super::binds().to_text();
+            let keys = super::own_binds().to_text();
             if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
                 out.push(("keys", keys.into_bytes()));
             }
@@ -1065,7 +1076,7 @@ pub mod transfer {
                 Keep::Shared(file, text) => store::write(file, text.as_bytes()),
                 Keep::Keys(b) => store::write(super::KEYS_FILE, b.to_text().as_bytes()).map(|_| {
                     super::BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
-                    super::set_binds(b);
+                    super::set_own_binds(b);
                 }),
             };
             if let Err(e) = r {
@@ -1252,11 +1263,61 @@ thread_local! {
     /// The keys and buttons as keys.opt had them when this window last read
     /// or wrote it (`save_binds`).
     static BINDS_KEPT: std::cell::RefCell<Option<crate::binds::Binds>> = const { std::cell::RefCell::new(None) };
+    /// The one-handed layouts' keys and buttons (`onehand`), each read the
+    /// first time it is on, and as its own file had them: the player's own
+    /// above are never touched by them.
+    static ONE_HAND: std::cell::RefCell<Vec<OneHandBinds>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `f` over the keys and buttons now: what was kept (`keys.opt`), as the
-/// Controls page changed them since.
+struct OneHandBinds {
+    layout: crate::onehand::Layout,
+    now: crate::binds::Binds,
+    kept: crate::binds::Binds,
+}
+
+/// `f` over layout `l`'s set: its file's, or the layout as it comes.
+fn with_one_hand<R>(l: crate::onehand::Layout, f: impl FnOnce(&mut OneHandBinds) -> R) -> R {
+    ONE_HAND.with(|c| {
+        let mut c = c.borrow_mut();
+        let at = c.iter().position(|o| o.layout == l).unwrap_or_else(|| {
+            let b = store::read(&l.file()).map_or_else(|| crate::onehand::preset(l), |b| crate::binds::Binds::from_text(&String::from_utf8_lossy(&b)));
+            c.push(OneHandBinds { layout: l, kept: b.clone(), now: b });
+            c.len() - 1
+        });
+        f(&mut c[at])
+    })
+}
+
+/// Cancel's half for the keys not worked now: every layout's as its file has
+/// it, and the player's own as they were kept.
+pub fn drop_one_hand_changes() {
+    if let Some(kept) = BINDS_KEPT.with(|k| k.borrow().clone()) {
+        BINDS.with(|b| *b.borrow_mut() = Some(kept));
+    }
+    ONE_HAND.with(|c| c.borrow_mut().iter_mut().for_each(|o| o.now = o.kept.clone()));
+}
+
+/// `f` over the keys and buttons now: a one-handed layout's while one is on
+/// (`onehand`), else the player's own (`with_own_binds`).
 pub fn with_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
+    match client().onehand.layout {
+        l if l.on() => with_one_hand(l, |o| f(&o.now)),
+        _ => with_own_binds(f),
+    }
+}
+
+/// `f` over the keys and buttons the player's hand works now: as `with_binds`,
+/// but with the options up those they were opened with (`onehand::hand`).
+pub fn with_hand_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
+    match crate::onehand::hand() {
+        l if l.on() => with_one_hand(l, |o| f(&o.now)),
+        _ => with_own_binds(f),
+    }
+}
+
+/// `f` over the player's own keys and buttons: what was kept (`keys.opt`), as
+/// the Controls page changed them since.
+fn with_own_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
     BINDS.with(|c| {
         let mut c = c.borrow_mut();
         let b = c.get_or_insert_with(|| {
@@ -1278,7 +1339,14 @@ pub fn with_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
 /// sound never puts back the keys it read at its start over the ones another
 /// window saved since.
 fn save_binds() -> Result<(), String> {
-    let now = binds();
+    ONE_HAND.with(|c| {
+        for o in c.borrow_mut().iter_mut().filter(|o| o.now != o.kept) {
+            store::write(&o.layout.file(), o.now.to_text().as_bytes())?;
+            o.kept = o.now.clone();
+        }
+        Ok::<(), String>(())
+    })?;
+    let now = own_binds();
     if BINDS_KEPT.with(|k| k.borrow().as_ref() == Some(&now)) {
         return Ok(());
     }
@@ -1292,9 +1360,26 @@ pub fn binds() -> crate::binds::Binds {
     with_binds(Clone::clone)
 }
 
-/// Changes them (the Controls page, as it moves them); kept only by Save
-/// Changes (`save`).
+/// The player's own, a one-handed layout on or not: what is saved to the
+/// account and shared.
+pub fn own_binds() -> crate::binds::Binds {
+    with_own_binds(Clone::clone)
+}
+
+/// Changes them (the Controls page, as it moves them): the one-handed
+/// layout's while one is on. Kept only by Save Changes (`save`).
 pub fn set_binds(b: crate::binds::Binds) {
+    match client().onehand.layout {
+        l if l.on() => {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::mouse_sides(crate::binds::sides_bound(&b));
+            with_one_hand(l, |o| o.now = b);
+        }
+        _ => set_own_binds(b),
+    }
+}
+
+fn set_own_binds(b: crate::binds::Binds) {
     #[cfg(target_arch = "wasm32")]
     crate::web::mouse_sides(crate::binds::sides_bound(&b));
     BINDS.with(|c| *c.borrow_mut() = Some(b));
@@ -1516,6 +1601,8 @@ impl std::fmt::Debug for DeviceName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientOptions {
     pub vision: crate::accessibility::Vision,
+    /// One-Handed Mode (Extended > Accessibility > One-Handed, `onehand`)
+    pub onehand: crate::onehand::Settings,
     /// The selected interface, independent of the last device that sent input.
     pub pc_mode: bool,
     /// Visible ten-slot shortcut rows in the PC layout, independent of spell memorization capacity.
@@ -2680,6 +2767,7 @@ impl Default for ClientOptions {
     fn default() -> Self {
         ClientOptions {
             vision: Default::default(),
+            onehand: Default::default(),
             pc_mode: false,
             pc_action_rows: 4,
             pc_cursor: Default::default(),
@@ -2906,6 +2994,7 @@ impl ClientOptions {
     pub fn to_text(self) -> String {
         let mut s = format!("lod={}\nbrightness={}\ncamera_distance={}\n", if self.lod { "on" } else { "off" }, self.brightness, self.camera_distance);
         self.vision.save(&mut s);
+        self.onehand.save(&mut s);
         if self.pc_mode { s.push_str("ui_mode=pc\n"); }
         self.pc_cursor.write(&mut s);
         if self.pc_action_rows != 4 { s.push_str(&format!("pc_action_rows={}\n", self.pc_action_rows)); }
@@ -3581,6 +3670,7 @@ impl ClientOptions {
             let Some((k, v)) = line.split_once('=') else { continue };
             match (k.trim(), v.trim()) {
                 (key, value) if key.starts_with("vision.") => c.vision.load(&key[7..], value),
+                (key, value) if key.starts_with("onehand.") => c.onehand.load(&key[8..], value),
                 ("ui_mode", "pc") => c.pc_mode = true,
                 ("mouse_cursor", v) => c.pc_cursor.load_style(v),
                 ("cursor_size", v) => c.pc_cursor.load_size(v),
@@ -4756,7 +4846,9 @@ pub fn screen_shake() -> bool {
 
 /// A/D Keys now: true when A and D turn (`ClientOptions::ad_turn`).
 pub fn ad_turn() -> bool {
-    client().ad_turn
+    let c = client();
+    // a one-handed layout's camera has no hand of its own (`onehand`)
+    c.ad_turn || c.onehand.layout.keyboard()
 }
 
 /// Snap Turn's choices in the row's order, in degrees; 0 Smooth.
@@ -5968,6 +6060,7 @@ pub mod testing {
         super::store::STAMPS.with(|f| f.borrow_mut().clear());
         super::BINDS.with(|c| *c.borrow_mut() = None);
         super::BINDS_KEPT.with(|c| *c.borrow_mut() = None);
+        super::ONE_HAND.with(|c| c.borrow_mut().clear());
         crate::multibox::testing::set_place(None);
         super::PLATFORM_RATE.with(|p| p.set(super::FrameRate::Display));
         super::RECOMMENDED.with(|r| r.set(None));

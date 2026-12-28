@@ -92,6 +92,8 @@ pub struct HudState {
     /// The player has mail, or the HUD is being moved: the mail icon at the
     /// bottom right (`mailicon`).
     pub mail: bool,
+    /// One-Handed Mode's buttons (`onehand`)
+    pub one_hand: Option<crate::onehand::View>,
     /// `m_selfId` and `m_target`.
     pub self_id: Option<u32>,
     pub target: u32,
@@ -697,6 +699,8 @@ pub enum Pick {
     Settings,
     /// the DPS meter (`dpsmeter`): its title's view or Reset, or its rows
     Meter(crate::dpsmeter::Hit),
+    /// one of One-Handed Mode's buttons
+    OneHand(crate::onehand::Press),
 }
 
 /// Where `DrawGroup` starts the group's bars and `DrawTarget` the target's.
@@ -1009,6 +1013,9 @@ impl Hud {
         if s.mail {
             crate::mailicon::draw(vui, ui);
         }
+        if let Some(v) = &s.one_hand {
+            self.draw_one_hand(vui, ui, v);
+        }
         // the member's icon under the mouse named, over the rest of the HUD,
         // at the group's place (or the target box's) but not counted in it
         if let Some((piece, cell, name, left)) = self.fx_named.take() {
@@ -1018,6 +1025,119 @@ impl Hud {
             draw_effect_tooltip(ui, piece, |ui, screen| draw_member_fx_name(vui, ui, cell, &name, left, screen));
             (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
         }
+    }
+
+    /// One of One-Handed Mode's buttons over `r` (x, y, w, h): a dark field,
+    /// an edge that is thick when it is on, and its words, cut to fit.
+    fn draw_hand_tile(&mut self, vui: &Vui, ui: &mut UiRaster, r: [i32; 4], t: &crate::onehand::Tile, sel: bool) {
+        let [x, y, w, h] = r;
+        let a = if t.ready { 1.0 } else { 0.55 };
+        vui.fill_rectangle(ui, [[x, y], [x + w, y + h]], [0.04, 0.06, 0.12, 0.82]);
+        let edge = if sel { [1.0, 1.0, 1.0, 1.0] } else if t.on { [0.35, 1.0, 0.95, 1.0] } else { [0.55, 0.62, 0.75, a] };
+        let thick = if sel || t.on { 2 } else { 1 };
+        for [ax, ay, bx, by] in [[x, y, x + w, y + thick], [x, y + h - thick, x + w, y + h], [x, y, x + thick, y + h], [x + w - thick, y, x + w, y + h]] {
+            vui.fill_rectangle(ui, [[ax, ay], [bx, by]], edge);
+        }
+        let line = vui.font_height(ui);
+        let fits = |ui: &mut UiRaster, s: &str| vui.string_width(ui, &wide(s)) <= w - 6;
+        // whole on one line, else over two where there is room for them
+        let mut lines = vec![t.label.clone()];
+        if h >= 2 * line && !fits(ui, &t.label)
+            && let Some((a, b)) = t.label.match_indices(' ').map(|(i, _)| (&t.label[..i], &t.label[i + 1..])).min_by_key(|(a, b)| a.len().max(b.len()))
+        {
+            lines = vec![a.to_string(), b.to_string()];
+        }
+        let n = lines.len() as i32;
+        for (i, l) in lines.iter().enumerate() {
+            // one still too long says so
+            let mut s = l.clone();
+            while s.chars().count() > 1 && !fits(ui, &s) {
+                s = s.trim_end_matches('.').to_string();
+                s.pop();
+                s = format!("{}..", s.trim_end());
+                if s.len() <= 3 { break; }
+            }
+            let at = y + h / 2 - (n - 1) * line / 2 + i as i32 * line;
+            vui.draw_centered_string_ex(ui, &wide(&s), x + w / 2, at, [1.0, 1.0, 1.0, a], 0, true);
+        }
+        self.note(ui, [x, y, x + w, y + h], Pick::OneHand(t.press));
+    }
+
+    /// One-Handed Mode (`onehand`): the button strip at the hand's side, and
+    /// the Action Menu over the middle.
+    fn draw_one_hand(&mut self, vui: &Vui, ui: &mut UiRaster, v: &crate::onehand::View) {
+        use crate::onehand::{ACROSS, Cue, FOOT, Press, TILES, Tile, WAYS};
+        let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
+        let left = crate::onehand::current().layout.left();
+        if !v.strip.is_empty() || v.cue.is_some() {
+            ui.ui.anchor = if left { Anchor::Left } else { Anchor::Right };
+            ui.ui.vertical = Vertical::Middle;
+            let mark = crate::hudlayout::begin(ui.ui, Piece::OneHand);
+            const W: i32 = 74;
+            const H: i32 = 20;
+            const GAP: i32 = 3;
+            let x = if left { 8 } else { 640 - 8 - 2 * W - GAP };
+            // its foot stands just over the chat box and the target at every
+            // On-Screen Button Size (the piece grows about the screen's
+            // middle, 224): a larger one grows up, never under the chat
+            const TALL: i32 = H + 8 + 4 * (H + GAP);
+            let mut y = 224 + (10300 / i32::from(crate::onehand::current().size.max(1))) - TALL;
+            if let Some(cue) = v.cue {
+                // beside the strip, toward the middle
+                let (x, y) = (if left { x + 2 * W + GAP + 8 } else { x - 2 * W - GAP - 8 }, y + 50);
+                let say = |vui: &Vui, ui: &mut UiRaster, s: &str| {
+                    vui.fill_rectangle(ui, [[x, y - 50], [x + 2 * W + GAP, y - 28]], [0.0, 0.0, 0.0, 0.85]);
+                    vui.draw_centered_string_ex(ui, &wide(s), x + W + GAP / 2, y - 39, [1.0, 1.0, 1.0, 1.0], 0, true);
+                };
+                match cue {
+                    Cue::Walk => say(vui, ui, "Take a few steps"),
+                    Cue::Way(asked) => {
+                        say(vui, ui, &format!("Press {}", WAYS[asked]));
+                        let w = (2 * W + GAP - 3 * GAP) / 4;
+                        for (i, name) in ["^", "v", "<", ">"].into_iter().enumerate() {
+                            let t = Tile::new(name, Press::Way(i as u8)).lit(i == asked);
+                            self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y - 26, w, H - 1], &t, false);
+                        }
+                    }
+                }
+            }
+            if let Some((first, rest)) = v.strip.split_first() {
+                self.draw_hand_tile(vui, ui, [x, y, 2 * W + GAP, H + 8], first, false);
+                if v.wait > 0.0 {
+                    let w = ((2 * W + GAP - 8) as f32 * v.wait) as i32;
+                    vui.fill_rectangle(ui, [[x + 4, y + H + 2], [x + 4 + w, y + H + 5]], [1.0, 0.85, 0.3, 1.0]);
+                }
+                y += H + 8 + GAP;
+                for (i, t) in rest.iter().enumerate() {
+                    let (col, row) = (i as i32 % 2, i as i32 / 2);
+                    self.draw_hand_tile(vui, ui, [x + col * (W + GAP), y + row * (H + GAP), W, H], t, false);
+                }
+            }
+            crate::hudlayout::end(ui.ui, mark);
+        }
+        if let Some(m) = &v.menu {
+            ui.ui.anchor = Anchor::Middle;
+            ui.ui.vertical = Vertical::Middle;
+            const W: i32 = 116;
+            const H: i32 = 46;
+            const GAP: i32 = 6;
+            let wide_all = ACROSS as i32 * (W + GAP) - GAP;
+            let (x, y) = (320 - wide_all / 2, 130);
+            vui.fill_rectangle(ui, [[x - 8, y - 30], [x + wide_all + 8, y + 3 * (H + GAP) + 2]], [0.0, 0.0, 0.0, 0.7]);
+            vui.draw_centered_string_ex(ui, &wide(&m.title), 320, y - 14, [1.0, 1.0, 1.0, 1.0], 0, true);
+            for (i, t) in m.tiles.iter().enumerate() {
+                let r = [x + (i % ACROSS) as i32 * (W + GAP), y + (i / ACROSS) as i32 * (H + GAP), W, H];
+                match t {
+                    Some(t) => self.draw_hand_tile(vui, ui, r, t, m.sel == i),
+                    None => self.draw_hand_tile(vui, ui, r, &Tile::new("", Press::Way(0)).ready(false), m.sel == i),
+                }
+            }
+            let w = (wide_all - 2 * GAP) / 3;
+            for (i, (name, press)) in FOOT.iter().enumerate() {
+                self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y + 2 * (H + GAP), w, H], &Tile::new(*name, *press), m.sel == TILES + i);
+            }
+        }
+        (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
     }
 
     /// `DrawGroup`: a bar for each other active member, 48 apart: its name,

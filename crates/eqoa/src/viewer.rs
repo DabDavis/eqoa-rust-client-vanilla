@@ -620,7 +620,7 @@ pub fn shot_with(
                     p.hud_pad(&mut report, (w, h), t, capturing);
                 }
                 let window = play.as_ref().is_some_and(|p| p.window_up() && !p.map.open);
-                let f = crate::settings::with_binds(|b| pad_edge.frame(report.buttons, capturing, window, b));
+                let f = crate::settings::with_hand_binds(|b| pad_edge.frame(report.buttons, capturing, window, b));
                 let menus = play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
                 report.buttons = one_axis.frame(f.fields, menus);
                 if let (Some(i), Some(p)) = (f.took, play.as_mut()) {
@@ -3365,6 +3365,11 @@ struct App {
     pad_edge: crate::binds::PadEdge,
     /// the d-pad one axis at a time for the HUD's quick menus
     one_axis: crate::input::OneAxis,
+    /// One-Handed Mode's half controller (`onehand`), and the way its stick is pushed
+    pad_hand: crate::onehand::PadHand,
+    pad_pushed: Option<usize>,
+    /// keys it holds down for a moment, until when
+    hand_holds: Vec<(&'static str, Instant)>,
     /// the player's macros running (`macros`), and whether this frame drawn
     /// is one of the game's (they act at those, two fields each)
     macro_run: crate::macros::Run,
@@ -3603,7 +3608,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         mouse_keys: Vec::new(),
         wheel_notches: Default::default(),
         pad_edge: Default::default(),
-        one_axis: Default::default(),
+        one_axis: Default::default(), pad_hand: Default::default(), pad_pushed: None, hand_holds: Vec::new(),
         macro_run: Default::default(),
         macro_frame: false,
         run_hold: Default::default(),
@@ -4188,7 +4193,7 @@ impl App {
                 }
                 Sent::Macro(name) => {
                     let now = self.clock.elapsed().as_secs_f64() * 1000.0;
-                    crate::settings::with_binds(|b| self.macro_run.key(&name, false, now, b));
+                    crate::settings::with_hand_binds(|b| self.macro_run.key(&name, false, now, b));
                 }
                 // a bar's slot, a menu: each acts on its press alone
                 Sent::Slot(..) | Sent::Open(..) => {}
@@ -4262,10 +4267,17 @@ impl App {
         if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) {
             p.hud_pad(&mut report, (g.config.width, g.config.height), self.clock.elapsed().as_millis() as i64, capturing);
         }
+        // a one-handed layout's half (`onehand::PadHand`): its stick walks, and
+        // with a window up its buttons are the window's
+        let layout = crate::onehand::hand();
+        self.pad_hand.capture(layout, &mut report, capturing);
+        let hand_window = !capturing && self.play.as_mut().is_some_and(|p| p.hand_window() || p.keyboard_typing());
+        let windows = !capturing && self.pad_hand.frame(layout, &mut report, hand_window, self.play.as_ref().is_some_and(|p| p.map.open));
+        self.pad_way(layout, &report);
         // (a window up, the d-pad's ways are its, whatever the page made of
         // them; the map keeps the player's, whose own key can be on one)
         let window = self.play.as_ref().is_some_and(|p| p.window_up() && !p.map.open);
-        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capturing, window, b));
+        let f = if windows { self.pad_edge.frame(report.buttons, capturing, window, &crate::binds::Binds::default()) } else { crate::settings::with_hand_binds(|b| self.pad_edge.frame(report.buttons, capturing, window, b)) };
         // the macros' triggers read the controllers as they hold them
         let held = crate::macros::Held { buttons: f.held, sticks: report.sticks, triggers: report.triggers };
         // the HUD's quick menus get one axis of the d-pad at a time
@@ -4273,7 +4285,7 @@ impl App {
         let menus = self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
         report.buttons = self.one_axis.frame(f.fields, menus);
         // a stick's way in a macro's trigger is the trigger's, not the game's
-        report.sticks = crate::settings::with_binds(|b| b.mask_ways(report.sticks));
+        report.sticks = crate::settings::with_hand_binds(|b| b.mask_ways(report.sticks));
         // every button a capture took, in order (a trigger takes them all;
         // any other capture the first, and is done), those it took let go
         // (a trigger is kept at the first), and the sticks for a trigger
@@ -4307,7 +4319,7 @@ impl App {
         let now = self.clock.elapsed().as_secs_f64() * 1000.0;
         let game_frame = self.macro_frame;
         let before = report.buttons;
-        report = crate::settings::with_binds(|b| self.macro_run.frame(now, game_frame, capturing, &held, &report, b));
+        report = crate::settings::with_hand_binds(|b| self.macro_run.frame(now, game_frame, capturing, &held, &report, b));
         if report.buttons != before && crate::input::trace() {
             crate::say(&format!("[pad] macros: {:#06x} (the sources {before:#06x})", report.buttons));
         }
@@ -4343,6 +4355,115 @@ impl App {
         if may_open_controller_chat && self.play.as_mut().is_some_and(|p| p.note_controller_chat()) {
             self.note_typing();
         }
+    }
+
+    /// One of the four ways pushed on a half controller's stick, told once
+    /// (`Play::one_hand_way`).
+    fn pad_way(&mut self, layout: crate::onehand::Layout, report: &crate::input::Report) {
+        if !layout.pad() {
+            return;
+        }
+        let [_, _, x, y] = report.sticks;
+        let way = if y.abs().max(x.abs()) < 0.6 { None } else if y.abs() >= x.abs() { Some((y > 0.0) as usize) } else { Some(2 + (x > 0.0) as usize) };
+        if way != std::mem::replace(&mut self.pad_pushed, way)
+            && let (Some(w), Some(p)) = (way, self.play.as_mut())
+        {
+            p.one_hand_way(w);
+        }
+    }
+
+    /// One-Handed Mode's frame (`onehand`): whether this window is in front,
+    /// and the keys its on-screen buttons pressed, each a key pressed and let
+    /// go to the dispatch below the player's own keys.
+    fn one_hand(&mut self, el: &ActiveEventLoop) {
+        let front = self.pads.focused && !self.unfocused;
+        let locked = self.mouse.steer_locked();
+        if let Some(p) = self.play.as_mut() {
+            p.one_hand_front(front);
+            p.steer_locked = locked;
+        }
+        while let Some(k) = self.play.as_mut().and_then(|p| p.one_hand_key()) {
+            for down in [true, false] {
+                self.keyboard(el, KeyIn::named(k, down));
+            }
+        }
+        // a key held a moment (`onehand::Press::Hold`)
+        let now = Instant::now();
+        while let Some((k, ms)) = self.play.as_mut().and_then(|p| p.one_hand_hold()) {
+            // (one the player holds already is the player's to let go)
+            if self.held.insert(k.to_string()) || self.hand_holds.iter().any(|h| h.0 == k) {
+                self.hand_holds.retain(|h| h.0 != k);
+                self.hand_holds.push((k, now + std::time::Duration::from_millis(ms)));
+            }
+        }
+        let held = &mut self.held;
+        self.hand_holds.retain(|(k, until)| {
+            if now >= *until {
+                held.remove(*k);
+            }
+            now < *until
+        });
+        // (a box they opened, a code pasted, is theirs)
+        crate::onehand::options_up(self.play.as_ref().is_some_and(|p| p.mode == 34 || p.mode == 2 && crate::onehand::options_are_up()));
+        // turned off while it was on
+        if locked && !crate::onehand::on() {
+            self.mouse.release_all();
+        }
+    }
+
+    /// One-Handed Mode's own keys (`onehand`), and the Action Menu's while it
+    /// is up. True when it was one of them.
+    fn one_hand_keys(&mut self, event: &KeyIn) -> bool {
+        use crate::onehand::{ACTIONS, GO, SMART, STEER};
+        let down = event.state == ElementState::Pressed;
+        let Some(p) = self.play.as_mut() else { return false };
+        if let Key::Character(c) = &event.logical_key
+            && crate::onehand::inner(c)
+        {
+            if c == SMART {
+                if !event.repeat {
+                    p.smart_button(down);
+                }
+            } else if down && !event.repeat {
+                match c.as_str() {
+                    ACTIONS => p.action_menu(),
+                    GO => p.go_to_target(),
+                    STEER if self.mouse.steer_locked() || (p.look_free() && !p.window_up() && crate::onehand::on()) => {
+                        self.mouse.steer_lock(Instant::now());
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
+        let way = |k: &Key| {
+            Some(match crate::binds::name_of(k)?.as_str() {
+                "up" => 0,
+                "down" => 1,
+                "left" => 2,
+                "right" => 3,
+                _ => return None,
+            })
+        };
+        if p.action_menu_up() {
+            let k = match &event.logical_key {
+                Key::Named(NamedKey::Enter) => Some(134),
+                Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(134),
+                Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Some(132),
+                k => way(k).map(|w: usize| [138, 139, 136, 137][w]),
+            };
+            return k.is_some_and(|k| p.action_menu_key(k, down && !event.repeat));
+        }
+        if down && !event.repeat && p.mode == 0 {
+            let walk = match &event.logical_key {
+                Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)),
+                k => way(k),
+            };
+            if let Some(w) = walk {
+                p.one_hand_way(w);
+            }
+        }
+        false
     }
 
     /// A controller's buttons on rows of the client's keys (`binds`, the map
@@ -4756,6 +4877,11 @@ impl App {
         let aim = !dead && self.play.as_ref().is_some_and(|p| p.aiming());
         let inverted = self.play.as_ref().is_some_and(|p| p.options.inverted != 0);
         let mut pad = self.console.sticks();
+        // half a controller has one stick: in first person and the Follow
+        // camera, whose turn is the other's, its push to the side turns
+        if crate::onehand::hand().pad() && self.walker.as_ref().is_some_and(|w| matches!(w.cam.camera_mode, 0 | 2)) {
+            pad = [pad[2], pad[1], 0.0, pad[3]];
+        }
         if let Some(w) = &self.walker {
             pad[0] = crate::mouse::pad_turn(pad[0], crate::vr::on(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
         }
@@ -5304,7 +5430,7 @@ impl App {
         let capturing = p.capturing().is_some();
         let on_world = self.host.is_none() && self.walker.is_some() && p.mouse_binds_at(self.cursor, g.hud_size());
         let mods = self.mods;
-        crate::settings::with_binds(|b| crate::binds::mouse_use(name, capturing, on_world, mods, b, crate::binds::pc_shortcuts()))
+        crate::settings::with_hand_binds(|b| crate::binds::mouse_use(name, capturing, on_world, mods, b, crate::binds::pc_shortcuts()))
     }
 
     /// The wheel's `steps` (up positive) while a Controls or Macros page
@@ -5335,7 +5461,7 @@ impl App {
         let pc = crate::binds::pc_shortcuts();
         let mods = self.mods;
         let mut notches = self.wheel_notches;
-        let used = crate::settings::with_binds(|b| crate::binds::wheel_use(steps, &mut notches, false, on, mods, b, pc));
+        let used = crate::settings::with_hand_binds(|b| crate::binds::wheel_use(steps, &mut notches, false, on, mods, b, pc));
         self.wheel_notches = notches;
         match used {
             crate::binds::WheelUse::Keys(_, n) => {
@@ -5700,6 +5826,7 @@ impl App {
     /// The pad before the world: every source as libpad's one port, its keys
     /// to the pregame's window (`VIWindowManager::Update`'s 128..).
     fn poll_pad_host(&mut self) {
+        crate::onehand::options_up(self.host.as_ref().is_some_and(|h| h.pre.setup.in_options()));
         let (mut report, mut connected, motors) = self.pads.poll();
         self.arrival_pad(report.buttons);
         if report.buttons != 0 || report.sticks.iter().any(|v| v.abs() > 0.5) {
@@ -5713,7 +5840,10 @@ impl App {
         // and Macros pages (a trigger's: every button pressed, those let go,
         // the sticks)
         let capture = self.host.as_ref().and_then(|h| h.pre.setup.capturing());
-        let f = crate::settings::with_binds(|b| self.pad_edge.frame(report.buttons, capture.is_some(), true, b));
+        // half a controller works the title's windows (`onehand::PadHand`)
+        self.pad_hand.capture(crate::onehand::hand(), &mut report, capture.is_some());
+        let hand = capture.is_none() && self.pad_hand.frame(crate::onehand::hand(), &mut report, true, false);
+        let f = if hand { self.pad_edge.frame(report.buttons, false, true, &crate::binds::Binds::default()) } else { crate::settings::with_hand_binds(|b| self.pad_edge.frame(report.buttons, capture.is_some(), true, b)) };
         if let Some(h) = self.host.as_mut() {
             for i in (0..16u8).filter(|i| f.caught & (1 << i) != 0) {
                 h.pre.setup.capture_button(i);
@@ -5726,7 +5856,7 @@ impl App {
             }
         }
         report.buttons = f.fields;
-        report.sticks = crate::settings::with_binds(|b| b.mask_ways(report.sticks));
+        report.sticks = crate::settings::with_hand_binds(|b| b.mask_ways(report.sticks));
         // a button on F9's row: the art swapped, as F9 does before the world
         // (the other rows of the client's keys are play's)
         if f.rows.iter().any(|&(row, down)| down && crate::binds::ROWS[row].id == "art") {
@@ -6085,6 +6215,9 @@ impl App {
                 self.extras.key = false;
             }
         }
+        if crate::onehand::on() && self.one_hand_keys(&event) {
+            return;
+        }
         // F9 (`era`): the art swapped, whatever window is up
         if event.state == ElementState::Pressed && !event.repeat && event.logical_key == Key::Named(NamedKey::F9) {
             self.toggle_era();
@@ -6131,6 +6264,18 @@ impl App {
         // line, and Shift+Enter done, `enter_key`), the arrows move the
         // caret (with the soft keyboard showing, its cursor; Insert
         // presses its key).
+        // the number pad's layout types on the screen's keyboard
+        if let Some(p) = self.play.as_mut()
+            && (p.mode == 2 || p.quick_typing() || p.options_typing())
+            && crate::onehand::hand() == crate::onehand::Layout::NumberPad
+            && let Some(k) = event.code.and_then(crate::onehand::number_pad_name).and_then(crate::onehand::number_pad_types)
+        {
+            let down = event.state == ElementState::Pressed;
+            if !(down && event.repeat) {
+                if p.mode == 2 { p.edit_key(k, down) } else if p.options_typing() { p.panel_key(k, down) } else { p.quick_key(k, down) };
+            }
+            return;
+        }
         if let Some(p) = self.play.as_mut()
             && p.mode == 2
         {
@@ -6809,7 +6954,9 @@ impl App {
                     _ => {}
                 }
             }
-            if p.mode == 0 && down && event.logical_key == Key::Named(NamedKey::Escape) {
+            // (a one-handed layout's back key held a little long closes one
+            // thing: its repeat opens nothing)
+            if p.mode == 0 && down && !(event.repeat && crate::onehand::on()) && event.logical_key == Key::Named(NamedKey::Escape) {
                 p.open_start_menu(true);
                 return;
             }
@@ -7087,6 +7234,7 @@ impl App {
                 Key::Named(NamedKey::Enter) if p.mode == 33 && p.rolls_focused() => Some(13),
                 // R2 Channel Switch on (Extended > UI > Chat): left and right
                 // step the chat channel, as the d-pad's with R2 held
+                Key::Named(NamedKey::Escape) if p.mode == 33 && crate::play::Play::history_taps() => Some(132),
                 Key::Named(NamedKey::ArrowLeft) if p.mode == 33 && crate::settings::r2_channels() => Some(17),
                 Key::Named(NamedKey::ArrowRight) if p.mode == 33 && crate::settings::r2_channels() => Some(18),
                 // the item links (`itemlink`): left walks up through them, right
@@ -7787,8 +7935,15 @@ impl App {
     /// while an edit box types. A key let go is named as it was pressed.
     fn key_name(&mut self, ev: &KeyIn, capture: bool, typing: bool) -> Option<String> {
         let mods = self.mods;
+        // the number pad's keys by their place, while its layout is on
+        // (`onehand`): elsewhere they are the digits they type
+        let layout = if capture { crate::onehand::current().layout } else { crate::onehand::hand() };
+        let number = (!typing && layout == crate::onehand::Layout::NumberPad).then(|| ev.code.and_then(crate::onehand::number_pad_name)).flatten();
         ev.binding_name(&mut self.key_names, || {
-            crate::settings::with_binds(|b| binding_input_name(&ev.logical_key, ev.code.and_then(crate::binds::base_name), mods, capture, typing, b, crate::binds::pc_shortcuts()))
+            if let Some(n) = number {
+                return Some(n.to_string());
+            }
+            crate::settings::with_hand_binds(|b| binding_input_name(&ev.logical_key, ev.code.and_then(crate::binds::base_name), mods, capture, typing, b, crate::binds::pc_shortcuts()))
         })
     }
 
@@ -7874,7 +8029,18 @@ impl App {
                     host.pre.setup.capture_key_up(&name);
                 }
             }
-            if let Some(k) = pregame_key(&event.logical_key) {
+            // a one-handed layout works the title's windows and character
+            // select too, but where a line is typed
+            let hand = if self.host.as_ref().is_some_and(|h| h.pre.typing()) { None } else {
+                let number = (crate::onehand::hand() == crate::onehand::Layout::NumberPad).then(|| event.code.and_then(crate::onehand::number_pad_name)).flatten().map(str::to_string);
+                number.or_else(|| crate::binds::name_of(&event.logical_key))
+                    .and_then(|n| crate::settings::with_hand_binds(|b| crate::onehand::window_key(crate::onehand::hand(), b, &n)))
+            };
+            let host = self.host.as_mut().unwrap();
+            let logical = hand.map_or_else(|| event.logical_key.clone(), |to| if to == "e" { Key::Named(NamedKey::Enter) } else { crate::binds::key_of(to) });
+            let typed = (host.pre.typing() && crate::onehand::hand() == crate::onehand::Layout::NumberPad)
+                .then(|| event.code.and_then(crate::onehand::number_pad_name).and_then(crate::onehand::number_pad_types)).flatten();
+            if let Some(k) = typed.or_else(|| pregame_key(&logical)) {
                 // Shift+Up and Shift+Down: character select's moves (`charorder`)
                 let k = crate::pregame::client::select::shifted(k, self.shift_held);
                 let down = event.state == ElementState::Pressed;
@@ -7937,8 +8103,15 @@ impl App {
             event
         } else {
             let pc = crate::binds::pc_shortcuts();
-            event.by_place(|n| crate::settings::with_binds(|b| b.profile_alias(n, pc) != crate::binds::Alias::Same))
+            event.by_place(|n| crate::settings::with_hand_binds(|b| b.profile_alias(n, pc) != crate::binds::Alias::Same))
         };
+        // the dye picker's colour typed: its digits are no layout's keys, but
+        // the number pad's own
+        let typing = typing
+            || crate::onehand::on()
+                && self.play.as_ref().is_some_and(|p| p.dyepick_owns())
+                && matches!(&event.logical_key, Key::Character(c) if c.len() == 1 && c.chars().all(|c| c.is_ascii_hexdigit()))
+                && event.code.and_then(crate::onehand::number_pad_name).is_none();
         let kname = self.key_name(&event, capturing.is_some(), typing);
         if let Some(p) = self.play.as_mut()
             && let Some(c) = capturing
@@ -7996,7 +8169,17 @@ impl App {
                     && self.play.as_ref().is_some_and(|p| matches!(p.mode, 0 | 38) && !p.map.open);
                 self.keys_edge.pc_menus = crate::binds::pc_shortcuts() && self.play.as_ref().is_some_and(|p| !p.map.open);
                 self.keys_edge.window = self.play.as_ref().is_none_or(|p| p.window_up() && !p.map.open);
-                match crate::settings::with_binds(|b| self.keys_edge.key(&name, down, event.repeat, typing, b)) {
+                // with a window up a one-handed layout's keys work it
+                let to = (down && !event.repeat && !typing && self.play.as_ref().is_some_and(|p| p.hand_window()))
+                    .then(|| crate::settings::with_hand_binds(|b| crate::onehand::window_key(crate::onehand::hand(), b, &name))).flatten()
+                    .map(|to| self.play.as_ref().map_or(to, |p| p.hand_key(to)));
+                if let Some(to) = to {
+                    self.keys_edge.press_as(&name, to);
+                }
+                if to.is_some() {
+                    event.bound(&name, to.unwrap_or_default(), typing)
+                } else {
+                match crate::settings::with_hand_binds(|b| self.keys_edge.key(&name, down, event.repeat, typing, b)) {
                     Some(Sent::Key(to)) => event.bound(&name, &to, typing),
                     Some(Sent::Button(b)) => {
                         let aspect = self.gfx.as_ref().map_or(4.0 / 3.0, |g| g.config.width as f32 / g.config.height as f32);
@@ -8013,7 +8196,7 @@ impl App {
                     Some(Sent::Macro(name)) => {
                         if !event.repeat {
                             let now = self.clock.elapsed().as_secs_f64() * 1000.0;
-                            crate::settings::with_binds(|b| self.macro_run.key(&name, down, now, b));
+                            crate::settings::with_hand_binds(|b| self.macro_run.key(&name, down, now, b));
                             if let Some(p) = self.play.as_mut() {
                                 p.keyboard = true;
                             }
@@ -8037,6 +8220,7 @@ impl App {
                         return;
                     }
                     None => return,
+                }
                 }
             }
             None => event,
@@ -8672,6 +8856,7 @@ impl App {
                 // the controllers (XInput, HID, gilrs) and the windows they
                 // are shared with (`multibox`), and the touch pad's clicks
                 self.poll_pad(el);
+                self.one_hand(el);
                 // an [OG] account's world: no touch pad (`touch_shut`)
                 if self.touch.shown {
                     self.touch_shut();

@@ -750,6 +750,14 @@ pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], plate: &Plate, 
     r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
 }
 
+/// The Smart Button's next ability: two outlines, dark and bright, so it
+/// stands out by its weight and not by a colour alone.
+fn draw_next_mark(r: &mut dyn Raster, c: [i32; 4]) {
+    outline(r, [c[0] - 1, c[1] - 1, c[2] + 1, c[3] + 1], [0.0, 0.0, 0.0, 1.0]);
+    outline(r, c, [0.35, 1.0, 0.95, 1.0]);
+    outline(r, [c[0] + 1, c[1] + 1, c[2] - 1, c[3] - 1], [0.35, 1.0, 0.95, 1.0]);
+}
+
 /// A one-pixel outline of rectangle `c` (x0, y0, x1, y1) in `color`.
 fn outline(r: &mut dyn Raster, c: [i32; 4], color: [f32; 4]) {
     let [x0, y0, x1, y1] = c;
@@ -779,6 +787,8 @@ pub struct HudMenus {
     pub pc_defs: [MenuDef; 2],
     live: bool,
     pub auto: Vec<i64>,
+    /// the ability the Smart Button uses next (`onehand`), marked
+    pub next: Option<i64>,
     /// Stacked Spell Bars are drawn (the module's doc): the pointer reads
     /// the stacked rows' cells (`stacked`), not the carousel's.
     pub stacked: bool,
@@ -970,6 +980,7 @@ impl Default for HudMenus {
             pc_defs: std::array::from_fn(|_| MenuDef { count: 10, entries: vec![Entry::default(); 10] }),
             live: false,
             auto: Vec::new(),
+            next: None,
             stacked: false,
             stacked_hits: Vec::new(),
             utility_hits: Vec::new(),
@@ -1243,6 +1254,10 @@ impl HudMenus {
                 if e.msg == 0x8060000 && e.icon2 != -1 && let Some(left) = self.cooldowns.left(e.id) {
                     let rect = if pc { [x + 2, y + 2, cw - 4, ch - 4] } else { [icon[0], icon[1], s(22), s(22)] };
                     draw_cooldown(vui, r, rect, left);
+                }
+                if e.msg == 0x8060000 && self.next == Some(e.id) {
+                    let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
+                    draw_next_mark(r, rect);
                 }
                 if menu < MENUS && menu == up && n == self.menus[menu].sel {
                     let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };

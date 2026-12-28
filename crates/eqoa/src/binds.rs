@@ -265,6 +265,12 @@ pub const ROWS: &[Row] = &[
     row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
     row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
     row("controls", "Controls", &["f1"], Pad::None, "This page, from play."),
+    // One-Handed Mode's (`onehand`): each one's own key is a name no keyboard
+    // has, so it does nothing until a layout or the player gives it one
+    row("smart_button", "Smart Button", &[crate::onehand::SMART], Pad::None, "One press uses the next ability that is ready on your bars, at the target you picked. Extended > Accessibility > One-Handed sets it up."),
+    row("action_menu", "Action Menu", &[crate::onehand::ACTIONS], Pad::None, "Opens large buttons for everything else: jump, map, chat, your group, your spells and your items. Again, it closes."),
+    row("go_to_target", "Go To Target", &[crate::onehand::GO], Pad::None, "Walks straight to your target and stops within reach. Any step of your own ends it."),
+    row("steering_lock", "Steering Lock", &[crate::onehand::STEER], Pad::None, "The mouse steers with no button held. Again, or Escape, gives the pointer back."),
 ];
 
 /// What a key on an ability bar's slot row does (`bar_slot`).
@@ -1467,6 +1473,16 @@ impl Binds {
         self.set_key(row, None);
     }
 
+    /// The rows left on a One-Handed row's own key by a swap have none: no
+    /// keyboard has that key (`onehand::inner`).
+    pub fn drop_inner_keys(&mut self) {
+        for keys in [&mut self.keys, &mut self.pc_keys] {
+            for k in keys.iter_mut().flatten().filter(|k| crate::onehand::inner(k)) {
+                k.clear();
+            }
+        }
+    }
+
     /// What was moved, or that nothing was (said when the keys are read).
     pub fn describe(&self) -> String {
         if self.is_default() {
@@ -1678,6 +1694,12 @@ impl KeyEdge {
         };
         self.pressed.insert(name.to_string(), out.clone());
         out
+    }
+
+    /// Key `name` pressed as the default layout's `to`, and so let go of (a
+    /// one-handed layout's key in a window, `onehand::window_key`).
+    pub fn press_as(&mut self, name: &str, to: &str) {
+        self.pressed.insert(name.to_string(), Some(Sent::Key(to.to_string())));
     }
 
     /// A key a capture took: its release is nothing.
@@ -1921,6 +1943,9 @@ fn modifiers((ctrl, alt, shift): (bool, bool, bool), names: [&str; 3], join: &st
 fn display_key(name: &str) -> String {
     match name {
         "" => "-".into(),
+        n if crate::onehand::inner(n) => "-".into(),
+        "numenter" => "Num Enter".into(),
+        n if n.starts_with("num") && n.chars().count() == 4 => format!("Num {}", &n[3..]),
         "space" => "Space".into(),
         "enter" => "Enter".into(),
         "escape" => "Esc".into(),

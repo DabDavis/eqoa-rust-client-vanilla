@@ -211,7 +211,7 @@ or a browser (each described where it lives below):
   **Combat** (Casting & Targeting, Attacks & Weapons, the folder Damage Numbers with
   Number Sizes and Number Colors, DPS Meter), **Gameplay** (Camera, Movement & Travel,
   Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
-  screen is used, `touch::used`), **Accessibility** (Color Vision and five Custom pages)
+  screen is used, `touch::used`), **Accessibility** (One-Handed, Color Vision and five Custom pages)
   and **System** (Updates & Loading, Saving & Sharing with
   Settings Transfer's rows, Multi-boxing, VR (Early Alpha) on Windows); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
@@ -231,6 +231,29 @@ or a browser (each described where it lives below):
   **Voice Commands** (Off; `vr::voice`, `vr::listen`): `;` held (the walking stick held in, on motion controllers) opens the
   microphone for one phrase of a fixed list, heard by Windows' own recogniser (SAPI) on this PC; one hold is one key's press at most.
   With the main grip held, the main stick pressed in is Hide UI. `vr/fake.rs` is a runtime for the tests.
+- **One-Handed Mode** (Extended > Accessibility > One-Handed, `onehand.rs`, `onehandplay.rs`; jibrish, 2026-12-26: "support
+  players with 1 hand with a new control scheme just for them"). Off by default, and off nothing of it runs. Nothing
+  in play needs two inputs at once, a long hold (walking and steering aside) or fast pressing.
+  - One-Handed Mode: Off, Mouse, Left or Right Side of the keyboard, Number Pad, Left or Right Half of a controller. A layout
+    is a set of keys of its own (`onehand::preset`, kept in `keys-onehand-<layout>.opt`); while it is on the Controls
+    page changes that set, Defaults puts it back, and `keys.opt` is never written, so Off is the player's own keys again.
+    With a window up the same hand works it (`window_key`, `PadHand`, `Play::hand_key`); a line being typed is left alone.
+    While the options are up, those that opened them go on working them (`onehand::hand`), so a layout stepped to, or
+    Off, can be saved. A mouse, a number pad and half a controller type on the screen's keyboard (`screen_keyboard`). The
+    right half's stick walks; in first person and the Follow camera a half's stick turns. The number pad's keys are told from the top row's by their place, in that layout alone.
+  - The Smart Button uses one ability a press: the first ready one of those on the bars, as auto-cast picks
+    (`autocast::AutoCast::choose`), with a record of its own, so auto-cast's marks stay. It begins the attack on a target
+    in reach (Starts the Attack), heals under Heal Below, and never targets, moves or loots. The next ability is
+    outlined on its bar. Smart Button: Shows Next only outlines. The Action Menu's last pages leave abilities out, a
+    character at a time (`smart-button.opt`). Held it goes on where the server sets no limits; where it does
+    (`net::session::OP_AUTOMATION`), it casts if flag 4 is set, a press at a time and at a target the player picked, and
+    with no flag it shows the next ability.
+  - Go To Target is for the last steps: one press walks to a target the player picked, no more than 40 off, straight as
+    Follow does (no way round walls), to beside it or inside the range of a caster's or an archer's attacks (Go To Target Stops). It ends at a step of the player's, a press, when it is stuck, or when the target leads it away.
+  - Steering Lock (`mouse::Mouse::steer_lock`): the mouse steers with nothing held; the right button, Escape or a window
+    ends it. The attack's button and the chat history's are taps.
+  - The button strip (`hudlayout::Piece::OneHand`: moved and sized as any piece, 100 to 200% on the page) stands on the
+    hand's side, and the Action Menu holds the rest: actions, the group, the camera and steps, every spell and item slot.
 - **Color vision** (Extended > Accessibility, `accessibility.rs`). Colorblind Mode
   offers Off, Protanopia, Deuteranopia, Tritanopia and Custom. High Contrast
   adds brighter HUD colors and dark backings to combat numbers and chat.

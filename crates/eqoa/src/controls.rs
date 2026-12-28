@@ -132,6 +132,11 @@ pub struct Client {
     pub lean: f32,
     /// `m_p00078`: following the group member `m_p0007C`
     pub follow: Follow,
+    /// where the follow stops: the game's 3, or Go To Target's
+    /// (`onehandplay`); it walks the last 3 before that
+    pub near: f32,
+    /// it is Go To Target's, which the attack going on does not end
+    pub go: bool,
     /// `UpdateGame`'s `m_walkCam.m_runSpeed`, which `Walker::frame_with`
     /// sets before `UpdateControls`: 1.05 times the speed while following
     pub run_speed: f32,
@@ -158,7 +163,7 @@ pub struct Client {
 
 impl Default for Client {
     fn default() -> Self {
-        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, step: true }
+        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, near: 3.0, go: false, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, step: true }
     }
 }
 
@@ -328,7 +333,7 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
     }
     // Follow: ended by the attack and by the stick, else steered to the
     // member while it is found (`Follow::At`).
-    let mut following = c.follow != Follow::Off && !c.auto_attack;
+    let mut following = c.follow != Follow::Off && (!c.auto_attack || c.go);
     let (mut dpitch, mut dh, mut height, mut dist) = (Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO);
     if following && c.move_ok && f(0.7) < fwd.abs() {
         following = false;
@@ -416,9 +421,9 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
         }
         if f(1.0471976) < dh || dh < f(-1.0471976) {
             fwd = Fe::ZERO;
-        } else if f(6.0) < dist {
+        } else if f(c.near + 3.0) < dist {
             fwd = Fe::ONE;
-        } else if dist < f(3.0) {
+        } else if dist < f(c.near) {
             fwd = Fe::ZERO;
         } else {
             fwd = Fe::ONE;
@@ -714,6 +719,30 @@ mod tests {
         assert_eq!(facing(1.5708, member(2.0, 0.0))[0], "move 0 0");
         // the same distances without the follow: no step
         assert_eq!(facing(1.5708, Client::default())[0], "move 0 0");
+    }
+
+    /// Go To Target's own stop (`Client::near`): inside it the player stands,
+    /// for the 3 before it walks, past those it runs. The control: the
+    /// follow's own 3 runs on at the same places.
+    #[test]
+    fn a_walk_to_a_target_stops_at_its_own_distance() {
+        let calls = |dx: f32, near: f32| {
+            let mut w = Log::new(2);
+            w.heading = 1.5708;
+            update_controls(&mut w, [0.0; 4], &Client { near, ..member(dx, 0.0) });
+            w.calls.join(";")
+        };
+        let (stands, walks, runs) = (calls(1.0, 3.0), calls(4.5, 3.0), calls(8.0, 3.0));
+        assert!(stands != walks && walks != runs && stands != runs, "the control: {stands} | {walks} | {runs}");
+        assert_eq!((calls(24.0, 25.0), calls(27.0, 25.0), calls(29.0, 25.0)), (stands, walks, runs.clone()));
+        assert_eq!(calls(24.0, 3.0), runs);
+        // the attack ends a follow, not this
+        for go in [false, true] {
+            let mut w = Log::new(2);
+            w.heading = 1.5708;
+            let changed = update_controls(&mut w, [0.0; 4], &Client { near: 25.0, go, auto_attack: true, ..member(29.0, 0.0) });
+            assert_eq!((changed.follow, w.calls.join(";") == runs), (!go, go));
+        }
     }
 
     /// In the follow orbit the camera swings round to the member (a full
