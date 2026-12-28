@@ -20,6 +20,9 @@ mkdir -p "$TMPDIR"
 # matrix sums a third less time in Chromium and Firefox), which every browser the page runs in has:
 # Safari since 16.4 and Firefox since 89; main.js tells a browser without. Set for
 # the wasm target alone, so the host's tools (webicons) build as ever.
+# And compiled whole (every crate together, in one unit), for the page alone too: the
+# arithmetic is the same, bit for bit, and the calls between the crates go.
+CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:+$CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS }-C target-feature=+simd128" \
     cargo build --release --target wasm32-unknown-unknown -p eqoa
 rm -rf web/dist
