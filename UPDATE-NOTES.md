@@ -15,6 +15,11 @@ is put on the page by `.github/workflows/notes.yml`.
   reflections are traced. It costs some frame rate while there is weather, and nothing when it is clear.
 - In a VR headset the storms are the game's own for now.
 
+## 2026-12-28 · The game wakes up with the PC
+
+- **Fixed: a PC that had slept with the game open could wake to a frozen game,** for minutes after a night, if its sound
+  had no speakers or headphones to play on when it went to sleep. The game now carries on at once.
+
 ## 2026-12-28 · Shadows on snow are grey
 
 - **Fixed: Sun Shadows on snow were bright blue.** A shadow now keeps the colour of the ground round it, only darker, so
