@@ -45,6 +45,16 @@ is put on the page by `.github/workflows/notes.yml`.
   the recommended minimum and 12 GB is recommended; with less than 8 GB, use them at your own risk. With 12 GB or more, set
   Pack Memory to 8 GB. The settings themselves work as before.
 
+## 2026-12-28 · Group Finder: every group in one list
+
+- **Find a Group shows every group looking for players**, each with the levels it takes. You no longer step through the
+  levels one at a time.
+- **Sort by level**, highest first or lowest first, with the button over the list, or left and right on a controller.
+- **Type `/lfg` to open the Group Finder** right on Look for group. `/lfg on` puts you on its looking for
+  group list, and `/lfg off` takes you off.
+- **Community > Group > Register still works.** Players who use it show in the Group Finder too, so groups can invite
+  them. Players in the Group Finder show in the old search.
+
 ## 2026-12-28 · The Group Finder button
 
 - **The Group Finder button now looks like part of the minimap**: it is the frame's corner, with the same border, instead
@@ -86,17 +96,6 @@ is put on the page by `.github/workflows/notes.yml`.
 - **When a storm ends, the sky clears over about 8 seconds** instead of 2. Puddles, snow and sand still take their own time
   to go.
 - On most computers, turning it on for the first time no longer holds the game up: the storm appears once it is ready.
-
-## 2026-12-28 · Group Finder: every group in one list
-
-- **Find a Group shows every group looking for players**, each with the levels it takes. You no longer step through the
-  levels one at a time.
-- **Sort by level**, highest first or lowest first, with the button over the list, or left and right on a controller.
-- **Type `/lfg` to open the Group Finder** right on Look for group. `/lfg on` puts you on its looking for
-  group list, and `/lfg off` takes you off.
-- **Community > Group > Register still works.** Players who use it show in the Group Finder too, so groups can invite
-  them. Players in the Group Finder show in the old search. (This and `/lfg on` start
-  on each server with its next update.)
 
 ## 2026-12-28 · The web page brings itself up to date
 
