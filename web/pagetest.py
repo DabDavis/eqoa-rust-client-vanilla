@@ -1302,6 +1302,7 @@ async def tests(a, site, base, page):
         await page.call("Page.navigate", url=base + q)
         text = await page.until(simd_told, 15) or ""
         check("a browser without WebAssembly's SIMD is told which browsers run the game", "no SIMD" in text and "Safari 16.4" in text and "Chrome" in text and "Reload" not in text, text)
+        check("and what takes it from a current one, and that the download needs none", "Enhance your security on the web" in text and "processor" in text and "downloaded game" in text, text)
         buttons = await page.js("[...document.querySelectorAll('#notices .notice[data-key=\"problem:simd\"] button')].map(b => b.textContent).join()")
         check("with nothing to reload by", buttons == "Dismiss", str(buttons))
         line = await page.js(status) or ""

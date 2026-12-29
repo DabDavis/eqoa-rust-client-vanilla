@@ -798,7 +798,7 @@ impl Gpu {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let (vf, fs) = (wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::ShaderStages::FRAGMENT);
         let sampler = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: fs, ty: wgpu::BindingType::Sampler(ty), count: None };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("advanced weather"),
             entries: &[
                 texture_entry(0, fs, false),
@@ -815,7 +815,7 @@ impl Gpu {
             ],
         });
         // the drops read no depth: it is their pass's own
-        let drops_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("advanced weather's drops"), entries: &[crate::uniform_entry(2, vf), texture_entry(5, vf, false)] });
+        let drops_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("advanced weather's drops"), entries: &[crate::uniform_entry(2, vf), texture_entry(5, vf, false)] });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("advanced weather"),
             size: size_of::<Uniforms>() as u64,
@@ -876,7 +876,7 @@ impl Gpu {
             .create_view(&Default::default());
         // a half float where every device can draw into one: not on GL
         let air_format = if crate::device_info(device).backend == wgpu::Backend::Gl { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba16Float };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("advanced weather"), source: wgpu::ShaderSource::Wgsl(source(Light::Plain).into()) });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("advanced weather"), source: wgpu::ShaderSource::Wgsl(source(Light::Plain).into()) });
         // the air laid over the frame: its light, and what it lets through of
         // what is there; the frame's alpha left alone
         let over = |src| wgpu::BlendState {
@@ -912,8 +912,8 @@ impl Gpu {
 
     fn lit_passes(&self, device: &wgpu::Device, format: wgpu::TextureFormat, light: Light) -> (wgpu::BindGroupLayout, Passes) {
         let entries = if light == Light::Rays { ray_entries() } else { sunshadow::Sun::entries_for(false) };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("advanced weather's light"), entries: &entries });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("advanced weather, lit"), source: wgpu::ShaderSource::Wgsl(source(light).into()) });
+        let layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("advanced weather's light"), entries: &entries });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("advanced weather, lit"), source: wgpu::ShaderSource::Wgsl(source(light).into()) });
         let p = passes(device, &module, &[&self.layout, &layout], format, self.air_format);
         (layout, p)
     }
@@ -950,14 +950,14 @@ fn passes(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu::
 
 fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu::BindGroupLayout], (vs, fs): (&str, &str), format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, depth: bool) -> wgpu::RenderPipeline {
     let groups: Vec<_> = layouts.iter().map(|l| Some(*l)).collect();
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("advanced weather"), bind_group_layouts: &groups, immediate_size: 0 });
+    let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("advanced weather"), bind_group_layouts: &groups, immediate_size: 0 });
     // the frame's alpha stays its clear's 1; the air's is what it lets through
     let write_mask = if fs.starts_with("fs_air") { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR };
     let mut targets = vec![Some(wgpu::ColorTargetState { format, blend, write_mask })];
     if fs == "fs_air_even" {
         targets.push(Some(EVEN.into()));
     }
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
         label: Some(fs),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
@@ -991,9 +991,9 @@ fn fs_mover(i: VsOut) -> @location(0) vec4<f32> {
 
 fn mask_pipeline(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
     let text = format!("{}\n{MASK_WGSL}", include_str!("shader.wgsl"));
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("advanced weather's bodies"), source: wgpu::ShaderSource::Wgsl(text.into()) });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("advanced weather's bodies"), bind_group_layouts: &layouts.map(Some), immediate_size: 0 });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("advanced weather's bodies"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+    let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("advanced weather's bodies"), bind_group_layouts: &layouts.map(Some), immediate_size: 0 });
+    crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
         label: Some("advanced weather's bodies"),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &sunshadow::vertex_buffers() },

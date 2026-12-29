@@ -678,7 +678,7 @@ impl Sun {
         let mut entries = vec![crate::uniform_entry(0, fs)];
         // traced, the top level in group 0 (`rt::frame_entries`)
         entries.extend(if rt.is_some() { rt::group3_entries() } else { Self::entries_for(false) });
-        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
+        let recv_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
         let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
         let tlas = rt.as_ref().map(|rt| rt.tlas.borrow());
         let mut frame = None;
@@ -689,13 +689,13 @@ impl Sun {
             (Some(rt), Some(tlas)) => {
                 let mut w = vec![crate::uniform_entry(0, fs)];
                 w.extend(rt::water_entries(water_rf));
-                let wl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
+                let wl = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
                 let mut wb = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
                 wb.extend(rt.bind_entries(tlas, &buf));
                 let wg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows, water's"), layout: &wl, entries: &wb });
                 water3 = Some((wl, wg));
                 bound.extend(rt.group3_bind_entries(&buf));
-                let l = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
+                let l = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
                 frame = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("frame, traced"),
                     layout: &l,
@@ -713,8 +713,8 @@ impl Sun {
         drop(bound);
         drop(tlas);
         let text = if rt.is_some() { rt::receivers_wgsl()? } else { receivers_wgsl()? };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadowed model"),
             bind_group_layouts: &[Some(frame_layout.as_ref().unwrap_or(layouts[0])), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
             immediate_size: 0,
@@ -729,7 +729,7 @@ impl Sun {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let cascade_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("sun shadow cascade"),
             entries: &[crate::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
@@ -745,14 +745,14 @@ impl Sun {
                 })
             })
             .collect();
-        let cast_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
-        let cast_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let cast_module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
+        let cast_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadow casters"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&cascade_layout)],
             immediate_size: 0,
         });
         let cast_pipeline = |vs: &str, fs: Option<&str>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
                 label: Some("sun shadow casters"),
                 layout: Some(&cast_layout),
                 vertex: wgpu::VertexState { module: &cast_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &vertex_buffers() },

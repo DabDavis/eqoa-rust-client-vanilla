@@ -2313,8 +2313,10 @@ renderer asks for nothing WebGL2 lacks, and the adapter there is the canvas's
 own, so the device is made on the page's canvas before the event loop). The
 wasm is built with WebAssembly's SIMD (`web/build.sh`; `ee`'s four lanes, the
 matrix sums a third less time in Chromium and Firefox): Safari runs it from 16.4
-(an iPhone or iPad from iOS 16.4) and Firefox from 89, and a browser without is
-told which browsers run the game (`web/main.js`, `web/pagetest.py` "simd").
+(an iPhone or iPad from iOS 16.4) and Firefox from 89, and a browser without
+(also a current Edge with its "Enhance your security on the web" on, and any of
+them on a processor without SSE4.1) is told which browsers run the game and
+what takes it away (`web/main.js`, `web/pagetest.py` "simd").
 Mobile browsers and pages using WebGL2 default to 30 frames a second.
 `web::frame_due` skips early animation frames so the game's clocks see the
 elapsed time. Players can change Frame Rate in Video options or use

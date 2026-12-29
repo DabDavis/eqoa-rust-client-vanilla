@@ -9303,7 +9303,7 @@ impl App {
                             || g.renderer.traced_light_set() != traced
                             || g.renderer.traced_reflections_set() != reflect)
                     {
-                        let set_up = Instant::now();
+                        let (set_up, compiled) = (Instant::now(), render::ahead::compiled());
                         crate::freeze::doing("the lighting's drawing programs made");
                         g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_traced_reflections(&g.device, reflect);
@@ -9311,9 +9311,12 @@ impl App {
                         g.renderer.set_light_shadows(&g.device, light_shadows);
                         g.renderer.set_ray_tracing(&g.device, ray_tracing);
                         g.renderer.set_dynamic_lighting(&g.device, dynamic);
+                        let zones = Instant::now();
                         if let Some(s) = streamer.as_mut() {
+                            crate::freeze::doing("the zones recorded for the lighting");
                             s.relight(&g.renderer, &g.device);
                         }
+                        let zones = zones.elapsed();
                         say_refusals(&mut g.renderer);
                         if let Some(f) = g.renderer.light_shadow_filter().filter(|_| light_shadows && dynamic) {
                             crate::say(&format!("light shadows' filter: {f:?}"));
@@ -9329,7 +9332,7 @@ impl App {
                             (true, false, true) => "on, NOT made",
                         };
                         crate::say(&format!(
-                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {}; {:.0?} to set up)",
+                            "lighting: Dynamic Lighting {}, Sun Shadows {}, Light Shadows {}, Ray Tracing {}, Traced Light {}, Traced Reflections {} ({:?}, {}; {:.0?} to set up, {zones:.0?} of it the zones; {} programs compiled on it)",
                             if dynamic { "on" } else { "off" },
                             made(sun_shadows, g.renderer.sun_shadow_drawn().is_some()),
                             // traced (Ray Tracing with Sun Shadows traced): no map
@@ -9356,6 +9359,7 @@ impl App {
                             render::device_info(&g.device).backend,
                             render::device_info(&g.device).name,
                             set_up.elapsed(),
+                            render::ahead::compiled() - compiled,
                         ));
                     }
                     // the particles' blend as the options have it (Particles:

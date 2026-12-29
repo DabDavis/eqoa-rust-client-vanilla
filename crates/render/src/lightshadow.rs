@@ -746,7 +746,7 @@ impl Points {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let face_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let face_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("light shadow face"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -764,8 +764,8 @@ impl Points {
                 })
             })
             .collect();
-        let cast_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
-        let cast_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let cast_module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("light shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
+        let cast_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("light shadow casters"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&face_layout)],
             immediate_size: 0,
@@ -774,7 +774,7 @@ impl Points {
             Some(wgpu::DepthStencilState { format: FORMAT, depth_write_enabled: Some(true), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() })
         };
         let cast_pipeline = |vs: &str, fs: Option<&str>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
                 label: Some("light shadow casters"),
                 layout: Some(&cast_layout),
                 vertex: wgpu::VertexState { module: &cast_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &vertex_buffers() },
@@ -795,7 +795,7 @@ impl Points {
         // texture binds as an unfilterable float; wgpu's GL backend leaves a
         // depth texture's own filters linear, which GLES 3.0 counts as
         // incomplete for a texelFetch, as ao.wgsl found)
-        let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let copy_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("light shadow copy"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -813,13 +813,13 @@ impl Points {
             layout: &copy_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&cache_view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&nearest) }],
         });
-        let copy_module = device.create_shader_module(wgpu::include_wgsl!("lightcopy.wgsl"));
-        let copy_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let copy_module = crate::kept::shader_module(device, wgpu::include_wgsl!("lightcopy.wgsl"));
+        let copy_pipeline_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("light shadow copy"),
             bind_group_layouts: &[Some(&face_layout), Some(&copy_layout)],
             immediate_size: 0,
         });
-        let copy = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let copy = crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
             label: Some("light shadow copy"),
             layout: Some(&copy_pipeline_layout),
             vertex: wgpu::VertexState { module: &copy_module, entry_point: Some("vs_copy"), compilation_options: Default::default(), buffers: &[] },
@@ -879,7 +879,7 @@ impl Points {
             entries.extend(s.sun_layout());
         }
         entries.extend([depth(4), comparison(5), crate::uniform_entry(6, fs)]);
-        let layout3 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and light shadows"), entries: &entries });
+        let layout3 = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("lights and light shadows"), entries: &entries });
         let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
         let tlas = sun.and_then(|s| s.rt.as_ref()).map(|rt| rt.tlas.borrow());
         if let Some(s) = sun {
@@ -894,8 +894,8 @@ impl Points {
         drop(bound);
         drop(tlas);
         let source = receivers_wgsl_traced(sun.is_some(), sun.is_some_and(|s| s.traced()), filter)?;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("light shadowed model"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&layout3)],
             immediate_size: 0,

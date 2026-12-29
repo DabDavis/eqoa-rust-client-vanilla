@@ -21,6 +21,7 @@ pub mod fans;
 pub mod finish;
 pub mod fog16;
 mod held;
+mod kept;
 pub mod lightshadow;
 pub mod lit;
 pub mod map;
@@ -1845,7 +1846,7 @@ pub(crate) fn model_pipeline(
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let blend = blend_state(mode);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
         label: Some("layer"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -2901,7 +2902,7 @@ impl Renderer {
         }
         if self.shell.is_none() && !self.refused.contains(&SHELL) {
             let (frame, palette, format) = (&self.frame_layout, &self.palette_layout, self.format);
-            self.shell = guarded(device, &mut self.refused, &mut self.refusals, SHELL, || Some(shell::Pipeline::new(device, frame, palette, format)));
+            self.shell = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, SHELL, || Some(shell::Pipeline::new(device, frame, palette, format)));
         }
         m.shell = self.shell.as_ref().and_then(|p| p.shell(device, model, m.bounds, parts));
     }
@@ -2918,7 +2919,7 @@ impl Renderer {
         }
         if self.trim.is_none() && !self.refused.contains(&TRIM) {
             let (frame, material, palette, format) = (&self.frame_layout, &self.material_layout, &self.palette_layout, self.format);
-            self.trim = guarded(device, &mut self.refused, &mut self.refusals, TRIM, || Some(trimglow::Pipeline::new(device, frame, material, palette, format)));
+            self.trim = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, TRIM, || Some(trimglow::Pipeline::new(device, frame, material, palette, format)));
         }
         let Some(p) = self.trim.take() else { return };
         // a mask of a pack's stand-in, a recolour as a dye's is: the game's
@@ -4015,7 +4016,7 @@ impl Renderer {
     /// recorded for it as well; the groups uploaded before need `relight`.
     pub fn set_dynamic_lighting(&mut self, device: &wgpu::Device, on: bool) {
         if on && self.lit.is_none() && !self.refused.contains(&LIT) {
-            self.lit = guarded(device, &mut self.refused, &mut self.refusals, LIT, || Some(lit::Lit::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.format)));
+            self.lit = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, LIT, || Some(lit::Lit::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.format)));
         }
         self.lit_on = on;
         self.make_sun(device);
@@ -4093,11 +4094,11 @@ impl Renderer {
             && !self.refused.contains(&POINTS)
             && let Some(l) = self.lit.as_ref().filter(|_| self.lit_on)
         {
-            self.points = guarded(device, &mut self.refused, &mut self.refusals, POINTS, || lightshadow::Points::new(device, layouts, l, self.sun.as_ref(), self.format));
+            self.points = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, POINTS, || lightshadow::Points::new(device, layouts, l, self.sun.as_ref(), self.format));
         }
         if let (Some(p), Some(l), Some(s)) = (self.points.as_mut(), self.lit.as_ref(), self.sun.as_ref())
             && p.with_sun.is_none()
-            && guarded(device, &mut self.refused, &mut self.refusals, POINTS, || {
+            && guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, POINTS, || {
                 p.attach_sun(device, layouts, l, s, self.format);
                 Some(())
             })
@@ -4156,7 +4157,7 @@ impl Renderer {
             && !self.refused.contains(&what)
             && let Some(l) = self.lit.as_ref().filter(|_| self.lit_on)
         {
-            self.sun = guarded(device, &mut self.refused, &mut self.refusals, what, || sunshadow::Sun::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], &self.frame_buf, l, self.format, traced));
+            self.sun = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, what, || sunshadow::Sun::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], &self.frame_buf, l, self.format, traced));
             // traced refused (a driver's): the map's, as with Ray Tracing off
             if self.sun.is_none() && traced {
                 self.rt_on = false;
@@ -4365,7 +4366,7 @@ impl Renderer {
         let sun = self.sun.as_ref().filter(|_| self.lit_on && self.sun_on);
         if !self.refused.contains(&TEMPEST) && self.tempest.unmade(sun) {
             let (t, layouts) = (&mut self.tempest, [&self.frame_layout, &self.material_layout, &self.palette_layout]);
-            guarded(device, &mut self.refused, &mut self.refusals, TEMPEST, || {
+            guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, TEMPEST, || {
                 t.make(device, queue, layouts, sun);
                 Some(())
             });
@@ -4450,7 +4451,7 @@ impl Renderer {
     pub fn set_water(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, on: bool) {
         if on && self.water.is_none() && !self.refused.contains(&WATER) {
             let layouts = [&self.material_layout, &self.palette_layout];
-            self.water = guarded(device, &mut self.refused, &mut self.refusals, WATER, || Some(water::Water::new(device, queue, &self.frame_buf, layouts, self.format)));
+            self.water = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, WATER, || Some(water::Water::new(device, queue, &self.frame_buf, layouts, self.format)));
             if let Some(w) = self.water.as_mut() {
                 w.mirror_wanted = self.character_reflections;
             }
@@ -4508,7 +4509,7 @@ impl Renderer {
         ];
         for (k, _) in wanted.iter().enumerate().filter(|w| *w.1) {
             if !refused.contains(&WATER) {
-                made[k] = guarded(device, refused, said, WATER, || w.over_lighting(device, k, layouts, lit, sun, points));
+                made[k] = guarded(device, &self.ahead, refused, said, WATER, || w.over_lighting(device, k, layouts, lit, sun, points));
             }
         }
         if made.iter().any(Option::is_some) {
@@ -4758,8 +4759,11 @@ const TEMPEST: &str = "Advanced Weather";
 /// world entry for as long as the option stayed on. On WebGL2 `make` runs
 /// under error scopes (`caught`): refused, nothing is made, and `what` is
 /// kept in `refused` and what it said in `said`. Elsewhere (natively, and a
-/// page on WebGPU, whose scopes answer only later) `make` alone.
-fn guarded<T>(device: &wgpu::Device, refused: &mut Vec<&'static str>, said: &mut Vec<String>, what: &'static str, make: impl FnOnce() -> Option<T>) -> Option<T> {
+/// page on WebGPU, whose scopes answer only later) `make` alone. What was
+/// compiled ahead of it is found by `make` (`ahead`, `kept`).
+fn guarded<T>(device: &wgpu::Device, ahead: &ahead::Ahead, refused: &mut Vec<&'static str>, said: &mut Vec<String>, what: &'static str, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::let_unit_value))]
+    let _lent = ahead.lend();
     if !(cfg!(target_arch = "wasm32") && device_info(device).backend == wgpu::Backend::Gl) {
         return make();
     }
@@ -5735,7 +5739,7 @@ mod tests {
         assert_eq!(raised.load(Ordering::SeqCst), 0, "caught, not raised");
         // natively `guarded` is `make` alone, its refusals as raised as ever
         let (mut r2, mut s2) = (Vec::new(), Vec::new());
-        assert!(super::guarded(&device, &mut r2, &mut s2, super::SUN, || Some(refused_buffer())).is_some() && r2.is_empty());
+        assert!(super::guarded(&device, &Default::default(), &mut r2, &mut s2, super::SUN, || Some(refused_buffer())).is_some() && r2.is_empty());
         assert_eq!(raised.load(Ordering::SeqCst), 1, "the control: without the scopes the refusal is raised");
     }
 }

@@ -1114,7 +1114,7 @@ impl Rt {
         let geo = pool("ray tracing cutouts", few(geometries()) as u64 * size_of::<Geo>() as u64);
         let uv = pool("ray tracing cutout uvs", few(UV_TRIANGLES) as u64 * 24);
         let mask = pool("ray tracing masks", few(MASKS) as u64 * MASK_WORDS as u64 * 4);
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let skin_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing skin"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -1126,7 +1126,7 @@ impl Rt {
                 crate::uniform_entry(1, wgpu::ShaderStages::COMPUTE),
             ],
         });
-        let places_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let places_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing places"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1135,7 +1135,7 @@ impl Rt {
                 count: None,
             }],
         });
-        let posed_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let posed_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing posed"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1144,9 +1144,9 @@ impl Rt {
                 count: None,
             }],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
-        let skin = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
+        let skin = crate::kept::compute_pipeline(device, &wgpu::ComputePipelineDescriptor {
             label: Some("ray tracing skin"),
             layout: Some(&layout),
             module: &module,

@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · No more freeze as you come into the world
+
+- **Fixed: the game could freeze for several seconds as you came into the world**, or when you turned on a picture
+  option, the first time after an update or a new graphics driver. What Dynamic Lighting, water and weather need is now
+  made ready in the background, and they come on a moment later.
+- **The browser version says why a browser cannot run the game.** In Edge the setting "Enhance your security on the web"
+  stops it, even in a current version: the page now names it and says what to do.
+
 ## 2026-12-29 · A sharper Edge Smoothing, PlayStation controllers on a Mac, and more fixes
 
 - **Edge Smoothing no longer blurs the picture.** It smooths the sides of things better than before and leaves what is

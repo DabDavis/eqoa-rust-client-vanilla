@@ -430,7 +430,7 @@ impl Passes {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
-        let layout0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout0 = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("traced light"),
             entries: &[
                 wgpu::BindGroupLayoutEntry { binding: 0, visibility: cs, ty: wgpu::BindingType::AccelerationStructure { vertex_return: true }, count: None },
@@ -455,14 +455,14 @@ impl Passes {
         };
         // 7: the dark places' shares coming in (the second written at 6); 8
         // and 9 the light's moments coming in and going out
-        let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout1 = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("traced light textures"),
             entries: &[read(0), read(1), read(2), read(3), read(4), write(5), write(6), read(7), read(8), write(9)],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("traced light"), source: wgpu::ShaderSource::Wgsl(include_str!("rtgi.wgsl").into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("traced light"), bind_group_layouts: &[Some(&layout0), Some(&layout1)], immediate_size: 0 });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("traced light"), source: wgpu::ShaderSource::Wgsl(include_str!("rtgi.wgsl").into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("traced light"), bind_group_layouts: &[Some(&layout0), Some(&layout1)], immediate_size: 0 });
         let pipeline = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            crate::kept::compute_pipeline(device, &wgpu::ComputePipelineDescriptor {
                 label: Some("traced light"),
                 layout: Some(&layout),
                 module: &module,

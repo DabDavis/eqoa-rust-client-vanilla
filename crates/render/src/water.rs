@@ -203,7 +203,7 @@ impl Water {
             ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("water frame"),
             entries: &[
                 crate::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
@@ -231,14 +231,14 @@ impl Water {
             ..Default::default()
         });
         let nearest = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("water nearest"), ..Default::default() });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water"), source: wgpu::ShaderSource::Wgsl(PS2_WGSL.into()) });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("water"), source: wgpu::ShaderSource::Wgsl(PS2_WGSL.into()) });
+        let pipeline_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
             bind_group_layouts: &[Some(&layout), Some(layouts[0]), Some(layouts[1])],
             immediate_size: 0,
         });
         let ps2 = crate::model_pipeline(device, &pipeline_layout, &module, ("vs_water", "fs_water"), 3, false, format);
-        let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let copy_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("water copy"),
             entries: &[
                 texture(0, true),
@@ -248,10 +248,10 @@ impl Water {
                 crate::uniform_entry(4, fs),
             ],
         });
-        let copy_module = device.create_shader_module(wgpu::include_wgsl!("water_copy.wgsl"));
-        let copy_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water copy"), bind_group_layouts: &[Some(&copy_layout)], immediate_size: 0 });
+        let copy_module = crate::kept::shader_module(device, wgpu::include_wgsl!("water_copy.wgsl"));
+        let copy_pipeline_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("water copy"), bind_group_layouts: &[Some(&copy_layout)], immediate_size: 0 });
         let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
-        let copy = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let copy = crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
             label: Some("water copy"),
             layout: Some(&copy_pipeline_layout),
             vertex: wgpu::VertexState { module: &copy_module, entry_point: Some("vs_copy"), compilation_options: Default::default(), buffers: &[] },
@@ -353,8 +353,8 @@ impl Water {
     /// `lit_pipelines` over a whole module's text `text` (the water's
     /// entry points in it already: `lit_source`, `traced_source`).
     pub(crate) fn pipelines_over(&self, device: &wgpu::Device, text: &str, layouts: [&wgpu::BindGroupLayout; 2], layout3: &wgpu::BindGroupLayout) -> [wgpu::RenderPipeline; 2] {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit water"), source: wgpu::ShaderSource::Wgsl(text.into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("lit water"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("lit water"),
             bind_group_layouts: &[Some(&self.layout), Some(layouts[0]), Some(layouts[1]), Some(layout3)],
             immediate_size: 0,

@@ -3,8 +3,14 @@
 //   node web/langtest.mjs [<file for the English, {id: text}>]
 // Every text has its translation with the same holes ({file}) and the same
 // marks (<1>...</1>), none is of a text that is gone, and each line of the
-// client's own ("=<English>") is still one it says.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+// client's own ("=<English>") is still one it says. And every script of the
+// page's parses, as the module it is: a quote left bare in a text is a page
+// that loads nothing (`node --check main.js` passes it: a .js with an import in
+// it is not judged).
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const here = new URL('./', import.meta.url);
 const read = (f) => readFileSync(new URL(f, here), 'utf8');
@@ -60,6 +66,14 @@ for (const code of langs) {
   const to = JSON.parse(read(`page-${code}.json`));
   for (const id of lines) if (!to[id]) bad.push(`${code}: ${id} is not translated`);
 }
+const dir = mkdtempSync(join(tmpdir(), 'langtest-'));
+for (const f of readdirSync(here).filter((f) => f.endsWith('.js'))) {
+  const copy = join(dir, f.replace(/\.js$/, '.mjs'));
+  writeFileSync(copy, read(f));
+  const { status, stderr } = spawnSync(process.execPath, ['--check', copy], { encoding: 'utf8' });
+  if (status !== 0) bad.push(`${f} does not parse: ${/SyntaxError.*/.exec(stderr) || stderr.slice(0, 200)}, line ${(/\.mjs:(\d+)/.exec(stderr) || [])[1]}`);
+}
+rmSync(dir, { recursive: true });
 if (process.argv[2]) writeFileSync(process.argv[2], JSON.stringify({ ...en, ...Object.fromEntries([...lines].map((l) => [l, l.slice(1)])) }, null, 1) + '\n');
 for (const b of bad) console.log(b);
 console.log(`${Object.keys(en).length} texts and ${lines.size} lines of the client's in ${langs.join(', ')}: ${bad.length ? bad.length + ' problems' : 'all there'}`);
