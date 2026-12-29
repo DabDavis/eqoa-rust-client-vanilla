@@ -3461,6 +3461,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (PRESET_MEDIUM, "Medium"),
     (PRESET_HIGH, "High"),
     (PRESET_ULTRA, "Ultra"),
+    (PRESET_ORIGINAL, "Original"),
     (WORLD_DISTANCE, "World Distance"),
     (TEXTURE_FILTERING, "Texture Filtering"),
     (EDGE_SMOOTHING, "Edge Smoothing"),
@@ -3785,8 +3786,11 @@ pub(crate) const PRESET_LOW: i32 = 410;
 pub(crate) const PRESET_MEDIUM: i32 = 411;
 pub(crate) const PRESET_HIGH: i32 = 412;
 pub(crate) const PRESET_ULTRA: i32 = 413;
+/// The PS2 game's look (jibrish, 2026-12-29), the page's last row. 570, past
+/// the ones about it.
+pub(crate) const PRESET_ORIGINAL: i32 = 570;
 /// The Preset page's rows, in `presets::Preset::ALL`'s order.
-const PRESET_ROWS: &[i32] = &[PRESET_LOW, PRESET_MEDIUM, PRESET_HIGH, PRESET_ULTRA];
+const PRESET_ROWS: &[i32] = &[PRESET_LOW, PRESET_MEDIUM, PRESET_HIGH, PRESET_ULTRA, PRESET_ORIGINAL];
 /// The Preset page's name in the code (`ALL_CATEGORIES`, tests); a player
 /// sees it as `preset_label` names it (jibrish, 2026-12-08: "rename it from
 /// "preset" to "Graphics: High" etc"), in the Graphics menu and the page's
@@ -5808,15 +5812,15 @@ mod tests {
         assert_eq!((w.page, w.cat, w.row, w.item), (3, Some(0), 0, PRESET_LOW), "Preset, on Low");
         let title = |w: &WndOptions| String::from_utf16_lossy(&w.window2.title.chars());
         assert_eq!(title(&w), "Graphics: Custom", "titled as its entry, not Graphics > Preset");
-        assert_eq!(PRESET_ROWS.iter().map(|&i| value_text(&vui, i)).collect::<Vec<_>>(), vec![Some(wide("Apply")); 4]);
-        assert_eq!(w.page_note(0).as_deref(), Some("The original game's look"));
+        assert_eq!(PRESET_ROWS.iter().map(|&i| value_text(&vui, i)).collect::<Vec<_>>(), vec![Some(wide("Apply")); 5]);
+        assert_eq!(w.page_note(0).as_deref(), Some("Everything off"));
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!((cues.last(), w.page_note(0).as_deref()), (Some(&11), Some("Press again to apply")), "armed");
         assert_eq!(settings::client(), settings::ClientOptions::default(), "nothing yet");
         press(&mut w, &mut o, key::CROSS, &mut cues);
         assert_eq!(cues.last(), Some(&8), "applied");
         assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::Low));
-        assert_eq!((settings::client().flora, settings::client().entity_slots, settings::client().brightness), (100, 24, settings::ClientOptions::default().brightness));
+        assert_eq!((settings::client().flora, settings::client().entity_slots, settings::client().brightness), (0, 24, settings::ClientOptions::default().brightness));
         assert_eq!((value_text(&vui, PRESET_LOW), value_text(&vui, PRESET_MEDIUM)), (Some(wide("Current")), Some(wide("Apply"))));
         assert_eq!((preset_entry(), title(&w)), ("Graphics: Low".to_string(), "Graphics: Low".to_string()), "the entry and the title name it at once");
         press(&mut w, &mut o, key::CROSS, &mut cues);
@@ -5838,6 +5842,13 @@ mod tests {
         // a row of the preset's moved by hand: Custom
         settings::set_client(settings::ClientOptions { spell_effects: 40, ..settings::client() });
         assert_eq!((preset_entry(), value_text(&vui, PRESET_HIGH)), ("Graphics: Custom".to_string(), Some(wide("Apply"))));
+        // Original (jibrish, 2026-12-29), the last row: the PS2 game's look
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        press(&mut w, &mut o, key::DOWN, &mut cues);
+        assert_eq!((w.item, w.page_note(0).as_deref()), (PRESET_ORIGINAL, Some("As it looked on the PS2")));
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        press(&mut w, &mut o, key::CROSS, &mut cues);
+        assert_eq!((preset_entry(), settings::client().flora, settings::client().shadows), ("Graphics: Original".to_string(), 100, true));
         settings::set_client(settings::ClientOptions::default());
         press(&mut w, &mut o, key::TRIANGLE, &mut cues);
         assert_eq!((w.cat, w.cat_sel), (None, 0), "back on Graphics' menu, Preset lit");
@@ -7551,7 +7562,7 @@ mod tests {
             assert_eq!(
                 of(&["Graphics"]).into_iter().filter(|p| p.0 != "Ray Tracing").collect::<Vec<_>>(),
                 vec![
-                    ("Preset", vec!["Low", "Medium", "High", "Ultra"]),
+                    ("Preset", vec!["Low", "Medium", "High", "Ultra", "Original"]),
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),

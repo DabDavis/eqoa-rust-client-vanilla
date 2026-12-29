@@ -1,18 +1,14 @@
 //! Graphics Preset (the Extended > Graphics folder's first entry, "Graphics:
 //! High", or "Graphics: Custom" when the rows are none of them;
 //! jibrish, 2026-12-08: "add to the top of this for graphics defaults
-//! low/medium/high/ultra. Ultra is everything cranked on ... low"): four sets
-//! of the Graphics pages' rows, any of them put on from
+//! low/medium/high/ultra. Ultra is everything cranked on ... low (everything
+//! off)"): four sets of the Graphics pages' rows, any of them put on from
 //! the Preset page, and one put on a new install by the device it starts on
 //! (`recommend`, `settings::note_device`).
 //!
-//! Low is the original game (jibrish, 2026-12-29: "it should revert everything
-//! to what the base game was"; before, everything off, which left the ground
-//! bare of its grass): every addition off, and what the PS2 drew as it drew
-//! it: its plants, ambient effects, rain and snow, round shadows, mipmaps and
-//! levels of detail, 24 characters to 100 and 24 spell effects. It alone also
-//! turns off Advanced Weather and Footprints and puts Particle Style and
-//! Ground Fog Style on PS2 (`Preset::apply`). Medium is the defaults with Dynamic Lighting and both shadows,
+//! Low is everything off (Mipmaps and Level of Detail stay on: off, each
+//! costs more, not less), the PS2's 24 characters to 100 and its 24 spell
+//! effects. Medium is the defaults with Dynamic Lighting and both shadows,
 //! Improved Sky, Foliage Reacts, the plants drawn twice as far and Texture
 //! Filtering 4x (his "dybamic lighting and shadows should be on for medium for
 //! sure, and improved sky if its not too texing, foliage reacts as well, and
@@ -26,10 +22,17 @@
 //! 3x too; it is never put on by itself. (World Distance came after the
 //! values were reviewed; his "Yes, those values": Retail, Retail, 1.5x, 3x.)
 //!
+//! Original, last on the page (jibrish, 2026-12-29: 'add a new one "Original",
+//! keep low'), is the PS2 game's look: every addition off as in Low, but what
+//! the game itself drew kept as it drew it, its plants, ambient effects, rain
+//! and snow, and round shadows. It alone also turns off Advanced Weather and
+//! Footprints and puts Particle Style and Ground Fog Style on PS2 (`apply`).
+//! It is never put on by itself.
+//!
 //! A preset sets these rows only. What the screen or the player's taste
 //! decides is left as it is: Display, Frame Rate Limit, VSync, Brightness,
 //! Field of View, Fog, Particle Style and Ground Fog Style (a look, PS2 or
-//! Exact, not a cost; Low's are PS2), Dark Places (Bounce's look indoors, Painted Fill or
+//! Exact, not a cost), Dark Places (Bounce's look indoors, Painted Fill or
 //! Torches Only, not a cost), World Art, the texture packs, and every row outside
 //! Graphics. The rows a preset sets keep no preset of their own: the page
 //! shows the one they are (`Preset::of`), none when one was changed by hand
@@ -53,6 +56,7 @@ pub enum Preset {
     Medium,
     High,
     Ultra,
+    Original,
 }
 
 /// The rows a preset sets, as it sets them, in the Graphics pages' order.
@@ -99,7 +103,6 @@ struct Look {
     feet_on_slopes: bool,
 }
 
-/// The original game's look, every row as the PS2 has it.
 const LOW: Look = Look {
     texture_filtering: 1,
     edge_smoothing: false,
@@ -115,15 +118,15 @@ const LOW: Look = Look {
     traced_light: 0,
     traced_reflections: false,
     spell_effects: crate::settings::SPELL_FX_GAME,
-    environment: crate::settings::SHARE_FULL,
-    weather: crate::settings::SHARE_FULL,
+    environment: 0,
+    weather: 0,
     world_distance: crate::settings::WORLD_DISTANCE_RETAIL,
     improved_water: false,
     character_reflections: false,
     improved_sky: false,
     terrain_blending: false,
     wet_surfaces: false,
-    flora: crate::settings::SHARE_FULL,
+    flora: 0,
     foliage_density: 1,
     foliage_distance: vi::flora::DISTANCE_RETAIL,
     foliage_reacts: false,
@@ -132,9 +135,7 @@ const LOW: Look = Look {
     entity_view: crate::settings::ENTITY_VIEW_GAME,
     // on: the game's levels, cheaper than every body at its nearest
     lod: true,
-    // the game's round shadows
-    shadows: true,
-    // off: the game stands a body on the one floor point under it
+    shadows: false,
     feet_on_slopes: false,
 };
 
@@ -144,14 +145,18 @@ const MEDIUM: Look = Look {
     sun_shadows: true,
     light_shadows: true,
     spell_effects: crate::settings::SPELL_FX_DEFAULT,
+    environment: crate::settings::SHARE_FULL,
+    weather: crate::settings::SHARE_FULL,
     improved_sky: true,
     // Short strips at texture boundaries, plus rain shading on existing surfaces.
     terrain_blending: true,
     wet_surfaces: true,
+    flora: crate::settings::SHARE_FULL,
     foliage_distance: 200,
     foliage_reacts: true,
     entity_slots: crate::settings::ENTITY_SLOTS_DEFAULT,
     entity_view: crate::settings::ENTITY_VIEW_DEFAULT,
+    shadows: true,
     feet_on_slopes: true,
     ..LOW
 };
@@ -196,8 +201,19 @@ const ULTRA: Look = Look {
     ..HIGH
 };
 
+/// The original game's look: Low's rows are the PS2's but for these four, which
+/// the game draws. Feet on Slopes stays off: the game stands a body on the one
+/// floor point under it.
+const ORIGINAL: Look = Look {
+    environment: crate::settings::SHARE_FULL,
+    weather: crate::settings::SHARE_FULL,
+    flora: crate::settings::SHARE_FULL,
+    shadows: true,
+    ..LOW
+};
+
 impl Preset {
-    pub const ALL: [Preset; 4] = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra];
+    pub const ALL: [Preset; 5] = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra, Preset::Original];
 
     /// Its name on its row and in the Graphics menu.
     pub fn name(self) -> &'static str {
@@ -206,6 +222,7 @@ impl Preset {
             Preset::Medium => "Medium",
             Preset::High => "High",
             Preset::Ultra => "Ultra",
+            Preset::Original => "Original",
         }
     }
 
@@ -216,6 +233,7 @@ impl Preset {
             Preset::Medium => "medium",
             Preset::High => "high",
             Preset::Ultra => "ultra",
+            Preset::Original => "original",
         }
     }
 
@@ -226,10 +244,11 @@ impl Preset {
     /// What it is, in a few words (the Preset page's note beside Back).
     pub fn about(self) -> &'static str {
         match self {
-            Preset::Low => "The original game's look",
+            Preset::Low => "Everything off",
             Preset::Medium => "Shadows, terrain and rain",
             Preset::High => "HDR, water and material detail",
             Preset::Ultra => "Grass and ray tracing too",
+            Preset::Original => "As it looked on the PS2",
         }
     }
 
@@ -239,15 +258,16 @@ impl Preset {
             Preset::Medium => MEDIUM,
             Preset::High => HIGH,
             Preset::Ultra => ULTRA,
+            Preset::Original => ORIGINAL,
         }
     }
 
     /// `c` with this preset's rows; every other row as `c` has it.
     pub fn apply(self, c: ClientOptions) -> ClientOptions {
         let l = self.look();
-        // Low is the game's look: the additions no preset puts on are off too
+        // the additions no other preset touches, off too in the game's own look
         let c = match self {
-            Preset::Low => ClientOptions { advanced_weather: 0, footprints: false, ps2_fog: true, ps2_particles: true, ..c },
+            Preset::Original => ClientOptions { advanced_weather: 0, footprints: false, ps2_fog: true, ps2_particles: true, ..c },
             _ => c,
         };
         ClientOptions {
@@ -473,7 +493,7 @@ mod tests {
     #[test]
     fn the_reviewed_values() {
         let d = ClientOptions::default();
-        let [low, medium, high, ultra] = Preset::ALL.map(|p| p.apply(d));
+        let [low, medium, high, ultra, _] = Preset::ALL.map(|p| p.apply(d));
         let row = |f: fn(&ClientOptions) -> String| [f(&low), f(&medium), f(&high), f(&ultra)];
         let s = |v: &[&str; 4]| v.map(str::to_string);
         assert_eq!(row(|c| c.texture_filtering.to_string()), s(&["1", "4", "8", "16"]), "Texture Filtering");
@@ -490,28 +510,28 @@ mod tests {
         assert_eq!(row(|c| c.traced_light.to_string()), s(&["0", "0", "0", "2"]), "Traced Light: Bounce");
         assert_eq!(row(|c| c.traced_reflections.to_string()), s(&["false", "false", "false", "true"]), "Traced Reflections");
         assert_eq!(row(|c| c.spell_effects.to_string()), s(&["24", "64", "80", "96"]), "Spell Effect Limit");
-        assert_eq!(row(|c| c.environment.to_string()), s(&["100", "100", "100", "100"]), "Ambient Effects");
-        assert_eq!(row(|c| c.weather.to_string()), s(&["100", "100", "100", "100"]), "Weather");
+        assert_eq!(row(|c| c.environment.to_string()), s(&["0", "100", "100", "100"]), "Ambient Effects");
+        assert_eq!(row(|c| c.weather.to_string()), s(&["0", "100", "100", "100"]), "Weather");
         assert_eq!(row(|c| c.world_distance.to_string()), s(&["100", "100", "150", "300"]), "World Distance");
         assert_eq!(row(|c| c.improved_water.to_string()), s(&["false", "false", "true", "true"]), "Improved Water");
         assert_eq!(row(|c| c.character_reflections.to_string()), s(&["false", "false", "false", "true"]), "Character Reflections");
         assert_eq!(row(|c| c.improved_sky.to_string()), s(&["false", "true", "true", "true"]), "Improved Sky");
-        assert_eq!(row(|c| c.flora.to_string()), s(&["100", "100", "100", "100"]), "Foliage Shown");
+        assert_eq!(row(|c| c.flora.to_string()), s(&["0", "100", "100", "100"]), "Foliage Shown");
         assert_eq!(row(|c| c.foliage_density.to_string()), s(&["1", "1", "2", "3"]), "Foliage Density");
         assert_eq!(row(|c| c.foliage_distance.to_string()), s(&["100", "200", "300", "300"]), "Foliage Distance");
         assert_eq!(row(|c| c.foliage_reacts.to_string()), s(&["false", "true", "true", "true"]), "Foliage Reacts");
         assert_eq!(row(|c| c.entity_slots.to_string()), s(&["24", "48", "96", "204"]), "Characters Shown");
         assert_eq!(row(|c| c.entity_view.to_string()), s(&["100", "200", "300", "1000"]), "Draw Distance");
         assert_eq!(row(|c| c.lod.to_string()), s(&["true", "true", "true", "false"]), "Level of Detail");
-        assert_eq!(row(|c| c.shadows.to_string()), s(&["true", "true", "true", "true"]), "Round Shadows");
+        assert_eq!(row(|c| c.shadows.to_string()), s(&["false", "true", "true", "true"]), "Round Shadows");
         assert_eq!(row(|c| c.feet_on_slopes.to_string()), s(&["false", "true", "true", "true"]), "Feet on Slopes");
     }
 
-    /// Low is the original game's look, from whatever was on: its grass and
-    /// other plants, ambient effects, rain, snow and round shadows drawn as the
-    /// PS2 draws them, and every addition off.
+    /// Original is the PS2 game's look, from whatever was on: its grass and
+    /// other plants, ambient effects, rain, snow and round shadows as the PS2
+    /// draws them, every addition off. Low stays everything off.
     #[test]
-    fn low_is_the_original_game() {
+    fn original_is_the_ps2_games_look() {
         let added = ClientOptions { advanced_weather: 2, footprints: true, ps2_fog: false, ps2_particles: false, ..Preset::Ultra.apply(ClientOptions::default()) };
         assert_eq!(Preset::of(&added), Some(Preset::Ultra), "the control: those four are no other preset's rows");
         // the defaults are the game's but for how many are drawn and the feet
@@ -522,17 +542,18 @@ mod tests {
             feet_on_slopes: false,
             ..ClientOptions::default()
         };
-        assert_eq!(Preset::Low.apply(added), game);
+        assert_eq!(Preset::Original.apply(added), game);
         assert_eq!((game.flora, game.environment, game.weather, game.shadows), (SHARE_FULL, SHARE_FULL, SHARE_FULL, true));
         assert_eq!((game.foliage_density, game.foliage_distance), (1, vi::flora::DISTANCE_RETAIL));
-        for bare in [ClientOptions { flora: 0, ..game }, ClientOptions { shadows: false, ..game }, ClientOptions { advanced_weather: 1, ..game }] {
-            assert_eq!(Preset::of(&bare), None);
-        }
+        assert_eq!(Preset::of(&ClientOptions { advanced_weather: 1, ..game }), None);
+        let low = ClientOptions { flora: 0, environment: 0, weather: 0, shadows: false, ..game };
+        assert_eq!((Preset::Low.apply(game), Preset::of(&low)), (low, Some(Preset::Low)), "Low: everything off");
     }
 
     /// Each preset is itself and no other, and only its rows change: the
     /// screen's and the taste's rows (Display's, Fog, the PS2 blends but in
-    /// Low, the art, the text), the interface, the HUD's sizes and the sound stay as
+    /// Original, the
+    /// art, the text), the interface, the HUD's sizes and the sound stay as
     /// they were.
     #[test]
     fn each_preset_its_own_rows() {
@@ -560,7 +581,7 @@ mod tests {
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
                 (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.dark_places, c.personal_light),
-                (Some(FrameRate::Thirty), p == Preset::Low, p == Preset::Low, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1, false),
+                (Some(FrameRate::Thirty), p == Preset::Original, p == Preset::Original, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1, false),
                 "{p:?} touches no other row"
             );
             // a row of the preset's moved by hand is Custom (the control)
@@ -580,6 +601,7 @@ mod tests {
             (Preset::Medium, [true,  true,  false, false]),
             (Preset::High,   [true,  true,  true,  false]),
             (Preset::Ultra,  [true,  true,  true,  true]),
+            (Preset::Original, [false, false, false, false]),
         ] {
             let c = p.apply(d);
             assert_eq!([c.terrain_blending, c.wet_surfaces, c.material_detail, c.procedural_grass], expected, "{p:?}");

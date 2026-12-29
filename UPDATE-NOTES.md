@@ -5,13 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-29 · Low graphics is the original game's look
+## 2026-12-29 · Graphics: Original
 
-- **Fixed: Graphics: Low left the ground bare.** It turned off the original game's own grass and plants, ambient effects,
-  rain and snow, and the round shadows under characters. Low now draws all of them as the PS2 did, and turns every added
-  effect off, Advanced Weather and Footprints too.
-- **Already on Low? Choose it once more** in Options > Extended > Graphics. Your saved options are left as they are, so
-  the entry reads Custom until you do. If your device needs the speed, set Foliage Shown to 0 there.
+- **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
+  Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
+  every graphics effect this client added.
+- **Low has not changed:** it turns everything off for speed, the game's grass included.
 
 ## 2026-12-29 · Thick, far foliage without the slowdown
 

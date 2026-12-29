@@ -9042,7 +9042,7 @@ mod tests {
         testing::reset(false);
         assert_eq!(recommended(), Preset::Medium, "before the adapter is known");
         assert_eq!(note_device(&builtin), Some(Preset::Low));
-        assert_eq!((recommended(), client().entity_slots, client().flora, client().dynamic_lighting), (Preset::Low, 24, SHARE_FULL, false));
+        assert_eq!((recommended(), client().entity_slots, client().flora, client().dynamic_lighting), (Preset::Low, 24, 0, false));
         assert_eq!(Preset::of(&client()), Some(Preset::Low));
         assert!(!client().terrain_blending && !client().wet_surfaces && !client().material_detail && !client().procedural_grass);
         assert!(String::from_utf8(store::read(CLIENT_FILE).unwrap()).unwrap().contains("spell_effects=24"), "kept, as Save Changes keeps it");
