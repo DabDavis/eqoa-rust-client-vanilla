@@ -2,11 +2,14 @@
 //! own, off by default): passes over the finished scene while it is in the
 //! Brightness curve's texture (`curve`), which either of them puts it in.
 //!
-//! - **Edge Smoothing** blends each pixel on an edge along the edge
-//!   (finish.wgsl's `fs_fxaa`): the stairs of a polygon's side and of an
-//!   alpha-tested cut-out (a leaf, a fence) softened, for one pass a frame,
-//!   where Render Scale smooths them by drawing the frame two or four times
-//!   larger. It runs over a copy of the scene, back into the scene.
+//! - **Edge Smoothing** gives a pixel beside an edge as much of the pixel
+//!   over it as the edge would cover (finish.wgsl's `fs_fxaa`): the stairs of
+//!   a polygon's side and of an alpha-tested cut-out (a leaf, a fence)
+//!   softened, and the detail painted on a surface kept, for one pass a frame.
+//!   Against the same scene drawn at 16 samples a pixel (four places, 2026-12-29)
+//!   it is nearer than no smoothing on the edges and off them alike; the way
+//!   before it, a blend along every contrast, was farther off them. It runs
+//!   over a copy of the scene, back into the scene.
 //! - **Glow** takes the scene's brightest pixels (a channel past
 //!   [`GLOW_THRESHOLD`]) at half its size (`fs_extract`), blurs them there and
 //!   again at a quarter, and adds both back, times [`GLOW_STRENGTH`], as the

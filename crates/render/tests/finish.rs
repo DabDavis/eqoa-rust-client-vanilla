@@ -2,7 +2,8 @@
 //! default and the picture then exactly as before:
 //!
 //! - Edge Smoothing (`render::finish`): a hard stair edge comes out with
-//!   steps between its two sides; a flat picture is kept byte for byte.
+//!   steps between its two sides; a flat picture is kept byte for byte, and
+//!   the paint on a surface is not smeared.
 //! - Glow (`render::finish`): a bright patch lights the dark round it and the
 //!   far corner stays dark; a picture with nothing bright is kept; the
 //!   Brightness table still takes every pixel; with Halo a bright disc keeps
@@ -131,6 +132,47 @@ fn edge_smoothing_steps_a_stair_and_keeps_the_flat() {
     let flat = picture(|x, y| [(x * 3) as u8, (y * 2) as u8, 90, 255]);
     let gentle = finished(&device, &queue, &flat, true, GlowLook::Off, None);
     assert_eq!(gentle, flat, "a gentle picture, no edges: byte for byte");
+}
+
+/// A painted hill against a pale sky, as an eye would see it (each pixel the
+/// mean of 256 points) and as it is drawn (each its middle's point): smoothed,
+/// the hill's side comes to less than half as far from the first, and the
+/// paint on it (contrasts of up to a third, four pixels apart) stays about as
+/// near it as it was: 24.7 to 10.8 of 255, and 3.9 to 4.4. A blend along every
+/// contrast, the way before, took the paint to 9.8 ("makes everything blurry
+/// and washed out", Live petition 8133) and the side only to 18.0.
+#[test]
+fn edge_smoothing_keeps_the_paint_on_a_surface() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let hill = |x: f32, y: f32| y > 9.3 + 0.31 * x;
+    let light = |x: f32, y: f32| match hill(x, y) {
+        true => 0.42 + 0.17 * (1.5 * x + 0.5 * y).sin() * (0.4 * x - 1.4 * y).cos(),
+        false => 0.8,
+    };
+    let mean = |x: u32, y: u32| (0..256).map(|i| light(x as f32 + ((i % 16) as f32 + 0.5) / 16.0, y as f32 + ((i / 16) as f32 + 0.5) / 16.0)).sum::<f32>() / 256.0 * 255.0;
+    let drawn = picture(|x, y| {
+        let v = (light(x as f32 + 0.5, y as f32 + 0.5) * 255.0).round() as u8;
+        [v, v, v, 255]
+    });
+    let smooth = finished(&device, &queue, &drawn, true, GlowLook::Off, None);
+    // how far a picture is from the eye's, on the hill's side and on the hill
+    let far = |px: &[u8], side: bool| -> f32 {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for (x, y) in (2..W - 2).flat_map(|x| (2..W - 2).map(move |y| (x, y))) {
+            let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(i, j)| hill(x as f32 + i, y as f32 + j));
+            let (cut, on) = (corners.iter().any(|&c| c != corners[0]), corners.iter().all(|&c| c));
+            if (side && cut) || (!side && on) {
+                sum += (at(px, x, y)[0] as f32 - mean(x, y)).powi(2);
+                n += 1.0;
+            }
+        }
+        assert!(n > 20.0);
+        (sum / n).sqrt()
+    };
+    let (side, paint) = ((far(&drawn, true), far(&smooth, true)), (far(&drawn, false), far(&smooth, false)));
+    assert!(side.1 < 0.5 * side.0, "the hill's side: {side:?}");
+    assert!(paint.1 < 1.25 * paint.0, "the paint on it: {paint:?}");
 }
 
 #[test]
