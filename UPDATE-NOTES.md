@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Two ranger buffs on Auto Cast, and the mouse wheel in menus
+
+- **Fixed: a click can now put Tracker's Instinct and Tracker's Wisdom on Auto Cast.** The game took these two ranger
+  buffs for tracking and refused them.
+- **Fixed: turning the mouse wheel over an open menu could also change the chat tab lying under it.**
+
 ## 2026-12-29 · HD texture packs: far less graphics memory, fewer freezes
 
 - **HD texture packs take much less graphics memory, and look exactly the same.** The game no longer keeps the sharpest

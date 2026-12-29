@@ -8800,6 +8800,12 @@ impl Play {
         if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.mobwnd.wheel(f, lines) {
             return true;
         }
+        // where a window lies over the box or one of its panes, the wheel is
+        // the window's (Live petition 8201: over the menus it stepped a
+        // detached tab under them)
+        if self.pc_window().is_some_and(|(k, _)| self.pc_windows.covers(k, f)) {
+            return false;
+        }
         let held = self.mode == 33;
         let now = self.session.now();
         self.wnd_chat.as_mut().is_some_and(|c| {

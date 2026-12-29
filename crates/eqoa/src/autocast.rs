@@ -372,12 +372,16 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // group spell that names a change: the bard's Dirge of Succor, "Group, Increase AGI by 50
     // and Increase AC by 250, 2min", a group buff, read it and was no auto
     // buff (Live petition 6314)
+    // "track" is a tracking's word, save in a spell that names a change: the
+    // ranger's Tracker's Instinct, "Target, Increase DEX by 25, 5min", and
+    // Tracker's Wisdom, two buffs, read it in their names and were no auto
+    // buffs (Live petition 8188)
     let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
     // breathing underwater is no kind, a spell merely named for a breath is
     // what its words say (Heirloom petition 5103: the CM's Night Breath +,
     // "Gives your attacks a chance to deal additional damage, and raises INT
     // by 60.", a buff on oneself, could not be made auto)
-    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "track", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of", "mana stone"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a)))) {
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of", "mana stone"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a))) || (d.contains("track") && !names_a_change(a))) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -482,7 +486,7 @@ pub fn mouseover(a: &Ability) -> bool {
 /// Boons), illusions and glamours, levitation, water breathing, shrink and
 /// grow, movement speed (Spirit of the Wolf), a cure (Antidote, Curative,
 /// Purity), and a "Target, Increase ..." heal or buff a word of `guess`'s
-/// list caught (Bind Wounds, Wild Growth, Forest's Succor, Tracker's Wisdom).
+/// list caught (Bind Wounds, Wild Growth, Forest's Succor).
 /// Never a harm, nor one that acts on a creature (charm, lull, calm, root,
 /// snare, tracking, pickpocketing), on the caster or the group whoever is
 /// targeted (a gate, a teleport, a portal, an evacuation, a "Self" record),
@@ -1605,6 +1609,9 @@ mod tests {
         assert_eq!(g("Group Deftness", "", 2), Some(Kind::Buff));
         assert_eq!(g("Dirge of Succor", "Group, Increase AGI by 50 and Increase AC by 250, 2min", 2), Some(Kind::Buff), "Live 6314: succor in a buff's name");
         assert_eq!(g("Succor", "Group, Evacuate to a safe point", 2), None, "the evacuation stays no kind");
+        assert_eq!(g("Tracker's Instinct", "Target, Increase DEX by 25, 5min", 0), Some(Kind::Buff), "Live 8188: track in a buff's name");
+        assert_eq!(g("Tracker's Wisdom", "Target, Increase DEX by 25, 30min", 1), Some(Kind::Buff));
+        assert_eq!(g("Track", "Lets you track your prey.", 0), None, "a tracking stays no kind");
         assert_eq!(g("Deftness", "", 1), None, "a target's spell of no telling words: the player says");
         assert_eq!(g("Clay Golem", "Tank: Summons a clay golem that taunts enemies and restores its own health during battle.", 0), Some(Kind::Pet));
         // never guessed: travel, forms, invisibility, an item, a pet's own
@@ -1906,7 +1913,6 @@ mod tests {
             ("Bind Wounds", "Target, Increase Hitpoints by 250 ; Increase 25% based on CHA"),
             ("Wild Growth", "Target, Increase Hitpoints by 650, HP per tic by 325 ; Increase 25% based on CHA, 24sec"),
             ("Forest's Succor", "Target, Increase HP per tic by 180, 5min"),
-            ("Tracker's Wisdom", "Target, Increase DEX by 25, 30min"),
         ];
         for (name, desc) in yes {
             let a = ab(1, 0, name, desc, 1);
@@ -2617,4 +2623,3 @@ mod tests {
         assert!(!effect_is("", "x"));
     }
 }
-

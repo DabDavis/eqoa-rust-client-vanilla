@@ -9,8 +9,9 @@
 pub const PASSWORD_URL: &str = "https://eqoaclassic.com/eqoa/password";
 
 /// eqoaclassic's addresses, for a server named by one rather than its name:
-/// today's, and the ones it had until 2026-12-22 and 2026-12-21.
-const OUR_ADDRESSES: [&str; 3] = ["217.77.4.245", "209.145.51.219", "104.238.144.159"];
+/// today's, and the ones it had until 2026-12-29 (two), 2026-12-22 and
+/// 2026-12-21.
+const OUR_ADDRESSES: [&str; 5] = ["64.177.230.214", "64.177.230.128", "217.77.4.245", "209.145.51.219", "104.238.144.159"];
 
 /// The password page for `server` (the host Station logs in at, as Network
 /// Setup or the page names it: a name or an address, a port or a scheme
