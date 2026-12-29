@@ -820,6 +820,11 @@ impl Sun {
         self.rt.is_some()
     }
 
+    /// Traced casters as they are: nothing of theirs is a texture's.
+    pub(crate) fn kept_casters(&self, rt: rt::GroupRt) -> GroupSun {
+        GroupSun { chunked: Vec::new(), clusters: Vec::new(), rt: Some(rt) }
+    }
+
     /// A group's casters, in clusters: its members that draw an opaque
     /// layer, by the cell their box's middle is in (the wide ones apart, in
     /// order), at most `CLUSTER_MOST` a cluster, each recorded into every
@@ -890,8 +895,12 @@ impl Sun {
                                 e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
                                 e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
                                 for (range, p) in layers {
-                                    if !solid || draws == 0 {
+                                    // (a solid one's reads no layer: not one of
+                                    // the group's, whose texture it would keep)
+                                    if !solid {
                                         e.set_bind_group(1, &p.bg, &[]);
+                                    } else if draws == 0 {
+                                        e.set_bind_group(1, &r.plain_bg, &[]);
                                     }
                                     e.draw_indexed(range.clone(), 0, 0..m.instances);
                                     draws += 1;
@@ -1148,7 +1157,7 @@ impl Sun {
                     *current = Some(solid);
                 }
                 if !solid || !*layer {
-                    pass.set_bind_group(1, p.bind_group(), &[]);
+                    pass.set_bind_group(1, &p.bind_group(), &[]);
                     *layer = true;
                 }
                 pass.draw_indexed(0..*count, 0, 0..m.instance_count);

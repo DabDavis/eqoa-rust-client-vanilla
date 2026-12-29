@@ -40,6 +40,7 @@ pub mod skinart;
 pub mod skyglow;
 pub mod standin;
 mod modeltex;
+pub mod detail;
 pub mod pieces;
 pub mod sunshadow;
 pub mod tattoo;
@@ -436,6 +437,22 @@ pub trait Pack: Send + Sync {
     fn take_model(&self) -> Option<(u64, Option<std::sync::Arc<packed::Packed>>)> {
         None
     }
+    /// The size and level count of the stand-in for the surface, as `levels`
+    /// would give it, where it can be asked for in parts (`request_part`);
+    /// `None` where there is none or the pack makes them as they are asked.
+    fn part_size(&self, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era) -> Option<(u32, u32, u32)> {
+        None
+    }
+    /// The stand-in without its first `skip` levels asked for under `key`,
+    /// handed back as `request_model`'s are (`detail`).
+    fn request_part(&self, _key: u64, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era, _skip: u32) -> bool {
+        false
+    }
+    /// `request_part` of the stand-in with every level of it through
+    /// `recipe` first (a dye's, a tint's), off the frame.
+    fn request_recoloured(&self, _key: u64, _c: &esf::Container, _s: &esf::Surface, _era: esf::Era, _skip: u32, _recipe: detail::Recipe) -> bool {
+        false
+    }
     /// The stand-in for the surface already in the pack's memory in a
     /// compressed form (`packed`), its levels as `levels` would give them:
     /// made a texture of that form where the device has it, never decoded.
@@ -758,23 +775,25 @@ struct Pass {
 impl Pass {
     /// Whether no texel of the layer fails the alpha test (`solid`).
     fn solid(&self) -> bool {
-        solid(self.upgrade.as_deref().and_then(|u| u.get()).map_or(self.alpha_min, |b| b.alpha), self.base.tint[3])
+        solid(self.upgrade.as_ref().and_then(|u| u.get()).map_or(self.alpha_min, |b| b.alpha), self.base.tint[3])
     }
 
-    fn bind_group(&self) -> &wgpu::BindGroup {
-        self.upgrade.as_deref().and_then(|u| u.get()).map_or(&self.bg, |b| &b.bg)
+    fn bind_group(&self) -> wgpu::BindGroup {
+        self.upgrade.as_ref().and_then(|u| u.get()).map_or_else(|| self.bg.clone(), |b| b.bg.clone())
     }
 
     fn bound_uniform(&self) -> LayerUniform {
         let mut uniform = self.base;
-        if let Some(binding) = self.upgrade.as_deref().and_then(|u| u.get()) {
+        if let Some(binding) = self.upgrade.as_ref().and_then(|u| u.get()) {
             uniform.flags[2] += binding.shift - self.shift;
         }
         uniform
     }
 
     fn stamp_replacement(&self, frame: u64) {
-        if let Some(hold) = self.upgrade.as_deref().and_then(|u| u.get()).and_then(|b| b.hold.as_ref()) {
+        if let Some(b) = self.upgrade.as_ref().and_then(|u| u.get())
+            && let Some(hold) = b.hold.as_ref()
+        {
             hold.store(frame, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -1102,6 +1121,9 @@ pub struct GpuGroup {
     bounds: Option<(Vec3, Vec3)>,
     /// The pack's stand-ins its members are drawn with (`GpuModel::holds`).
     holds: Vec<packmem::Hold>,
+    /// Those bound by parts (`detail`), and where each is used.
+    part_holds: Vec<packmem::Hold>,
+    uses: detail::Uses,
     /// Which of the sun's pipelines its runs' sun bundles and `sun` were
     /// made for (`Renderer::sun_gen`).
     sun_gen: u32,
@@ -1254,6 +1276,10 @@ struct Material {
     solid: bool,
     /// `Renderer::material`'s
     decal: bool,
+    /// Its colour's alpha (`solid`).
+    tint: f32,
+    /// The pack's texture for it, bound by parts (`detail`).
+    part: Option<detail::Part>,
 }
 
 /// A model as `upload_group` takes it: the mesh, a matrix per instance
@@ -1428,6 +1454,14 @@ pub trait TextureSource {
     fn request_model(&self, _id: i32, _key: u64) -> bool {
         false
     }
+    /// `Pack::part_size` of `id`'s stand-in.
+    fn part_size(&self, _id: i32) -> Option<(u32, u32, u32)> {
+        None
+    }
+    /// `Pack::request_part` of `id`'s stand-in.
+    fn request_part(&self, _id: i32, _key: u64, _skip: u32) -> bool {
+        false
+    }
     /// Whether `id` is a texture made from another (a dye's, a tint's, a
     /// trim's: `recolor`), no surface of its own: none of a pack's ways in
     /// (`pending`, `packed`, `request_model`) knows it, so a model defers
@@ -1543,6 +1577,10 @@ pub struct Renderer {
     /// The models' writes held to be sent together (`hold_writes`).
     held: std::cell::RefCell<held::Held>,
     model_textures: modeltex::Stream,
+    /// The zones' textures bound by parts (`detail`).
+    sweep: detail::Sweep,
+    /// A layer of nothing, bound where a pipeline reads none.
+    plain_bg: wgpu::BindGroup,
     model_pack_refresh: bool,
     /// Recolours made from a pack's stand-in (`TextureSource::derived`)
     /// that models were given at the game's own size, waiting to be made at
@@ -2018,6 +2056,16 @@ impl Renderer {
             layout: &palette_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: identity.as_entire_binding() }],
         });
+        let nothing = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no layer"), size: size_of::<LayerUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
+        let plain_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("no layer"),
+            layout: &material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&white) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
+                wgpu::BindGroupEntry { binding: 2, resource: nothing.as_entire_binding() },
+            ],
+        });
         let skyglow = skyglow::SkyGlow::new(device, format, &material_layout);
         Renderer {
             pipelines,
@@ -2061,6 +2109,8 @@ impl Renderer {
             said_out_of_memory: false,
             bc,
             upload_budget: Default::default(),
+            sweep: Default::default(),
+            plain_bg,
             held: Default::default(),
             model_textures: Default::default(),
             model_pack_refresh: true,
@@ -2121,6 +2171,11 @@ impl Renderer {
             return (self.texture_shifted(device, queue, id, src), None);
         }
         let key = src.key(id);
+        // the pack's bound by parts, as near as it is drawn (`detail`), the
+        // game's own until one is in
+        if self.derived_service && src.part_size(id).is_some() {
+            return (self.own_texture(device, queue, id, src), Some(key));
+        }
         // a recolour of a pack's stand-in (a dye, a tint, a trim): none of the
         // pack's ways in knows it, and made here it is recoloured at the
         // pack's size and written at once, past the frame's allowance (a
@@ -2128,6 +2183,9 @@ impl Renderer {
         // more, Heirloom 4391/4466/4521/4522). The game's own now, the
         // pack's once `make_deferred` reaches it within the allowance.
         if self.derived_service && !self.textures.contains_key(&key) && src.derived(id) && src.own_key(id) != key {
+            if !self.model_textures.requested(key) && src.request_model(id, key) {
+                return (self.own_texture(device, queue, id, src), Some(key));
+            }
             if !self.model_textures.requested(key) && !self.derived.iter().any(|d| d.1 == key) {
                 self.derived.push_back((id, key));
             }
@@ -2197,6 +2255,10 @@ impl Renderer {
             self.model_textures.finish(key);
         }
         self.derived = kept;
+        // and the layers bound by parts, by how near they were drawn
+        let mut stream = std::mem::take(&mut self.model_textures);
+        stream.look_over(self, device, queue, src);
+        self.model_textures = stream;
     }
 
     fn model_alpha(&self, id: i32, src: &Textures, textured: bool, pending: bool) -> u8 {
@@ -2293,6 +2355,10 @@ impl Renderer {
         self.texture_alpha.remove(&key);
         self.stand_ins.remove(&key);
         self.materials.retain(|k, _| k.0 != key);
+        // a zone's alone (`detail`): no other cache is given its key
+        if detail::is_part(key) {
+            return;
+        }
         if let Some(b) = self.billboards.as_mut() {
             b.forget_texture(key);
         }
@@ -2468,9 +2534,16 @@ impl Renderer {
             for key in self.pack.stale(p.generation()) {
                 self.let_go(key);
             }
+            // and the zones' parts no zone has been bound to for a while
+            if self.pack.frame() % 64 == 0 {
+                for key in self.pack.unused(detail::IDLE).into_iter().filter(|&k| detail::is_part(k)) {
+                    self.let_go(key);
+                }
+            }
         }
         let mut model_textures = std::mem::take(&mut self.model_textures);
         model_textures.advance(self, device, queue, pack.as_deref());
+        model_textures.turn();
         self.model_textures = model_textures;
         let mut uploaded = 0;
         while let Some((key, _)) = self.stand_ins_ready.front() {
@@ -2608,7 +2681,7 @@ impl Renderer {
                 });
                 let bg = self.layer_group(device, view.as_ref().unwrap_or(&self.white), &uniform, si);
                 let alpha_min = self.model_alpha(l.texture, textures, view.is_some(), pending.is_some());
-                let upgrade = pending.map(|key| self.model_textures.register(key, textures.native_size(l.texture), &uniform, si, base.flags[2]));
+                let upgrade = pending.map(|key| self.wait_for(device, queue, l.texture, key, &uniform, si, base.flags[2], blend == 0, textures));
                 passes.push(Pass { blend, bg, uniform, base, texture: l.texture, sampler: si, made: (base.uv0, base.uv1, si), shift: shift.unwrap_or(0.0), alpha_min, upgrade });
             }
             if self.rt_device {
@@ -2718,6 +2791,28 @@ impl Renderer {
         self.billboards.as_ref().map_or(0, |b| b.kept_bytes())
     }
 
+    /// What a layer waiting for the pack's texture `id` (`key`) is bound
+    /// through: by parts where it is so bound, one that is in at once.
+    #[allow(clippy::too_many_arguments)]
+    fn wait_for(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: i32, key: u64, uniform: &wgpu::Buffer, si: usize, lod: f32, opaque: bool, src: &Textures) -> modeltex::Upgrade {
+        let native = src.native_size(id);
+        let Some((full, n)) = src.part_size(id).filter(|_| self.derived_service).zip(native) else {
+            return self.model_textures.register(key, native, uniform, si, lod);
+        };
+        let most = detail::most_skipped(full, n);
+        let layer = self.model_textures.register_parts(id, key, (most, lod + level_shift((full.0, full.1), native)), opaque, native, uniform, si, lod);
+        let found = (0..=most).find_map(|s| Some((s, detail::part_key(key, s), self.textures.get(&detail::part_key(key, s))?.clone()?)));
+        if let Some((s, at, (view, shift))) = found {
+            let bg = self.layer_group(device, &view, uniform, si);
+            let offset = std::mem::offset_of!(LayerUniform, flags) + 2 * size_of::<f32>();
+            queue.write_buffer(uniform, offset as u64, bytemuck::bytes_of(&(lod + shift)));
+            let alpha = self.texture_alpha.get(&at).copied().unwrap_or(0);
+            let hold = self.pack.touch(at);
+            self.model_textures.bind_now(&layer, modeltex::Binding { bg, shift, alpha, hold, skip: Some(s) });
+        }
+        layer
+    }
+
     /// What the texture under `key` (`TextureSource::key`) was made as: None
     /// never asked for, `Some(false)` asked for and nothing, `Some(true)` a
     /// texture.
@@ -2753,12 +2848,16 @@ impl Renderer {
             p.base.flags[2] += shift - p.shift;
             p.shift = shift;
             p.bg = self.layer_group(device, view.as_ref().unwrap_or(&self.white), &p.uniform, si);
-            p.upgrade = pending.map(|key| self.model_textures.register(key, textures.native_size(texture), &p.uniform, si, p.base.flags[2]));
+            let (uniform, lod) = (p.uniform.clone(), p.base.flags[2]);
+            let upgrade = pending.map(|key| self.wait_for(device, queue, texture, key, &uniform, si, lod, blend == 0, textures));
+            let Some(p) = m.batches.get_mut(batch).and_then(|b| b.2.get_mut(pass)) else { return };
+            p.upgrade = upgrade;
             p.texture = texture;
             p.sampler = si;
             p.base.flags[0] = (view.is_some() || pending.is_some()) as i32 as f32;
             p.alpha_min = alpha_min;
         }
+        let Some(p) = m.batches.get_mut(batch).and_then(|b| b.2.get_mut(pass)) else { return };
         p.blend = blend.min(4);
         p.base.flags[1] = blend_flag(p.blend);
         p.base.tint = rgba;
@@ -2933,7 +3032,7 @@ impl Renderer {
             }
             let key = textures.key(id);
             let view = if self.derived_service && !self.textures.contains_key(&key) && textures.derived(id) && textures.own_key(id) != key {
-                if !self.model_textures.requested(key) && !self.derived.iter().any(|d| d.1 == key) {
+                if !self.model_textures.requested(key) && !textures.request_model(id, key) && !self.derived.iter().any(|d| d.1 == key) {
                     self.derived.push_back((id, key));
                 }
                 waits.insert(id, key);
@@ -3158,8 +3257,27 @@ impl Renderer {
                 Draw::Model(m) | Draw::Instances(m, _) => &m.holds,
                 Draw::Group(g) => &g.holds,
             };
-            for h in holds {
+            let parts: &[packmem::Hold] = if let Draw::Group(g) = item { &g.part_holds } else { &[] };
+            for h in holds.iter().chain(parts) {
                 h.store(frame, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // where the world is seen from, for the zones' textures (`detail`),
+        // and how near each layer of the models is drawn, for theirs
+        let cos = view.camera.as_ref().and_then(|(proj, _)| detail::widest(proj));
+        if let Some(cos) = cos.filter(|_| items.iter().any(|i| matches!(i, Draw::Group(_)))) {
+            self.sweep.eye.set(Some((view.eye, cos)));
+        }
+        if self.model_textures.active() {
+            for item in items {
+                let (m, near) = match item {
+                    Draw::Model(m) if m.visible => (m, m.world.get().zip(cos).filter(|_| !m.sky).map_or(0.0, |((lo, hi), cos)| view.eye.clamp(lo.min(hi), hi.max(lo)).distance(view.eye) * cos)),
+                    Draw::Instances(m, _) => (m, 0.0),
+                    _ => continue,
+                };
+                for slot in m.batches.iter().flat_map(|b| &b.2).filter_map(|p| p.upgrade.as_ref()) {
+                    slot.seen(near);
+                }
             }
         }
         // The view-projection for positions taken from the eye (shader.wgsl,
@@ -3322,7 +3440,7 @@ impl Renderer {
                     for p in passes.iter().take(m.passes_used) {
                         pass.set_pipeline(&self.sky_pipelines[p.blend]);
                         p.stamp_replacement(self.pack.frame());
-                        pass.set_bind_group(1, p.bind_group(), &[]);
+                        pass.set_bind_group(1, &p.bind_group(), &[]);
                         pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                     }
                 }
@@ -3646,7 +3764,7 @@ impl Renderer {
                 pass.set_vertex_buffer(1, m.instances.slice(..));
                 pass.set_vertex_buffer(2, t.normals.slice(..));
             }
-            pass.set_bind_group(1, part.bind_group(), &[]);
+            pass.set_bind_group(1, &part.bind_group(), &[]);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..m.instance_count);
             draws += 1;
@@ -3770,7 +3888,7 @@ impl Renderer {
     /// One model's commands for one of the two passes, into a pass or a
     /// bundle; `current` is the pipeline set (`pipeline_of`'s key), through
     /// `shade`'s pipelines. Returns the draw calls.
-    fn encode_model<'a, E: wgpu::util::RenderEncoder<'a>>(&'a self, e: &mut E, m: &'a GpuModel, deferred: bool, current: &mut usize, range: std::ops::Range<u32>, shade: Shade<'a>) -> u32 {
+    fn encode_model<'a, E: wgpu::util::RenderEncoder<'a> + modeltex::BindLayer>(&'a self, e: &mut E, m: &'a GpuModel, deferred: bool, current: &mut usize, range: std::ops::Range<u32>, shade: Shade<'a>) -> u32 {
         let in_pass = |passes: &[Pass], lod: Option<u8>| passes.first().is_some_and(|p| (p.blend != 0) == deferred) && level_drawn(lod, m.level);
         if !m.batches.iter().any(|(_, _, passes, lod)| in_pass(passes, *lod)) {
             return 0;
@@ -3792,7 +3910,7 @@ impl Renderer {
                     *current = key;
                 }
                 p.stamp_replacement(self.pack.frame());
-                e.set_bind_group(1, Some(p.bind_group()), &[]);
+                e.bind_layer(&p.bind_group());
                 e.draw_indexed(0..*count, 0, range.clone());
                 draws += 1;
             }
@@ -3817,7 +3935,7 @@ impl Renderer {
             if opaque(passes, *lod) {
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
-                    pass.set_bind_group(1, p.bind_group(), &[]);
+                    pass.set_bind_group(1, &p.bind_group(), &[]);
                     pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                 }
             }
@@ -3827,17 +3945,31 @@ impl Renderer {
     /// The shared bind group of a layer (cached by texture, sampler and
     /// uniform), and its blend mode.
     fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures, decal: bool) -> Material {
-        let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
+        self.material_at(device, queue, l, textures, decal, None)
+    }
+
+    /// `material`, a pack's texture that is bound by parts bound to its part
+    /// `want` (`detail::Worn`).
+    fn material_at(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures, decal: bool, want: Option<u32>) -> Material {
+        let (view, shift, alpha, texture, part) = match self.worn(device, queue, l.texture, gs_lod_k(l.lod_bias), want, textures) {
+            Some(w) => (w.view, w.shift, w.alpha, w.key, Some(w.part)),
+            None => {
+                let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
+                let alpha = if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 };
+                (view, shift.unwrap_or(0.0), alpha, textures.key(l.texture), None)
+            }
+        };
         let (blend, mut base, si) = layer_state(l, view.is_some());
         // World groups only. Single models (including player gear) keep 0.
         // -1.25 for a flat decal over the ground, which lying snow hides
         // (`snowed`, shader.wgsl); alike else.
         base.flags[3] = if decal { -1.25 } else { -1.0 };
-        base.flags[2] += shift.unwrap_or(0.0);
-        let solid = solid(if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 }, base.tint[3]);
-        let key = (textures.key(l.texture), si, bytemuck::cast(base));
+        base.flags[2] += shift;
+        let tint = base.tint[3];
+        let solid = solid(alpha, tint);
+        let key = (texture, si, bytemuck::cast(base));
         if let Some(bg) = self.materials.get(&key) {
-            return Material { layer: l.clone(), blend, bg: bg.clone(), solid, decal };
+            return Material { layer: l.clone(), blend, bg: bg.clone(), solid, decal, tint, part };
         }
         let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
@@ -3854,7 +3986,7 @@ impl Renderer {
             ],
         });
         self.materials.insert(key, bg.clone());
-        Material { layer: l.clone(), blend, bg, solid, decal }
+        Material { layer: l.clone(), blend, bg, solid, decal, tint, part }
     }
 
     /// Uploads `parts` as one [`GpuGroup`], drawn as `draw` would draw them
@@ -3956,7 +4088,8 @@ impl Renderer {
         let bounds = members.iter().filter_map(|m| m.bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
         let id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let holds = self.end_holds(outer);
-        let mut g = GpuGroup { vertices, indices, instances, statics, members, runs: Vec::new(), sun: None, id, bounds, holds, sun_gen: self.sun_gen };
+        let uses = Self::uses_of(&members);
+        let mut g = GpuGroup { vertices, indices, instances, statics, members, runs: Vec::new(), sun: None, id, bounds, holds, part_holds: Vec::new(), uses, sun_gen: self.sun_gen };
         for at in (0..parts.len()).step_by(RUN) {
             let span = at..(at + RUN).min(parts.len());
             let bounds = parts[span.clone()].iter().filter_map(part_bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
@@ -3980,6 +4113,8 @@ impl Renderer {
             }
         }
         group.holds = self.end_holds(outer);
+        group.part_holds.clear();
+        group.uses = Self::uses_of(&group.members);
         for k in 0..group.runs.len() {
             let span = k * RUN..((k + 1) * RUN).min(group.members.len());
             group.runs[k] = self.record_group_run(device, group, span, group.runs[k].bounds);
@@ -5090,7 +5225,7 @@ pub fn decor_texture(id: i32) -> Option<std::sync::Arc<Vec<esf::Image>>> {
 
 /// The bit a decoration texture's key carries (`DECOR_TEXTURES`): never a
 /// library texture's key.
-const DECOR_KEY: u64 = 1 << 62;
+pub(crate) const DECOR_KEY: u64 = 1 << 62;
 
 /// The tattoos' patterns read so far, by pattern (`tattoo::Woad::of`, off the
 /// disc's own face: never a texture pack's).
@@ -5132,6 +5267,124 @@ impl LibraryTextures<'_> {
     }
 }
 
+/// One recolour of a texture (`recolor`), with what it reads besides the
+/// levels, so that it can be made on any thread.
+enum Step {
+    /// A barbarian's chest, its pattern's woad off or left.
+    Chest(u8),
+    /// The face's own woad off (where it is the face it was made from at the
+    /// first), the pattern's on.
+    Tattoo { own: Option<std::sync::Arc<tattoo::Woad>>, plain: bool, put: Option<std::sync::Arc<tattoo::Woad>> },
+    /// A texture's trim as a mask (`trimglow`), each level its own.
+    Mask(trimart::Trim),
+    /// A pet's clothing or body dye: the clothing read off the texture it was
+    /// made from at the first (`petart`); none for a texture of no clothing,
+    /// which is all body.
+    Cloth(u32, Option<petart::Cloth>),
+    /// A piece's trim in a dye's colour: the trim read off the texture it was
+    /// made from (a MUL before it changed the texels' colours, not which are
+    /// trim).
+    Trim(u32, Option<trimart::Trim>),
+    /// Every texel; or, for clothes that paint some of the skin, a shade
+    /// there alone.
+    Colour(u32, Option<recolor::SkinRef>, Option<&'static [[f32; 4]]>),
+}
+
+impl Step {
+    /// Whether it reads the levels of the texture recoloured at the first.
+    fn reads_root(&self) -> bool {
+        matches!(self, Step::Cloth(_, Some(_)) | Step::Trim(_, Some(_)))
+    }
+
+    /// `levels` recoloured; `root` those of the texture recoloured at the
+    /// first, none where they are `levels`.
+    fn apply(&self, mut levels: Vec<esf::Image>, root: Option<&[esf::Image]>) -> Vec<esf::Image> {
+        let texels = |levels: &mut [esf::Image], make: &dyn Fn(&mut [Vec<u8>])| {
+            let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
+            make(&mut rgba);
+            for (l, px) in levels.iter_mut().zip(rgba) {
+                l.rgba = px;
+            }
+        };
+        let base = |levels: &[esf::Image]| -> Vec<(Vec<u8>, u32)> { root.unwrap_or(levels).iter().map(|l| (l.rgba.clone(), l.width)).collect() };
+        match self {
+            Step::Chest(pattern) => {
+                for l in &mut levels {
+                    tattoo::chest(&mut l.rgba, l.width, l.height, *pattern);
+                }
+            }
+            Step::Tattoo { own, plain, put } => {
+                for l in &mut levels {
+                    tattoo::lay(&mut l.rgba, l.width, l.height, own.as_deref(), *plain, put.as_deref());
+                }
+            }
+            Step::Mask(trim) => {
+                for l in &mut levels {
+                    l.rgba = recolor::trim_mask_of(&l.rgba, l.width, l.height, *trim);
+                }
+            }
+            Step::Cloth(r, Some(cloth)) => {
+                let base = base(&levels);
+                texels(&mut levels, &|rgba| recolor::cloth_levels(rgba, &base, *r, *cloth));
+            }
+            Step::Cloth(r, None) if r >> 24 == recolor::BARE => texels(&mut levels, &|rgba| recolor::recolor_levels(rgba, recolor::MUL << 24 | (r & 0xFF_FFFF))),
+            Step::Trim(r, Some(trim)) => {
+                let base = base(&levels);
+                texels(&mut levels, &|rgba| recolor::trim_levels(rgba, &base, *r, *trim));
+            }
+            Step::Cloth(_, None) | Step::Trim(_, None) => {}
+            Step::Colour(r, from, parts) => match (parts, from) {
+                (Some(parts), Some(from)) => {
+                    for l in &mut levels {
+                        recolor::recolor_skin_in(&mut l.rgba, l.width, l.height, *r, from, parts);
+                    }
+                }
+                _ => texels(&mut levels, &|rgba| recolor::recolor_levels_from(rgba, *r, *from)),
+            },
+        }
+        levels
+    }
+}
+
+impl LibraryTextures<'_> {
+    /// Recoloured texture `id`'s step from `source` by `r`.
+    fn step(&self, id: i32, source: i32, r: u32) -> Step {
+        let root = recolor::root_of(source);
+        match r >> 24 {
+            recolor::TATTOO if root as u32 == tattoo::CHEST_ART => Step::Chest(tattoo::pattern_of(r)),
+            recolor::TATTOO => Step::Tattoo { own: tattoo::own_pattern(root as u32).and_then(|p| self.woad(p)), plain: source == root, put: self.woad(tattoo::pattern_of(r)) },
+            recolor::TRIM_MASK => Step::Mask(self.trim_of(source).unwrap_or(trimart::Trim::Parts(&[]))),
+            recolor::CLOTH | recolor::BARE => Step::Cloth(r, petart::cloth_of(root as u32)),
+            recolor::TRIM => Step::Trim(r, self.trim_of(root)),
+            mode => {
+                let from = recolor::shaded_from(id);
+                Step::Colour(r, from, skinart::painted(root as u32).filter(|_| mode == recolor::SKIN && from.is_some()))
+            }
+        }
+    }
+
+    /// Recoloured texture `id`'s surface and every step from it, as `levels`
+    /// goes down them; none where it is no surface's.
+    fn recipe(&self, id: i32) -> Option<((&esf::Container, esf::Surface, esf::Era), detail::Recipe)> {
+        let mut steps = Vec::new();
+        let mut at = id;
+        while self.surface(at).is_none() {
+            let (source, r) = recolor::source_of(at)?;
+            steps.push(self.step(at, source, r));
+            at = source;
+            if steps.len() > 16 {
+                return None;
+            }
+        }
+        steps.reverse();
+        let make = move |levels: Vec<esf::Image>| {
+            let root = steps.iter().skip(1).any(Step::reads_root).then(|| levels.clone());
+            steps.iter().enumerate().fold(levels, |l, (k, s)| s.apply(l, root.as_deref().filter(|_| k > 0)))
+        };
+        Some((self.surface(at)?, std::sync::Arc::new(make)))
+    }
+}
+
 /// With a pack set (`set_pack`), a surface it has a stand-in for is drawn
 /// as the pack's levels, keyed apart (its generation in bits 40 and up);
 /// every other texture, and every texture with none set, is the surface's
@@ -5147,91 +5400,10 @@ impl TextureSource for LibraryTextures<'_> {
     fn levels(&self, id: i32) -> Vec<esf::Image> {
         let Some((c, s, era)) = self.surface(id) else {
             return match recolor::source_of(id) {
-                Some((source, r)) if r >> 24 == recolor::TATTOO => {
-                    // a barbarian's tattoo: the face's own woad off (the
-                    // face it was made from at the first), the pattern's on
-                    let mut levels = self.levels(source);
-                    let root = recolor::root_of(source);
-                    if root as u32 == tattoo::CHEST_ART {
-                        for l in &mut levels {
-                            tattoo::chest(&mut l.rgba, l.width, l.height, tattoo::pattern_of(r));
-                        }
-                        return levels;
-                    }
-                    let own = tattoo::own_pattern(root as u32).and_then(|p| self.woad(p));
-                    let put = self.woad(tattoo::pattern_of(r));
-                    for l in &mut levels {
-                        tattoo::lay(&mut l.rgba, l.width, l.height, own.as_deref(), source == root, put.as_deref());
-                    }
-                    levels
-                }
-                Some((source, r)) if r >> 24 == recolor::TRIM_MASK => {
-                    // a texture's trim as a mask (`trimglow`), each level its own
-                    let mut levels = self.levels(source);
-                    let trim = self.trim_of(source);
-                    for l in &mut levels {
-                        l.rgba = match trim {
-                            Some(t) => recolor::trim_mask_of(&l.rgba, l.width, l.height, t),
-                            None => recolor::trim_mask_of(&l.rgba, l.width, l.height, trimart::Trim::Parts(&[])),
-                        };
-                    }
-                    levels
-                }
-                Some((source, r)) if matches!(r >> 24, recolor::CLOTH | recolor::BARE) => {
-                    // a pet's clothing or body dye: the clothing read off the
-                    // texture it was made from at the first (`petart`)
-                    let mut levels = self.levels(source);
-                    let root = recolor::root_of(source);
-                    let Some(cloth) = petart::cloth_of(root as u32) else {
-                        // a texture of no clothing: all body
-                        if r >> 24 == recolor::BARE {
-                            let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                            recolor::recolor_levels(&mut rgba, recolor::MUL << 24 | (r & 0xFF_FFFF));
-                            for (l, px) in levels.iter_mut().zip(rgba) {
-                                l.rgba = px;
-                            }
-                        }
-                        return levels;
-                    };
-                    let base: Vec<(Vec<u8>, u32)> = if root == source { levels.iter().map(|l| (l.rgba.clone(), l.width)).collect() } else { self.levels(root).into_iter().map(|l| (l.rgba, l.width)).collect() };
-                    let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                    recolor::cloth_levels(&mut rgba, &base, r, cloth);
-                    for (l, px) in levels.iter_mut().zip(rgba) {
-                        l.rgba = px;
-                    }
-                    levels
-                }
-                Some((source, r)) if r >> 24 == recolor::TRIM => {
-                    // a piece's trim in a dye's colour: the trim read off the
-                    // texture it was made from (a MUL before it changed the
-                    // texels' colours, not which are trim)
-                    let mut levels = self.levels(source);
-                    let root = recolor::root_of(source);
-                    let Some(trim) = self.trim_of(root) else { return levels };
-                    let base: Vec<(Vec<u8>, u32)> = if root == source { levels.iter().map(|l| (l.rgba.clone(), l.width)).collect() } else { self.levels(root).into_iter().map(|l| (l.rgba, l.width)).collect() };
-                    let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                    recolor::trim_levels(&mut rgba, &base, r, trim);
-                    for (l, px) in levels.iter_mut().zip(rgba) {
-                        l.rgba = px;
-                    }
-                    levels
-                }
                 Some((source, r)) => {
-                    let mut levels = self.levels(source);
-                    let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                    // clothes that paint some of the skin: a shade there alone
-                    match skinart::painted(recolor::root_of(source) as u32).filter(|_| r >> 24 == recolor::SKIN).zip(recolor::shaded_from(id)) {
-                        Some((parts, from)) => {
-                            for (l, px) in levels.iter().zip(&mut rgba) {
-                                recolor::recolor_skin_in(px, l.width, l.height, r, &from, parts);
-                            }
-                        }
-                        None => recolor::recolor_levels_from(&mut rgba, r, recolor::shaded_from(id)),
-                    }
-                    for (l, px) in levels.iter_mut().zip(rgba) {
-                        l.rgba = px;
-                    }
-                    levels
+                    let (step, root) = (self.step(id, source, r), recolor::root_of(source));
+                    let base = (step.reads_root() && root != source).then(|| self.levels(root));
+                    step.apply(self.levels(source), base.as_deref())
                 }
                 // a decoration's texture no file holds (`DECOR_TEXTURES`)
                 None => decor_texture(id).map(|l| l.as_ref().clone()).unwrap_or_default(),
@@ -5304,8 +5476,22 @@ impl TextureSource for LibraryTextures<'_> {
         self.surface(id).is_none() && recolor::source_of(id).is_some()
     }
     fn request_model(&self, id: i32, key: u64) -> bool {
-        let Some((c, s, era)) = self.surface(id) else { return false };
+        let Some((c, s, era)) = self.surface(id) else {
+            return self.recipe(id).zip(pack()).is_some_and(|(((c, s, era), recipe), p)| p.request_recoloured(key, c, &s, era, 0, recipe));
+        };
         pack().is_some_and(|p| p.request_model(key, c, &s, era))
+    }
+    fn part_size(&self, id: i32) -> Option<(u32, u32, u32)> {
+        // (a recolour's is its source's)
+        let p = pack()?;
+        let (c, s, era) = self.surface(id).or_else(|| self.surface(recolor::root_of(id)))?;
+        p.part_size(c, &s, era)
+    }
+    fn request_part(&self, id: i32, key: u64, skip: u32) -> bool {
+        let Some((c, s, era)) = self.surface(id) else {
+            return self.recipe(id).zip(pack()).is_some_and(|(((c, s, era), recipe), p)| p.request_recoloured(key, c, &s, era, skip, recipe));
+        };
+        pack().is_some_and(|p| p.request_part(key, c, &s, era, skip))
     }
 }
 

@@ -107,6 +107,12 @@ pub fn images(p: &Packed) -> Vec<esf::Image> {
     p.levels.iter().map(|l| crate::texpack::image_of(l.width, l.height, rgba_of(p.format, l))).collect()
 }
 
+/// Levels made here as a stand-in's in RGBA8.
+pub fn packed_rgba(levels: Vec<esf::Image>) -> Packed {
+    let alpha_min = levels.iter().flat_map(|l| l.rgba.chunks_exact(4).map(|p| p[3])).min().unwrap_or(255);
+    Packed { format: Format::Rgba8, levels: levels.into_iter().map(|l| Level { width: l.width, height: l.height, data: render::packed::Bytes::owned(l.rgba) }).collect(), alpha_min }
+}
+
 /// A level's texels as RGBA8.
 pub fn rgba_of(format: Format, l: &Level) -> Vec<u8> {
     if !format.compressed() {
@@ -732,7 +738,7 @@ impl<J> Queue<J> {
 }
 
 /// The calling worker made less urgent than the game's thread (Linux and
-/// Android: a thread's nice of 10), so that decoding a pack never takes a
+/// Android: a thread's nice of 10; Windows: below normal), so that decoding a pack never takes a
 /// frame's time from the game on a machine with few cores.
 pub fn lower_priority() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -741,6 +747,14 @@ pub fn lower_priority() {
         // own task on Linux), no memory touched
         unsafe {
             libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        // SAFETY: the calling thread's own handle, which needs no closing
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
     }
 }

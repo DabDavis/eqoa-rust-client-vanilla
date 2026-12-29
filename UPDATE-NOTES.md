@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · HD texture packs: far less graphics memory, fewer freezes
+
+- **HD texture packs take much less graphics memory, and look exactly the same.** The game no longer keeps the sharpest
+  version of textures too far away for you to see it. In Freeport, a pack eight times the game's size went from 715 MB to
+  about 130 MB compressed, and from 900 MB to about 500 MB uncompressed.
+- **Fixed: a freeze of up to two seconds as you entered the world with a pack on.** The HUD's HD pictures now come in over
+  the next moments, so you may see the game's own icons first.
+- **Fixed: players in dyed or tinted armor coming into view could freeze the game** for up to half a second for each piece.
+- **On a card with little memory, a pack stays sharp where it used to be made blurrier to fit.**
+- On Windows, reading a pack no longer competes with the game for the processor.
+
 ## 2026-12-29 · Thick, far foliage without the slowdown
 
 - **Foliage Density and Foliage Distance cost far less now, and look the same.** Where plants stand thick, as round
