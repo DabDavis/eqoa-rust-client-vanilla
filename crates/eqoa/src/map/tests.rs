@@ -860,7 +860,7 @@ fn the_markers_answer_the_pointer() {
     assert_eq!(m.waypoint(0), Some(at), "tapped again: the waypoint on the coach");
     assert_eq!(m.card_marker(false), None, "and the card goes");
     // a click on a camp in view: the waypoint on it at once
-    let nasehir = CAMPS.iter().position(|c| c.place == "Northern Ro's Nasehir, the first camp").unwrap();
+    let nasehir = CAMPS.iter().position(|c| (c.name, c.place, c.guide) == ("Nasehir", "Northern Ro", true)).unwrap();
     let q = v.to_window(size, CAMPS[nasehir].at);
     assert!((0.0..1280.0).contains(&q[0]) && (0.0..720.0).contains(&q[1]), "in the opening view: {q:?}");
     assert!(m.click([q[0] - 2.0, q[1] + 2.0], false));

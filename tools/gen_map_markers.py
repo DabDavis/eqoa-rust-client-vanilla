@@ -44,13 +44,21 @@ Mine's 39-41). Only a camp none of whose creatures stand there keeps the
 guide's (said). --check-db <another shard's eqoa.db> says every camp whose
 levels differ there.
 
+Every camp's zone (place) is the one the game itself names there (its start
+menu's: the zone of the grid cell the camp stands in, crates/eqoa/src/zones.rs,
+in WORDS.TXT's words as the client spells them), never EQOA-Data's label for
+it: 56 of the 455 camps were filed under a neighbour's (Live petition 7910:
+Sunnyvale, in Jared's Blight by Darvar Manor, under Alseop's Wall). A zone's
+name inside a camp's, spelled otherwise there, is spelled as the game does.
+
 Where the rare creatures stand: EQOA-Data's map points laid over the game by a
 fit of the camps' own points to where the camps are (Tunaria and Odus each
 their own, printed with how close they come).
 
     python3 -E -s tools/gen_map_markers.py --server ../go-eqoa-server \\
         --eqoa-data ../external/EQOA-Data --db <a copy of go-eqoa-server's eqoa.db> \\
-        [--check-db <the other shard's>] [--out crates/eqoa/src/map/markers_data.rs]
+        [--check-db <the other shard's>] [--words <the disc's DATA/WORDS.TXT>] \\
+        [--out crates/eqoa/src/map/markers_data.rs]
 
 The database is read only, for the camps' levels and the coachmen's spawns (npcs). Without --out it
 prints what it would write.
@@ -58,6 +66,7 @@ prints what it would write.
 
 import argparse
 import collections
+import difflib
 import importlib.util
 import json
 import math
@@ -234,6 +243,35 @@ def rust_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def game_zones(words_path):
+    """The zone the game names at a place (world, x, z), or None off its grids: ZoneName's cell, a word of WORDS.TXT
+    (a line a word, from 1), the client's spelling of it (spelling.rs's FIXES)."""
+    crate = lambda f: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "eqoa", "src", f)).read()
+    src = crate("zones.rs")
+    grids = {int(w): [[int(n) for n in re.findall(r"\d+", row)] for row in re.findall(r"\[([\d, ]+)\]", body)]
+             for w, body in re.findall(r"const ZONES(\d): \[\[u16; \d+\]; \d+\] = \[(.*?)\n\];", src, re.S)}
+    words = open(words_path, encoding="utf-8-sig").read()
+    for was, now in re.findall(r'\("([^"]+)", "([^"]+)"\)', re.search(r"const FIXES:.*?;", crate("spelling.rs"), re.S).group()):
+        words = words.replace(was, now)
+    words = words.splitlines()
+
+    def at(world, x, z):
+        row, col = int(z / 2000) - 1, int(x / 2000) - 1
+        grid = grids.get(world, [])
+        if not (0 <= row < len(grid) and 0 <= col < len(grid[row])) or grid[row][col] == 641:
+            return None
+        return words[grid[row][col] - 1].strip()
+    return at
+
+
+def as_the_game_spells(name, was, zone):
+    """`name` with the zone `was` in it as the game spells it, when the two are all but one name (Abyssmal Sea; the East
+    Plateau's for the West's)."""
+    letters = lambda s: re.sub(r"[^a-z]", "", s.lower())
+    same = difflib.SequenceMatcher(None, letters(was), letters(zone)).ratio() > 0.8
+    return name.replace(was, zone) if same else name
+
+
 def clean_poi(name):
     """A rare creature's name off the map: the parenthesised aside gone."""
     return re.sub(r"\s*\([^)]*\)\s*", " ", name).strip()
@@ -245,6 +283,7 @@ def main():
     ap.add_argument("--eqoa-data", default="../external/EQOA-Data")
     ap.add_argument("--db", required=True)
     ap.add_argument("--check-db", help="another shard's database: says every camp whose creatures' levels differ there")
+    ap.add_argument("--words", default="../claude-eqoa-iso/extracted/DATA/WORDS.TXT", help="the disc's DATA/WORDS.TXT, for the zones' names")
     ap.add_argument("--out")
     ap.add_argument("--camps-only", action="store_true",
                     help="rewrite only the camps (and the header) of the --out file, its coaches, towns and routes kept as they are")
@@ -312,6 +351,16 @@ def main():
     # the map's other camps under the guide's (drawn first, so a guide camp's
     # badge is over theirs)
     camps = others + camps
+
+    # every camp's zone: the game's own there
+    zone_at = game_zones(a.words)
+    for c in camps:
+        zone = zone_at(c["world"], *c["at"])
+        if zone is None:
+            print(f"zone {c['key']:15} none the game names at {c['at']}: kept {c['label']!r}", file=sys.stderr)
+            continue
+        c["name"] = as_the_game_spells(c["name"], c["label"], zone)
+        c["label"] = zone
 
     # every camp's levels: its creatures' here, the server's (Live petition 5675, 2026-11-27: the guide's siloths were
     # 45-50 on the map, the Salt Mine's 39-41); the guide's or the map's kept only where none of them stand

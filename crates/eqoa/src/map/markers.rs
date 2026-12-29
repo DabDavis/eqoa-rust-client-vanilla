@@ -870,10 +870,10 @@ mod tests {
         let odus = CAMPS.iter().find(|c| c.world == 2).unwrap().at;
         assert!(!grid([odus[0] - 20000.0, odus[1] + 40000.0]), "the control: off the grid");
         assert_eq!(of_world(0).filter(|m| matches!(m, Marker::Coach(_))).count(), 31);
-        // the Rathe: Dilga, the Cyclops' Fortress hobgoblins and the server's census camps there (its gen_camp_teles.py CENSUS_CAMPS)
+        // the Rathe: Dilga, the Cyclops Fortress hobgoblins and the server's census camps there (its gen_camp_teles.py CENSUS_CAMPS)
         assert_eq!(of_world(1).filter(|m| matches!(m, Marker::Coach(_))).count(), 1, "Dilga, the Rathe's one coach");
         assert!(of_world(1).filter(|m| matches!(m, Marker::Camp(_))).count() > 10, "the Rathe's camps");
-        assert!(of_world(1).any(|m| matches!(m, Marker::Camp(i) if CAMPS[i].name == "Hobgoblins (Cyclops' Fortress)" && CAMPS[i].levels == (46, 50))));
+        assert!(of_world(1).any(|m| matches!(m, Marker::Camp(i) if CAMPS[i].name == "Hobgoblins (Cyclops Fortress)" && CAMPS[i].levels == (46, 50))));
         // the FAQ's camps (go-eqoa-server's faq_camps_20261114.py), and its re-levelled camps at their creatures' levels in
         // the FAQ's box (Cracktooth's lone Biter Cracktooth, 30, left out)
         for (name, levels) in [("Frosteye Orcs (the excavation)", (54, 57)), ("Tae Ew Aggressors", (33, 37)), ("Desert Bandits", (60, 62)),
@@ -902,21 +902,42 @@ mod tests {
         assert_eq!(camp("Pirates of Klick").levels, (31, 34));
         assert_eq!(camp("Slesher Gnoll Camp").levels, (15, 17));
         let sunnyvale = CAMPS.iter().find(|c| c.name == "Sunnyvale (Undead Village)").expect("under the name players know");
-        assert_eq!((sunnyvale.levels, sunnyvale.place), ((24, 34), "Alseop's Wall"), "its people, guards and pets");
+        assert_eq!((sunnyvale.levels, sunnyvale.place), ((24, 34), "Jared's Blight"), "its people, guards and pets; Darvar Manor's zone");
         assert!(siloths.note.contains("Valuable ring drops"), "the guide's note kept: {}", siloths.note);
     }
 
-    /// Quintashi spawned at none of the Abyssmal Sea's camps but his lair (Live petitions 5738-5740, jibrish
+    /// Every camp's zone is the one the game itself names where it stands (the start menu's Location, `zones`, in the
+    /// disc's words as the client spells them), not a neighbour's (Live petition 7910: Sunnyvale was "Alseop's Wall", and
+    /// 55 more were off alike). Its card says it, unless its name does already. Needs `run/eqoa.iso`.
+    #[test]
+    fn a_camps_zone_is_the_games_own_there() {
+        let sunnyvale = CAMPS.iter().position(|c| c.name == "Sunnyvale (Undead Village)").unwrap();
+        assert_eq!(Marker::Camp(sunnyvale).card()[1].0, "Jared's Blight");
+        let hama = CAMPS.iter().position(|c| c.name == "Hama Dryads (Abysmal Sea)").unwrap();
+        assert!(Marker::Camp(hama).card()[1].0.starts_with("Camp, level"), "the control: its name says it");
+        let Ok(mut iso) = iso::Iso::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso")) else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let words = crate::spelling::words(&iso.read("WORDS.TXT").unwrap()).unwrap();
+        for c in &CAMPS {
+            let cell = |v: f32| (v / 2000.0) as i32 - 1;
+            let zone = crate::zones::zone(c.world, cell(c.at[1]), cell(c.at[0])).unwrap_or(641);
+            assert_eq!(c.place, words.get(i32::from(zone), 0), "{} at {:?} of world {}", c.name, c.at, c.world);
+        }
+    }
+
+    /// Quintashi spawned at none of the Abysmal Sea's camps but his lair (Live petitions 5738-5740, jibrish
     /// 2026-11-30): the Kerran Priests', the Hama Dryads' and the south Kerrans' cards name no rare creature. The
     /// controls: his lair and the other camps EQOA-Data named him near still do.
     #[test]
     fn quintashi_is_rare_only_where_he_spawned() {
         let camp = |name: &str| CAMPS.iter().find(|c| c.name == name).unwrap();
-        for name in ["Kerran Priests (Abyssmal Sea)", "Hama Dryads (Abyssmal Sea)", "Kerran (Abyssmal Sea, south)"] {
+        for name in ["Kerran Priests (Abysmal Sea)", "Hama Dryads (Abysmal Sea)", "Kerran (Abysmal Sea, south)"] {
             assert!(camp(name).rare.is_empty(), "{name}: {:?}", camp(name).rare);
         }
         assert_eq!(camp("Quintashi's Lair").rare, ["Quintashi"], "his lair");
-        assert_eq!(camp("Kerran (Abyssmal Sea, north)").rare, ["Quintashi"], "not asked about");
+        assert_eq!(camp("Kerran (Abysmal Sea, north)").rare, ["Quintashi"], "not asked about");
     }
 
     /// A camp's card: its name, its levels, the guide's note, its rare
@@ -932,7 +953,7 @@ mod tests {
         assert!(card.iter().any(|l| l.0.starts_with("Drops (Desert table): ")), "{card:?}");
         assert!(!card.iter().any(|l| l.0.starts_with("Rare")), "the control: no rare creature at the DFC");
         let undead = CAMPS.iter().position(|c| c.name == "Undead").unwrap();
-        assert_eq!(Marker::Camp(undead).card()[1].0, "Northern Ro's undead", "the place, its name saying too little");
+        assert_eq!(Marker::Camp(undead).card()[1].0, "Northern Ro", "the zone, its name saying too little");
         let vox = CAMPS.iter().position(|c| c.rare.iter().any(|r| r.starts_with("Lady Vox"))).unwrap();
         assert!(Marker::Camp(vox).card().iter().any(|l| l.0 == "Rare: Lady Vox (raid)" && l.1 == RARE));
         let ronks = COACHES.iter().position(|c| c.coachman == "Coachman Ronks").unwrap();
