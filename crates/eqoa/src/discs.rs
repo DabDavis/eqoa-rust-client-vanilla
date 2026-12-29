@@ -211,6 +211,8 @@ pub fn judge(path: &str, cnf: Result<Option<Vec<u8>>, String>) -> Verdict {
     }
 }
 
+#[cfg(target_os = "android")]
+pub use native::shown;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{boot_disc, pick_2002};
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -410,6 +412,14 @@ mod native {
         Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
 
+    /// `line` as a dialog of the desktop's shows it, in the player's language
+    /// (`lang`); the log keeps the English. Before the window opens, so the
+    /// language may not be started yet.
+    pub fn shown(line: &str) -> String {
+        crate::language::start();
+        lang::text(line).into_owned()
+    }
+
     /// A file dialog for a disc image: zenity's in Steam's game mode
     /// (`game_mode`) while it is there, else the desktop's (rfd's: on Linux
     /// the portal's), its filters the disc images' and all files', opening
@@ -422,11 +432,12 @@ mod native {
                 Err(e) => crate::say(&format!("disc: no zenity in Steam's game mode ({e}): the desktop's dialog, which it may not show")),
             }
         }
+        let filters = [shown("PlayStation 2 disc image"), shown("All files")];
         let mut d = rfd::FileDialog::new().set_title(title);
         // a Mac's open panel takes every filter's types as one list, with no
         // "All files" to switch to: there the check after the pick does it
         if !cfg!(target_os = "macos") {
-            d = d.add_filter("PlayStation 2 disc image", &["iso", "ISO", "bin", "BIN", "img", "IMG"]).add_filter("All files", &["*"]);
+            d = d.add_filter(&filters[0], &["iso", "ISO", "bin", "BIN", "img", "IMG"]).add_filter(&filters[1], &["*"]);
         }
         if let Some(dir) = dir {
             d = d.set_directory(dir);
@@ -526,8 +537,8 @@ mod native {
     #[cfg(not(target_os = "android"))]
     fn pick(note: Option<&str>) -> Option<PathBuf> {
         let title = match note {
-            Some(n) => format!("{n} {CHOOSE}"),
-            None => CHOOSE.to_string(),
+            Some(n) => format!("{} {}", shown(n), shown(CHOOSE)),
+            None => shown(CHOOSE),
         };
         // where the kept one was, when its folder is still there
         let dir = crate::settings::disc().and_then(|k| Path::new(&k).parent().map(Path::to_path_buf)).filter(|d| d.is_dir());
@@ -552,8 +563,8 @@ mod native {
         let mut note: Option<String> = None;
         loop {
             let title = match &note {
-                Some(n) => format!("{n} {CHOOSE_2002}"),
-                None => CHOOSE_2002.to_string(),
+                Some(n) => format!("{} {}", shown(n), shown(CHOOSE_2002)),
+                None => shown(CHOOSE_2002),
             };
             let dir = crate::settings::disc_2002().or_else(crate::settings::disc).and_then(|k| Path::new(&k).parent().map(Path::to_path_buf)).filter(|d| d.is_dir());
             let path = file_dialog(&title, dir).ok_or("no 2002 disc image was chosen")?;
@@ -580,7 +591,7 @@ mod native {
     #[cfg(not(target_os = "android"))]
     fn tell(line: &str) {
         crate::say(line);
-        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(TITLE).set_description(line).set_buttons(rfd::MessageButtons::Ok).show();
+        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(TITLE).set_description(shown(line)).set_buttons(rfd::MessageButtons::Ok).show();
     }
 
     /// A question with Yes and No: true for Yes. No box (Linux without
@@ -589,7 +600,7 @@ mod native {
     fn confirm(text: &str) -> bool {
         crate::say(text);
         matches!(
-            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(TITLE).set_description(text).set_buttons(rfd::MessageButtons::YesNo).show(),
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(TITLE).set_description(shown(text)).set_buttons(rfd::MessageButtons::YesNo).show(),
             rfd::MessageDialogResult::Yes
         )
     }

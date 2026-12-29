@@ -625,7 +625,7 @@ public class EqoaActivity extends NativeActivity {
             setenv("EQOA_ISO", open(u));
             picked = u;
         } catch (Exception e) {
-            keptNote = "The disc image chosen last time cannot be used (" + e.getMessage() + ").";
+            keptNote = getString(R.string.disc_kept_bad, e.getMessage());
         }
     }
 
@@ -633,7 +633,7 @@ public class EqoaActivity extends NativeActivity {
     private String open(Uri u) throws Exception {
         ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "r");
         if (pfd == null) {
-            throw new java.io.FileNotFoundException("it is not there any more");
+            throw new java.io.FileNotFoundException(getString(R.string.disc_gone));
         }
         return "/proc/self/fd/" + pfd.detachFd();
     }
@@ -646,7 +646,7 @@ public class EqoaActivity extends NativeActivity {
         } catch (Exception e) {
             // the name only
         }
-        return "The file chosen";
+        return getString(R.string.disc_file);
     }
 
     /** The game asks for its disc (android::pick_disc); `note` says why it asks again. */
@@ -656,10 +656,10 @@ public class EqoaActivity extends NativeActivity {
             keptNote = null;
             new AlertDialog.Builder(this)
                     .setTitle(TITLE)
-                    .setMessage((why != null ? why + "\n\n" : "") + "Choose your EverQuest Online Adventures: Frontiers disc image (SLUS-20744), an .iso file on this device.")
+                    .setMessage((why != null ? why + "\n\n" : "") + getString(R.string.disc_choose))
                     .setCancelable(false)
-                    .setPositiveButton("Choose", (d, w) -> openPicker())
-                    .setNegativeButton("Quit", (d, w) -> nativeDisc(null))
+                    .setPositiveButton(R.string.choose, (d, w) -> openPicker())
+                    .setNegativeButton(R.string.quit, (d, w) -> nativeDisc(null))
                     .show();
         });
     }
@@ -673,7 +673,7 @@ public class EqoaActivity extends NativeActivity {
         try {
             startActivityForResult(i, PICK_DISC);
         } catch (Exception e) {
-            pickDisc("This device has no file picker (" + e.getMessage() + ").");
+            pickDisc(getString(R.string.no_picker, e.getMessage()));
         }
     }
 
@@ -699,7 +699,7 @@ public class EqoaActivity extends NativeActivity {
             picked = u;
             nativeDisc(path);
         } catch (Exception e) {
-            pickDisc(name(u) + " cannot be opened (" + e.getMessage() + ").");
+            pickDisc(getString(R.string.disc_unopened, name(u), e.getMessage()));
         }
     }
 
@@ -717,8 +717,8 @@ public class EqoaActivity extends NativeActivity {
                 .setTitle(TITLE)
                 .setMessage(line)
                 .setCancelable(false)
-                .setPositiveButton("Play anyway", (d, w) -> nativeDiscAnswer(true))
-                .setNegativeButton("Choose another", (d, w) -> nativeDiscAnswer(false))
+                .setPositiveButton(R.string.play_anyway, (d, w) -> nativeDiscAnswer(true))
+                .setNegativeButton(R.string.choose_another, (d, w) -> nativeDiscAnswer(false))
                 .show());
     }
 
@@ -771,22 +771,22 @@ public class EqoaActivity extends NativeActivity {
         installWaiting = path;
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
-                .setMessage("To install its update, EQOA needs Android's leave to install apps. This is asked once: on the next screen turn on \"Allow from this source\", then come back to the game.")
+                .setMessage(R.string.install_leave)
                 .setCancelable(false)
-                .setPositiveButton("Open settings", (d, w) -> {
+                .setPositiveButton(R.string.open_settings, (d, w) -> {
                     try {
                         installAsked = true;
                         startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
                     } catch (Exception e) {
                         installAsked = false;
                         installWaiting = null;
-                        installFailed("Android's setting cannot be opened (" + e.getMessage() + ").");
+                        installFailed(getString(R.string.settings_unopened, e.getMessage()));
                     }
                 })
-                .setNegativeButton("Not now", (d, w) -> {
+                .setNegativeButton(R.string.not_now, (d, w) -> {
                     installWaiting = null;
                     nativeInstall(INSTALL_DENIED, null);
-                    toast("The update is not installed: the game offers it again later.");
+                    toast(getString(R.string.update_later));
                 })
                 .show();
     }
@@ -806,7 +806,7 @@ public class EqoaActivity extends NativeActivity {
             install(path);
         } else {
             nativeInstall(INSTALL_DENIED, null);
-            notInstalled("EQOA may not install apps, so the update is not installed: the game offers it again later.");
+            notInstalled(getString(R.string.update_refused));
         }
     }
 
@@ -870,7 +870,7 @@ public class EqoaActivity extends NativeActivity {
                         @SuppressWarnings("deprecation")
                         Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
                         if (confirm == null) {
-                            installFailed("Android's installer gave no screen to confirm it on.");
+                            installFailed(getString(R.string.no_confirm));
                             return;
                         }
                         try {
@@ -891,7 +891,7 @@ public class EqoaActivity extends NativeActivity {
                         // told as if they had cancelled it
                         if (why == null || why.contains("User rejected")) {
                             nativeInstall(INSTALL_CANCELLED, null);
-                            notInstalled("The update is not installed: the game offers it again later.");
+                            notInstalled(getString(R.string.update_later));
                         } else {
                             installFailed(why);
                         }
@@ -916,9 +916,9 @@ public class EqoaActivity extends NativeActivity {
      * start, takes no app from outside the stores, and the installer then
      * answers as if the player had cancelled (Live 7590). Null on another's.
      */
-    private static String autoBlocker() {
+    private String autoBlocker() {
         return "samsung".equalsIgnoreCase(Build.MANUFACTURER)
-                ? "If you did not cancel it, your phone's Auto Blocker may have stopped it. Turn it off (Settings > Security and privacy > Auto Blocker), press Install now again, then turn it back on."
+                ? getString(R.string.auto_blocker)
                 : null;
     }
 
@@ -932,7 +932,7 @@ public class EqoaActivity extends NativeActivity {
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
                 .setMessage(what + "\n\n" + blocker)
-                .setPositiveButton("OK", null)
+                .setPositiveButton(R.string.ok, null)
                 .show();
     }
 
@@ -942,10 +942,10 @@ public class EqoaActivity extends NativeActivity {
         String blocker = autoBlocker();
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
-                .setMessage("Android did not install the update" + (why != null ? ":\n\n" + why : ".") + (blocker != null ? "\n\n" + blocker : "")
-                        + "\n\nYou can also download the newest app in your browser and open it there. It installs over this one, and your settings, servers and disc stay.")
-                .setPositiveButton("Download", (d, w) -> openLink(NEWEST_APK))
-                .setNegativeButton("Later", null)
+                .setMessage((why != null ? getString(R.string.update_failed_why, why) : getString(R.string.update_failed)) + (blocker != null ? "\n\n" + blocker : "")
+                        + "\n\n" + getString(R.string.update_browser))
+                .setPositiveButton(R.string.download, (d, w) -> openLink(NEWEST_APK))
+                .setNegativeButton(R.string.later, null)
                 .show();
     }
 

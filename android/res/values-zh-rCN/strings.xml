@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the activity says (EqoaActivity.java): Simplified Chinese -->
+<resources>
+    <string name="disc_kept_bad">上次选择的光盘镜像无法使用（%1$s）。</string>
+    <string name="disc_gone">文件已不存在</string>
+    <string name="disc_file">所选文件</string>
+    <string name="disc_choose">请选择你的EverQuest Online Adventures: Frontiers光盘镜像（SLUS-20744），即此设备上的.iso文件。</string>
+    <string name="choose">选择</string>
+    <string name="quit">退出</string>
+    <string name="no_picker">此设备没有文件选择器（%1$s）。</string>
+    <string name="disc_unopened">无法打开%1$s（%2$s）。</string>
+    <string name="play_anyway">仍然进入游戏</string>
+    <string name="choose_another">选择其他镜像</string>
+    <string name="install_leave">要安装更新，EQOA需要获得Android的应用安装权限。只需授权一次：在下一个界面开启“允许来自此来源的应用”，然后返回游戏。</string>
+    <string name="open_settings">打开设置</string>
+    <string name="settings_unopened">无法打开Android的设置（%1$s）。</string>
+    <string name="not_now">暂不</string>
+    <string name="update_later">更新未安装：游戏稍后会再次提示。</string>
+    <string name="update_refused">EQOA没有安装应用的权限，因此更新未安装：游戏稍后会再次提示。</string>
+    <string name="no_confirm">Android安装程序没有显示确认界面。</string>
+    <string name="update_failed">Android未安装此更新。</string>
+    <string name="update_failed_why">Android未安装此更新：\n\n%1$s</string>
+    <string name="update_browser">你也可以用浏览器下载最新版应用，并在浏览器中打开安装。它会覆盖安装当前版本，你的设置、服务器和光盘镜像都会保留。</string>
+    <string name="auto_blocker">如果不是你取消的，可能是手机的“自动拦截程序”阻止了安装。请先将其关闭（设置 &gt; 安全和隐私 &gt; 自动拦截程序），再次点按“立即安装”，然后重新开启。</string>
+    <string name="download">下载</string>
+    <string name="later">稍后</string>
+    <string name="ok">确定</string>
+</resources>

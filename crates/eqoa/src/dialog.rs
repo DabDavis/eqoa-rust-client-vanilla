@@ -31,6 +31,8 @@ impl PrivChat {
     }
 
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         if self.focus {
             self.focus = false;
             self.window.init(vui, r, [320, 224], 400, 16, 1);
@@ -268,6 +270,8 @@ impl Response {
 
     /// `OnDrawSelf` (with `Build`'s sizing and the focus's open).
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         self.window.init(vui, r, [320, 224], 500, 32, 1);
         if self.focus {
             self.fit(vui, r);

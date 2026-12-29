@@ -12,7 +12,7 @@ pub mod file;
 mod lzma;
 mod pack;
 
-pub use pack::{LEAST_LETTERS, Pack, hash};
+pub use pack::{LEAST_LETTERS, Pack, SERVER_PATTERNS, Who, hash};
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -102,7 +102,10 @@ thread_local! {
     /// A test's language, its thread's alone (`testing`).
     static OVER: RefCell<Option<Arc<Active>>> = const { RefCell::new(None) };
     static KEEPS: Cell<u32> = const { Cell::new(0) };
-    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    static SENT: Cell<u32> = const { Cell::new(0) };
+    /// The client's own text's, and the server's (`sent`), which has more
+    /// entries.
+    static CACHE: RefCell<[Cache; 2]> = RefCell::new(Default::default());
     /// The player's own name, which the server's lines hold (`player`).
     static PLAYER: RefCell<String> = const { RefCell::new(String::new()) };
     static NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -145,20 +148,31 @@ pub fn tr(s: &[u16]) -> Option<Rc<[u16]>> {
     }
     let a = active()?;
     CACHE.with(|c| {
-        let mut c = c.borrow_mut();
+        let server = SENT.with(|s| s.get() > 0);
+        let c = &mut c.borrow_mut()[server as usize];
         if let Some(t) = c.get(s) {
             return t;
         }
         let t = String::from_utf16(s).ok().and_then(|text| {
             NAMES.with(|n| {
                 let n = n.borrow();
-                if n.contains(&text) { None } else { PLAYER.with(|p| a.pack.text(&text, &p.borrow(), &|h| n.contains(h))) }
+                if n.contains(&text) { None } else { PLAYER.with(|p| a.pack.text(&text, &p.borrow(), &|h| n.contains(h), server)) }
             })
         });
         let t: Option<Rc<[u16]>> = t.map(|t| t.encode_utf16().collect());
+        if t.is_none() && traced() {
+            eprintln!("language: no entry: {:?}", String::from_utf16_lossy(s));
+        }
         c.put(s.to_vec(), t.clone());
         t
     })
+}
+
+/// Whether what is drawn with no entry is said (`EQOA_LANG_TRACE`), to find
+/// what a pack lacks.
+fn traced() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("EQOA_LANG_TRACE").is_some())
 }
 
 /// `tr` for a string that is about to be wrapped or cut by its caller.
@@ -190,12 +204,43 @@ pub fn fill(english: &str, parts: &[&str]) -> String {
     out
 }
 
+/// The client's string `english` where another of its strings reads the same
+/// and means something else: its own entry is its English with `which` after
+/// it ("Bow (weapon)", beside the emote's "Bow"); a pack without one has the
+/// other's. English is `english`, as ever.
+pub fn meaning<'a>(english: &'a str, which: &str) -> Cow<'a, str> {
+    if !on() || kept() {
+        return Cow::Borrowed(english);
+    }
+    exact(&format!("{english} ({which})")).map_or_else(|| text(english), Cow::Owned)
+}
+
 /// `text` for what the server names (a spell called "Kick"), whose own entry
 /// goes before the client's string of the same English (a guild's "Kick").
 pub fn server(s: &str) -> Cow<'_, str> {
     match said(s) {
         Some(t) => Cow::Owned(t),
-        None => text(s),
+        None => {
+            let _sent = sent();
+            text(s)
+        }
+    }
+}
+
+/// While it lives what is looked up on this thread is text the server sent (a
+/// dialogue box, a quest's card): the server's entries with holes are for it
+/// too, which nothing else is held to.
+#[must_use]
+pub struct Sent(std::marker::PhantomData<*const ()>);
+
+pub fn sent() -> Sent {
+    SENT.with(|k| k.set(k.get() + 1));
+    Sent(std::marker::PhantomData)
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        SENT.with(|k| k.set(k.get() - 1));
     }
 }
 
@@ -219,11 +264,69 @@ pub fn said(s: &str) -> Option<String> {
     NAMES.with(|n| PLAYER.with(|p| a.pack.game(s, &p.borrow(), &|h| n.borrow().contains(h))))
 }
 
+/// A line of the server's with values in it ("a gnoll hits you for 5"): the
+/// `s` entry it fits with the most text, what is in its holes in the language
+/// where that has an entry of its own. `links` are the items linked in it
+/// (UTF-16 units, start and length), each kept whole; `who` says what is known
+/// of a name. The line and where its links are now, in the same order; None
+/// where no entry fits.
+pub fn said_with(s: &str, links: &[(u16, u16)], who: &dyn Fn(&str) -> Who) -> Option<(String, Vec<(u16, u16)>)> {
+    with(s, &links.iter().map(|l| (l.0, l.1, true)).collect::<Vec<_>>(), who, false)
+}
+
+/// Whether somebody wrote the end of the server's line `s` ("Your away message:
+/// back soon"): nothing in it is put in the language but by its entry.
+pub fn typed(s: &str) -> bool {
+    pack::typed_at(s).is_some()
+}
+
+/// A player's words as the server hands them on ("Bob shouts: hi"): what it
+/// puts round them in the language, the words and the names as they are but
+/// for the items linked. `speaker` is where the name of who says it is; where
+/// it is now comes first, then the links'.
+pub fn relayed(s: &str, speaker: (u16, u16), links: &[(u16, u16)]) -> Option<(String, Vec<(u16, u16)>)> {
+    let parts: Vec<_> = std::iter::once((speaker.0, speaker.1, false)).chain(links.iter().map(|l| (l.0, l.1, true))).collect();
+    with(s, &parts, &|_| Who::Player, true)
+}
+
+fn with(s: &str, links: &[(u16, u16, bool)], who: &dyn Fn(&str) -> Who, relay: bool) -> Option<(String, Vec<(u16, u16)>)> {
+    if kept() || s.len() > LONGEST {
+        return None;
+    }
+    let a = active()?;
+    // UTF-16 units to bytes and back; a link that is no part of the line fits nothing
+    let mut byte = Vec::new();
+    if !links.is_empty() {
+        for (i, c) in s.char_indices() {
+            byte.extend(std::iter::repeat_n(i, c.len_utf16()));
+        }
+        byte.push(s.len());
+    }
+    let spans: Vec<pack::Span> = links.iter().map(|l| Some((*byte.get(l.0 as usize)?, *byte.get(l.0 as usize + l.1 as usize)?, l.2))).collect::<Option<_>>()?;
+    let f = NAMES.with(|n| {
+        let n = n.borrow();
+        a.pack.server_line(s, &spans, &|h| if n.contains(h) { Who::Player } else { who(h) }, relay)
+    })?;
+    let units = |b: usize| f.text[..b].encode_utf16().count() as u16;
+    let links = f.spans.iter().map(|p| (units(p.0), units(p.1) - units(p.0))).collect();
+    Some((f.text, links))
+}
+
 /// Row `row` of WORDS.TXT, `english` here, in the language: None where the
 /// pack has it not, or has it of another English (another disc, a server's
 /// own words).
 pub fn word(row: i32, english: &str) -> Option<String> {
     active()?.pack.word(row, english).map(str::to_string)
+}
+
+/// `text` for a page of the disc's own (Station's), which writes out what
+/// WORDS.TXT has too ("User Name"): what has no entry of the client's is the
+/// row's of the same English.
+pub fn worded(s: &str) -> Cow<'_, str> {
+    match text(s) {
+        t if t != s || kept() => t,
+        t => active().and_then(|a| a.pack.wording(s).map(str::to_string)).map_or(t, Cow::Owned),
+    }
 }
 
 /// The client's own string `english`, whole, in the language, for a table made
@@ -269,7 +372,7 @@ pub fn names<'a>(names: impl Iterator<Item = &'a str>) {
     NAMES.with(|n| {
         if *n.borrow() != now {
             *n.borrow_mut() = now;
-            CACHE.with(|c| *c.borrow_mut() = Cache::default());
+            CACHE.with(|c| *c.borrow_mut() = Default::default());
         }
     });
 }
@@ -280,7 +383,7 @@ pub fn player(name: &str) {
     PLAYER.with(|p| {
         if *p.borrow() != name {
             *p.borrow_mut() = name.to_string();
-            CACHE.with(|c| *c.borrow_mut() = Cache::default());
+            CACHE.with(|c| *c.borrow_mut() = Default::default());
         }
     });
 }
@@ -320,7 +423,7 @@ pub fn testing(code: &str, pack: &str) -> Testing {
 
 fn set_over(a: Option<Arc<Active>>) {
     OVER.with(|o| *o.borrow_mut() = a);
-    CACHE.with(|c| *c.borrow_mut() = Cache::default());
+    CACHE.with(|c| *c.borrow_mut() = Default::default());
     NAMES.with(|n| n.borrow_mut().clear());
     PLAYER.with(|p| p.borrow_mut().clear());
 }
@@ -502,7 +605,7 @@ mod tests {
             assert_eq!(t(&format!("Target: {i}")), Some(format!("Objetivo: {i}")));
         }
         CACHE.with(|c| {
-            let c = c.borrow();
+            let c = &c.borrow()[0];
             assert!(c.new.len() <= KEPT && c.old.len() <= KEPT, "{} {}", c.new.len(), c.old.len());
             assert!(c.new.contains_key(&w("Bank")) || c.old.contains_key(&w("Bank")));
             assert!(!c.new.contains_key(&w("Target: 1")) && !c.old.contains_key(&w("Target: 1")), "the control: an old one is gone");
@@ -566,6 +669,290 @@ mod tests {
         assert_eq!(plain(|| server("Kick").into_owned()), "Kick");
         // by the server's entries alone: the client's own string is not one
         assert_eq!((named("Kick").as_deref(), named("Bank"), plain(|| named("Kick"))), (Some("Patada"), None, None));
+    }
+
+    /// The server's lines with values in them: a creature, a spell and an item
+    /// in the language, a number as it is. The controls: a player's name that
+    /// is also an entry (one known; one nobody knows, where somebody is named),
+    /// a line of no pattern, a pattern that says nothing, one lying over two
+    /// sentences.
+    #[test]
+    fn the_servers_lines_with_values_in_them() {
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", hash(en));
+        let pack = g("a gnoll", "un gnoll")
+            + &g("Root", "Ra\u{ed}z")
+            + &g("Rusty Sword", "Espada")
+            + &g("Ticket to Ride", "Billete")
+            + &g("Tavin", "Tavino")
+            + &g("Bone Chips", "Huesos")
+            + "s\t{} hits you for {} damage.\t{} te golpea: {} de da\u{f1}o.\ns\tYou hit {} for {}.\tGolpeas a {}: {}.\ns\t{} hits {}\t{} pega a {}\n\
+               s\tYou begin casting {}.\tEmpiezas a lanzar {}.\ns\t{} has invited you to a group.\t{} te invita a un grupo.\ns\tYou give {} to {}.\tDas {} a {}.\n\
+               s\tYou have looted {}.\tHas saqueado {}.\ns\tYou receive {} {}.\tRecibes {} de {}.\ns\tYou receive {}.\tRecibes {}.\ns\tYou {}\tNO {}\ns\t{} is {}\tNO {} {}\ns\tBring me {} {}.\tTr\u{e1}eme {} {}.\nu\tBank\tBanco\n";
+        let _l = testing("xx", &pack);
+        let thing = |h: &str| if h == "Tavin" { Who::Thing } else { Who::Unknown };
+        let t = |s: &str| said_with(s, &[], &thing).map(|t| t.0);
+        assert_eq!(t("A gnoll hits you for 5 damage.").as_deref(), Some("Un gnoll te golpea: 5 de da\u{f1}o."));
+        assert_eq!(t("a gnoll hits you for 5 damage.").as_deref(), Some("un gnoll te golpea: 5 de da\u{f1}o."));
+        assert_eq!(t("You hit a gnoll for 12.").as_deref(), Some("Golpeas a un gnoll: 12."));
+        assert_eq!(t("You begin casting Root.").as_deref(), Some("Empiezas a lanzar Ra\u{ed}z."), "a spell");
+        assert_eq!(t("Root has invited you to a group.").as_deref(), Some("Root te invita a un grupo."), "a player called as a spell is");
+        assert_eq!(t("Bank has invited you to a group.").as_deref(), Some("Bank te invita a un grupo."));
+        assert_eq!(t("Tavin has invited you to a group.").as_deref(), Some("Tavino te invita a un grupo."), "the control: a creature in view");
+        assert_eq!(t("Bob hits you for 5 damage.").as_deref(), Some("Bob te golpea: 5 de da\u{f1}o."));
+        assert_eq!(t("You give Ticket to Ride to Bob.").as_deref(), Some("Das Billete a Bob."), "parted where the names are");
+        assert_eq!(t("You receive Rusty Sword.").as_deref(), Some("Recibes Espada."), "not \"Rusty\" of \"Sword\"");
+        assert_eq!(t("You receive 3 Bone Chips.").as_deref(), Some("Recibes 3 de Huesos."));
+        assert_eq!(t("You have looted 3 Bone Chips.").as_deref(), Some("Has saqueado 3 Huesos."));
+        assert_eq!(t("You have looted Bone Chips, Rusty Sword.").as_deref(), Some("Has saqueado Huesos, Espada."));
+        assert_eq!(t("Tavin: Bring me 5 Bone Chips.").as_deref(), Some("Tavino: Tr\u{e1}eme 5 Huesos."), "said by a creature");
+        assert_eq!((t("You are here."), t("The sky is blue")), (None, None), "patterns that say nothing");
+        assert_eq!(t("The bell rings. A gnoll hits Bob"), None, "over two sentences");
+        assert_eq!(t("A gnoll hits Bob").as_deref(), Some("Un gnoll pega a Bob"), "the control");
+        names(["Root"].into_iter());
+        assert_eq!(t("You begin casting Root.").as_deref(), Some("Empiezas a lanzar Root."), "a player here called that");
+        assert_eq!(plain(|| t("a gnoll hits you for 5 damage.")), None);
+        // on a screen: only where the text is known to be the server's
+        names([].into_iter());
+        assert_eq!(text("You begin casting Root."), "You begin casting Root.", "the client's own, or anybody's");
+        assert_eq!(server("You begin casting Root."), "Empiezas a lanzar Ra\u{ed}z.");
+        assert_eq!(server("Root has invited you to a group."), "Root te invita a un grupo.");
+        assert_eq!(server("You are here."), "You are here.");
+        {
+            let _sent = sent();
+            assert_eq!(text("You begin casting Root."), "Empiezas a lanzar Ra\u{ed}z.");
+        }
+        assert_eq!(text("You begin casting Root."), "You begin casting Root.", "the two are kept apart");
+    }
+
+    /// What a player typed is handed on as typed, an entry or not, with what
+    /// the server puts round it in the language; the name said by and an item
+    /// linked are found again. The controls: the same line as the server's
+    /// own, a line that is no relay, and an entry of the server's own words in
+    /// a player's mouth.
+    #[test]
+    fn what_a_player_typed_is_handed_on() {
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", hash(en));
+        let _l = testing(
+            "xx",
+            &(g("Good", "Bien") + &g("Rusty Sword", "Espada") + &g("Root", "Ra\u{ed}z") + "s\t{} shouts: {}\tGrita {}: {}\ns\t{} tells you, '{}'\t{} te dice: '{}'\ns\t{} shouts: Last call! {} left.\tNO {} {}\ns\t{} hits {}\t{} pega a {}\n"),
+        );
+        assert_eq!(relayed("Root shouts: Good", (0, 4), &[]), Some(("Grita Root: Good".into(), vec![(6, 4)])));
+        assert_eq!(relayed("Root tells you, 'Good. Is it? Yes: it's'", (0, 4), &[]).unwrap().0, "Root te dice: 'Good. Is it? Yes: it's'");
+        assert_eq!(relayed("Ann shouts: Rusty Sword for sale", (0, 3), &[(12, 11)]), Some(("Grita Ann: Espada for sale".into(), vec![(6, 3), (11, 6)])));
+        assert_eq!(relayed("Ann shouts: Last call! 5 left.", (0, 3), &[]).unwrap().0, "Grita Ann: Last call! 5 left.");
+        assert_eq!(relayed("Ann hits Bob", (0, 3), &[]), None, "no relay");
+        assert_eq!(relayed("[GM] v.Bob shouts: hi", (5, 5), &[]).unwrap().0, "Grita [GM] v.Bob: hi", "its tags and its shard");
+        assert_eq!(said_with("Root shouts: Good", &[], &|_| Who::Unknown).unwrap().0, "Grita Root: Good", "nor is it the server's word as its own line");
+    }
+
+    /// Only the frame round a player's words is the server's, not one the words
+    /// have themselves.
+    #[test]
+    fn a_frame_in_a_players_words_is_theirs() {
+        let _l = testing("xx", "s\t{} shouts: {}\tGrita {}: {}\ns\t{} tells the group: {}\tAl grupo {}: {}\ns\tYou told {}, '{}'\tDijiste a {}: '{}'\ns\tYou told {}.{}, '{}'\tDijiste a {}.{}: '{}'\n");
+        let t = |s: &str, by: (u16, u16)| relayed(s, by, &[]).map(|t| t.0);
+        assert_eq!(t("Bob: Ann shouts: hi", (0, 3)), None, "Bob says it");
+        assert_eq!(t("Bob: Ann shouts: hi", (0, 0)), None, "nobody known");
+        assert_eq!(t("Bob shouts: he tells the group: go", (0, 3)).as_deref(), Some("Grita Bob: he tells the group: go"));
+        assert_eq!(t("Bob shouts: Ann shouts: go", (0, 3)).as_deref(), Some("Grita Bob: Ann shouts: go"));
+        assert_eq!(t("You told Ann, 'Bob shouts: hi, 'you''", (0, 0)).as_deref(), Some("Dijiste a Ann: 'Bob shouts: hi, 'you''"));
+        assert_eq!(t("You told v.Ann, 'hi'", (0, 0)).as_deref(), Some("Dijiste a v.Ann: 'hi'"));
+        assert_eq!(t("You told him so, 'hi'", (0, 0)), None, "no name");
+    }
+
+    /// What somebody typed or named stays in the server's own lines too. The
+    /// controls: a quest's name in quotes, an entry of its own after the same
+    /// words, and the rest of the line.
+    #[test]
+    fn what_somebody_typed_stays_in_the_servers_lines() {
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", hash(en));
+        let pack = g("Good", "Bien")
+            + &g("Good.", "Bien.")
+            + &g("Rusty Sword", "Espada")
+            + "s\tYour away message: {}\tAusente: {}\ns\t{} is away: {}\t{} no est\u{e1}: {}\ns\t{} is on the guild list: {}\t{} en la lista: {}\ns\t{} on the guild list, taking applications: {}\t{} admite: {}\n\
+               s\t{} on the guild list, taking applications: (no message)\t{} admite: (nada)\ns\tUnrecognized command \"{}\".\tOrden \"{}\" desconocida.\ns\tYour surname is {}.\tTu apellido: {}.\ns\tYou delete your {} spell set \"{}\".\tBorras \"{}\": {}.\n\
+               s\tYour {} is now named {}.\t{}: ahora {}.\ns\tYou still need the {} for \"{}\".\tFalta {} para \"{}\".\ns\t{} tells the group: {}\tNO {} {}\ns\tYou have {} left.\tNO {}\n";
+        let _l = testing("xx", &pack);
+        for (en, to) in [
+            ("Your away message: Good", "Ausente: Good"),
+            ("Your away message: Good.", "Ausente: Good."),
+            ("Your away message: he tells the group: go", "Ausente: he tells the group: go"),
+            ("Bob is away: Good", "Bob no est\u{e1}: Good"),
+            ("Bob is away: Ann: Good", "Bob no est\u{e1}: Ann: Good"),
+            ("Two Wolves is on the guild list: Good.", "Two Wolves en la lista: Good."),
+            ("Wolves on the guild list, taking applications: Good", "Wolves admite: Good"),
+            ("Wolves on the guild list, taking applications: (no message)", "Wolves admite: (nada)"),
+            ("Unrecognized command \"Good\".", "Orden \"Good\" desconocida."),
+            ("Your surname is Good.", "Tu apellido: Good."),
+            ("Your Rusty Sword is now named Good.", "Espada: ahora Good."),
+            ("You still need the Rusty Sword for \"Good\".", "Falta Espada para \"Bien\"."),
+        ] {
+            assert_eq!(said(en), None, "{en}");
+            assert_eq!(said_with(en, &[], &|_| Who::Unknown).map(|t| t.0).as_deref(), Some(to));
+            assert_eq!(server(en), to);
+        }
+        drop(_l);
+        let _l = testing("xx", &g("Good.", "Bien."));
+        assert_eq!(server("Your away message: Good."), "Your away message: Good.", "a pack without the entry");
+        assert_eq!(server("Tavin: Good."), "Tavin: Bien.");
+    }
+
+    /// The client's own strings hold whole sentences in their holes, however
+    /// short they are; a server's line that short does not.
+    #[test]
+    fn the_clients_short_strings_hold_sentences() {
+        let _l = testing("xx", "u\tNo macros. {}\tSin macros. {}\nu\tNot run. {}.\tNo va. {}.\nu\tShow {}\tVer {}\ns\tHold {}\tTen {}\n");
+        let help = "/macrogem: your macro gems; /macrogem clear <gem number>. To make one, hold a quick chat choice. Hold a gem to move it.";
+        assert_eq!(text(&format!("No macros. {help}")), format!("Sin macros. {help}"));
+        assert_eq!(text("Not run. It has no lines. Add one or two of them to it first."), "No va. It has no lines. Add one or two of them to it first.");
+        assert_eq!(server("Hold a gem two seconds. Then move it."), "Hold a gem two seconds. Then move it.");
+        assert_eq!(server("Hold 5"), "Ten 5");
+    }
+
+    /// No pack stops the game, whatever is in it.
+    #[test]
+    fn an_odd_pack_stops_nothing() {
+        let bits = ["", "{}", "{}{}", "Good.", "Good. {}", "{} Good.", " ", ": ", "\u{e9}{}\u{4e2d}", "{} shouts: {}", "'{}'", "Your away message: {}", "Guild: ", "  a on, led by {} - {}", "[", "[a", "\u{1}", "\u{2}", "\\"];
+        let mut pack = String::new();
+        for a in bits {
+            for b in bits {
+                pack += &format!("s\t{a}\t{b}\ns\t{a}{b}\t{b}{a}\nu\t{a}{b}\t{a}{b}\n");
+            }
+        }
+        let (_, p) = file::read(&file::write("es", &pack)).unwrap();
+        for p in [p, Pack::parse(&pack)] {
+            for a in bits {
+                for b in bits {
+                    for s in [format!("{a}{b}"), format!("{a} Very {b}"), format!("Good. Very {a}{b}Good.")] {
+                        let who = |_: &str| Who::Unknown;
+                        p.text(&s, "Bob", &|_| false, true);
+                        p.server_line(&s, &[], &who, false);
+                        p.server_line(&s, &[(0, 0, false)], &who, true);
+                        p.server_line(&s, &[(0, s.chars().next().map_or(0, char::len_utf8), false)], &who, true);
+                    }
+                }
+            }
+        }
+        let _l = testing("xx", "s\tGood.\tBien.\n");
+        assert_eq!(server("Good. Very Good."), "Good. Very Good.");
+    }
+
+    /// A hole of the server's may hold a piece it built, a time or several
+    /// things. The controls: a piece in a piece, names of players, and what a
+    /// spell's name stands before, which nobody says.
+    #[test]
+    fn what_the_server_built_in_a_hole() {
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", hash(en));
+        let pack = g("Rusty Sword", "Espada")
+            + &g("Bone Chips", "Huesos")
+            + &g("Ration", "Raci\u{f3}n")
+            + &g("Boil Blood", "Hervir")
+            + &g("Tavin", "Tavino")
+            + &g("your resist spares you", "NO")
+            + "u\t and \t y \ns\tYou carry {}.\tTienes {}.\ns\tboon x{}, insight +{}%\tdon x{}, saber +{}%\ns\t{} day\t{} d\u{ed}a\ns\t{} hours\t{} horas\ns\tuntil {}\thasta {}\ns\tYour group: {}.\tTu grupo: {}.\n\
+               s\tyour resist took {} away\tNO {}\ns\tWait {} more.\tEspera {} m\u{e1}s.\ns\t{}: your time is up.\t{}: se acab\u{f3}.\n";
+        let _l = testing("xx", &pack);
+        let t = |s: &str| said_with(s, &[], &|_| Who::Unknown).map(|t| t.0);
+        assert_eq!(t("You carry boon x2, insight +25%.").as_deref(), Some("Tienes don x2, saber +25%."));
+        assert_eq!(t("Wait 1 day, 5 hours more.").as_deref(), Some("Espera 1 d\u{ed}a, 5 horas m\u{e1}s."));
+        assert_eq!(t("You carry Rusty Sword, 3 Bone Chips and Ration.").as_deref(), Some("Tienes Espada, 3 Huesos y Raci\u{f3}n."));
+        assert_eq!(t("You carry Rusty Sword and Odd Thing.").as_deref(), Some("Tienes Espada y Odd Thing."));
+        assert_eq!(t("Your group: Bob, Ration and Ann.").as_deref(), Some("Tu grupo: Bob, Ration and Ann."), "players all, for what is known");
+        assert_eq!(t("You carry until boon x2, insight +25%.").as_deref(), Some("Tienes hasta boon x2, insight +25%."), "once, not more");
+        assert_eq!(t("Boil Blood: your resist took 5 away"), None, "nobody says that");
+        assert_eq!(t("Boil Blood: your time is up.").as_deref(), Some("Hervir: se acab\u{f3}."), "its own entry");
+        assert_eq!(t("Tavin: Wait 5 hours more.").as_deref(), Some("Tavin: Espera 5 horas m\u{e1}s."), "said, by one nobody here knows");
+    }
+
+    /// The server's lines with holes come out of a file as out of its text,
+    /// and are one `g` entry there, which a client from before them skips.
+    #[test]
+    fn a_file_has_the_servers_lines() {
+        let text = "u\tBank\tBanco\ns\tYou hit {}.\tGolpeas {}.\ns\tShow {}\tVer {}\n";
+        let (_, p) = file::read(&file::write("es", text)).unwrap();
+        for p in [p, Pack::parse(text)] {
+            let who = |_: &str| Who::Unknown;
+            assert_eq!(p.server_line("You hit Bob.", &[], &who, false).unwrap().text, "Golpeas Bob.");
+            assert_eq!(p.game.len(), 1);
+            assert_eq!((p.text("You hit Bob.", "", &|_| false, false), p.text("You hit Bob.", "", &|_| false, true).as_deref()), (None, Some("Golpeas Bob.")));
+            assert!(!p.characters().contains(&'V'), "no letters to have ready");
+        }
+    }
+
+    #[test]
+    fn one_english_two_meanings() {
+        assert_eq!(meaning("Bow", "weapon"), "Bow");
+        let _l = testing("xx", "u\tBow\tReverencia\nu\tBow (weapon)\tArco\nu\tSky\tCielo\n");
+        assert_eq!((meaning("Bow", "weapon"), text("Bow"), meaning("Sky", "light")), ("Arco".into(), "Reverencia".into(), "Cielo".into()));
+        assert_eq!(plain(|| meaning("Bow", "weapon").into_owned()), "Bow");
+    }
+
+    /// The items linked in a line stay linked: each in its place in the
+    /// translation, by its own name there. The controls: a link that the
+    /// pattern's own words would cut, and one that is not in the line.
+    #[test]
+    fn a_line_keeps_its_links() {
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", hash(en));
+        let pack = g("Rusty Sword", "\u{5251}\u{5251}") + "s\t{} has looted {}.\t\u{1f600}{} \u{62fe} {}\u{3002}\ns\tYou give {} to {}.\tDas {} a {}.\ns\tsword of {}\tNO {}\n";
+        let _l = testing("xx", &pack);
+        let no = |_: &str| Who::Unknown;
+        let w = |s: &str, l: (u16, u16)| String::from_utf16(&s.encode_utf16().skip(l.0 as usize).take(l.1 as usize).collect::<Vec<_>>()).unwrap();
+        let en = "\u{e9}Ann has looted Rusty Sword and 2 Rusty Sword.";
+        let (t, l) = said_with(en, &[(16, 11), (34, 11)], &no).unwrap();
+        assert_eq!(t, "\u{1f600}\u{e9}Ann \u{62fe} \u{5251}\u{5251} and 2 \u{5251}\u{5251}\u{3002}");
+        assert_eq!((w(&t, l[0]), w(&t, l[1])), ("\u{5251}\u{5251}".into(), "\u{5251}\u{5251}".into()));
+        assert!(l[0].0 < l[1].0);
+        let en = "You give Key to Life to Bob.";
+        let (t, l) = said_with(en, &[(9, 11)], &no).unwrap();
+        assert_eq!((t.as_str(), w(&t, l[0])), ("Das Key to Life a Bob.", "Key to Life".into()));
+        assert_eq!(said_with(en, &[], &no).unwrap().0, "Das Key a Life to Bob.", "the control: not linked, nothing known");
+        assert_eq!(said_with("sword of Ann", &[(0, 12)], &no), None, "a link over the pattern's words");
+        assert_eq!(said_with(en, &[(20, 90)], &no), None);
+    }
+
+    /// 3,000 of the server's patterns, nearly all starting alike: what a line
+    /// costs (`--nocapture`).
+    #[test]
+    fn a_line_among_thousands_of_patterns() {
+        let mut p = String::new();
+        for i in 0..3000 {
+            let start = ["You", "You", "{}", "Your"][i % 4];
+            p += &format!("s\t{start} did deed {i} with {{}} for {{}} at the end.\t{}hizo {i} {{}} {{}}\n", if i % 4 == 2 { "{}" } else { "" });
+        }
+        let _l = testing("xx", &p);
+        let no = |_: &str| Who::Unknown;
+        assert_eq!(said_with("You did deed 2996 with a gnoll for 5 at the end.", &[], &no).unwrap().0, "hizo 2996 a gnoll 5");
+        for (what, line) in [("the last", "You did deed 0 with a gnoll for 5 at the end."), ("none", "You did nothing with a gnoll for 5 at the end."), ("another", "Welcome to the game.")] {
+            let t = std::time::Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(said_with(std::hint::black_box(line), &[], &no));
+            }
+            eprintln!("{what}: {:.1} us a line", t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// What a pack makes of lines: $EQOA_LANG_PACK, a pack's text, and
+    /// $EQOA_LANG_LINES, a line each; to $EQOA_LANG_OUT, what each becomes
+    /// (nothing: no entry), and how long they took.
+    #[test]
+    #[ignore = "a measurement: a pack's own patterns over lines"]
+    fn what_a_pack_makes_of_lines() {
+        let read = |v: &str| std::fs::read_to_string(std::env::var(v).unwrap()).unwrap();
+        let _l = testing("xx", &read("EQOA_LANG_PACK"));
+        let (lines, mut out, mut most) = (read("EQOA_LANG_LINES"), String::new(), (0.0, ""));
+        let all = std::time::Instant::now();
+        for l in lines.lines() {
+            let t = std::time::Instant::now();
+            let to = said_with(l, &[], &|_| Who::Unknown);
+            let us = t.elapsed().as_secs_f64() * 1e6;
+            if us > most.0 {
+                most = (us, l);
+            }
+            out.push_str(&to.map_or(String::new(), |t| t.0));
+            out.push('\n');
+        }
+        println!("{} lines, {:.1} us each, at most {:.1} ({:?})", lines.lines().count(), all.elapsed().as_secs_f64() * 1e6 / lines.lines().count() as f64, most.0, most.1);
+        std::fs::write(std::env::var("EQOA_LANG_OUT").unwrap(), out).unwrap();
     }
 
     /// A name of the server's in a line of the client's: a creature's in a

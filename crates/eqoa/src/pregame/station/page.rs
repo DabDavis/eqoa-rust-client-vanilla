@@ -278,9 +278,10 @@ impl Obj {
     fn draw_text(&mut self, vui: &Vui, r: &mut dyn Layout) {
         let Some(text) = self.text.clone() else { return };
         self.draw_base(vui, r);
-        // an account's name or password as typed; the page's own words in the
-        // player's language, whole, before they are cut (`lang`)
-        let text = if self.class == Class::Text { text } else { lang::text(&text).into_owned() };
+        // an account's name or password as typed, in a field the pad stops at;
+        // the page's own words, a label's too, in the player's language,
+        // whole, before they are cut (`lang`)
+        let text = if self.class == Class::Text && self.button[0] >= 0 { text } else { lang::worded(&text).into_owned() };
         let _keep = lang::keep();
         let (mut x, mut y) = (self.x as i32, self.y as i32);
         let (w, h) = (self.width as i32, self.height as i32);
@@ -344,8 +345,10 @@ impl Obj {
         let ty = self.y as i32 + h + 5;
         for (row, it) in (first..self.items.len()).take(self.rows.max(0) as usize).enumerate() {
             let c = if row as i32 + first as i32 == self.sel { self.roll_color } else { self.text_color };
-            let s = &self.items[it];
-            let line = if s.len() >= 1024 { s.clone() } else { self.fit(vui, r, s, w - 16) };
+            // the page's own choices, whole, before they are cut (`lang`)
+            let s = &*lang::worded(&self.items[it]);
+            let _keep = lang::keep();
+            let line = if s.len() >= 1024 { s.to_string() } else { self.fit(vui, r, s, w - 16) };
             r.draw_string([self.x as i32, ty + row as i32 * fh], c, &wide(&line));
         }
         if self.rows < self.items.len() as i32 {
@@ -413,7 +416,7 @@ impl Obj {
                     } else {
                         128
                     };
-                    out.push(Out::Edit { text: s.clone(), password: self.password, max_len, title: self.label.clone().unwrap_or_default() });
+                    out.push(Out::Edit { text: s.clone(), password: self.password, max_len, title: lang::worded(self.label.as_deref().unwrap_or_default()).into_owned() });
                 }
                 false
             }
@@ -996,7 +999,10 @@ pub fn expand_text(word: &dyn Fn(i32) -> Vec<u16>, s: &str) -> String {
             if id != 0 {
                 let w = word(id);
                 let room = 512usize.saturating_sub(out.len() + 1);
-                out.extend(w.iter().take_while(|&&u| u != 0).take(room).map(|&u| if u < 256 { u as u8 as char } else { '?' }));
+                out.extend(w.iter().take_while(|&&u| u != 0).take(room).map(|&u| {
+                    // (a language's own letters stay, as in `Window::set_title`)
+                    if u < 256 { u as u8 as char } else { char::from_u32(u as u32).filter(|_| lang::on()).unwrap_or('?') }
+                }));
             }
         }
         if c == '\0' {
@@ -1512,6 +1518,48 @@ mod tests {
         assert_eq!(login.objs.iter().filter(|o| o.button[0] >= 0).count(), 7);
         let i = login.find("LogInButton").unwrap();
         assert_eq!(login.objs[i].action.as_deref(), Some("SubmitStationLogin"));
+    }
+
+    /// A label is in the player's language, letters the disc's font lacks and
+    /// all; what is typed in a field, one of the client's strings or not, is
+    /// as typed. The control: English keeps its '?' for such a letter.
+    #[test]
+    fn a_pages_labels_are_in_the_language() {
+        use crate::pointer::testing::{Said, vui};
+        let word = |_: i32| vi::ui::wide("\u{418}\u{43c}\u{44f}");
+        let v = vui();
+        let drawn = || {
+            let mut p = load(FORM.as_bytes(), "form.xml", &word).unwrap();
+            p.set_text("Name", "First Name");
+            let mut r = Said::default();
+            for o in &mut p.objs {
+                o.draw(&v, &mut r);
+            }
+            r.0
+        };
+        assert_eq!(expand_text(&word, "|12"), "???");
+        assert_eq!(drawn().iter().filter(|s| *s == "First Name").count(), 6, "each with its shadow: {:?}", drawn());
+        let _l = lang::testing("xx", &format!("w\t1372\t{:016x}\t\u{418}\u{43c}\u{44f}\n", lang::hash("First Name")));
+        assert_eq!(expand_text(&word, "|12"), "\u{418}\u{43c}\u{44f}");
+        let d = drawn();
+        assert_eq!((d.iter().filter(|s| *s == "First Name").count(), d.iter().filter(|s| *s == "\u{418}\u{43c}\u{44f}").count()), (3, 3), "{d:?}");
+    }
+
+    /// Every text the disc's own pages have, one a line, for the tool that
+    /// makes the languages' source (`--ignored --nocapture`, $EQOA_ISO).
+    #[test]
+    #[ignore = "a listing of the real disc's pages"]
+    fn list_the_pages_texts() {
+        let pak = super::super::pak::Pak::load(&crate::disc(None).unwrap().read("STATION.PAK").unwrap());
+        let mut all = std::collections::BTreeSet::new();
+        for name in pak.paths().into_iter().filter(|p| p.ends_with(".xml")) {
+            for o in load(pak.find(&name).unwrap(), &name, &no_words).map(|p| p.objs).unwrap_or_default() {
+                all.extend(o.text.into_iter().chain(o.label).chain(o.items));
+            }
+        }
+        for t in all {
+            println!("page text\t{t:?}");
+        }
     }
 
     /// A form shaped as the disc's IDCreate.xml: three fields kept, three to

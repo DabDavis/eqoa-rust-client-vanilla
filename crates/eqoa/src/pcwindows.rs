@@ -239,15 +239,32 @@ impl View {
         thumb.0[i + 2] = thumb.0[i] + visible;
         thumb
     }
+    /// (The Reset button is as wide as its word needs in a language, the
+    /// others that much further left: `RESET_GROWS`.)
     fn buttons(self) -> [(Rect, Action); 4] {
         let [_, t, r, _] = self.frame.0;
+        let more = RESET_GROWS.get();
         [(137.,117.,Action::Smaller),(81.,61.,Action::Larger),(59.,32.,Action::Pin),(30.,1.,Action::Reset)]
-            .map(|(a, b, k)| (Rect([r-a, t+1., r-b, t+TITLE-1.]), k))
+            .map(|(a, b, k)| (Rect([r-a-more, t+1., if matches!(k, Action::Reset) { r-b } else { r-b-more }, t+TITLE-1.]), k))
     }
     fn grip(self) -> Rect {
         let [_, _, r, b] = self.frame.0;
         Rect([r - GUTTER, b - GUTTER, r, b])
     }
+}
+
+/// How much wider than its 29 the Reset button may grow: a title of the
+/// smallest window (`MIN_SIZE`) keeps some room.
+const RESET_MOST: f32 = 36.0;
+
+/// How much wider the Reset button is for its word, `width` across as drawn.
+fn reset_grows(width: f32) -> f32 {
+    if lang::on() { (width + 6. - 29.).clamp(0., RESET_MOST).ceil() } else { 0. }
+}
+
+std::thread_local! {
+    /// `reset_grows` at the last frame drawn, which a click is held to.
+    static RESET_GROWS: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -476,11 +493,13 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
         for q in &mut ui.quads[first..] { q.clip = Some(clip.0.map(|n| n.round() as i32)); }
     };
     if view.editing {
+        let more = reset_grows(ui.fonts[font].string_width(&crate::ui::wide("Reset")) as f32 * scale);
+        RESET_GROWS.set(more);
         let [l, t, right, _] = view.frame.0;
         let header = Rect([l,t,right,t+TITLE]);
         fill(ui, header, BODY);
         fill(ui, Rect([l,t+TITLE-1.,right,t+TITLE]), METAL);
-        label(ui, title, l + 5., t + 2., scale, Rect([l, t, right - 138., t + TITLE]), ink);
+        label(ui, title, l + 5., t + 2., scale, Rect([l, t, right - 138. - more, t + TITLE]), ink);
         for (btn, action) in view.buttons() {
             let enabled = match action {
                 Action::Pin => true,
@@ -506,7 +525,7 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
             let fit = scale.min((btn.size(0) - 3.) / width);
             label(ui, text, btn.0[0] + (btn.size(0) - width * fit) / 2., t + 2., fit, btn, color);
         }
-        label(ui, &format!("{:.0}%", view.zoom * 100.), right - 116., t + 2., scale, Rect([right - 117., t, right - 81., t + TITLE]), ink);
+        label(ui, &format!("{:.0}%", view.zoom * 100.), right - 116. - more, t + 2., scale, Rect([right - 117. - more, t, right - 81. - more, t + TITLE]), ink);
     }
     for i in 0..2 {
         if !view.scroll[i] { continue; }
@@ -529,6 +548,28 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Reset button is as wide as its word in a language, its own right
+    /// edge and the gaps between the buttons as they were; in English nothing
+    /// moves, however wide the word.
+    #[test]
+    fn the_reset_button_grows_with_its_word_in_a_language() {
+        let screen = Rect([0., 0., 640., 448.]);
+        let v = View::new(5, screen, Rect([0., 0., 640., 350.]), Layout::default(), [0.; 2], true);
+        let at = |v: View| v.buttons().map(|(b, _)| (b.0[0], b.0[2]));
+        let english = at(v);
+        assert_eq!(reset_grows(80.), 0.);
+        let _l = lang::testing("xx", "u\tReset\tRestablecer\n");
+        assert_eq!((reset_grows(20.), reset_grows(43.), reset_grows(400.)), (0., 20., RESET_MOST));
+        RESET_GROWS.set(reset_grows(43.));
+        let wider = at(v);
+        assert_eq!(wider[3], (english[3].0 - 20., english[3].1));
+        for i in 0..3 {
+            assert_eq!(wider[i], (english[i].0 - 20., english[i].1 - 20.));
+        }
+        RESET_GROWS.set(0.);
+        assert_eq!(at(v), english);
+    }
 
     #[test]
     fn tracks_follow_the_resized_axes_and_give_space_and_input_back_when_the_content_fits() {

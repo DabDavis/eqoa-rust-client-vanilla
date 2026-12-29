@@ -4670,7 +4670,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             d => format!("{d} Degrees"),
         }),
         TRACED_LIGHT => wide(match c.traced_light {
-            1 => "Sky",
+            // (the light's, not the colour of that name)
+            1 => return Some(wide(&lang::meaning("Sky", "light"))),
             2 => "Bounce",
             _ => "Off",
         }),

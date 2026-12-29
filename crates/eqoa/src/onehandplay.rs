@@ -552,7 +552,7 @@ impl Play {
         let page = page.min(n - 1);
         let (title, mut tiles) = pages.swap_remove(page);
         tiles.resize(TILES, None);
-        Some(Menu { title: format!("{title}  ({}/{n})", page + 1), tiles, sel })
+        Some(Menu { title: format!("{}  ({}/{n})", lang::text(&title), page + 1), tiles, sel })
     }
 
     /// One of the mode's buttons pressed, by a click or in the menu.

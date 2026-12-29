@@ -18,7 +18,7 @@ DEST="${EQOA_WEB_DEST:?set EQOA_WEB_DEST to user@host:/path/ (rsync syntax)}"
 DEST="${DEST%/}/"
 BUILD="$(sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p' version.json 2>/dev/null)"
 [ -n "$BUILD" ] && [ -d "v/$BUILD" ] || { echo "no build in web/dist: run web/build.sh" >&2; exit 1; }
-for f in "v/$BUILD"/*.js "v/$BUILD"/*.wasm "v/$BUILD"/*.html index.html fxview.html spellfx.html; do gzip -9 -k -f "$f"; done
+for f in "v/$BUILD"/*.js "v/$BUILD"/*.wasm "v/$BUILD"/*.html "v/$BUILD"/page-*.json index.html fxview.html spellfx.html; do gzip -9 -k -f "$f"; done
 if [ -n "$EQOA_LANG_PACKS" ]; then
     [ -f "$EQOA_LANG_PACKS/languages.txt" ] || { echo "no languages.txt in $EQOA_LANG_PACKS" >&2; exit 1; }
     rsync -a --exclude=languages.txt "$EQOA_LANG_PACKS/" "${DEST}lang/"

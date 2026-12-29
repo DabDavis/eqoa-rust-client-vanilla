@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the activity says (EqoaActivity.java): Spanish -->
+<resources>
+    <string name="disc_kept_bad">La imagen de disco elegida la última vez no se puede usar (%1$s).</string>
+    <string name="disc_gone">ya no está ahí</string>
+    <string name="disc_file">El archivo elegido</string>
+    <string name="disc_choose">Elige tu imagen de disco de EverQuest Online Adventures: Frontiers (SLUS-20744), un archivo .iso en este dispositivo.</string>
+    <string name="choose">Elegir</string>
+    <string name="quit">Salir</string>
+    <string name="no_picker">Este dispositivo no tiene selector de archivos (%1$s).</string>
+    <string name="disc_unopened">%1$s no se puede abrir (%2$s).</string>
+    <string name="play_anyway">Jugar igualmente</string>
+    <string name="choose_another">Elegir otra</string>
+    <string name="install_leave">Para instalar su actualización, EQOA necesita que Android le permita instalar apps. Se pide una sola vez: en la siguiente pantalla activa \"Permitir desde esta fuente\" y vuelve al juego.</string>
+    <string name="open_settings">Abrir ajustes</string>
+    <string name="settings_unopened">No se puede abrir el ajuste de Android (%1$s).</string>
+    <string name="not_now">Ahora no</string>
+    <string name="update_later">La actualización no se instaló: el juego la ofrecerá otra vez más tarde.</string>
+    <string name="update_refused">EQOA no tiene permiso para instalar apps, así que la actualización no se instaló: el juego la ofrecerá otra vez más tarde.</string>
+    <string name="no_confirm">El instalador de Android no mostró la pantalla de confirmación.</string>
+    <string name="update_failed">Android no instaló la actualización.</string>
+    <string name="update_failed_why">Android no instaló la actualización:\n\n%1$s</string>
+    <string name="update_browser">También puedes descargar la app más reciente en tu navegador y abrirla allí. Se instala encima de esta, y se conservan tus ajustes, servidores y disco.</string>
+    <string name="auto_blocker">Si no la cancelaste tú, puede que la haya detenido el Bloqueador automático de tu teléfono. Desactívalo (Ajustes &gt; Seguridad y privacidad &gt; Bloqueador automático), pulsa de nuevo Instalar ahora y luego vuelve a activarlo.</string>
+    <string name="download">Descargar</string>
+    <string name="later">Más tarde</string>
+    <string name="ok">Aceptar</string>
+</resources>

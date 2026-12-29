@@ -1104,6 +1104,8 @@ impl ClassMastery {
 
     /// `OnDrawSelf`, and the windows over it.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, part: &Part, cues: &mut Vec<i32>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let word = |id: i32| vui.words.get(id, vui.language).to_string();
         let c0 = UI_COLORS[0];
         self.hits.clear();

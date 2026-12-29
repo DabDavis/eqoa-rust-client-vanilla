@@ -588,3 +588,155 @@ fn offline_language_names_png() {
     press(&mut p, CROSS);
     shot(&mut p, "5-spell", small);
 }
+
+/// The windows a server opens: the bank, a merchant, a corpse, a trade, the
+/// auctions, the trainer, crafting, a duel, fishing, a raid with its rolls and
+/// ready check, prompts and an NPC's boxes, and lines of the server's with
+/// values in them. What a server would send is filled in by hand.
+#[test]
+#[ignore = "manual real-disc offline GPU, the windows a server opens in $EQOA_LANG"]
+fn offline_language_server_windows_png() {
+    use crate::pointer::key::{CROSS, DOWN, SQUARE};
+    let (lib, source, out) = offline_assets();
+    let icons = bag_view_test::icons();
+    crate::settings::testing::reset(false);
+    crate::hudlayout::testing_reset();
+    crate::settings::set_ui_mode(true).unwrap();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.dump.player.class = 0;
+    (p.dump.player.p34, p.dump.player.p38, p.dump.player.p40) = (1234, 5678, 12);
+    bag_view_test::stock(&mut p, &icons);
+    p.dump.bank.items = p.dump.inventory.clone();
+    let mut world = resized_hud_test::World::new(lib, &source, &mut p);
+    let size = (640, 480);
+    let code = lang::code();
+    let mut run = |p: &mut Play, name: &str| {
+        for _ in 0..12 {
+            world.frame(p, size);
+        }
+        crate::texpack::write_png(&out.join(format!("lang-{code}-{name}.png")), size.0, size.1, &world.pixels(p, size)).unwrap();
+    };
+    let press = |p: &mut Play, k: i32| {
+        p.window_key(k, true);
+        p.window_key(k, false);
+    };
+    run(&mut p, "s00-hud");
+    // the bank: its menu, then each of its pages
+    for (n, down) in (0..4).enumerate() {
+        p.mode = 0;
+        p.bank_opcode(0x124D, &[]);
+        run(&mut p, &format!("s01-bank{n}"));
+        for _ in 0..down {
+            press(&mut p, DOWN);
+        }
+        press(&mut p, CROSS);
+        run(&mut p, &format!("s01-bank{n}-b"));
+        press(&mut p, CROSS);
+        run(&mut p, &format!("s01-bank{n}-c"));
+        p.bank_close();
+        p.mode = 0;
+        run(&mut p, "tmp");
+    }
+    // a merchant, his wares and what the player sells him
+    p.npcw_opcode(0x00B7, &[0; 16]);
+    p.npcw.shop = crate::merchant::Shop { id: Some(7), sell_rate: 100, buy_rate: 50, wares: p.dump.inventory.clone(), greeting: crate::ui::wide("Welcome, %p."), pending: false };
+    run(&mut p, "s02-merchant");
+    for (n, k) in [CROSS, CROSS, DOWN, SQUARE].into_iter().enumerate() {
+        press(&mut p, k);
+        run(&mut p, &format!("s02-merchant-{n}"));
+    }
+    p.npcw_respawn();
+    p.mode = 0;
+    // a corpse
+    p.npcw_opcode(0x0018, &[0; 4]);
+    p.npcw.corpse = Some(p.dump.inventory.clone());
+    run(&mut p, "s03-loot");
+    p.master_loot(Some(net::raid::MasterLoot { seconds: 60, members: vec![(1, "Ann".into()), (2, "Bank".into())] }));
+    press(&mut p, CROSS);
+    run(&mut p, "s03-loot-master");
+    p.npcw_opcode(0x0016, &[]);
+    p.mode = 0;
+    // a trade: asked, then on
+    p.npcw_opcode(0x0057, &[1, 0, 0, 0, 0, 2, 0, 0]);
+    run(&mut p, "s04-trade-ask");
+    p.npcw_opcode(0x0056, &[2, 1, 0, 0, 0]);
+    run(&mut p, "s04-trade");
+    press(&mut p, CROSS);
+    run(&mut p, "s04-trade-b");
+    p.npcw_opcode(0x0056, &[1, 1, 0, 0, 0]);
+    p.mode = 0;
+    // the auctions: the search, my sales, my bids
+    for (n, msg) in [0xA801_0000, 0xA802_0000, 0xA803_0000].into_iter().enumerate() {
+        p.open_auction_search(msg);
+        run(&mut p, &format!("s05-auction{n}"));
+        press(&mut p, CROSS);
+        run(&mut p, &format!("s05-auction{n}-b"));
+        p.mode = 0;
+        run(&mut p, "tmp");
+    }
+    p.start_actions(vec![(0x0302_0000, 0)]);
+    run(&mut p, "s06-trainer");
+    for (n, msg) in [0xA701_0000, 0xA702_0000].into_iter().enumerate() {
+        p.mode = 0;
+        p.start_actions(vec![(msg, 1)]);
+        run(&mut p, &format!("s07-craft{n}"));
+        press(&mut p, CROSS);
+        run(&mut p, &format!("s07-craft{n}-b"));
+    }
+    p.mode = 0;
+    // a duel: asked, the wager
+    let mut ask = vec![2, 9, 0, 0, 0, 1, 1, 30];
+    ask.extend([3, 0, 0, 0]);
+    ask.extend(b"Ann");
+    ask.extend([0; 16]);
+    p.duel_opcode(crate::duel::OP_FEATURES, &u32::MAX.to_le_bytes(), None);
+    p.duel_opcode(crate::duel::OP_IN, &ask, None);
+    run(&mut p, "s08-duel-ask");
+    p.set_mode_zero();
+    p.duel_opcode(crate::duel::OP_IN, &[13, 9, 0, 0, 0], None);
+    run(&mut p, "s08-duel-wager");
+    p.duel.wnd.close();
+    p.set_mode_zero();
+    p.fishing_opcode(crate::fishing::OP_IN, &[1]);
+    run(&mut p, "s09-fishing");
+    press(&mut p, CROSS);
+    run(&mut p, "s09-fishing-b");
+    for (n, sub) in [6, 8, 9, 10].into_iter().enumerate() {
+        p.fishing_opcode(crate::fishing::OP_IN, &[sub]);
+        run(&mut p, &format!("s09-fishing-c{n}"));
+    }
+    p.fishing_opcode(crate::fishing::OP_IN, &[2]);
+    p.mode = 0;
+    // a raid, a roll in it and a ready check
+    p.group.in_group = true;
+    p.group.raid = (1..9u32).map(|id| net::session::RaidMember { id, name: format!("Ann{id}"), ..Default::default() }).collect();
+    p.raid_state(net::raid::State { leader: 1, helper: 2, assist: 3, rule: 1, flags: 2 });
+    p.fake_roll(1);
+    p.ready_check(net::readycheck::Check { id: 1, seconds: 30, asker: "Ann".into() });
+    run(&mut p, "s10-raid");
+    p.raid_roll(net::raid::Roll { id: 1, seconds: 0, may_need: true, item: None });
+    p.ready_check(net::readycheck::Check { id: 1, seconds: 0, asker: String::new() });
+    p.group.in_group = false;
+    p.group.raid.clear();
+    p.raid_state(Default::default());
+    // prompts, an NPC's words and its box
+    p.show_invite("Bank");
+    run(&mut p, "s11-invite");
+    for kind in 0..2 {
+        p.mode = 0;
+        p.summon_prompt("Bank", kind);
+        run(&mut p, &format!("s11-summon{kind}"));
+    }
+    p.mode = 0;
+    p.dialog_box(1, &crate::ui::wide("Bank has invited you to a group. Go?"), &["Yes", "No", "Bank"].map(crate::ui::wide));
+    run(&mut p, "s12-box");
+    p.mode = 0;
+    // the server's lines
+    for line in ["A gnoll hits you for 5 damage.", "You hit a gnoll for 12 damage.", "You have looted Rusty Sword.", "Bob: You have looted Rusty Sword."] {
+        p.server_line(line.into(), [1.0; 4]);
+    }
+    p.start_key(144, true);
+    run(&mut p, "s13-lines");
+    let _ = std::fs::remove_file(out.join(format!("lang-{code}-tmp.png")));
+}

@@ -22,6 +22,8 @@
 // along; it is still sent to the game server at the next login too.
 
 const $ = (id) => document.getElementById(id);
+// the page's words in its language (index.html); a report's are English
+const { T, put, english, game } = window.eqoaLang;
 
 function el(tag, props, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -173,8 +175,13 @@ function notice(key, kind, text, actions = []) {
     box.append(n);
   }
   n.className = 'notice ' + (kind || '');
-  n.replaceChildren(el('div', { className: 'text', textContent: text }), ...actions.map(([label, act, primary]) => {
-    const b = el('button', { type: 'button', textContent: label, className: primary ? 'primary' : '' });
+  // (a text or a label: a function giving the page's own, or the client's line)
+  const words = (t) => (typeof t === 'function' ? t : () => game(String(t)));
+  const said = el('div', { className: 'text' });
+  put(said, words(text));
+  n.replaceChildren(said, ...actions.map(([label, act, primary]) => {
+    const b = el('button', { type: 'button', className: primary ? 'primary' : '' });
+    put(b, words(label));
     b.onclick = () => {
       act();
       // back to the game, which takes keys only while its canvas has focus
@@ -184,14 +191,16 @@ function notice(key, kind, text, actions = []) {
   }));
 }
 
+const DISMISS = () => T('dismiss', 'Dismiss');
+
 // Something went wrong short of a crash: said on the page.
 function problem(key, text) {
-  console.warn(`problem (${key}): ${text}`);
-  notice('problem:' + key, 'bad', text, [['Dismiss', () => notice('problem:' + key)]]);
+  console.warn(`problem (${key}): ${english(text)}`);
+  notice('problem:' + key, 'bad', text, [[DISMISS, () => notice('problem:' + key)]]);
   // a problem that stops the page before the game runs (a file that did not
   // load, the client that would not start) is a crash report too: nothing
   // else of it would ever reach anyone
-  if (!running && !leaving()) sendCrash('problem:' + key, `A problem before the game ran (${key})`, text);
+  if (!running && !leaving()) sendCrash('problem:' + key, `A problem before the game ran (${key})`, english(text));
 }
 
 // The client stopped: `title`, and `detail` (the panic, web::crash; or the
@@ -214,12 +223,12 @@ function crash(title, detail) {
   // memory the browser refused the client, where that is what stopped it (a
   // trap's "unreachable" says nothing of it to a player)
   const oom = /out of memory/.test(memoryFacts())
-    ? '\nThe browser would not give the game more memory: closing other tabs and game windows before reloading helps, and the downloaded game has more room.'
-    : '';
-  const head = `${title}: ${String(detail).split('\n')[0]}${oom}\n\nThe client cannot go on: reload the page to play again.`;
-  const say = (more) => notice('crash', 'bad', head + more, [['Reload', () => location.reload(), true]]);
-  say('\nSending a crash report...');
-  sendCrash('crash', title, detail, (id, why) => say(id ? `\nA crash report was sent (${id}): thank you.` : `\nThe crash report could not be sent (${why}).`));
+    ? () => '\n' + T('crash.memory', 'The browser would not give the game more memory: closing other tabs and game windows before reloading helps, and the downloaded game has more room.')
+    : () => '';
+  const head = () => `${T('crash.what', '{title}: {why}', { title: game(title), why: game(String(detail).split('\n')[0]) })}${oom()}\n\n${T('crash.over', 'The client cannot go on: reload the page to play again.')}\n`;
+  const say = (more) => notice('crash', 'bad', () => head() + more(), [[() => T('reload', 'Reload'), () => location.reload(), true]]);
+  say(() => T('crash.sending', 'Sending a crash report...'));
+  sendCrash('crash', title, detail, (id, why) => say(() => (id ? T('crash.sent', 'A crash report was sent ({id}): thank you.', { id }) : T('crash.unsent', 'The crash report could not be sent ({why}).', { why: game(why) }))));
 }
 
 // ---- what the page catches
@@ -271,7 +280,7 @@ function caught(err, where) {
   const text = err && err.message ? err.message : String(err);
   // the browser's own, harmless
   if (/ResizeObserver loop/.test(text)) return;
-  problem('page', `Something in the page failed (${where}): ${text}`);
+  problem('page', () => T('page.failed', 'Something in the page failed ({where}): {why}', { where: game(where), why: game(text) }));
   // an exception thrown through the client's event loop (the engine's stack
   // overflowing is a RangeError, not a trap) leaves it dead: winit's runner
   // stays borrowed, the game stands still and the page's unload panics in
@@ -339,7 +348,7 @@ addEventListener('error', (e) => {
     // (unless it is an older visit's page, which loads the newest by itself:
     // index.html's eqoaStale; never with the game running)
     if (t.tagName === 'SCRIPT' || t.tagName === 'LINK') {
-      const say = () => problem('load', `A file of the page did not load (${t.src || t.href}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.`);
+      const say = () => problem('load', () => T('load.file', 'A file of the page did not load ({file}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.', { file: t.src || t.href }));
       if (running || !window.eqoaStale) say();
       else window.eqoaStale().then((going) => { if (!going) say(); });
     }
@@ -374,7 +383,7 @@ window.eqoaProblem = ([key, text]) => problem(key, text);
 // said, gone by itself after a minute.
 window.eqoaGraphicsBack = (text) => {
   console.warn(text);
-  notice('gpu', '', text, [['Dismiss', () => notice('gpu')]]);
+  notice('gpu', '', text, [[DISMISS, () => notice('gpu')]]);
   setTimeout(() => notice('gpu'), 60000);
 };
 window.eqoaCrash = ([title, detail]) => crash(title, detail);
@@ -392,8 +401,8 @@ window.eqoaOpenLink = (url) => {
     notice('link');
     return;
   }
-  notice('link', '', `Open ${url} in a new tab?`, [
-    ['Open', () => { window.open(url, '_blank', 'noopener'); notice('link'); }, true],
-    ['Dismiss', () => notice('link')],
+  notice('link', '', () => T('link.open', 'Open {url} in a new tab?', { url }), [
+    [() => T('open', 'Open'), () => { window.open(url, '_blank', 'noopener'); notice('link'); }, true],
+    [DISMISS, () => notice('link')],
   ]);
 };

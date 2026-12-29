@@ -986,7 +986,8 @@ impl FinderWnd {
             self.button(vui, r, &lang::text("Close"), [x0 + WIDE - 110, y - 13, x0 + WIDE, y + 13], CLOSE, false);
         } else {
             let does: String = does.iter().map(|(glyph, s)| format!("|{glyph}{}   ", lang::text(s))).collect();
-            lang::plain(|| self.window.text_box(vui, r, &wide(&format!("{does}|c{}   |t{}", lang::text("Next page"), lang::text("Close"))), 30, ROWS - 1, WIDE, 1, UI_COLORS[0], 2));
+            let does = wide(&format!("{does}|c{}   |t{}", lang::text("Next page"), lang::text("Close")));
+            lang::plain(|| self.window.text_box(vui, r, &does, 30, ROWS - 1, WIDE, 1, UI_COLORS[0], 2));
         }
         if let Some(p) = &mut self.picker {
             draw_picker(vui, r, p, self.draft.seats[p.seat]);
@@ -1393,11 +1394,13 @@ fn draw_picker(vui: &Vui, r: &mut dyn Raster, p: &mut Picker, mask: u32) {
     let role = ROLES.iter().any(|x| x.0 == mask);
     let mut put = |r: &mut dyn Raster, i: i32, a: [i32; 4], icon: Vec<i32>, name: &str, picked: bool| {
         cell(vui, r, a, if picked { GOLD } else { PLATE });
+        // a language's longer name is cut at its cell
+        let place = if lang::on() { 1 } else { 2 };
         if icon.is_empty() {
-            say(vui, r, name, [a[0], (a[1] + a[3]) / 2], a[2] - a[0], UI_COLORS[0], 2);
+            say(vui, r, name, [a[0], (a[1] + a[3]) / 2], a[2] - a[0], UI_COLORS[0], place);
         } else {
             icons(vui, r, &[icon], [a[0], a[1] + 5, a[2], a[3] - 22]);
-            say(vui, r, name, [a[0], a[3] - 12], a[2] - a[0], UI_COLORS[0], 2);
+            say(vui, r, name, [a[0], a[3] - 12], a[2] - a[0], UI_COLORS[0], place);
         }
         if i == p.sel {
             outline(vui, r, a);

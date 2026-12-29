@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · More of the game in Spanish and Chinese
+
+- **What the server says is translated too, in Spanish and Simplified Chinese**: fights, merchants, bankers, raids,
+  errors and command help. What players type stays as they typed it.
+- **So are the screens before the game**: the launcher and its tips, the login and character screens, the browser
+  version's page and the Android app's messages.
+- **Group Finder, One-Handed Mode and this month's other new options** are in both languages.
+- **Fixed in both: wrong words, and labels that were cut off.**
+- These are still first translations: if a line reads wrong, tell us which. The other eight languages keep the server's
+  messages in English for now.
+
 ## 2026-12-29 · Texture packs keep their textures
 
 - **Fixed: with a texture pack on, armor, faces, hair and other textures could go back to the game's own**, after logging
