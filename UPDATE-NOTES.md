@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · VR: a spell ring in your hand
+
+- **New in VR, with motion controllers: the Spell Ring.** Hold your pointing hand's grip and your first ability bar opens as
+  a ring of five at your hand. Tilt that hand's stick toward an ability to pick it, pull the trigger to use it, and let go of the grip to
+  close the ring. You can keep walking with the other stick.
+- **Your other bars are there too.** Hold both grips for bar 2, or press A and B with the ring open to go through your
+  bars, items and weapon sets.
+- **Extended > System > VR (Early Alpha) > Spell Ring** turns it off, which gives the grip back its old use.
+
 ## 2026-12-30 · Cancel Cast is out again for now
 
 - **Cancel Cast has been taken out**: the Y key, its place in the Action Menu and `/cancel` do nothing now. We had

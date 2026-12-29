@@ -109,6 +109,14 @@ impl Default for Entry {
 }
 
 impl Entry {
+    /// Whether a key on it uses something. An item's entry has no icon of its
+    /// own (the stack draws the slot's), nor a macro gem's (`macrogems`: its
+    /// plate is drawn); of the others one without is not to be used, as a
+    /// weapon set whose weapon is no longer in the pack.
+    pub fn usable(&self) -> bool {
+        self.msg != 0 && self.id >= 0 && (self.icon2 != -1 || matches!(self.msg, 0x2030000 | crate::itemquickbar::USE | crate::macrogems::MSG))
+    }
+
     fn spell(a: &Ability) -> Self {
         Self { icon2: a.icon_front as i32, icon_back: a.icon_back, x08: if a.lockout > 0 { 61 } else { -1 }, msg: 0x8060000, id: a.id, art: -1, count: -1 }
     }
@@ -748,6 +756,29 @@ pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], plate: &Plate, 
     let at = [x as f32 + (w as f32 - sw) / 2.0, top];
     r.draw_string_scaled([at[0] + 1.0, at[1] + 1.0], [0.0, 0.0, 0.0, a], &s, scale);
     r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
+}
+
+/// `text` centred across `at` (its top), `scale` of the font, shadowed; one
+/// wider than `most` is drawn up to a sixth smaller, then loses its end.
+fn ring_text(r: &mut dyn Raster, text: &[u16], at: [i32; 2], scale: f32, most: i32, color: [f32; 4]) {
+    let mut s = text.to_vec();
+    let scale = scale * (most as f32 / (r.string_width(&s).max(1) as f32 * scale)).clamp(0.84, 1.0);
+    let wide = |r: &dyn Raster, s: &[u16]| r.string_width(s).max(0) as f32 * scale;
+    if wide(r, &s) > most as f32 {
+        while !s.is_empty() && wide(r, &[&s[..], &[b'.' as u16; 2]].concat()) > most as f32 {
+            s.pop();
+        }
+        while s.last() == Some(&(b' ' as u16)) {
+            s.pop();
+        }
+        s.extend([b'.' as u16; 2]);
+    }
+    if s.is_empty() {
+        return;
+    }
+    let x = at[0] as f32 - wide(r, &s) / 2.0;
+    r.draw_string_scaled([x + 1.0, at[1] as f32 + 1.0], [0.0, 0.0, 0.0, 1.0], &s, scale);
+    r.draw_string_scaled([x, at[1] as f32], color, &s, scale);
 }
 
 /// The Smart Button's next ability: two outlines, dark and bright, so it
@@ -1587,9 +1618,85 @@ impl HudMenus {
     pub fn slot_entry(&self, bar: usize, slot: usize) -> Option<(u32, i64)> {
         let menu = key_menu(bar)?;
         let e = self.defs[menu].entries.get(slot).copied()?;
-        // an item's entry has no icon of its own (the stack draws the slot's),
-        // nor a macro gem's (`macrogems`: its plate is drawn)
-        (e.msg != 0 && e.id >= 0 && (e.icon2 != -1 || matches!(menu, ITEMS | SECOND_ITEMS) || e.msg == crate::macrogems::MSG)).then_some((e.msg, e.id))
+        e.usable().then_some((e.msg, e.id))
+    }
+
+    /// What is on slot `slot` of a key's bar (`Play::bar_slot_key`'s count, a
+    /// computer's rows three and four too): none past the bar's end.
+    pub fn bar_entry(&self, bar: usize, slot: usize) -> Option<Entry> {
+        let def = match bar.checked_sub(PC_ACTION_BAR) {
+            Some(row) if row < self.pc_defs.len() => &self.pc_defs[row],
+            _ => &self.defs[key_menu(bar)?],
+        };
+        def.entries.get(slot).copied()
+    }
+
+    /// The headset's spell ring (`vr::ring`): `page`'s slots round `mid`, each
+    /// as its bar draws it with its name under it, `pick` outlined and named
+    /// whole at the foot, the page's title in the middle. Nothing is noted for
+    /// the pointer.
+    pub fn draw_ring(&self, vui: &Vui, r: &mut dyn Raster, mid: [i32; 2], page: &crate::vr::ring::Page, pick: Option<usize>, name: &dyn Fn(u32, i64) -> Vec<u16>) {
+        use crate::vr::ring::{OUT, SLOTS, slot_at};
+        // a dark disc, so it reads against snow and sky
+        const PARTS: usize = 48;
+        let rim = |k: usize| {
+            let (s, c) = (k as f32 / PARTS as f32 * std::f32::consts::TAU).sin_cos();
+            [mid[0] + (OUT * s).round() as i32, mid[1] - (OUT * c).round() as i32]
+        };
+        for k in (0..PARTS).step_by(2) {
+            r.fill_fan([0.02, 0.03, 0.06, 0.55], [mid, rim(k), rim(k + 1), rim(k + 2)]);
+        }
+        let frame = vui.entry(29);
+        let s = stacked_px;
+        let (cw, ch) = (s(CELL[0]), s(CELL[1]));
+        for n in 0..SLOTS {
+            let Some(e) = self.bar_entry(page.bar, page.first + n) else { continue };
+            let [dx, dy] = slot_at(n);
+            let at = [mid[0] + dx - cw / 2, mid[1] + dy - ch / 2];
+            let cell = [at[0], at[1], at[0] + cw, at[1] + ch];
+            let inside = [at[0] + 2, at[1] + 2, cw - 4, ch - 4];
+            r.stretch_blit(vui.entry_id(&frame), 0, at, [cw, ch], frame.uv0, frame.uv1, 3, if e.usable() { 1.0 } else { 0.4 });
+            if e.usable() {
+                if matches!(e.msg, 0x2030000 | crate::itemquickbar::USE) {
+                    if !draw_art(r, e.art, [at[0] + cw / 2, at[1] + ch / 2], [s(ART_SIZE[0]), s(ART_SIZE[1])], 1.0) {
+                        let icons = if self.live { SLOT_ICONS_LIVE } else { SLOT_ICONS };
+                        let size = vui.entry(icons[n.min(3)]).uv1.map(s);
+                        vui.blit_ex_size(r, icons[n.min(3)], [at[0] + (cw - size[0]) / 2, at[1] + (ch - size[1]) / 2], size, 3, 1.0, 0);
+                    }
+                } else if e.msg == crate::gear::MSG {
+                    for id in [e.x08, e.icon2] {
+                        if id != -1 {
+                            r.stretch_blit(id as u32, 0, [at[0] + s(7), at[1] + s(2)], [s(22), s(22)], [0, 0], [22, 22], 3, 1.0);
+                        }
+                    }
+                } else {
+                    let icon = draw_stacked_icon(vui, r, e, at, true);
+                    if let Some(m) = self.macro_names.get(&e.id).filter(|_| e.msg == crate::macrogems::MSG) {
+                        draw_macro_gem(r, inside, m, 1.0, false);
+                    }
+                    if e.msg == 0x8060000 {
+                        if self.auto.contains(&e.id) {
+                            draw_auto_mark(r, icon, 1.0);
+                        }
+                        if let Some(left) = self.cooldowns.left(e.id) {
+                            draw_cooldown(vui, r, inside, left);
+                        }
+                    }
+                }
+                draw_count(r, &e, cell, 1.0);
+                ring_text(r, &name(e.msg, e.id), [mid[0] + dx, cell[3] + 1], 0.5, if n == 0 { 100 } else { 65 }, if pick == Some(n) { [1.0, 0.85, 0.3, 1.0] } else { [1.0; 4] });
+            }
+            if pick == Some(n) {
+                for k in 0..2 {
+                    outline(r, [cell[0] - k, cell[1] - k, cell[2] + k, cell[3] + k], slot_highlight());
+                }
+            }
+        }
+        ring_text(r, &crate::ui::wide(page.title), [mid[0], mid[1] - 6], 0.62, 60, [0.75, 0.85, 1.0, 1.0]);
+        let whole = pick.and_then(|n| self.bar_entry(page.bar, page.first + n)).filter(Entry::usable).map(|e| name(e.msg, e.id));
+        if let Some(whole) = whole {
+            ring_text(r, &whole, [mid[0], mid[1] + OUT as i32 + 3], 0.8, 260, [1.0, 0.85, 0.3, 1.0]);
+        }
     }
 
     /// A pointer at frame point `p`, in the menu's own place (before a wide

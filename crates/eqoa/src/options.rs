@@ -1598,6 +1598,8 @@ impl WndOptions {
                         let at = all.iter().position(|&v| v == c.vr_hand).unwrap_or(0) as i32;
                         c.vr_hand = all[(at + d.signum()).rem_euclid(3) as usize];
                     }
+                    // Spell Ring: from the next frame (`vr::ring`)
+                    VR_RING => c.vr_ring = !c.vr_ring,
                     // View Lock: off at once, on at a second press, as it can
                     // make one sick; from the next frame (`vr::lock`)
                     VR_LOCK => {
@@ -2780,7 +2782,7 @@ impl WndOptions {
             }
         }
         if cat.note == Note::Vr {
-            let at = cat.items.len() as i32 + 2;
+            let at = cat.items.len() as i32 + 1;
             self.window2.text_box(vui, r, &wide(VR_WARNING_HEAD), 40, at, width - 80, 1, VR_WARNING_COLOR, 8);
             self.window2.text_box(vui, r, &wide(VR_WARNING), 40, at + 1, width - 80, VR_WARNING_ROWS, UI_COLORS[0], 0);
         }
@@ -2826,6 +2828,7 @@ impl WndOptions {
             Note::Vr => Some(match self.item {
                 VR_HEADSET => "Takes effect at next start",
                 VR_HAND => "The hand that points",
+                VR_RING => "Hold the pointing hand's grip",
                 VR_LOCK => "Moving your head moves nothing",
                 VR_VOICE => "Say \"voice help\" for the list",
                 VR_FILL => "No black bars on the PC screen",
@@ -3481,6 +3484,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     #[cfg(windows)]
     (VR_HAND, "Motion Controllers"),
     #[cfg(windows)]
+    (VR_RING, "Spell Ring"),
+    #[cfg(windows)]
     (VR_LOCK, "View Lock"),
     #[cfg(windows)]
     (VR_VOICE, "Voice Commands"),
@@ -3685,6 +3690,8 @@ const VR_FILL: i32 = 533;
 /// near other open branches'.)
 const VR_LOCK: i32 = 550;
 const VR_VOICE: i32 = 551;
+/// The spell ring round the pointing hand (`vr::ring`).
+const VR_RING: i32 = 552;
 /// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
 /// need to CLEARLY say this is an early alpha"): its heading, and its words in
 /// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
@@ -4352,7 +4359,7 @@ const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW]
 /// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
 /// else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_RING, VR_LOCK, VR_VOICE, VR_FILL];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
 
@@ -4496,9 +4503,10 @@ const fn page_lead(cat: Category) -> i32 {
 }
 
 /// The rows a category's page is sized for: its items, what is over them
-/// (`page_lead`), and on VR Headset's the warning under them, a row clear.
+/// (`page_lead`), and on VR Headset's the warning right under them, its
+/// heading and its rows (the page is as tall as one can be).
 const fn page_entries(cat: Category) -> usize {
-    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
+    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 1 + VR_WARNING_ROWS as usize } else { 0 }
 }
 
 /// A standard page fits six items and its legend over the category menu.
@@ -4657,6 +4665,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         RAY_TRACING => on_off(c.ray_tracing),
         TRACED_REFLECTIONS => on_off(c.traced_reflections),
         VR_HEADSET => on_off(c.vr_headset),
+        VR_RING => on_off(c.vr_ring),
         VR_LOCK => on_off(c.vr_lock),
         VR_VOICE => on_off(c.vr_voice),
         VR_FILL => on_off(c.vr_fill),
@@ -7647,7 +7656,7 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "Spell Ring", "View Lock", "Voice Commands", "Fill Window"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7706,6 +7715,11 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert_eq!(hand(), "Left Hand");
         assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_ring, w.page_note(page).unwrap().as_str()), (VR_RING, true, "Hold the pointing hand's grip"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_ring);
         // View Lock asks too, and is off again at once; Voice Commands turns
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
         w.draw(&vui, &mut r, &o, &mut ups);
@@ -7754,7 +7768,7 @@ mod tests {
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         go(&mut w, &vui, &mut o, "VR (Early Alpha)");
-        assert_eq!(w.window2.rows, menu_rows(VR.len() + 2 + VR_WARNING_ROWS as usize), "room for it");
+        assert_eq!(w.window2.rows, menu_rows(VR.len() + 1 + VR_WARNING_ROWS as usize), "room for it");
         set_client(crate::settings::ClientOptions { vr_headset: true, ..client() });
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(!client().vr_headset, "off at once");

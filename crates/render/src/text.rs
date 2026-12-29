@@ -4,7 +4,7 @@
 //! PS2's 640x448 pixels scaled to the target's height.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DMat4, DVec3, Vec3};
+use glam::{DMat4, DVec3};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use crate::BufferInit;
@@ -46,8 +46,7 @@ pub struct Stand {
 impl Stand {
     /// At `at`, square to `from`, its right level (`side` where `at` is right
     /// above or below), a pixel `pixel` of its distance.
-    pub fn before(at: Vec3, from: DVec3, side: DVec3, pixel: f64) -> Stand {
-        let at = at.as_dvec3();
+    pub fn before(at: DVec3, from: DVec3, side: DVec3, pixel: f64) -> Stand {
         let ahead = at - from;
         let size = ahead.length() * pixel;
         let ahead = ahead.normalize_or(DVec3::NEG_Z);

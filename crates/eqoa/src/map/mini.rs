@@ -611,6 +611,15 @@ impl Map {
         self.mini.wanted.clear();
     }
 
+    /// Not drawn this frame where circle `c` (its middle and how far out, in
+    /// the window's pixels) comes into it: the headset's spell ring is there.
+    /// It is back the next, its tiles kept.
+    pub fn mini_covered(&mut self, c: ([f32; 2], f32)) {
+        if self.mini.up && crate::vr::ring::meets(self.mini.frame_px, c) {
+            self.mini.up = false;
+        }
+    }
+
     /// The minimap's frame, after `frame`: its pictures, the marks on them
     /// and its border composed into the map's layers (the map is not up), the
     /// tiles it shows asked of the cache and kept. Nothing while the world
