@@ -66,10 +66,11 @@ impl Play {
         }
     }
 
-    /// The icon at the minimap's corner, none on a server without the finder.
+    /// The icon at the minimap's corner, none on a server without the finder or
+    /// with Group Finder Button off.
     pub(super) fn group_finder_icon(&self) -> Option<Icon> {
         let s = &self.group_finder.data.standing;
-        self.session.group_finder.then_some(Icon { listed: s.listed.is_some() || s.looking.is_some(), asking: s.asking.len() })
+        (self.session.group_finder && crate::settings::client().finder_button).then_some(Icon { listed: s.listed.is_some() || s.looking.is_some(), asking: s.asking.len() })
     }
 
     /// 0x7EDB: the player's standing, a part of the list, or a group begun without
@@ -179,6 +180,9 @@ mod tests {
         assert!(!p.group_finder_action(1));
         p.session.group_finder = true;
         assert!(p.group_finder_action(MSG_GROUP_FINDER) && p.group_finder_owns() && p.group_finder_icon().is_some());
+        crate::settings::set_client(crate::settings::ClientOptions { finder_button: false, ..Default::default() });
+        assert!(p.group_finder_icon().is_none() && p.group_finder_owns(), "the button hidden, the finder still there");
+        crate::settings::testing::reset(false);
         p.run_group_finder(&vui, &mut r);
         p.run_group_finder(&vui, &mut r);
         assert_eq!(sent(&mut p), [ask_open(true)], "once");

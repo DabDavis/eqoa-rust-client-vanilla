@@ -23,6 +23,13 @@ is put on the page by `.github/workflows/notes.yml`.
   the recommended minimum and 12 GB is recommended; with less than 8 GB, use them at your own risk. With 12 GB or more, set
   Pack Memory to 8 GB. The settings themselves work as before.
 
+## 2026-12-28 · The Group Finder button
+
+- **The Group Finder button now looks like part of the minimap**: it is the frame's corner, with the same border, instead
+  of a grey square stuck over it. It still turns gold while you are listed.
+- **New: hide it** with **Extended > Map & Quests > Map > Group Finder Button** (on by default). Community > Group Finder
+  still opens the finder, and chat still tells you when someone asks to join.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.

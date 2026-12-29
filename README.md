@@ -1111,7 +1111,7 @@ or a browser (each described where it lives below):
   types also have CRAFTING, the tradeskill gems (this client's own, on a server
   whose offer, 0x7E0B, has bit 2).
 - **A group finder** (jibrish, 2026-12-27; `groupfinder.rs`, `groupfinderplay.rs`), on a server that offers it
-  (go-eqoa-server's 0x7EDA/0x7EDB): an icon at the minimap's bottom left corner, and Community > Group Finder, open the
+  (go-eqoa-server's 0x7EDA/0x7EDB): an icon on the minimap's frame at its bottom left corner (edged as the minimap is; Extended > Map & Quests > Map > Group Finder Button hides it, `client.opt`'s `finder_button=off`), and Community > Group Finder, open the
   groups that want the player, the players looking for a group, and the player's own group's listing (three seats, each a
   role or any classes, the levels, a note). Auto join, on for both a group and a player, joins them unasked. The server keeps the lists and holds the note to its strictest word filter. A
   server that never offers it shows neither the icon nor the entry.

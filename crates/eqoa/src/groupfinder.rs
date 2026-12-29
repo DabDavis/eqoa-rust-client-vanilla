@@ -1399,11 +1399,9 @@ pub struct Icon {
     pub asking: usize,
 }
 
-/// The icon's place: over the minimap's bottom left corner, clear of its rollers'
-/// middle and of the quick menus on its right.
-pub fn icon_rect() -> [i32; 4] {
-    let [x, _, _, y] = crate::map::mini::FRAME;
-    [x - 14, y - 14, x + 12, y + 12]
+/// The icon's place: the corner piece of the minimap's frame, bottom left.
+pub fn icon_rect(scroll: bool) -> [i32; 4] {
+    crate::map::mini::corner(PEOPLE[0].len() as i32 + 2, PEOPLE.len() as i32 + 2, scroll)
 }
 
 /// Three people, a pixel a letter: `#` the outline, `o` the one in front, `d`
@@ -1424,22 +1422,26 @@ const PEOPLE: [&str; 13] = [
     "....##########....",
 ];
 
-/// The icon: a button (gold while the group is listed) with three people on it, and
-/// how many ask to join.
+/// The icon: three people on the minimap's corner, in its parchment's
+/// colors (gold while the group is listed), and how many ask to join.
 pub fn draw_icon(vui: &Vui, r: &mut dyn Raster, icon: Icon) {
-    let [x, y, x1, y1] = icon_rect();
+    use crate::map::mini;
+    let scroll = crate::settings::minimap_scroll();
+    let p = icon_rect(scroll);
+    let [x, y, x1, y1] = mini::corner_inner(p);
     let on = icon.listed || icon.asking > 0;
-    fitted(vui, r, if on { 239 } else { 107 }, [x, y], [x1 - x, y1 - y]);
-    let at = [x + 4, y + 6];
+    vui.fill_rectangle(r, [[x, y], [x1, y1]], if on { [0.34, 0.22, 0.07, 1.0] } else { [0.17, 0.14, 0.11, 1.0] });
+    let (front, behind) = if on { ([1.0, 0.86, 0.42, 1.0], [0.80, 0.60, 0.25, 1.0]) } else { ([0.87, 0.80, 0.68, 1.0], [0.60, 0.52, 0.42, 1.0]) };
+    let at = [x + 1, y + 1];
     for (row, line) in PEOPLE.iter().enumerate() {
         let line = line.as_bytes();
         let mut from = 0;
         for run in line.chunk_by(|a, b| a == b) {
             let to = from + run.len() as i32;
             let c = match run[0] {
-                b'#' => [0.10, 0.09, 0.08, 1.0],
-                b'o' => [1.0, 0.97, 0.88, 1.0],
-                b'd' => [0.72, 0.68, 0.60, 1.0],
+                b'#' => [0.07, 0.05, 0.04, 1.0],
+                b'o' => front,
+                b'd' => behind,
                 _ => {
                     from = to;
                     continue;
@@ -1450,8 +1452,9 @@ pub fn draw_icon(vui: &Vui, r: &mut dyn Raster, icon: Icon) {
             from = to;
         }
     }
+    mini::draw_corner(vui, r, p, scroll);
     if icon.asking > 0 {
-        vui.draw_centered_string_ex(r, &wide(&icon.asking.to_string()), x1 - 2, y - 2, [1.0, 0.85, 0.2, 1.0], 3, true);
+        vui.draw_centered_string_ex(r, &wide(&icon.asking.to_string()), p[2] - 2, p[1], [1.0, 0.85, 0.2, 1.0], 3, true);
     }
 }
 
@@ -1913,8 +1916,15 @@ pub(crate) mod tests {
     /// The people are drawn square to their button.
     #[test]
     fn the_icon_fits_its_button() {
-        let [x, y, x1, y1] = icon_rect();
-        assert!(PEOPLE.iter().all(|l| l.len() == 18) && x + 4 + 18 == x1 - 4 && y + 6 + PEOPLE.len() as i32 <= y1 - 6);
+        for scroll in [true, false] {
+            let (p, map) = (icon_rect(scroll), crate::map::mini::drawn(scroll));
+            let [x, y, x1, y1] = crate::map::mini::corner_inner(p);
+            assert!(PEOPLE.iter().all(|l| l.len() as i32 + 2 == x1 - x) && PEOPLE.len() as i32 + 2 == y1 - y);
+            assert!((p[0], p[3]) == (map[0], map[3]), "flush with the frame's outer corner");
+            let edge = if scroll { crate::map::mini::INSET } else { 11 };
+            let on_map = (p[2] - crate::map::mini::FRAME[0] - edge) * (crate::map::mini::FRAME[3] - edge - p[1]);
+            assert!(on_map * 3 < (p[2] - p[0]) * (p[3] - p[1]), "mostly on the border: {on_map}");
+        }
     }
 
     /// Someone asking: the window opens on them; Yes and No, or ✕ and □, answer at

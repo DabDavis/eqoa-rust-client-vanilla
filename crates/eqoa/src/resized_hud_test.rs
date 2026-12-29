@@ -901,6 +901,14 @@ fn offline_group_finder() {
         assert_eq!(hud.pick([(map[0] + map[2]) / 2., (map[1] + map[3]) / 2.]), Some(crate::hud::Pick::Minimap));
         let corner = (0..60).flat_map(|y| (0..60).map(move |x| [map[0] - 20. + x as f32, map[3] - 40. + y as f32])).filter(|&q| hud.pick(q) == Some(crate::hud::Pick::GroupFinder)).count();
         assert!(corner > 200, "{tag}: the icon can be clicked, {corner}");
+        crate::settings::set_client(crate::settings::ClientOptions { minimap_scroll: false, ..crate::settings::client() });
+        shot(&mut p, "icon-plain-frame");
+        crate::settings::set_client(crate::settings::ClientOptions { minimap_scroll: true, finder_button: false, ..crate::settings::client() });
+        shot(&mut p, "icon-hidden");
+        let hud = &p.hud.as_ref().unwrap().2;
+        let map = rect(Piece::Minimap);
+        assert!((0..60).flat_map(|y| (0..60).map(move |x| [map[0] - 20. + x as f32, map[3] - 40. + y as f32])).all(|q| hud.pick(q) != Some(crate::hud::Pick::GroupFinder)), "{tag}: hidden, no click");
+        crate::settings::set_client(crate::settings::ClientOptions { finder_button: true, ..crate::settings::client() });
         p.open_group_finder();
         shot(&mut p, "asking");
         p.group_finder_data(&standing(&Standing { asking: Vec::new(), ..mine.clone() }));

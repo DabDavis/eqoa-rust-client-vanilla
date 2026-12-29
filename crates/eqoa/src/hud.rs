@@ -947,7 +947,7 @@ impl Hud {
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
             if let Some(icon) = s.finder {
                 crate::groupfinder::draw_icon(vui, ui, icon);
-                self.note(ui, crate::groupfinder::icon_rect(), Pick::GroupFinder);
+                self.note(ui, crate::groupfinder::icon_rect(crate::settings::minimap_scroll()), Pick::GroupFinder);
             }
             crate::hudlayout::end(ui.ui, m);
             // The tooltip has a variable size and an automatic starting
