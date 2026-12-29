@@ -192,23 +192,32 @@ pub fn dress(lib: &esf::Library, body: u32, model: &mut esf::Model, look: &Look)
     if look.body != body {
         return false;
     }
+    // the art the body is drawn in: Frontiers', or the 2002 disc's (F9), whose
+    // bodies are others, their entries laid out otherwise
+    let art = lib.view_for(body as i32);
     // a skin shade only on the body's own skin: the first layers the body is
-    // built with, and a face (`skin_layer`); never in the 2002 art, whose
-    // bodies lay their entries out otherwise
-    let built: Option<std::collections::HashMap<(i32, i32), [u8; 4]>> = skin_shades(&look.parts).then(|| {
-        if lib.view_for(body as i32) == esf::Era::Y2002 {
-            return Default::default();
-        }
-        lib.lookup(body as i32).and_then(|r| lib.build_model(r)).map(|m| m.batches.iter().filter_map(|b| b.layers.first().map(|l| ((b.material, l.texture), l.color))).collect()).unwrap_or_default()
-    });
+    // built with, and a face (`skin_layer`)
+    let built: Option<std::collections::HashMap<(i32, i32), [u8; 4]>> = skin_shades(&look.parts)
+        .then(|| lib.lookup(body as i32).and_then(|r| lib.build_model(r)).map(|m| m.batches.iter().filter_map(|b| b.layers.first().map(|l| ((b.material, l.texture), l.color))).collect()).unwrap_or_default());
     // the skin its limbs are drawn in, and the colour they are drawn through:
     // what a shade moves all of it from, the face too, so the neck meets the
     // chest in the shade as it does on the disc (`render::skinart`)
-    let limbs = built.as_ref().and_then(|b| b.iter().find_map(|(&(_, t), &c)| render::skinart::limbs(t as u32).map(|s| (s, c))));
-    // a barbarian's tattoo, never in the 2002 art either (its faces are
-    // others'): the parts without it there
-    let parts: Vec<(Kind, u32, Part)> = if lib.view_for(body as i32) == esf::Era::Y2002 {
-        look.parts.iter().filter(|(k, v, _)| !(*k == Kind::Colour && v >> 24 == render::recolor::TATTOO)).cloned().collect()
+    let limbs = built.as_ref().and_then(|b| b.iter().find_map(|(&(_, t), &c)| render::skinart::limbs(art, t as u32).map(|s| (s, c))));
+    let parts: Vec<(Kind, u32, Part)> = if art == esf::Era::Y2002 {
+        // the server names the skin's entries on Frontiers' bodies: on the
+        // 2002 disc's, its own that hold a skin or a face (a face alone took
+        // the shade there, or nothing: Live petition 8110). A barbarian's
+        // tattoo never in the 2002 art (its faces are others'): the parts
+        // without it there
+        let skin = built.as_ref().map(|b| skin_entries(art, b)).unwrap_or_default();
+        look.parts
+            .iter()
+            .filter(|(k, v, _)| !(*k == Kind::Colour && v >> 24 == render::recolor::TATTOO))
+            .map(|(k, v, p)| match *k == Kind::Colour && v >> 24 == render::recolor::SKIN && !skin.is_empty() {
+                true => (*k, *v, Part { entries: skin.clone(), rects: Vec::new() }),
+                false => (*k, *v, p.clone()),
+            })
+            .collect()
     } else {
         look.parts.clone()
     };
@@ -217,10 +226,19 @@ pub fn dress(lib: &esf::Library, body: u32, model: &mut esf::Model, look: &Look)
     apply_with(lib, model, &parts, &|entry, texture| {
         let root = render::recolor::root_of(texture) as u32;
         if vi::cust::is_face(root) {
-            return Some(render::skinart::face(root).or(limbs.map(|(s, c)| s.through(c))));
+            return Some(render::skinart::face(art, root).or(limbs.map(|(s, c)| s.through(c))));
         }
         built.as_ref().is_some_and(|b| b.contains_key(&(entry, texture))).then(|| limbs.map(|(s, _)| s))
     })
+}
+
+/// The palette entries of a body (`built`: each entry and first texture it is
+/// built with) that are its skin in `art`: its limbs' and its face's.
+fn skin_entries(art: esf::Era, built: &std::collections::HashMap<(i32, i32), [u8; 4]>) -> Vec<u8> {
+    let mut e: Vec<u8> = built.keys().filter(|(_, t)| render::skinart::limbs(art, *t as u32).is_some() || vi::cust::is_face(*t as u32)).filter_map(|(m, _)| u8::try_from(*m).ok()).collect();
+    e.sort_unstable();
+    e.dedup();
+    e
 }
 
 /// Whether any of `parts` is a skin shade (`render::recolor::SKIN`).
@@ -668,6 +686,25 @@ pub(crate) mod tests {
         Some(lib)
     }
 
+    /// [`disc_lib`] with the 2002 disc's copies of its files standing in, drawn
+    /// in that art (F9): `$EQOA_2002_ISO`, else the USA disc among the other
+    /// disc builds.
+    fn disc_lib_2002() -> Option<esf::Library> {
+        let mut lib = disc_lib()?;
+        let y2002 = std::env::var_os("EQOA_2002_ISO").map(std::path::PathBuf::from).or_else(|| {
+            let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../decomp-builds/discs/eqoa-usa");
+            std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("iso")))
+        })?;
+        let mut d = iso::Iso::open(y2002).ok()?;
+        for f in 0..lib.files.len() {
+            if let Ok(bytes) = d.read(&lib.files[f].0.clone()) {
+                lib.stand_in(f, esf::Container::open(bytes).ok()?);
+            }
+        }
+        lib.set_view(esf::Era::Y2002);
+        Some(lib)
+    }
+
     /// On the disc: the fungusman's body in every row's first step is the body
     /// as built, batch for batch (no part takes anything); its cap in a colour
     /// recolours only the cap's triangles (split off the fungus's own entry,
@@ -868,6 +905,63 @@ pub(crate) mod tests {
         o
     }
 
+    /// How far apart (the widest of red, green and blue, 0..255) a body's neck
+    /// and its chest are drawn: the means of what its face, option `face`, and
+    /// its limbs draw at the vertices the two share, in shade `r` (0: as the
+    /// disc paints them; `own`: each texture moved from its own middle).
+    /// `entries` are its skin's palette entries, `at` its face's.
+    fn neck(lib: &esf::Library, id: u32, entries: &[u8], at: i32, face: usize, r: u32, own: bool) -> i32 {
+        let &(_, named, _, first) = BODIES.iter().find(|b| b.0 == id).unwrap();
+        let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+        for b in m.batches.iter_mut().filter(|b| b.material == at) {
+            b.layers[0].texture = vi::cust::faces_beside(first).unwrap()[face] as i32;
+        }
+        if own {
+            for b in m.batches.iter_mut().filter(|b| entries.contains(&(b.material as u8))) {
+                b.layers[0].texture = render::recolor::recolored(b.layers[0].texture, r, |id| lib.lookup(id).is_some());
+                b.layers[0].color = [255; 4];
+            }
+        } else if r != 0 {
+            // the entries as the server names them, Frontiers' body's
+            assert!(dress(lib, id, &mut m, &Look { body: id, parts: vec![(Kind::Colour, r, Part { entries: named.to_vec(), rects: vec![] })] }));
+        }
+        let vertices = |b: &esf::Batch| b.indices.iter().copied().collect::<std::collections::BTreeSet<u32>>();
+        let f = m.batches.iter().find(|b| b.material == at).unwrap();
+        let (fi, fv) = (picture(lib, f.layers[0].texture), vertices(f));
+        let (mut face, mut limb, mut n) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+        for b in m.batches.iter().filter(|b| entries.contains(&(b.material as u8)) && b.material != at) {
+            let shared: Vec<(u32, u32)> = {
+                let bv = vertices(b);
+                fv.iter().flat_map(|&p| bv.iter().map(move |&q| (p, q))).filter(|&(p, q)| (0..3).all(|k| (m.pos[p as usize][k] - m.pos[q as usize][k]).abs() < 0.004)).collect()
+            };
+            if shared.is_empty() {
+                continue;
+            }
+            let li = picture(lib, b.layers[0].texture);
+            for (p, q) in shared {
+                let x = drawn(&fi, f.layers[0].apply_uv(m.uv[p as usize]), f.layers[0].color);
+                let y = drawn(&li, b.layers[0].apply_uv(m.uv[q as usize]), b.layers[0].color);
+                for k in 0..3 {
+                    face[k] += x[k];
+                    limb[k] += y[k];
+                }
+                n += 1.0;
+            }
+        }
+        assert!(n > 10.0, "{id:08X}: its neck");
+        (0..3).map(|k| ((face[k] - limb[k]) / n).abs().round() as i32).max().unwrap()
+    }
+
+    /// A body's skin in the art drawn: its palette entries, and its face's.
+    fn skin_of(lib: &esf::Library, id: u32) -> (Vec<u8>, i32) {
+        let m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+        let built = m.batches.iter().filter_map(|b| b.layers.first().map(|l| ((b.material, l.texture), l.color))).collect();
+        (skin_entries(lib.view_for(id as i32), &built), m.batches.iter().find(|b| vi::cust::is_face(b.layers[0].texture as u32)).map_or(-1, |b| b.material))
+    }
+
+    const PORCELAIN: u32 = 0x0310_66CC;
+    const EBONY: u32 = 0x0312_4D24;
+
     /// In every shade the neck meets the chest as it does on the disc: on every
     /// one of the game's bodies, in each of its four faces, the vertices the
     /// face and the limbs share are drawn in colours no farther apart in the
@@ -881,61 +975,76 @@ pub(crate) mod tests {
             eprintln!("SKIP: no run/eqoa.iso");
             return;
         };
-        let apart = |body: usize, face: usize, r: u32, own: bool| -> i32 {
-            let (id, entries, at, first) = BODIES[body];
-            let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
-            for b in m.batches.iter_mut().filter(|b| b.material == at) {
-                b.layers[0].texture = vi::cust::faces_beside(first).unwrap()[face] as i32;
-            }
-            if own {
-                for b in m.batches.iter_mut().filter(|b| entries.contains(&(b.material as u8))) {
-                    b.layers[0].texture = render::recolor::recolored(b.layers[0].texture, r, |id| lib.lookup(id).is_some());
-                    b.layers[0].color = [255; 4];
-                }
-            } else if r != 0 {
-                assert!(dress(&lib, id, &mut m, &Look { body: id, parts: vec![(Kind::Colour, r, Part { entries: entries.to_vec(), rects: vec![] })] }));
-            }
-            let vertices = |b: &esf::Batch| b.indices.iter().copied().collect::<std::collections::BTreeSet<u32>>();
-            let f = m.batches.iter().find(|b| b.material == at).unwrap();
-            let (fi, fv) = (picture(&lib, f.layers[0].texture), vertices(f));
-            let (mut face, mut limb, mut n) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
-            for b in m.batches.iter().filter(|b| entries.contains(&(b.material as u8)) && b.material != at) {
-                let shared: Vec<(u32, u32)> = {
-                    let bv = vertices(b);
-                    fv.iter().flat_map(|&p| bv.iter().map(move |&q| (p, q))).filter(|&(p, q)| (0..3).all(|k| (m.pos[p as usize][k] - m.pos[q as usize][k]).abs() < 0.004)).collect()
-                };
-                if shared.is_empty() {
-                    continue;
-                }
-                let li = picture(&lib, b.layers[0].texture);
-                for (p, q) in shared {
-                    let x = drawn(&fi, f.layers[0].apply_uv(m.uv[p as usize]), f.layers[0].color);
-                    let y = drawn(&li, b.layers[0].apply_uv(m.uv[q as usize]), b.layers[0].color);
-                    for k in 0..3 {
-                        face[k] += x[k];
-                        limb[k] += y[k];
-                    }
-                    n += 1.0;
-                }
-            }
-            assert!(n > 10.0, "{id:08X}: its neck");
-            (0..3).map(|k| ((face[k] - limb[k]) / n).abs().round() as i32).max().unwrap()
-        };
-        const PORCELAIN: u32 = 0x0310_66CC;
-        const EBONY: u32 = 0x0312_4D24;
-        for body in 0..BODIES.len() {
+        for (id, entries, at, _) in BODIES {
             for face in 0..4 {
                 for r in [PORCELAIN, EBONY] {
-                    let d = apart(body, face, r, false);
-                    assert!(d <= 13, "{:08X} face {face} in {r:#x}: {d} apart", BODIES[body].0);
+                    let d = neck(&lib, id, entries, at, face, r, false);
+                    assert!(d <= 13, "{id:08X} face {face} in {r:#x}: {d} apart");
                 }
             }
         }
-        assert!(apart(2, 0, 0, false) <= 5, "an elf's on the disc");
-        assert!(apart(2, 0, PORCELAIN, true) > 35, "the control: each from its own middle");
+        let (elf, entries, at, _) = BODIES[2];
+        assert!(neck(&lib, elf, entries, at, 0, 0, false) <= 5, "an elf's on the disc");
+        assert!(neck(&lib, elf, entries, at, 0, PORCELAIN, true) > 35, "the control: each from its own middle");
     }
 
-    /// The skins `render::skinart` moves the races from are the disc's: each
+    /// So in the 2002 disc's art (F9), whose bodies are others: a shade is on
+    /// all of a body's skin there, its face and its limbs alike, though the
+    /// server names the entries of Frontiers' body, and on nothing else (its
+    /// clothes, boots and hair); and the neck meets the chest. A dark elf, a
+    /// dwarf and an elf took no shade there, and a barbarian's, an erudite's
+    /// and an ogre's face alone did (Live petition 8110, "certain races are not
+    /// affected at all"). The controls: Natural changes nothing, and Frontiers'
+    /// bodies in the same library keep the entries they had. Needs
+    /// `run/eqoa.iso` and the 2002 disc.
+    #[test]
+    fn a_shade_is_on_the_2002_discs_bodies_too() {
+        let Some(lib) = disc_lib_2002() else {
+            eprintln!("SKIP: no run/eqoa.iso or no 2002 disc (set EQOA_2002_ISO)");
+            return;
+        };
+        for (id, named, _, _) in BODIES {
+            assert_eq!(lib.view_for(id as i32), esf::Era::Y2002, "{id:08X}: another body there");
+            let (entries, at) = skin_of(&lib, id);
+            assert!((5..=6).contains(&entries.len()) && entries.contains(&(at as u8)), "{id:08X}: {entries:?}, its face {at}");
+            let plain = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            let shade = |r: u32| {
+                let mut m = plain.clone();
+                let changed = dress(&lib, id, &mut m, &Look { body: id, parts: vec![(Kind::Colour, r, Part { entries: named.to_vec(), rects: vec![] })] });
+                (changed, m)
+            };
+            let (changed, dark) = shade(EBONY);
+            assert!(changed, "{id:08X}");
+            for (a, b) in plain.batches.iter().zip(&dark.batches) {
+                let skin = entries.contains(&(a.material as u8));
+                assert_eq!(render::recolor::source_of(b.layers[0].texture).map(|(s, _)| s), skin.then_some(a.layers[0].texture), "{id:08X} entry {}", a.material);
+                assert!(a.layers.iter().zip(&b.layers).skip(1).all(|(x, y)| x.texture == y.texture), "{id:08X} entry {}: its clothes", a.material);
+            }
+            assert!(!shade(0).0, "the control: Natural");
+            for face in 0..4 {
+                for r in [PORCELAIN, EBONY] {
+                    let d = neck(&lib, id, &entries, at, face, r, false);
+                    assert!(d <= 13, "{id:08X} face {face} in {r:#x}: {d} apart");
+                }
+            }
+            lib.with_view(esf::Era::Frontiers, || {
+                let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+                assert!(dress(&lib, id, &mut m, &Look { body: id, parts: vec![(Kind::Colour, EBONY, Part { entries: named.to_vec(), rects: vec![] })] }));
+                assert!(m.batches.iter().all(|b| render::recolor::source_of(b.layers[0].texture).is_none() || named.contains(&(b.material as u8))), "the control: {id:08X} in Frontiers' art");
+            });
+        }
+        // a bare hand is skin; gloves on it are not (one layer there: an
+        // armour's texture replaces the skin's), nor boots on bare feet
+        let elf = 0xD8D5_6FF8u32;
+        let mut m = lib.build_model(lib.lookup(elf as i32).unwrap()).unwrap();
+        let gloves = 0x3857_E856;
+        m.batches.iter_mut().filter(|b| [6, 7].contains(&b.material)).for_each(|b| b.layers[0].texture = gloves);
+        assert!(dress(&lib, elf, &mut m, &Look { body: elf, parts: vec![(Kind::Colour, EBONY, Part { entries: vec![0], rects: vec![] })] }));
+        assert!(m.batches.iter().filter(|b| [6, 7].contains(&b.material)).all(|b| b.layers[0].texture == gloves), "gloves and boots kept");
+        assert!(render::recolor::source_of(m.batches.iter().find(|b| b.material == 4).unwrap().layers[0].texture).is_some(), "the chest shaded");
+    }
+
+    /// The skins `render::skinart` moves the races from are the discs': each
     /// limb set's torso as `SkinRef::of` reads it, every limb entry of the ten
     /// races' bodies one of a set's, and every face listed a race's.
     #[test]
@@ -953,12 +1062,23 @@ pub(crate) mod tests {
         for (id, entries, at, first) in BODIES {
             let m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
             for b in m.batches.iter().filter(|b| entries.contains(&(b.material as u8)) && b.material != at) {
-                assert!(render::skinart::limbs(b.layers[0].texture as u32).is_some(), "{id:08X} entry {}: {:08X}", b.material, b.layers[0].texture);
+                assert!(render::skinart::limbs(esf::Era::Frontiers, b.layers[0].texture as u32).is_some(), "{id:08X} entry {}: {:08X}", b.material, b.layers[0].texture);
             }
             assert!(vi::cust::is_face(first));
         }
-        for (faces, _) in render::skinart::FACES {
+        for (faces, _) in render::skinart::FACES.iter().chain(render::skinart::FACES_2002) {
             assert!(faces.iter().all(|&f| vi::cust::is_face(f)));
+        }
+        // the 2002 disc's, where there is one
+        let Some(lib) = disc_lib_2002() else {
+            eprintln!("SKIP: no 2002 disc (set EQOA_2002_ISO)");
+            return;
+        };
+        for (set, skin) in render::skinart::LIMBS_2002 {
+            let got = render::recolor::SkinRef::of(&picture(&lib, set[0] as i32).rgba);
+            for (a, b) in [(got.hue, skin.hue), (got.sat, skin.sat), (got.light, skin.light), (got.chroma, skin.chroma)] {
+                assert!((a - b).abs() < 0.001, "{:08X}: {got:?} {skin:?}", set[0]);
+            }
         }
     }
 

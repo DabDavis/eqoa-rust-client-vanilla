@@ -167,6 +167,13 @@ fn pack_line(options: &crate::settings::ClientOptions) -> String {
     format!("texture pack: on, precache {precache}, compression {compression}{dump}, {}/{} MiB GPU, {} evicted", memory.used >> 20, memory.budget >> 20, memory.evicted)
 }
 
+/// The 2002 disc's art, where it is the art drawn (F9): its bodies are others,
+/// so what a player sees of one is not what Frontiers' shows (Live petition
+/// 8110). None in Frontiers' art, which most play in.
+fn art_line(art: esf::Era) -> Option<String> {
+    (art == esf::Era::Y2002).then(|| "art: the 2002 disc's (F9)".to_owned())
+}
+
 /// What the player has the graphics card at, for a freeze's report: the
 /// preset their rows are, ray tracing, the texture pack, and how many of the
 /// game's windows share the card.
@@ -197,6 +204,7 @@ pub fn compose(play: &[(&str, String)]) -> String {
     }
     #[cfg(not(target_arch = "wasm32"))]
     lines.push(pack_line(&crate::settings::client()));
+    lines.extend(art_line(crate::era::current()));
     // the controllers and how each is read (its layout, where its d-pad
     // comes from): what a player's controller sends
     let pads = crate::input::note();
@@ -288,6 +296,14 @@ mod tests {
             m.frequency = 4;
         }
         assert_eq!(controls_line(&b).unwrap().chars().count(), 300);
+    }
+
+    // The 2002 disc's art is said where it is drawn; Frontiers' is not.
+    #[test]
+    fn a_note_says_the_2002_art() {
+        assert_eq!(art_line(esf::Era::Y2002).as_deref(), Some("art: the 2002 disc's (F9)"));
+        assert_eq!(art_line(esf::Era::Frontiers), None, "the control");
+        assert!(!compose(&[]).contains("art: "), "a test plays in Frontiers' art");
     }
 
     // The stalls' line: the last ones, newest first, or none said so.
