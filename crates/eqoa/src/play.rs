@@ -10104,7 +10104,7 @@ impl Play {
             jumps: self.session.jumps,
             stood_sent: self.stood_sent && self.arrival.is_empty(),
             // a frame of the game's: the walker's (`frame_with`)
-            step: true,
+            frames: 1.0,
         }
     }
 

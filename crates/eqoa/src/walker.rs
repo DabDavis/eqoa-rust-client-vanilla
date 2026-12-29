@@ -222,7 +222,7 @@ const JUMP_WAIT_MS: i64 = 250;
 
 /// The console's frame: two fields of NTSC video (59.94 Hz), 33.37 ms. The
 /// walk keeps only these, at any display rate (`Kept`).
-const CONSOLE_FRAME_MS: f64 = 2.0 * 1001.0 / 60.0;
+pub(crate) const CONSOLE_FRAME_MS: f64 = 2.0 * 1001.0 / 60.0;
 
 /// The game's clock, which the walk steps by (`VIScene::GetTime`: `Tick`
 /// journals `VITimer::GetTime()` and sets the scene's time to it): SUPPORT's
@@ -249,7 +249,7 @@ const VITIMER_IRQ_PER_MS: f64 = 0.49152;
 /// wall clock, whose game clock runs 1.7% slower than milliseconds (east on
 /// Tunaria's open ground a run 8.62 a second where it was 8.81, a walk 2.88
 /// where it was 2.91).
-fn console_step(n: i64) -> i64 {
+pub(crate) fn console_step(n: i64) -> i64 {
     let count = |n: i64| ((n as f64 * CONSOLE_FRAME_MS * VITIMER_IRQ_PER_MS) as i64) * 2;
     count(n) - count(n - 1)
 }
@@ -661,10 +661,11 @@ impl Walker {
     /// `c`: `UpdateGame`'s run speed, `UpdateControls`, then the clock moved
     /// to `now_ms` and `Process`. What `UpdateControls` changed of the client
     /// comes back (autorun, the follow). `game_frame`: one of the game's
-    /// frames (`frames.rs`). Everything here steps by the clock but the
-    /// camera shake (`VICameraEffect::Apply` takes the next of its samples a
-    /// call) and the manual camera's look (`UpdateControls`, a step a frame),
-    /// which move on only then: between them the eye is shaken by the sample
+    /// frames (`frames.rs`). Everything here steps by the clock (the manual
+    /// camera's look, `UpdateControls`' step a frame, by how many of the
+    /// console's frames went by: `Client::frames`) but the camera shake
+    /// (`VICameraEffect::Apply` takes the next of its samples a call), which
+    /// moves on only then: between them the eye is shaken by the sample
     /// the last of the game's frames took. The camera's `Process` goes
     /// through `reach` (the follow orbit's way back out). The walk keeps the
     /// console's frames (`Kept`): `UpdateControls` reads it as the last of
@@ -692,8 +693,9 @@ impl Walker {
             self.cam.walk.walk_speed = walk;
             self.cam.walk.init_intermediate();
         }
-        let c = crate::controls::Client { step: game_frame, ..*c };
-        let dt_s = (now_ms - self.scene.time).clamp(0, 100) as f32 / 1000.0;
+        let dt_ms = (now_ms - self.scene.time).clamp(0, 100);
+        let dt_s = dt_ms as f32 / 1000.0;
+        let c = crate::controls::Client { frames: (dt_ms as f64 / CONSOLE_FRAME_MS) as f32, ..*c };
         self.frame_s = dt_s;
         if self.flying {
             self.fly_pitch(c.walk_view.map(|v| v.tilt));

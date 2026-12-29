@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Smooth looking with R1 held, and a smooth character select
+
+- **Fixed: with R1 (or L1) held, the right stick turns your view at your display's full frame rate** instead of 30 times a
+  second. It turns just as fast as before.
+- **Fixed: character select and creation move at your display's frame rate too**: the camera going round your character, its
+  movements and the fires.
+
 ## 2026-12-28 · Running straight on a controller
 
 - **Fixed: a controller no longer pulls your run to one side** when your thumb leans a little off straight up. The stick now

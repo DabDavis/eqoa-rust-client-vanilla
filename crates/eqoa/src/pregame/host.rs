@@ -329,6 +329,10 @@ impl Host {
                 ui.again();
             }
             self.pre.update(now);
+            // the 3D behind the windows moves on at the display's rate
+            if self.world.is_none() {
+                self.pre.between(now, &crate::play::Gpu { renderer: &mut *renderer, device, queue });
+            }
         }
         // CLIENT's loading screen's gears, turning by the clock
         if self.loading_screen() {
