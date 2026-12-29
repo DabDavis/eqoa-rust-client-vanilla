@@ -43,6 +43,47 @@ pub mod key {
 /// as the d-pad's move does (sound 11).
 pub const MOVED: i32 = 0;
 
+/// The mouse over a window whose keys and pad move a selection of their own
+/// (the bank's and the pack's grids): the cell under it is the one described,
+/// until a key is pressed, and from then the selection again, until the mouse
+/// moves. Its pointer lay where it was and its item's text stayed while a
+/// controller went from cell to cell (Live petition 7988). A move of less than
+/// `REST` frame points is none: a mouse on a desk that shakes, and the moves a
+/// system sends of a pointer that stands.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Over {
+    at: Option<[f32; 2]>,
+    /// where it stood as a key was pressed
+    rest: Option<[f32; 2]>,
+}
+
+/// How far (frame points) the mouse has to go to have the window again.
+const REST: f32 = 3.0;
+
+impl Over {
+    /// The pointer over the window, or gone.
+    pub fn moved(&mut self, p: Option<[f32; 2]>) {
+        let Some(p) = p else {
+            *self = Over::default();
+            return;
+        };
+        if self.rest.is_some_and(|r| (r[0] - p[0]).abs() < REST && (r[1] - p[1]).abs() < REST) {
+            return;
+        }
+        *self = Over { at: Some(p), rest: None };
+    }
+
+    /// A key pressed: the selection's, until the mouse moves.
+    pub fn key(&mut self) {
+        self.rest = self.at.take().or(self.rest);
+    }
+
+    /// Where it is, if it has the window.
+    pub fn at(&self) -> Option<[f32; 2]> {
+        self.at
+    }
+}
+
 /// The keys that step a selection from `from` to `to`: `less` or `more`,
 /// once a step (a tab, a page).
 pub fn steps(from: i32, to: i32, less: i32, more: i32) -> Vec<i32> {
@@ -397,6 +438,32 @@ mod tests {
         assert_eq!(h.at([10.0, 10.0]), Some(1));
         assert_eq!(h.at([140.0, 10.0]), None);
         assert_eq!(h.at([100.0, 100.0]), Some(2), "x1 and y1 are outside the first");
+    }
+
+    /// Live petition 7988: a key takes the window from a mouse that lies over
+    /// it, and only a move of some way gives it back; the control: with no key
+    /// pressed every move is the mouse's.
+    #[test]
+    fn a_key_takes_the_window_from_a_mouse_at_rest() {
+        let mut o = Over::default();
+        o.moved(Some([100.0, 80.0]));
+        o.moved(Some([100.5, 80.0]));
+        assert_eq!(o.at(), Some([100.5, 80.0]), "the control");
+        o.key();
+        assert_eq!(o.at(), None, "the selection's");
+        o.moved(Some([100.5, 80.0]));
+        o.moved(Some([102.0, 78.0]));
+        assert_eq!(o.at(), None, "it stands, as near as a desk lets it");
+        o.key();
+        o.moved(Some([101.0, 80.0]));
+        assert_eq!(o.at(), None, "a second key: still from where it stood");
+        o.moved(Some([100.5, 84.0]));
+        assert_eq!(o.at(), Some([100.5, 84.0]), "moved: the mouse's again");
+        o.key();
+        o.moved(None);
+        assert_eq!(o.at(), None, "gone from the window");
+        o.moved(Some([100.5, 84.0]));
+        assert_eq!(o.at(), Some([100.5, 84.0]), "and back: a move");
     }
 
     #[test]

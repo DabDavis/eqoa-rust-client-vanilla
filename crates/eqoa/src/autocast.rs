@@ -256,9 +256,12 @@ fn glamour(a: &Ability) -> bool {
 
 /// Whether the words name a size change ("Grow", "growth"), which is no
 /// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
-/// the kerran's Claw, "the harder as it grows", could not be made auto).
+/// the kerran's Claw, "the harder as it grows", could not be made auto), nor
+/// a change "growing with your level" (Live petition 8049: the cleric's
+/// Divine Wisdom and Minor Blessing; the Endures, Shadow Tunic), nor a growl
+/// (Growl of Battle).
 fn grows_size(s: &str) -> bool {
-    s.match_indices("grow").any(|(i, _)| !s[i + 4..].starts_with('s'))
+    s.match_indices("grow").any(|(i, _)| !["s", "l", "ing with"].iter().any(|w| s[i + 4..].starts_with(w)))
 }
 
 /// What a self-cast Alchemist recipe puts in the pack. The book gives us
@@ -1549,6 +1552,17 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Claw", claw, 1)), Some(Kind::Attack));
         assert_eq!(guess(&ab(1, 0, "Grow", "Increases the target's size", 1)), None);
         assert_eq!(guess(&ab(1, 0, "Shaman's Growth", "Makes the target larger", 1)), None);
+        // Live petition 8049: a buff "growing with your level" changes no size
+        for (name, desc, scope) in [
+            ("Divine Wisdom", "Raises your WIS, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Minor Blessing", "Raises your CHA, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Shadow Tunic", "Raises your AC and maximum HP by 15 each, growing with your level to 75 at level 60. Lasts 5 min.", 0),
+            ("Endure Fire", "Raises the target's fire resistance by 25, growing with your level to 40 at level 60, plus 5% of your AGI. Lasts 30 min.", 1),
+            ("Growl of Battle", "Your steady growl can be heard over the sounds of battle encouraging your companions to fight with more fervor.", 2),
+        ] {
+            assert_eq!(guess(&ab(1, 0, name, desc, scope)), Some(Kind::Buff), "{name}");
+        }
+        assert_eq!(guess(&ab(1, 0, "Giant's Blood", "Sends the target growing to twice its size", 1)), None);
     }
 
     #[test]
