@@ -525,6 +525,10 @@ struct Waiter {
     texkey: u64,
     want: usize,
     model: bool,
+    /// The first levels it is wanted without (`render::detail`).
+    skip: u32,
+    /// What its levels are put through first (a dye's, a tint's).
+    recipe: Option<render::detail::Recipe>,
 }
 
 /// Where a picture of the 2D layer's finds its file once read (`Wanted`).
@@ -680,7 +684,16 @@ impl Shared {
         }
         self.ready.lock().unwrap_or_else(|e| e.into_inner()).extend(ready);
         for w in waiters.iter().filter(|w| w.model) {
-            self.send_model(w.texkey, p.slice(w.want, self.want.max_side));
+            let p = p.slice(w.want, self.want.max_side).map(|p| match &w.recipe {
+                Some(recipe) => {
+                    let t = web_time::Instant::now();
+                    let made = texcache::packed_rgba(recipe(texcache::images(&p)));
+                    self.busy_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    made
+                }
+                None => p,
+            });
+            self.send_model(w.texkey, p.map(|p| if w.skip > 0 { p.without(w.skip) } else { p }));
         }
     }
 
@@ -1013,7 +1026,7 @@ impl Pack {
                 return None;
             }
         }
-        self.shared.ask_drawn(&mut l, &path, Waiter { texkey, want, model: false });
+        self.shared.ask_drawn(&mut l, &path, Waiter { texkey, want, model: false, skip: 0, recipe: None });
         Some(size)
     }
 
@@ -1050,10 +1063,14 @@ impl Pack {
     /// after anything a frame asks for: so that they are ready, or nearly,
     /// when the zone is first drawn. How many were queued.
     pub fn prefetch(&self, c: &esf::Container, era: esf::Era) -> usize {
+        self.prefetch_of(&c.data, &c.surfaces, era)
+    }
+
+    fn prefetch_of(&self, data: &[u8], surfaces: &[esf::Surface], era: esf::Era) -> usize {
         if self.blocking || self.packs.is_none() {
             return 0;
         }
-        let paths: Vec<Arc<Path>> = c.surfaces.iter().filter_map(|s| self.stand_in(&c.data, s, era)).map(|(p, _)| p).collect();
+        let paths: Vec<Arc<Path>> = surfaces.iter().filter_map(|s| self.stand_in(data, s, era)).map(|(p, _)| p).collect();
         let mut loads = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
         paths.iter().filter(|p| self.shared.queue(&mut loads, p, Prio::Zone)).count()
     }
@@ -1100,7 +1117,39 @@ impl render::Pack for Pack {
         if loads.failed.contains(&path) {
             return false;
         }
-        self.shared.ask_drawn(&mut loads, &path, Waiter { texkey: key, want: level_count(size, s), model: true });
+        self.shared.ask_drawn(&mut loads, &path, Waiter { texkey: key, want: level_count(size, s), model: true, skip: 0, recipe: None });
+        true
+    }
+
+    fn part_size(&self, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(u32, u32, u32)> {
+        if self.blocking {
+            return None;
+        }
+        let (_, size) = self.stand_in(&c.data, s, era)?;
+        let ((w, h), n) = fitted(size, level_count(size, s), self.shared.want.max_side);
+        Some((w, h, n as u32))
+    }
+
+    fn request_part(&self, key: u64, c: &esf::Container, s: &esf::Surface, era: esf::Era, skip: u32) -> bool {
+        let Some((path, size)) = self.stand_in(&c.data, s, era).filter(|_| !self.blocking) else { return false };
+        if let Some(dumper) = &self.dumper {
+            dumper.dump(&c.data, s, era);
+        }
+        let mut loads = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
+        if loads.failed.contains(&path) {
+            return false;
+        }
+        self.shared.ask_drawn(&mut loads, &path, Waiter { texkey: key, want: level_count(size, s), model: true, skip, recipe: None });
+        true
+    }
+
+    fn request_recoloured(&self, key: u64, c: &esf::Container, s: &esf::Surface, era: esf::Era, skip: u32, recipe: render::detail::Recipe) -> bool {
+        let Some((path, size)) = self.stand_in(&c.data, s, era).filter(|_| !self.blocking) else { return false };
+        let mut loads = self.shared.loads.lock().unwrap_or_else(|e| e.into_inner());
+        if loads.failed.contains(&path) {
+            return false;
+        }
+        self.shared.ask_drawn(&mut loads, &path, Waiter { texkey: key, want: level_count(size, s), model: true, skip, recipe: Some(recipe) });
         true
     }
 
@@ -1305,6 +1354,7 @@ pub fn pack() -> Option<Arc<Pack>> {
 /// set at the first frame after it is read, if the rows still want it;
 /// Dump Textures alone, and both off, at once.
 pub fn sync() {
+    PACE.with(|p| p.set(Some(0.0)));
     let want = rows();
     if want.load {
         share_the_card();
@@ -1368,8 +1418,29 @@ pub fn rebuild_cache() -> usize {
 
 /// A zone just come in (`stream::install`): its surfaces' stand-ins queued
 /// ahead of being drawn (`Pack::prefetch`).
-pub fn prefetch(c: &esf::Container, era: esf::Era) -> usize {
-    pack().map_or(0, |p| p.prefetch(c, era))
+///
+/// Off the frame: a surface's stand-in is found by PCSX2's hash of its every
+/// level, worked out once, and a zone comes with a few hundred of them. Its
+/// bytes are copied for that; the zone is not drawn for a while yet, and one
+/// whose turn comes first is found on the spot as ever. No more than
+/// `LOOKING` zones at a time are looked through so; past them, here.
+pub fn prefetch(c: &esf::Container, era: esf::Era) {
+    const LOOKING: usize = 3;
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    let Some(p) = pack().filter(|p| !p.blocking && p.packs.is_some()) else { return };
+    if NOW.fetch_add(1, Ordering::Relaxed) < LOOKING {
+        let (pack, data, surfaces) = (p.clone(), c.data.clone(), c.surfaces.clone());
+        let looking = std::thread::Builder::new().name("texture pack names".into()).spawn(move || {
+            texcache::lower_priority();
+            pack.prefetch_of(&data, &surfaces, era);
+            NOW.fetch_sub(1, Ordering::Relaxed);
+        });
+        if looking.is_ok() {
+            return;
+        }
+    }
+    NOW.fetch_sub(1, Ordering::Relaxed);
+    p.prefetch(c, era);
 }
 
 /// `pack` set for the renderer and said, and `generation` moved on.
@@ -1430,7 +1501,10 @@ fn picture_of(p: Option<&Pack>, device: &wgpu::Device, queue: &wgpu::Queue, c: &
         if let Some(d) = &p.dumper {
             d.dump(&c.data, s, era);
         }
-        if let Some((f, want)) = p.prepared(&c.data, s, era)
+        // one the frame has no room for is handed out below as one still to be
+        // read would be, its file with it (`ask_picture`)
+        if (p.blocking || pace_room())
+            && let Some((f, want)) = p.prepared(&c.data, s, era)
             && let Some(made) = base_picture(device, queue, &f, want, p.shared.want.max_side)
         {
             if let Some((path, _)) = p.stand_in(&c.data, s, era) {
@@ -1453,6 +1527,30 @@ fn picture_of(p: Option<&Pack>, device: &wgpu::Device, queue: &wgpu::Queue, c: &
 /// The base level of a file made ready, on the card: its blocks as they are
 /// where the card draws them, else decoded.
 fn base_picture(device: &wgpu::Device, queue: &wgpu::Queue, f: &texcache::Prepared, want: usize, max_side: u32) -> Option<Arc<Picture>> {
+    let started = web_time::Instant::now();
+    let made = base_picture_now(device, queue, f, want, max_side);
+    PACE.with(|p| p.set(p.get().map(|spent| spent + started.elapsed().as_secs_f64())));
+    made
+}
+
+/// Seconds of a frame the 2D layers' pictures of a pack take, one at least.
+const PACE_MOST: f64 = 0.002;
+
+thread_local! {
+    /// What this frame's have taken so far (`sync` begins it again); `None`
+    /// where no frame begins one (a shot, a test): as many as are asked for.
+    static PACE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether this frame has room for another of the 2D layers' pictures. The
+/// HUD's and the map's are some 470, all wanted the moment the HUD is made,
+/// and with a pack read by then each went on the card at once: one frame of
+/// 0.6 to 2.2 s, as the world was entered (2026-12-29).
+fn pace_room() -> bool {
+    PACE.with(|p| p.get().is_none_or(|spent| spent < PACE_MOST))
+}
+
+fn base_picture_now(device: &wgpu::Device, queue: &wgpu::Queue, f: &texcache::Prepared, want: usize, max_side: u32) -> Option<Arc<Picture>> {
     let mut p = f.slice(want, max_side)?;
     p.levels.truncate(1);
     if p.format.compressed() && !render::packed::bc_supported(device) {
@@ -1519,6 +1617,9 @@ pub fn ready_picture(device: &wgpu::Device, queue: &wgpu::Queue, w: &Wanted) -> 
         let failed = p.shared.loads.lock().unwrap_or_else(|e| e.into_inner()).failed.contains(&w.path);
         return failed.then_some(None);
     };
+    if !pace_room() {
+        return None;
+    }
     let made = base_picture(device, queue, f, w.want, p.shared.want.max_side);
     if let Some(made) = &made {
         share(on, made);
@@ -2817,7 +2918,7 @@ mod tests {
                 // for the lock
                 let mut l = pack.shared.loads.lock().unwrap();
                 for (texkey, model) in [(21, false), (22, true)] {
-                    pack.shared.ask_drawn(&mut l, &path, Waiter { texkey, want, model });
+                    pack.shared.ask_drawn(&mut l, &path, Waiter { texkey, want, model, skip: 0, recipe: None });
                 }
                 if evicted {
                     assert!(l.ram.remove(&path));
@@ -2866,6 +2967,86 @@ mod tests {
             assert_eq!(pack.stats().compressed, 1);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in asked for by parts (`render::detail`) comes back off the
+    /// frame as its last levels, texel for texel; and a recolour of one (a
+    /// dye over a trim over a tint, a pet's cloth, a mask) made by the
+    /// workers is what `levels` makes of it on the asking thread, every level,
+    /// whatever part of it is asked for. The control: the recolour is not its
+    /// source.
+    #[test]
+    fn parts_and_recolours_made_off_the_frame() {
+        use render::{TextureSource, recolor};
+        let trimmed = render::trimart::TRIMS.iter().find(|t| matches!(t.1, render::trimart::Trim::Gold)).unwrap().0;
+        let mut body = record(64, 64, 3);
+        body[..4].copy_from_slice(&trimmed.to_le_bytes());
+        let mut d = Vec::new();
+        d.extend_from_slice(&0x1000u16.to_le_bytes());
+        d.extend_from_slice(&0i16.to_le_bytes());
+        d.extend_from_slice(&(body.len() as i32).to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&body);
+        let c = esf::Container::parse_records(d);
+        let s = c.surfaces[0].clone();
+        let dir = temp("parts");
+        let n = s.gs(&c.data).unwrap().names()[0].0;
+        let px: Vec<u8> = (0..256u32 * 256).flat_map(|i| [200u8.wrapping_add((i % 40) as u8), 150, (i / 1024) as u8, 0x80]).collect();
+        std::fs::write(dir.join(n.file_name(0)), png_bytes(256, 256, png::ColorType::Rgba, png::BitDepth::Eight, &px)).unwrap();
+        let pack = |blocking| Arc::new(Pack::with(Some([Index::scan(&dir), Index::default()]), None, blocking, Opts { max_side: 2048, ..Opts::default() }, None));
+        let mut lib = esf::Library::new();
+        lib.add("parts", c);
+        let id = trimmed as i32;
+        let of = |source: i32, r: u32| recolor::recolored(source, r, |_| false);
+        let tint = of(id, recolor::MUL << 24 | 0x80_C0F0);
+        let trim = of(tint, recolor::TRIM << 24 | 0x20_40FF);
+        let ids = [tint, trim, of(trim, recolor::DYE << 24 | 0x40_C080), of(id, recolor::SKIN << 24 | 19 << 16 | 107 << 8 | 59), of(id, recolor::TRIM_MASK << 24), of(tint, recolor::CLOTH << 24 | 0x10_2030), of(tint, recolor::BARE << 24 | 0x10_2030)];
+        // what a pack read on the asking thread makes
+        render::set_pack(Some(pack(true)));
+        let tex = render::library_textures(&lib);
+        let want: Vec<Vec<esf::Image>> = std::iter::once(id).chain(ids).map(|i| tex.levels(i)).collect();
+        assert_eq!((want[0].len(), want[0][0].width), (5, 256));
+        assert!(want[1..].iter().filter(|w| w[0].rgba != want[0][0].rgba).count() >= 5, "the control: recoloured");
+        assert!(tex.part_size(id).is_none(), "nothing by parts on the asking thread");
+        // and what the workers do
+        let live = pack(false);
+        render::set_pack(Some(live.clone()));
+        for (i, want) in std::iter::once(id).chain(ids).zip(&want) {
+            assert_eq!(tex.part_size(i), Some((256, 256, 5)));
+            for skip in 0..3u32 {
+                assert!(tex.request_part(i, 77 + u64::from(skip), skip), "{i} without {skip}");
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let (key, got) = loop {
+                    if let Some(m) = render::Pack::take_model(&*live) {
+                        break m;
+                    }
+                    assert!(std::time::Instant::now() < until, "{i} without {skip}: never came");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                };
+                let got = got.expect("made");
+                assert_eq!((key, got.levels.len()), (77 + u64::from(skip), 5 - skip as usize));
+                assert!(got.valid());
+                for (g, w) in texcache::images(&got).iter().zip(&want[skip as usize..]) {
+                    assert!((g.width, g.height) == (w.width, w.height) && g.rgba == w.rgba, "{i} without {skip}, the level {} across", w.width);
+                }
+            }
+        }
+        render::set_pack(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether a frame has room for another of the 2D layers' pictures: until
+    /// what it made took its share; and none held back where no frame begins
+    /// one (a shot).
+    #[test]
+    fn a_frame_makes_pictures_for_its_share() {
+        PACE.with(|p| p.set(None));
+        assert!(pace_room());
+        PACE.with(|p| p.set(Some(0.0)));
+        assert!(pace_room(), "one at least");
+        PACE.with(|p| p.set(Some(PACE_MOST)));
+        assert!(!pace_room(), "the next frame's");
+        PACE.with(|p| p.set(None));
     }
 
     /// With a pack and Dump Textures together, a dump is the game's own

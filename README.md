@@ -1733,7 +1733,18 @@ or a browser (each described where it lives below):
   copy in the system's page cache, one window writes the cache at a time
   (`.writer.lock`), and Texture Pack Memory's Auto, and the memory budget,
   are split between the windows open. The cards' memory itself cannot be
-  shared between programs through wgpu. Its notes: "In memory: 300 of
+  shared between programs through wgpu. Since 2026-12-29 (Jibrish: packs
+  freeze and want a great deal of graphics memory) the zones' textures, the
+  creatures' and what they wear are bound by parts (`render::detail`): the
+  GS picks a texel's level by its depth alone, so a stand-in is kept without
+  the first levels no sample at its distance reads, the finer part loaded
+  ahead of being needed and let go some seconds after its last use; the
+  picture is the whole ones' byte for byte (`render/tests/detail.rs`). A part
+  is made in the pack's own form, never the full-size RGBA8 placeholder,
+  which is left to what draws through `texture_shifted` (the particles, the
+  sky). A recolour of a stand-in (a dye, a tint) is made on the workers
+  (`Pack::request_recoloured`), and a zone's names are looked up on a thread
+  as it arrives. Its notes: "In memory: 300 of
   1024 MB" (or "Precaching", "(full)"), "40 BCn; 812 cached, 10 decoded",
   "Cache: 1840 MB on disk". `EQOA_TEXTURES_LOG=1` says each file made ready.
 - **A merc's inventory and spell windows** on a server that offers them (the
