@@ -126,7 +126,7 @@ pub fn reselected(name: &str, race: i32, sex: i32, body: u32, choices: &[(String
 pub fn colour_all(lib: &esf::Library, model: &mut esf::Model, value: u32) -> bool {
     let Some(change @ Change::Colour(_)) = Change::of(lib, Kind::Colour, value) else { return false };
     for b in &mut model.batches {
-        change.lay(lib, b);
+        change.lay(lib, b, None);
     }
     !model.batches.is_empty()
 }
@@ -195,12 +195,16 @@ pub fn dress(lib: &esf::Library, body: u32, model: &mut esf::Model, look: &Look)
     // a skin shade only on the body's own skin: the first layers the body is
     // built with, and a face (`skin_layer`); never in the 2002 art, whose
     // bodies lay their entries out otherwise
-    let built = skin_shades(&look.parts).then(|| {
+    let built: Option<std::collections::HashMap<(i32, i32), [u8; 4]>> = skin_shades(&look.parts).then(|| {
         if lib.view_for(body as i32) == esf::Era::Y2002 {
-            return std::collections::HashSet::new();
+            return Default::default();
         }
-        lib.lookup(body as i32).and_then(|r| lib.build_model(r)).map(|m| m.batches.iter().filter_map(|b| b.layers.first().map(|l| (b.material, l.texture))).collect()).unwrap_or_default()
+        lib.lookup(body as i32).and_then(|r| lib.build_model(r)).map(|m| m.batches.iter().filter_map(|b| b.layers.first().map(|l| ((b.material, l.texture), l.color))).collect()).unwrap_or_default()
     });
+    // the skin its limbs are drawn in, and the colour they are drawn through:
+    // what a shade moves all of it from, the face too, so the neck meets the
+    // chest in the shade as it does on the disc (`render::skinart`)
+    let limbs = built.as_ref().and_then(|b| b.iter().find_map(|(&(_, t), &c)| render::skinart::limbs(t as u32).map(|s| (s, c))));
     // a barbarian's tattoo, never in the 2002 art either (its faces are
     // others'): the parts without it there
     let parts: Vec<(Kind, u32, Part)> = if lib.view_for(body as i32) == esf::Era::Y2002 {
@@ -211,8 +215,11 @@ pub fn dress(lib: &esf::Library, body: u32, model: &mut esf::Model, look: &Look)
     // a face a tattoo was laid on is still a face (the skin's shade goes over
     // the tattoo)
     apply_with(lib, model, &parts, &|entry, texture| {
-        let root = render::recolor::root_of(texture);
-        vi::cust::is_face(root as u32) || built.as_ref().is_some_and(|b| b.contains(&(entry, texture)))
+        let root = render::recolor::root_of(texture) as u32;
+        if vi::cust::is_face(root) {
+            return Some(render::skinart::face(root).or(limbs.map(|(s, c)| s.through(c))));
+        }
+        built.as_ref().is_some_and(|b| b.contains_key(&(entry, texture))).then(|| limbs.map(|(s, _)| s))
     })
 }
 
@@ -253,14 +260,20 @@ pub fn body_of_steps(rows: &[Row], sex: i32, steps: &[usize]) -> Option<u32> {
 /// into a batch of their own, the same palette entry's. Whether anything
 /// changed.
 pub fn apply(lib: &esf::Library, model: &mut esf::Model, parts: &[(Kind, u32, Part)]) -> bool {
-    apply_with(lib, model, parts, &|_, _| true)
+    apply_with(lib, model, parts, &|_, _| Some(None))
 }
+
+/// The skin a layer's shade moves its texels from, by the layer's palette entry
+/// and texture: none for a layer that is not skin, `Some(None)` for the
+/// texture's own.
+type SkinLayer<'a> = dyn Fn(i32, i32) -> Option<Option<render::recolor::SkinRef>> + 'a;
 
 /// [`apply`], a skin shade (and a tattoo) laid only on a batch's first layer
 /// whose (palette entry, texture) `skin_layer` takes: the game race's own skin, never an
 /// armour's or a robe's texture laid over it (on a body's single-layer limbs
-/// and feet `SetArmorSlot` swaps the skin's own texture).
-fn apply_with(lib: &esf::Library, model: &mut esf::Model, parts: &[(Kind, u32, Part)], skin_layer: &dyn Fn(i32, i32) -> bool) -> bool {
+/// and feet `SetArmorSlot` swaps the skin's own texture), but for the skin a
+/// race's own clothes paint (`render::skinart::painted`).
+fn apply_with(lib: &esf::Library, model: &mut esf::Model, parts: &[(Kind, u32, Part)], skin_layer: &SkinLayer) -> bool {
     let mut changed = false;
     for (kind, value, part) in parts {
         let Some(change) = Change::of(lib, *kind, *value) else { continue };
@@ -277,10 +290,11 @@ fn apply_with(lib: &esf::Library, model: &mut esf::Model, parts: &[(Kind, u32, P
             }
             // a shade on the body's own skin (`skin_layer`): never on an
             // armour's, a robe's or a helm's (a tattoo picks its layers itself)
-            if matches!(change, Change::Skin(_))
-                && !model.batches[at].layers.first().is_some_and(|l| skin_layer(model.batches[at].material, l.texture))
-            {
-                continue;
+            let mut from = None;
+            if matches!(change, Change::Skin(_)) {
+                let entry = model.batches[at].material;
+                let Some(skin) = model.batches[at].layers.first().and_then(|l| skin_layer(entry, l.texture)) else { continue };
+                from = skin;
             }
             let picked = picked(model, at, &part.rects);
             if !picked.contains(&true) {
@@ -308,7 +322,7 @@ fn apply_with(lib: &esf::Library, model: &mut esf::Model, parts: &[(Kind, u32, P
             } else {
                 at
             };
-            change.lay(lib, &mut model.batches[at]);
+            change.lay(lib, &mut model.batches[at], from);
             changed = true;
         }
     }
@@ -341,7 +355,9 @@ impl Change {
         }
     }
 
-    fn lay(&self, lib: &esf::Library, b: &mut esf::Batch) {
+    /// The change laid on a batch; a skin's shade moves its texels `from` that
+    /// skin (none: the texture's own).
+    fn lay(&self, lib: &esf::Library, b: &mut esf::Batch, from: Option<render::recolor::SkinRef>) {
         match *self {
             Change::Colour(r) => {
                 // a paint: the layer white, the dye its whole colour
@@ -363,9 +379,21 @@ impl Change {
                 }
             }
             Change::Skin(r) => {
+                let taken = |id: i32| lib.lookup(id).is_some();
+                // the skin its own clothes paint over it (an elf's through her
+                // lace, a barbarian's tattoo), moved from the skin as it is seen
+                let seen = from.zip(b.layers.first()).map(|(f, l)| f.through(l.color));
+                for l in b.layers.iter_mut().skip(1) {
+                    if let Some(f) = seen.filter(|_| render::skinart::painted(render::recolor::root_of(l.texture) as u32).is_some()) {
+                        l.texture = render::recolor::shaded(l.texture, r, f, taken);
+                    }
+                }
                 if let Some(l) = b.layers.first_mut() {
                     if l.texture != 0 {
-                        l.texture = render::recolor::recolored(l.texture, r, |id| lib.lookup(id).is_some());
+                        l.texture = match from {
+                            Some(f) => render::recolor::shaded(l.texture, r, f, taken),
+                            None => render::recolor::recolored(l.texture, r, taken),
+                        };
                         l.color = [255, 255, 255, l.color[3]];
                     } else {
                         let c = render::recolor::recolor_rgb([l.color[0], l.color[1], l.color[2]], r);
@@ -789,6 +817,182 @@ pub(crate) mod tests {
         assert!(apply(&lib, &mut dyed, &[(Kind::Colour, red, Part { entries: vec![5], rects: vec![] })]));
         let chest = dyed.batches.iter().find(|b| b.material == 5).unwrap();
         assert!(chest.layers.iter().all(|l| render::recolor::source_of(l.texture).is_some()), "a dye: both layers");
+    }
+
+    /// The game's ten races' bodies, a man then a woman: the palette entries of
+    /// its skin (go-eqoa-server's `gameSkins`), its face's among them, and its
+    /// first face.
+    const BODIES: [(u32, &[u8], i32, u32); 20] = [
+        (0x70D8_98C6, &[0, 2, 3, 4, 5], 2, 0x4A7A_B44E),
+        (0x0D53_7335, &[3, 5, 6, 7, 9], 7, 0x765C_FD7D),
+        (0xD8D5_6FF8, &[0, 2, 8, 10], 10, 0x7473_2F1C),
+        (0xE189_19F7, &[0, 1, 5, 8], 8, 0xF83D_38BB),
+        (0x7ED8_9DAA, &[0, 1, 3, 4, 5], 5, 0x42FB_8FD2),
+        (0x8C9B_4B39, &[5, 9, 10, 11, 13], 13, 0xEC58_4121),
+        (0xA99C_6B15, &[2, 3, 4, 5, 6], 4, 0x99B0_BB43),
+        (0x4C40_84FC, &[2, 5, 6, 7, 8], 2, 0x6315_5B1A),
+        (0xAA5B_0447, &[2, 3, 4, 5, 6], 4, 0x6F7E_7049),
+        (0x350B_FDBE, &[0, 1, 2, 3, 4], 2, 0xBDB1_4A50),
+        (0x4C6F_A532, &[0, 6, 7, 8, 9], 9, 0x12A8_8832),
+        (0x4DE3_2701, &[1, 2, 3, 4, 5], 2, 0x7E6E_1C81),
+        (0x61CA_3EDF, &[0, 5, 7, 8, 9], 9, 0xD9EC_0301),
+        (0xC44A_D516, &[0, 4, 6, 7, 8], 6, 0x28F1_9AC8),
+        (0xA3DB_3FE2, &[1, 2, 3, 4, 5, 6, 7], 3, 0x6D7E_AC68),
+        (0x8A27_A731, &[2, 3, 4, 5, 6, 7, 8], 4, 0xBB6F_8467),
+        (0x320C_0B47, &[0, 6, 8, 9, 10], 10, 0xD425_9B41),
+        (0x4F1A_3CBE, &[0, 4, 6, 8, 9], 9, 0x07D0_B508),
+        (0x8480_7490, &[1, 4, 5, 6, 7], 4, 0xFD04_B372),
+        (0xACC0_0B4F, &[1, 3, 4, 5, 6], 4, 0xDAFD_61C1),
+    ];
+
+    /// The first level of a texture as the renderer reads it.
+    fn picture(lib: &esf::Library, id: i32) -> esf::Image {
+        use render::TextureSource;
+        render::LibraryTextures(lib).levels(id).into_iter().next().unwrap()
+    }
+
+    /// What a layer draws at a vertex: its texture there (between texels) times
+    /// its colour, 0..255.
+    fn drawn(im: &esf::Image, uv: [f32; 2], c: [u8; 4]) -> [f32; 3] {
+        let (w, h) = (im.width as i32, im.height as i32);
+        let (x, y) = (uv[0] * w as f32 - 0.5, uv[1] * h as f32 - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let mut o = [0.0f32; 3];
+        for (dx, dy, k) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+            let j = (((y0 as i32 + dy).rem_euclid(h) * w + (x0 as i32 + dx).rem_euclid(w)) * 4) as usize;
+            for n in 0..3 {
+                o[n] += k * im.rgba[j + n] as f32 * c[n] as f32 / 255.0;
+            }
+        }
+        o
+    }
+
+    /// In every shade the neck meets the chest as it does on the disc: on every
+    /// one of the game's bodies, in each of its four faces, the vertices the
+    /// face and the limbs share are drawn in colours no farther apart in the
+    /// lightest and the darkest shade than 13 of 255 (the disc's own are up to
+    /// 15). An elf's in Porcelain were 43 apart (a player's report, 2026-12-29:
+    /// "you get mismatched colors between body and face"), each texture moved
+    /// from its own middle: the control. Needs `run/eqoa.iso`.
+    #[test]
+    fn a_shades_neck_meets_its_chest() {
+        let Some(lib) = disc_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let apart = |body: usize, face: usize, r: u32, own: bool| -> i32 {
+            let (id, entries, at, first) = BODIES[body];
+            let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            for b in m.batches.iter_mut().filter(|b| b.material == at) {
+                b.layers[0].texture = vi::cust::faces_beside(first).unwrap()[face] as i32;
+            }
+            if own {
+                for b in m.batches.iter_mut().filter(|b| entries.contains(&(b.material as u8))) {
+                    b.layers[0].texture = render::recolor::recolored(b.layers[0].texture, r, |id| lib.lookup(id).is_some());
+                    b.layers[0].color = [255; 4];
+                }
+            } else if r != 0 {
+                assert!(dress(&lib, id, &mut m, &Look { body: id, parts: vec![(Kind::Colour, r, Part { entries: entries.to_vec(), rects: vec![] })] }));
+            }
+            let vertices = |b: &esf::Batch| b.indices.iter().copied().collect::<std::collections::BTreeSet<u32>>();
+            let f = m.batches.iter().find(|b| b.material == at).unwrap();
+            let (fi, fv) = (picture(&lib, f.layers[0].texture), vertices(f));
+            let (mut face, mut limb, mut n) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+            for b in m.batches.iter().filter(|b| entries.contains(&(b.material as u8)) && b.material != at) {
+                let shared: Vec<(u32, u32)> = {
+                    let bv = vertices(b);
+                    fv.iter().flat_map(|&p| bv.iter().map(move |&q| (p, q))).filter(|&(p, q)| (0..3).all(|k| (m.pos[p as usize][k] - m.pos[q as usize][k]).abs() < 0.004)).collect()
+                };
+                if shared.is_empty() {
+                    continue;
+                }
+                let li = picture(&lib, b.layers[0].texture);
+                for (p, q) in shared {
+                    let x = drawn(&fi, f.layers[0].apply_uv(m.uv[p as usize]), f.layers[0].color);
+                    let y = drawn(&li, b.layers[0].apply_uv(m.uv[q as usize]), b.layers[0].color);
+                    for k in 0..3 {
+                        face[k] += x[k];
+                        limb[k] += y[k];
+                    }
+                    n += 1.0;
+                }
+            }
+            assert!(n > 10.0, "{id:08X}: its neck");
+            (0..3).map(|k| ((face[k] - limb[k]) / n).abs().round() as i32).max().unwrap()
+        };
+        const PORCELAIN: u32 = 0x0310_66CC;
+        const EBONY: u32 = 0x0312_4D24;
+        for body in 0..BODIES.len() {
+            for face in 0..4 {
+                for r in [PORCELAIN, EBONY] {
+                    let d = apart(body, face, r, false);
+                    assert!(d <= 13, "{:08X} face {face} in {r:#x}: {d} apart", BODIES[body].0);
+                }
+            }
+        }
+        assert!(apart(2, 0, 0, false) <= 5, "an elf's on the disc");
+        assert!(apart(2, 0, PORCELAIN, true) > 35, "the control: each from its own middle");
+    }
+
+    /// The skins `render::skinart` moves the races from are the disc's: each
+    /// limb set's torso as `SkinRef::of` reads it, every limb entry of the ten
+    /// races' bodies one of a set's, and every face listed a race's.
+    #[test]
+    fn skinart_is_the_discs() {
+        let Some(lib) = disc_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        for (set, skin) in render::skinart::LIMBS {
+            let got = render::recolor::SkinRef::of(&picture(&lib, set[0] as i32).rgba);
+            for (a, b) in [(got.hue, skin.hue), (got.sat, skin.sat), (got.light, skin.light), (got.chroma, skin.chroma)] {
+                assert!((a - b).abs() < 0.001, "{:08X}: {got:?} {skin:?}", set[0]);
+            }
+        }
+        for (id, entries, at, first) in BODIES {
+            let m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            for b in m.batches.iter().filter(|b| entries.contains(&(b.material as u8)) && b.material != at) {
+                assert!(render::skinart::limbs(b.layers[0].texture as u32).is_some(), "{id:08X} entry {}: {:08X}", b.material, b.layers[0].texture);
+            }
+            assert!(vi::cust::is_face(first));
+        }
+        for (faces, _) in render::skinart::FACES {
+            assert!(faces.iter().all(|&f| vi::cust::is_face(f)));
+        }
+    }
+
+    /// The skin a race's own clothes paint moves with the skin under them: in
+    /// a dark shade a barbarian's chest tattoo is darker than it was and the
+    /// bodice beside it as it was, and an elf's skin through her lace darker,
+    /// her shirt's green and its gold as they were. The control: a shade on the
+    /// same body in an armour's chest leaves the armour's texture alone.
+    #[test]
+    fn painted_skin_takes_the_shade() {
+        let Some(lib) = disc_lib() else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let dark = 0x0313_6B3Bu32;
+        let look = |id: u32, entry: u8| Look { body: id, parts: vec![(Kind::Colour, dark, Part { entries: vec![entry], rects: vec![] })] };
+        let light = |im: &esf::Image, x: u32, y: u32| im.rgba[((y * im.width + x) * 4) as usize..][..3].iter().map(|&v| v as i32).sum::<i32>();
+        // the skin's texel, one that is not skin
+        for (id, entry, art, skin, other) in [(0x61CA_3EDFu32, 5u8, 0xEB71_B584u32, (54u32, 50u32), (90u32, 20u32)), (0xE189_19F7, 0, 0xF286_1E22, (94, 62), (100, 45))] {
+            let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            assert!(dress(&lib, id, &mut m, &look(id, entry)));
+            let b = m.batches.iter().find(|b| b.material == entry as i32).unwrap();
+            assert_eq!(render::recolor::root_of(b.layers[1].texture) as u32, art, "{id:08X}'s own shirt");
+            let (was, is) = (picture(&lib, art as i32), picture(&lib, b.layers[1].texture));
+            assert!(light(&is, skin.0, skin.1) * 2 < light(&was, skin.0, skin.1), "{id:08X}: {} was {}", light(&is, skin.0, skin.1), light(&was, skin.0, skin.1));
+            assert_eq!(light(&is, other.0, other.1), light(&was, other.0, other.1), "{id:08X}: its clothing");
+            assert!(is.rgba.chunks_exact(4).zip(was.rgba.chunks_exact(4)).all(|(a, b)| a[3] == b[3]), "every alpha kept");
+            // the control
+            let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            let armour = 0x3857_E856;
+            m.batches.iter_mut().filter(|b| b.material == entry as i32).for_each(|b| b.layers[1].texture = armour);
+            assert!(dress(&lib, id, &mut m, &look(id, entry)));
+            assert_eq!(m.batches.iter().find(|b| b.material == entry as i32).unwrap().layers[1].texture, armour);
+        }
     }
 
     /// The barbarian's rows as go-eqoa-server sends them to a client that

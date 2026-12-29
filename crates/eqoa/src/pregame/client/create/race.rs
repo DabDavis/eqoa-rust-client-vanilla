@@ -12,7 +12,6 @@ use crate::pointer::{Hits, key};
 use crate::pregame::Ctx;
 use crate::pregame::stage::Stage;
 use net::session::NewChar;
-use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Window};
 
 /// What a hit is: a row of the list (its index), the sex's arrows, the legend.

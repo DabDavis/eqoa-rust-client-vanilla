@@ -35,6 +35,7 @@ mod rtgi;
 pub mod scale;
 pub mod shadow;
 pub mod shell;
+pub mod skinart;
 pub mod skyglow;
 pub mod standin;
 mod modeltex;
@@ -5179,7 +5180,15 @@ impl TextureSource for LibraryTextures<'_> {
                 Some((source, r)) => {
                     let mut levels = self.levels(source);
                     let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                    recolor::recolor_levels(&mut rgba, r);
+                    // clothes that paint some of the skin: a shade there alone
+                    match skinart::painted(recolor::root_of(source) as u32).filter(|_| r >> 24 == recolor::SKIN).zip(recolor::shaded_from(id)) {
+                        Some((parts, from)) => {
+                            for (l, px) in levels.iter().zip(&mut rgba) {
+                                recolor::recolor_skin_in(px, l.width, l.height, r, &from, parts);
+                            }
+                        }
+                        None => recolor::recolor_levels_from(&mut rgba, r, recolor::shaded_from(id)),
+                    }
                     for (l, px) in levels.iter_mut().zip(rgba) {
                         l.rgba = px;
                     }
@@ -5200,7 +5209,7 @@ impl TextureSource for LibraryTextures<'_> {
         if self.surface(id).is_none()
             && let Some((source, r)) = recolor::source_of(id)
         {
-            return recolor::key_of(self.key(source), r);
+            return recolor::key_for(id, self.key(source), r);
         }
         if self.surface(id).is_none() && decor_texture(id).is_some() {
             return id as u32 as u64 | DECOR_KEY;
@@ -5248,7 +5257,7 @@ impl TextureSource for LibraryTextures<'_> {
         if self.surface(id).is_none()
             && let Some((source, r)) = recolor::source_of(id)
         {
-            return recolor::key_of(self.own_key(source), r);
+            return recolor::key_for(id, self.own_key(source), r);
         }
         self.0.texture_key(id)
     }

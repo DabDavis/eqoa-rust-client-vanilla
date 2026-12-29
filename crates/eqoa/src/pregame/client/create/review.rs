@@ -25,7 +25,6 @@ use crate::pointer::{Hits, key};
 use crate::pregame::Ctx;
 use crate::pregame::stage::Stage;
 use net::session::NewChar;
-use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Window};
 
 const TRIANGLE: i32 = 1;
