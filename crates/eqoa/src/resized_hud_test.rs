@@ -921,7 +921,7 @@ fn offline_group_finder() {
         shot(&mut p, "list");
         p.group_finder_key(crate::pointer::key::LEFT, true);
         p.group_finder_key(crate::pointer::key::LEFT, false);
-        shot(&mut p, "low-first");
+        shot(&mut p, "high-first");
         p.group_finder_key(crate::pointer::key::RIGHT, true);
         p.group_finder_key(crate::pointer::key::RIGHT, false);
         p.group_finder_data(&list(3, &[]));

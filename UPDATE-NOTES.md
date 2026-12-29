@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Group Finder: Auto join on, lowest levels first
+
+- **Find a Group now starts with the lowest level groups at the top.** The button over the list, or left and right on a
+  controller, still turns it to highest first.
+- **Auto join now starts on**, both when you look for a group and when you list your own. Turn it off to choose for
+  yourself; it stays off until you close the game.
+
 ## 2026-12-29 · Texture packs keep their textures
 
 - **Fixed: with a texture pack on, armor, faces, hair and other textures could go back to the game's own**, after logging
