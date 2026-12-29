@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · A warning on Texture Packs
+
+- **Graphics > Texture Packs now warns you at the top, in red**, that HD texture packs cause lag and that lower cards will
+  struggle. It recommends setting Pack Memory to 8 GB. The settings themselves work as before.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
