@@ -2217,6 +2217,10 @@ pub struct ClientOptions {
     /// and its bottom (`map::mini::draw_scroll`); off, the window's frame it
     /// had before.
     pub minimap_scroll: bool,
+    /// Group Finder Button (the owner, 2026-12-28: "add a toggle to hide it";
+    /// on by default): the group finder's icon in the minimap's corner
+    /// (`groupfinder::draw_icon`). Off, Community > Group Finder still opens it.
+    pub finder_button: bool,
     /// Map Pointer (petition 1848; the owner: "add as a toggle"): what the
     /// player's dart on the minimap and the map turns with, Facing (the way
     /// the character faces, as it always was; the default) or Camera (the
@@ -2894,6 +2898,7 @@ impl Default for ClientOptions {
             minimap_here: false,
             item_links_here: false,
             minimap_scroll: true,
+            finder_button: true,
             map_pointer: crate::map::Pointer::Facing,
             map_markers: true,
             map_towns: true,
@@ -3379,6 +3384,7 @@ impl ClientOptions {
             (self.map, "map"),
             (self.minimap, "minimap"),
             (self.minimap_scroll, "minimap_scroll"),
+            (self.finder_button, "finder_button"),
             (self.map_markers, "map_markers"),
             (self.map_towns, "map_towns"),
             (self.town_map, "town_map"),
@@ -3981,6 +3987,8 @@ impl ClientOptions {
                 ("item_links_here", "off") => c.item_links_here = false,
                 ("minimap_scroll", "on") => c.minimap_scroll = true,
                 ("minimap_scroll", "off") => c.minimap_scroll = false,
+                ("finder_button", "on") => c.finder_button = true,
+                ("finder_button", "off") => c.finder_button = false,
                 ("map_pointer", v) => {
                     if let Some(p) = crate::map::Pointer::from_key(v) {
                         c.map_pointer = p;
@@ -7539,8 +7547,8 @@ mod tests {
     #[test]
     fn the_map_and_the_quest_helper_kept_only_when_off() {
         let d = ClientOptions::default();
-        assert!(d.map && d.minimap && d.minimap_scroll && d.map_markers && d.map_towns && d.quest_helper && d.quest_markers && d.quest_tracker, "on by default");
-        for key in ["map", "minimap", "minimap_scroll", "map_markers", "map_towns", "quest_helper", "quest_markers", "quest_tracker"] {
+        assert!(d.map && d.minimap && d.minimap_scroll && d.finder_button && d.map_markers && d.map_towns && d.quest_helper && d.quest_markers && d.quest_tracker, "on by default");
+        for key in ["map", "minimap", "minimap_scroll", "finder_button", "map_markers", "map_towns", "quest_helper", "quest_markers", "quest_tracker"] {
             let off = ClientOptions::from_text(&format!("{key}=off"));
             assert_ne!(off, d, "{key}=off read");
             assert_eq!(off.to_text(), format!("lod=on\nbrightness=5\ncamera_distance=11\n{key}=off\n"), "{key}: only when off");

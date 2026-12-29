@@ -1462,6 +1462,8 @@ impl WndOptions {
                     // Minimap Scroll Frame: the scroll or the window's frame
                     // round the minimap from the next frame (`map::mini`)
                     91 => c.minimap_scroll = !c.minimap_scroll,
+                    // Group Finder Button: in the minimap's corner or not
+                    FINDER_BUTTON => c.finder_button = !c.finder_button,
                     // Map Markers: the map's camps and coaches from its next
                     // frame (`map::markers`)
                     43 => c.map_markers = !c.map_markers,
@@ -3416,6 +3418,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (HUD_SAVE, "Save HUD Layout"),
     (TOWN_MAP, "Town Map First"),
     (MAP_HD, "HD Map"),
+    (FINDER_BUTTON, "Group Finder Button"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FOOTPRINTS, "Footprints"),
     (WERE_FORM_ARMOR, "Were Form Armor"),
@@ -3733,6 +3736,9 @@ pub(crate) const HUD_SAVE: i32 = 341;
 /// Town Map First's (Live petition 5650): M in a town opens the map on the
 /// town (`map::Map::show`), on UI's Map page.
 pub(crate) const TOWN_MAP: i32 = 342;
+/// Group Finder Button's (the owner's of 2026-12-28, on by default): the
+/// group finder's icon in the minimap's corner, on UI's Map page.
+pub(crate) const FINDER_BUTTON: i32 = 344;
 /// HD Map's (Heirloom 4576, off by default): the map's zone pictures at
 /// twice the detail, on UI's Map page.
 pub(crate) const MAP_HD: i32 = 488;
@@ -4077,7 +4083,7 @@ const ALL_CATEGORIES: [Category; 51] = [
     Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
     Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
     // Map & Quests
-    Category { name: "Map", items: &[41, 42, TOWN_MAP, MAP_HD, 87, 91, 43], note: Note::None, folder: F_MAP },
+    Category { name: "Map", items: &[41, 42, TOWN_MAP, MAP_HD, 87, 91, FINDER_BUTTON, 43], note: Note::None, folder: F_MAP },
     Category { name: "Quests", items: &[44, 45, 85], note: Note::None, folder: F_MAP },
     Category { name: "Minimap Colors", items: &[300, 301, 302, 303, 304, 305, 306, crate::minimapcolor::SPELLS_SHOWN_ITEM], note: Note::None, folder: F_MAP },
     // Combat: the automation, the attacks and weapon sets, the floating
@@ -4545,6 +4551,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         42 => on_off(c.minimap),
         87 => wide(c.map_pointer.name()),
         91 => on_off(c.minimap_scroll),
+        FINDER_BUTTON => on_off(c.finder_button),
         43 => on_off(c.map_markers),
         44 => on_off(c.quest_helper),
         45 => on_off(c.quest_tracker),
@@ -6630,7 +6637,7 @@ mod tests {
         // Markers, the Quest Helper and Quest Tracker, each On then Off, one
         // moving no other (each reached on its page); Map Pointer Facing then
         // Camera, moving none of them
-        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (TOWN_MAP, settings::town_map), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker)] {
+        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (TOWN_MAP, settings::town_map), (FINDER_BUTTON, || settings::client().finder_button), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker)] {
             goto!(item);
             assert_eq!(w.item, item, "{}", label_of(item));
             assert!(on(), "{}: on by default", label_of(item));
@@ -7564,7 +7571,7 @@ mod tests {
             assert_eq!(
                 of(&["Map & Quests"]),
                 vec![
-                    ("Map", vec!["Map", "Minimap", "Town Map First", "HD Map", "Map Pointer", "Minimap Scroll Frame", "Camp & Coach Markers"]),
+                    ("Map", vec!["Map", "Minimap", "Town Map First", "HD Map", "Map Pointer", "Minimap Scroll Frame", "Group Finder Button", "Camp & Coach Markers"]),
                     ("Quests", vec!["Quest Helper", "Quest Tracker", "Overhead Quest Marks"]),
                     ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
                 ],
