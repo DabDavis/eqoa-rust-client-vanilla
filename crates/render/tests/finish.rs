@@ -58,7 +58,13 @@ const W: u32 = 32;
 /// and Glow as asked, then the table (`table`, or none) into a target; that
 /// target's bytes.
 fn finished(device: &wgpu::Device, queue: &wgpu::Queue, px: &[u8], fxaa: bool, glow: GlowLook, table: Option<[u8; 256]>) -> Vec<u8> {
+    in_snow(device, queue, px, fxaa, glow, table, 0.0)
+}
+
+/// `finished` with `white` of the ground about under snow.
+fn in_snow(device: &wgpu::Device, queue: &wgpu::Queue, px: &[u8], fxaa: bool, glow: GlowLook, table: Option<[u8; 256]>, white: f32) -> Vec<u8> {
     let mut r = Renderer::new(device, queue, render::TARGET_FORMAT);
+    r.curve.finish.white = white;
     r.curve.set(table);
     r.curve.finish.set(fxaa, glow);
     let scene = r.curve.scene_target(device, (W, W)).expect("the scene's texture");
@@ -171,6 +177,26 @@ fn glow_keeps_a_bright_things_own_detail() {
     let full = finished(&device, &queue, &moon, false, GlowLook::Full, None);
     assert_eq!((at(&full, 13, 13)[0], at(&full, 15, 15)[0]), (255, 255), "Full: rim and crater both full");
     assert!(at(&full, 10, 16)[2] >= sky[2], "and as much round it: {:?}", at(&full, 10, 16));
+}
+
+/// Full in snow is Halo (Live petition 8131): a field at 235 with a cast's 4x4
+/// white in its middle went to one flat white about it. The controls: with no
+/// snow Full does that, and Halo is the same with snow as without.
+#[test]
+fn full_does_not_wash_out_a_snow_field() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let field = picture(|x, y| if (14..18).contains(&x) && (14..18).contains(&y) { [255, 255, 255, 255] } else { [215, 222, 235, 255] });
+    let white = |px: &[u8]| px.chunks(4).filter(|p| p[..3].iter().all(|&c| c >= 245)).count();
+    let look = |glow, snow| in_snow(&device, &queue, &field, false, glow, None, snow);
+    let (full, halo) = (look(GlowLook::Full, 0.0), look(GlowLook::Halo, 0.0));
+    assert!(white(&full) > 60, "the control, no snow: {}", white(&full));
+    assert!(white(&halo) <= 20, "Halo: {}", white(&halo));
+    assert!(look(GlowLook::Halo, 1.0) == halo, "Halo is Halo in snow");
+    assert!(look(GlowLook::Full, 1.0) == halo, "Full in snow is Halo, byte for byte");
+    let half = white(&look(GlowLook::Full, 0.5));
+    assert!((white(&halo)..white(&full)).contains(&half), "between them as the snow comes: {half}");
+    assert!(look(GlowLook::Full, 7.0) == halo && look(GlowLook::Full, -1.0) == full, "and no further");
 }
 
 /// Texture 7: three levels, 64 red, 32 green, 16 blue (tests/mipmaps.rs's);

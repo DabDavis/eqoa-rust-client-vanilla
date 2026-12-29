@@ -10,7 +10,8 @@
 struct Params {
     // x: how much of the glow is added; y: where a pixel's brightness
     // starts to glow; z: 1 Halo (round bright things only), 0 Full (over
-    // them too); w: unused
+    // them too), between them Full as snow comes to lie (`Finish::white`);
+    // w: unused
     glow: vec4<f32>,
     // the champagne's: x its strength (0 to 1), y its clock in seconds,
     // z 1 to sway, 0 to keep still
@@ -192,12 +193,14 @@ fn saturated(c: vec3<f32>) -> vec3<f32> {
 // takes the glow times what its brightest channel lacks of full, the dark
 // round a bright thing all of it, the bright thing itself next to none, so it
 // keeps its own detail (the moon's craters, a bulb's colour) instead of being
-// washed to white. Full: every pixel all of it.
+// washed to white. Full: every pixel all of it; with snow lying it goes over to
+// Halo, for a white field is bright all over: it glowed by itself, and a spell
+// on it took the screen to white (Live petition 8131).
 @fragment
 fn fs_composite(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let s = textureLoad(source, vec2<i32>(at.xy), 0);
     let peak = max(s.r, max(s.g, s.b));
-    let keep = select(1.0, 1.0 - clamp(peak, 0.0, 1.0), p.glow.z > 0.5);
+    let keep = mix(1.0, 1.0 - clamp(peak, 0.0, 1.0), p.glow.z);
     let g = (half_at(at.xy) + quarter_at(at.xy)) * p.glow.x * keep;
     let c = saturated(s.rgb + g);
     return vec4<f32>(level(c.r), level(c.g), level(c.b), s.a);

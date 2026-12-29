@@ -19,7 +19,7 @@
 //!   thing itself next to none, so the moon keeps its craters and a bulb its
 //!   colour; and **Full**, as Glow was first made, the glow added over the
 //!   bright thing as well (the moon's lit half white at even a quarter of
-//!   the strength).
+//!   the strength). In lying snow Full goes over to Halo ([`Finish::white`]).
 //!
 //! Both run before the name plates (`Renderer::draw_plates`), so a name is
 //! neither blurred nor made to glow: with either on, the plates are drawn
@@ -73,6 +73,12 @@ pub struct Finish {
     pub glow: GlowLook,
     /// The champagne's sway ([`Woozy`]), none sober.
     pub woozy: Option<Woozy>,
+    /// How much of the ground about is white with snow, 0 to 1
+    /// (`tempest::Tempest::white`): so far Full goes over to Halo. A snow field
+    /// is past [`GLOW_THRESHOLD`] by day, so all of it glowed, and by night it
+    /// needs little more to be white: a cast took a quarter of the screen to
+    /// white (Live petition 8131).
+    pub white: f32,
     gpu: Option<Gpu>,
 }
 
@@ -137,7 +143,7 @@ impl Default for Finish {
 
 impl Finish {
     pub fn new() -> Self {
-        Finish { fxaa: false, glow: GlowLook::Off, woozy: None, gpu: None }
+        Finish { fxaa: false, glow: GlowLook::Off, woozy: None, white: 0.0, gpu: None }
     }
 
     /// Edge Smoothing and Glow, from the next frame.
@@ -193,7 +199,7 @@ impl Finish {
         let Some(g) = &self.gpu else { return false };
         let Some(b) = &g.buffers else { return false };
         if self.glowing() || self.woozy.is_some() {
-            let halo = if self.glow == GlowLook::Halo { 1.0 } else { 0.0 };
+            let halo = if self.glow == GlowLook::Halo { 1.0 } else { self.white.clamp(0.0, 1.0) };
             let woozy = self.woozy.map_or([0.0; 4], |w| [w.amount.clamp(0.0, 1.0), w.time, if w.sway { 1.0 } else { 0.0 }, 0.0]);
             crate::pieces::write(queue, &g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0], woozy }));
         }

@@ -41,6 +41,8 @@ struct Tempest {
     shelter: vec4<f32>,      // the eye's place in the map in cells, a cell's size, cells a side
     middle: vec4<f32>,       // the map's middle less the eye (x, z); the sea's height; the rainbow
     past: vec4<f32>,         // x: how open the sky is past the map; y: the rings' texels a side
+                             // z: how many of the lamps last (the rest a spell's, gone in a moment);
+                             // w: how bright all of those together get on snow
     bolt_at: vec4<f32>,      // the lightning less the eye; w: its light now
     box: vec4<f32>,          // the drops' box; w: seconds a streak is long
     vel: array<vec4<f32>, 3>,    // rain's, snow's, sand's speed; w: how many of the most
@@ -253,17 +255,26 @@ fn open_air(rel: vec3<f32>, aside: vec2<f32>) -> f32 {
 
 // --- light -----------------------------------------------------------------
 
-fn lamps_at(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
+fn lamps_at(rel: vec3<f32>, n: vec3<f32>, snowy: f32) -> vec3<f32> {
+    var lamps = vec3<f32>(0.0);
+    var moments = vec3<f32>(0.0);
     for (var k = 0u; k < u32(u.ambient.w); k++) {
         let at = u.lamps[k * 2u];
         let v = at.xyz - rel;
         let d = length(v);
         if (d < at.w && d > 1e-3) {
-            sum += u.lamps[k * 2u + 1u].rgb * (1.0 - d / at.w) * max(dot(v, n) / d, 0.0);
+            let l = u.lamps[k * 2u + 1u].rgb * (1.0 - d / at.w) * max(dot(v, n) / d, 0.0);
+            if (f32(k) < u.past.z) {
+                lamps += l;
+            } else {
+                moments += l;
+            }
         }
     }
-    return sum;
+    // the lights of the moment on snow: a faint one all but whole, all of them
+    // together never past `u.past.w` of full (`tempest::SPELL_ON_SNOW`)
+    let most = max(moments.r, max(moments.g, moments.b));
+    return lamps + moments * mix(1.0, u.past.w / (most + u.past.w), snowy);
 }
 
 fn sky_toward(dir: vec3<f32>) -> vec3<f32> {
@@ -477,7 +488,8 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let hx = soft2(w + vec2<f32>(e, 0.0), 0.5, 44) - soft2(w - vec2<f32>(e, 0.0), 0.5, 44);
             let hz = soft2(w + vec2<f32>(0.0, e), 0.5, 44) - soft2(w - vec2<f32>(0.0, e), 0.5, 44);
             let m = normalize(n + vec3<f32>(-hx, 0.0, -hz) * 0.7);
-            var light = u.ambient.rgb * 1.15 + lamps_at(at, m);
+            let snowy = u.ground.z / (u.ground.z + u.ground.w);
+            var light = u.ambient.rgb * 1.15 + lamps_at(at, m, snowy);
             let k = max(-dot(m, u.sun_dir.xyz), 0.0);
             if (k > 0.0) {
                 light += u.sun.rgb * k * sun_seen(at + n * 0.05, far);
@@ -491,7 +503,6 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             light = clamp(light, u.fog_color.rgb * 0.92 * u.fog.z, vec3<f32>(1.0));
             let snow = vec3<f32>(0.90, 0.94, 1.0);
             let sand = vec3<f32>(0.72, 0.57, 0.36);
-            let snowy = u.ground.z / (u.ground.z + u.ground.w);
             var laid = mix(sand, snow, snowy) * light * (0.9 + 0.1 * ragged);
             // the odd crystal turned to the light
             if (snowy > 0.5 && far < 26.0) {

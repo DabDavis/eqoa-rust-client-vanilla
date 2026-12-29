@@ -3788,8 +3788,10 @@ impl Renderer {
         draws
     }
 
-    /// A model's opaque batches into Advanced Weather's mask (`tempest`), its
-    /// first layer's shape.
+    /// A model's opaque batches into Advanced Weather's mask (`tempest`), by
+    /// every layer that covers what is behind it: a plate's skirt is on its
+    /// second, where the skin under it has nothing (a first layer alone left
+    /// it unmarked, and snow lay on it).
     fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) {
         let opaque = |p: &[Pass], lod: Option<u8>| p.first().is_some_and(|p| p.blend == 0) && level_drawn(lod, m.level);
         if m.sky || !m.batches.iter().any(|(_, _, p, lod)| opaque(p, *lod)) {
@@ -3802,8 +3804,10 @@ impl Renderer {
         for (indices, count, passes, lod) in &m.batches {
             if opaque(passes, *lod) {
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(1, passes[0].bind_group(), &[]);
-                pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+                for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
+                    pass.set_bind_group(1, p.bind_group(), &[]);
+                    pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+                }
             }
         }
     }
@@ -4352,6 +4356,7 @@ impl Renderer {
             self.make_tempest(device, queue);
         }
         self.tempest.prepare(device, queue, f, scene);
+        self.curve.finish.white = self.tempest.white();
     }
 
     /// Advanced Weather's pipelines, those not made yet, unless refused

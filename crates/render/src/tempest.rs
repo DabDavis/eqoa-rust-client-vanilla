@@ -63,6 +63,12 @@ pub(crate) const MOVERS_REACH: f32 = 160.0;
 /// stood round every cast, over the spell's own glow, and hid the caster (Live
 /// petition 8113).
 const SPELL_HALO: f32 = 0.08;
+/// How bright the lights of the moment get on lying snow, all together (of
+/// full; tempest.wgsl's `lamps_at`): a faint one's light is all but whole and
+/// one right over the ground is held to under half of itself. Snow gives back
+/// three times the light the ground under it does, so with all of it a fight's
+/// casts made the field round them one flat white (Live petition 8131).
+const SPELL_ON_SNOW: f32 = 0.6;
 /// Frames the passes' textures are kept with no storm (a camera dipping
 /// under the sea and out).
 const KEEP: u32 = 240;
@@ -424,6 +430,18 @@ impl Tempest {
         self.storm.as_ref().filter(|_| self.armed.get()).map_or(0.0, |s| s.snow_lying.max(s.sand_lying * 0.7).powf(0.5) * (1.0 - s.roof) * if s.sand_lying > s.snow_lying { -1.0 } else { 1.0 })
     }
 
+    /// How much of the ground about is white with snow, 0 to 1: what Glow's
+    /// Full goes over to Halo by (`finish::Finish::white`). The shader's
+    /// `fs_ground` begins to cover level ground at 0.17 lying and has covered it
+    /// by about a half; the air of a whiteout is as white. Under a roof too:
+    /// from an eave or a doorway the field is all there is to see.
+    pub(crate) fn white(&self) -> f32 {
+        self.storm.as_ref().filter(|_| self.armed.get()).map_or(0.0, |s| {
+            let t = ((s.snow_lying - 0.1) / 0.4).clamp(0.0, 1.0);
+            (t * t * (3.0 - 2.0 * t)).max(s.whiteout).clamp(0.0, 1.0)
+        })
+    }
+
     /// Whether the storm lies on the ground and mirrors it, so the traced
     /// world is wanted with no sun up too (`sunshadow::Sun::draw`).
     pub(crate) fn wants_rays(&self) -> bool {
@@ -628,7 +646,7 @@ impl Tempest {
             clear: view.clear.extend(s.roof).to_array(),
             shelter: [(eye.x / cell).rem_euclid(n) as f32, (eye.z / cell).rem_euclid(n) as f32, SHELTER_CELL, SHELTER_CELLS as f32],
             middle: [(s.at.x as f64 - eye.x) as f32, (s.at.z as f64 - eye.z) as f32, s.sea, s.rainbow],
-            past: [s.beyond, RINGS as f32, 0.0, 0.0],
+            past: [s.beyond, RINGS as f32, 0.0, SPELL_ON_SNOW],
             bolt_at: (s.bolt_at.as_dvec3() - eye).as_vec3().extend(s.flash).to_array(),
             box_: [BOX[0], BOX[1], BOX[2], 0.034],
             vel: std::array::from_fn(|k| velocity(k, s.wind).extend(0.0).to_array()),
@@ -648,7 +666,11 @@ impl Tempest {
         let sides = sides(rel);
         let seen = lamps.as_slice().iter().filter(|l| all || reaches(&sides, l.at.as_dvec3() - eye, (l.range * GLINT) as f64));
         u.ambient[3] = seen.clone().count() as f32;
-        for (k, l) in seen.enumerate() {
+        // the lamps first, then the lights of the moment (a spell's), of which
+        // snow takes less (`SPELL_ON_SNOW`)
+        let lasts = |l: &&lit::PointLight| l.fixed || l.key == lit::PERSONAL_KEY;
+        u.past[2] = seen.clone().filter(lasts).count() as f32;
+        for (k, l) in seen.clone().filter(lasts).chain(seen.filter(|l| !lasts(l))).enumerate() {
             u.lamps[k * 2] = (l.at - view.eye).extend(l.range).to_array();
             u.lamps[k * 2 + 1] = l.color.extend(self.halo(l, s.at)).to_array();
         }

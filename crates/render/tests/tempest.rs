@@ -164,6 +164,16 @@ fn snow_lies_on_the_ground_and_on_no_body() {
     // the control: as high and as flat, and part of the ground
     assert!(more(HIGH) > 20.0, "the ground raised: {}", more(HIGH));
     assert!(more(BODY).abs() < 3.0, "a body: {}", more(BODY));
+    // and one drawn by its second layer alone, as a plate's skirt is over skin
+    // that has nothing there
+    let mut skirt = flat(AT + BODY, 1.5, 0.2, 0);
+    let skin = esf::Layer { color: [255, 255, 255, 0], ..skirt.batches[0].layers[0].clone() };
+    skirt.batches[0].layers.insert(0, skin);
+    let was = std::mem::replace(&mut s.body, s.r.upload(&s.device, &s.queue, &skirt, &[render::IDENTITY], &|_: i32| None));
+    let (bare2, white2) = (s.shot(None), s.shot(Some(snow())));
+    assert!((s.light(&bare2, BODY) - s.light(&bare, BODY)).abs() < 1.0, "the control: it is drawn");
+    assert!((s.light(&white2, BODY) - s.light(&bare2, BODY)).abs() < 3.0, "a body's second layer: {}", s.light(&white2, BODY) - s.light(&bare2, BODY));
+    s.body = was;
     // the decal: dark on the bare ground, under the snow, and back
     assert!(s.light(&bare, DECAL) < s.light(&bare, OPEN) - 10.0, "the control: the decal is seen");
     assert!((s.light(&white, DECAL) - s.light(&white, OPEN)).abs() < 25.0, "under the snow: {} {}", s.light(&white, DECAL), s.light(&white, OPEN));
@@ -268,6 +278,41 @@ fn a_glow_only_fades_in_a_storms_fog() {
         assert!(glow > bare && glow < bare + 0.3 * 255.0 * 0.4, "{what} near the fog's end: {bare} {glow}");
         near(with(&mut s, 1.0, fan, 12.0, 1.0), with(&mut s, 0.0, fan, 12.0, 1.0), &format!("{what} behind the fog"));
     }
+}
+
+/// A spell's light on snow is a share of a lamp's, and a fight's casts all at
+/// once do not take the field to one flat white (Live petition 8131). The
+/// controls: as many lamps as bright do, the bare ground and sand take a spell's
+/// light as a lamp's, and what the snow holds goes to the glow's pass.
+#[test]
+fn a_fights_casts_leave_the_snow_its_shades() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    // by night: the snow lights itself up to the air over it
+    s.view.ambient = Vec3::splat(0.2);
+    s.view.fog = Some((500.0, 900.0, Vec3::splat(0.05)));
+    let sand = Storm { sand_lying: 1.0, at: AT, ..Default::default() };
+    let light = |fixed: bool, k: u64| render::PointLight { at: AT + Vec3::new(k as f32 * 0.5, 2.0, 0.0), range: 16.0, color: Vec3::new(1.0, 0.95, 0.9), fixed, key: 7 + k, ..Default::default() };
+    let mut shot = |storm: &Storm, fixed: bool, n: u64| {
+        s.view.lights = (n > 0).then(|| render::Lights::new(&(0..n).map(|k| light(fixed, k)).collect::<Vec<_>>()));
+        let px = s.shot(Some(storm.clone()));
+        (s.light(&px, OPEN), s.r.curve.finish.white)
+    };
+    let dark = shot(&snow(), false, 0).0;
+    let (lamp, spell) = (shot(&snow(), true, 1).0 - dark, shot(&snow(), false, 1).0 - dark);
+    assert!(lamp > 60.0, "the control, a lamp: {lamp}");
+    assert!(spell > lamp * 0.4 && spell < lamp * 0.75, "a spell: {spell}, a lamp: {lamp}");
+    let (lamps, spells) = (shot(&snow(), true, 5).0, shot(&snow(), false, 5).0);
+    println!("dark {dark} lamp +{lamp} spell +{spell} five lamps {lamps} five spells {spells}");
+    assert!(lamps > 235.0, "the control, five lamps: {lamps}");
+    assert!(spells > dark + spell && spells < lamps - 20.0, "five casts: {spells}, one {}", dark + spell);
+    let (lamp, spell) = (shot(&sand, true, 1).0, shot(&sand, false, 1).0);
+    // (a lamp's own halo in the air is the few between them)
+    assert!((lamp - spell).abs() < 5.0, "on sand: a lamp {lamp}, a spell {spell}");
+    assert_eq!((shot(&snow(), false, 0).1, shot(&sand, false, 0).1), (1.0, 0.0), "white for the glow: snow, sand");
+    assert_eq!(shot(&Storm { roof: 1.0, ..snow() }, false, 0).1, 1.0, "and from under an eave");
+    let some = shot(&Storm { snow_lying: 0.3, ..snow() }, false, 0).1;
+    assert!(some > 0.3 && some < 0.7, "as it comes to lie: {some}");
 }
 
 /// Every kind at its hardest at once draws, with a bolt, and leaves no pixel
