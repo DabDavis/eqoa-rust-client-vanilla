@@ -7,8 +7,9 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-28 · A warning on Texture Packs
 
-- **Graphics > Texture Packs now warns you at the top, in red**, that HD texture packs cause lag and that lower cards will
-  struggle. It recommends setting Pack Memory to 8 GB. The settings themselves work as before.
+- **Graphics > Texture Packs now warns you at the top, in red**, that HD texture packs cause lag. An 8 GB graphics card is
+  the recommended minimum and 12 GB is recommended; with less than 8 GB, use them at your own risk. With 12 GB or more, set
+  Pack Memory to 8 GB. The settings themselves work as before.
 
 ## 2026-12-28 · Linked items, Glamours and camp levels
 

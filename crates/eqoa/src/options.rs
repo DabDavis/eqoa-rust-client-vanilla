@@ -3689,10 +3689,10 @@ const VR_WARNING_HEAD: &str = "EARLY ALPHA: USE WITH CARE";
 const VR_WARNING: &str = "VR is unfinished and may have bugs, freezes or flicker. It may cause nausea, dizziness or eye strain: stop at once if you feel unwell. You can't see the room around you: clear your play area and be aware of your surroundings.";
 const VR_WARNING_ROWS: i32 = 7;
 const VR_WARNING_COLOR: [f32; 4] = [0.6, 0.05, 0.02, 1.0];
-/// Texture Packs' page's warning, in red over its rows (Jibrish, 2026-12-28,
-/// his words), in `PACK_WARNING_ROWS` rows with a row clear under them.
-const PACK_WARNING: &str = "WARNING: CAUSES LAG. Recommended set pack memory to 8gb, lower cards will struggle";
-const PACK_WARNING_ROWS: i32 = 3;
+/// Texture Packs' page's warning, in red over its rows (Jibrish,
+/// 2026-12-28), in `PACK_WARNING_ROWS` rows with a row clear under them.
+const PACK_WARNING: &str = "WARNING: CAUSES LAG. An 8gb graphics card is the recommended minimum, 12gb is recommended. With 12gb+, set pack memory to 8gb. Under 8gb, use at your own risk: it will lag.";
+const PACK_WARNING_ROWS: i32 = 6;
 const PACK_WARNING_COLOR: [f32; 4] = [0.75, 0.03, 0.02, 1.0];
 /// Dark Places' item (Extended > Graphics > Ray Tracing, 2026-12-07): how Traced Light's
 /// Bounce Light draws caves, dungeons and rooms (`render::rt::Dark`), after
