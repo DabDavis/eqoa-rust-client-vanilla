@@ -392,6 +392,16 @@ impl Entity {
         }
     }
 
+    /// The blend an update starts (`ChannelEntity`): from where it is drawn to
+    /// where it is, over the time of two updates.
+    pub fn ease(&mut self, now: u32, rate: u32) {
+        for i in 0..3 {
+            self.vel[i] = self.actor_pos[i] - self.pos[i];
+            self.rot[i] = wrap(self.actor_hpr[i] - self.hpr[i]);
+        }
+        self.stamp = now.wrapping_add(rate * 2);
+    }
+
     /// `VIClient::Extrapolate` for one entity at `now`.
     pub fn extrapolate(&mut self, now: u32, rate: u32) {
         let mut t = self.stamp.wrapping_sub(now) as i32 as f32 / (rate * 2) as f32;
@@ -501,10 +511,7 @@ impl Entities {
             e.actor_pos = e.pos;
             e.actor_hpr = e.hpr;
         } else {
-            for i in 0..3 {
-                e.vel[i] = e.actor_pos[i] - e.pos[i];
-                e.rot[i] = wrap(e.actor_hpr[i] - e.hpr[i]);
-            }
+            e.ease(now, rate);
         }
         e.stamp = now.wrapping_add(rate * 2);
         if e.creature.as_ref().map(|c| c.velocity) == old_vel && old_vel.is_some() {

@@ -27,7 +27,9 @@ fn slope<M: Model>(n: &Vect3<M>, h: F<M>) -> (F<M>, F<M>) {
 
 /// `ExtrapolateGround`. `skel_type` is the CSprite's (0 when the actor is
 /// not one); `dead_ms` is the time since death when its sprite is dead.
-pub fn extrapolate_ground<M: Model, S: Scene<M>>(scene: &mut S, actor: i32, skel_type: i32, dead_ms: Option<i64>, pos: &mut Vect3<M>, hpr: &mut Vect3<M>) {
+/// Whether the probe found a ground (CLIENT keeps no word of it: with none
+/// the creature stays at the height it had).
+pub fn extrapolate_ground<M: Model, S: Scene<M>>(scene: &mut S, actor: i32, skel_type: i32, dead_ms: Option<i64>, pos: &mut Vect3<M>, hpr: &mut Vect3<M>) -> bool {
     let mut a = *pos;
     a.y += f(1.5);
     let mut b = *pos;
@@ -35,7 +37,8 @@ pub fn extrapolate_ground<M: Model, S: Scene<M>>(scene: &mut S, actor: i32, skel
     let mut s = CollSphere::<M>::default();
     s.init(a, b, f(0.1));
     let mut filter = Filter::new(FilterKind::WalkCamera, actor);
-    if scene.collide_sphere(&mut s, &mut filter) {
+    let found = scene.collide_sphere(&mut s, &mut filter);
+    if found {
         let hit = s.hit_point();
         pos.x = hit.x;
         pos.y = hit.y - f(0.1);
@@ -44,7 +47,7 @@ pub fn extrapolate_ground<M: Model, S: Scene<M>>(scene: &mut S, actor: i32, skel
     if filter.hit_actor != -1 {
         hpr.y = F::ZERO;
         hpr.z = F::ZERO;
-        return;
+        return found;
     }
     let n = s.ray.hit_normal;
     match skel_type {
@@ -68,9 +71,11 @@ pub fn extrapolate_ground<M: Model, S: Scene<M>>(scene: &mut S, actor: i32, skel
         hpr.y = hpr.y + (tp - hpr.y) * k;
         hpr.z = hpr.z + (tr - hpr.z) * k;
     }
+    found
 }
 
-/// `ExtrapolateMove`: `dt` seconds along `vel`, then onto the ground.
+/// `ExtrapolateMove`: `dt` seconds along `vel`, then onto the ground, whether
+/// one was found (`extrapolate_ground`).
 #[allow(clippy::too_many_arguments)]
 pub fn extrapolate_move<M: Model, S: Scene<M>>(
     scene: &mut S,
@@ -81,9 +86,9 @@ pub fn extrapolate_move<M: Model, S: Scene<M>>(
     dt: F<M>,
     pos: &mut Vect3<M>,
     hpr: &mut Vect3<M>,
-) {
+) -> bool {
     pos.x += vel.x * dt;
     pos.y += vel.y * dt;
     pos.z += vel.z * dt;
-    extrapolate_ground(scene, actor, skel_type, dead_ms, pos, hpr);
+    extrapolate_ground(scene, actor, skel_type, dead_ms, pos, hpr)
 }
