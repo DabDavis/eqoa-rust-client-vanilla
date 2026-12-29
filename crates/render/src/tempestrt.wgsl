@@ -108,7 +108,7 @@ fn mirror(at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
     // no vertices asked for: a face looked at from below, near enough upright
     let n = normalize(vec3<f32>(-dir.x, 0.15, -dir.z) + 1e-5);
     let back = hit - dir * 0.05;
-    var light = u.ambient.rgb + glow + lamps_at(back, n);
+    var light = u.ambient.rgb + glow + lamps_at(back, n, 0.0); // in its own colour: no snow is drawn on it here
     let k = max(-dot(n, u.sun_dir.xyz), 0.0);
     if (k > 0.0 && dot(u.sun.rgb, vec3<f32>(1.0)) > 0.03) {
         light += u.sun.rgb * k * sun_seen(back, c.t);
