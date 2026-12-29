@@ -36,6 +36,10 @@ struct Known {
 /// carol arranged for the encounter (VSCO 2 CE's CC0 orchestra and synthesized
 /// bells), 109.227 s, looped whole.
 const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d523f0725674651b9c70232947924f12080fa35e909e11d283250febd5f4e1bb" },
+    // New Year's midnight (`newyear::music`): "Auld Lang Syne", the traditional
+    // tune arranged for the disc's own sound (VSCO 2 CE's CC0 orchestra and
+    // synthesized lute, choir and bell), 135.233 s.
+    Known { name: crate::newyear::SONG, size: 6_815_744, sha256: "6171c0fb17d0d7832287ebbec9091506956bbb40853df34bcff7cde79baf3f7f" },
     // The victory film shares the pinned fetch/cache, never the looping disc.
     Known { name: crate::finale::NAME, size: 68_062_024, sha256: "5a7cd1ad22b8394506f6862c0aaada9cb41b5b62b826b3b52730aea1afea8b7a" },
 ];
@@ -44,6 +48,10 @@ const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d5
 pub fn bgm_path(name: &str) -> String {
     format!("{BGM_PREFIX}{name}.bgm")
 }
+
+/// No track at all: asked for, the music playing fades out and nothing starts
+/// (the disc never has it ready), so what is asked for next begins at once.
+pub const HUSH: &str = "bgm\\arena_hush.bgm";
 
 /// The start of every arena track's BGM path.
 pub const BGM_PREFIX: &str = "bgm\\arena_";
@@ -283,7 +291,7 @@ impl snd::Disc for ArenaDisc {
     }
 
     fn ready(&mut self, name: &str) -> bool {
-        Self::track(name).is_some() || self.original.ready(name)
+        name != snd::driver::cd_name(HUSH) && (Self::track(name).is_some() || self.original.ready(name))
     }
 
     fn read(&mut self, lsn: u32, sectors: u32, buf: &mut [u8]) -> bool {
@@ -357,6 +365,7 @@ mod tests {
         assert!(d.read(at, 1, &mut buf));
         assert_eq!(&buf[..4], &[0x01, 0, 2, 3]);
         assert!(d.read(100, 1, &mut buf) && buf[0] == 100);
+        assert!(!d.ready(&snd::driver::cd_name(HUSH)), "the hush never starts");
         assert_eq!(want("no-such-track"), None);
         TRACKS.lock().unwrap().as_mut().unwrap().remove(&name);
     }

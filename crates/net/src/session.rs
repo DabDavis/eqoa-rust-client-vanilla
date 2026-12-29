@@ -1331,6 +1331,12 @@ pub const OP_DECOR_LIGHTS_ANSWER: u16 = 0x7E81;
 /// The decorations, from a server the client answered, at once and whenever a
 /// season turns or a GM edits them: the whole set (`crate::decor::read`).
 pub const OP_DECOR_LIGHTS: u16 = 0x7E82;
+/// go-eqoa-server's own: the New Year's ball drop (`crate::party`), both ways, a
+/// u8: the server's offer, the newest layout of [`OP_PARTY_DATA`] it sends, and
+/// this client's answer, the layout it reads.
+pub const OP_PARTY: u16 = 0x7EE1;
+/// The show, a firework near, or the player's champagne (`crate::party::read`).
+pub const OP_PARTY_DATA: u16 = 0x7EE2;
 /// go-eqoa-server's own: a pet's dyes, two colours on two areas of its body
 /// (the server owner, 2026-11-16; its Pet Groomers put them on: `crate::petdye`).
 /// The offer, server to client once the player is in the world: a u8, the
@@ -2040,6 +2046,9 @@ pub struct Session {
     /// takes them (`decorlights`): the empty set at its offer and at a new
     /// connection, this client holding none then.
     pub decor: Option<crate::decor::Decor>,
+    /// What the New Year's show last said ([`OP_PARTY_DATA`]), until the game
+    /// takes it (`newyear`).
+    pub party: Vec<crate::party::Party>,
     /// The dyed pets the server last sent ([`OP_PET_DYES`], by the id this
     /// client knows each by), until the game takes them (`petdye`): the empty
     /// set at its offer and at a new connection, this client holding none
@@ -2433,6 +2442,7 @@ impl Session {
             npc_tints: None,
             npc_tints_layout: 1,
             decor: None,
+            party: Vec::new(),
             pet_dyes: None,
             dye_picker: false,
             dye_picker_version: 0,
@@ -3632,6 +3642,7 @@ impl Session {
                 self.npc_tints = Some(Vec::new());
                 // and the decorations (offered again)
                 self.decor = Some(Default::default());
+                self.party = vec![crate::party::Party::Show(None)];
                 // and the pets' dyes (the next world entry offers them)
                 self.pet_dyes = Some(Vec::new());
                 // the mercs and the group search's standing (offered again)
@@ -4084,6 +4095,19 @@ impl Session {
                     self.send(&w.data);
                 }
             }
+            // the New Year's show offered: taken (`newyear`)
+            OP_PARTY => {
+                let layout = r.u8().min(crate::party::LAYOUT);
+                if !r.error && layout > 0 {
+                    let mut w = Writer::op(OP_PARTY);
+                    w.u8(layout);
+                    self.send(&w.data);
+                }
+            }
+            OP_PARTY_DATA => match crate::party::read(&m.data[2.min(m.data.len())..]) {
+                Some(p) => self.party.push(p),
+                None => debug_line(&format!("[net] party: {} bytes not read", m.data.len())),
+            },
             OP_DECOR_LIGHTS => match crate::decor::read(&m.data[2.min(m.data.len())..]) {
                 Some(d) => self.decor = Some(d),
                 None => debug_line(&format!("[net] decorations: {} bytes not read", m.data.len())),

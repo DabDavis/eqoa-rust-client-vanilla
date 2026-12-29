@@ -10,6 +10,7 @@ pub mod cape;
 pub mod classlabel;
 pub mod creation;
 pub mod decor;
+pub mod party;
 pub mod dump;
 pub mod dyepick;
 pub mod entity;

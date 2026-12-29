@@ -12,6 +12,9 @@ struct Params {
     // starts to glow; z: 1 Halo (round bright things only), 0 Full (over
     // them too); w: unused
     glow: vec4<f32>,
+    // the champagne's: x its strength (0 to 1), y its clock in seconds,
+    // z 1 to sway, 0 to keep still
+    woozy: vec4<f32>,
 };
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var half_glow: texture_2d<f32>;
@@ -66,6 +69,34 @@ fn fs_fxaa(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let b = a * 0.5 + 0.25 * (linear_pixel(c - dir * 0.5) + linear_pixel(c + dir * 0.5));
     let l = luma(b);
     return vec4<f32>(select(b, a, l < low || l > high), centre.a);
+}
+
+// The champagne's: each pixel read from a little off its place, the scene
+// swaying round its middle in slow waves of unlike lengths, seen twice over a
+// drifting way apart, and softer toward the edges. Within the picture always
+// (`pixel` clamps), and drawn in a little so an edge never shows.
+@fragment
+fn fs_woozy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(source));
+    let k = p.woozy.x;
+    let t = p.woozy.y;
+    let moves = p.woozy.z;
+    let uv = at.xy / size - 0.5;
+    let turn = moves * k * 0.035 * sin(t * 0.9);
+    let turned = vec2<f32>(uv.x * cos(turn) - uv.y * sin(turn), uv.x * sin(turn) + uv.y * cos(turn));
+    let swim = moves * k * vec2<f32>(
+        0.012 * sin(t * 1.3 + uv.y * 7.0) + 0.006 * sin(t * 2.1 + uv.y * 15.0),
+        0.010 * sin(t * 1.1 + uv.x * 6.0) + 0.005 * cos(t * 1.7 + uv.x * 13.0));
+    let q = (turned * (1.0 - 0.05 * k * moves) + swim + 0.5) * size - 0.5;
+    let apart = k * size.y * vec2<f32>(0.010 + 0.006 * moves * sin(t * 0.8), 0.003 * moves * cos(t * 0.7));
+    let far = k * dot(uv, uv) * 0.016 * size.y;
+    var c = (linear_pixel(q - apart) + linear_pixel(q + apart)) * 0.34 + linear_pixel(q) * 0.32;
+    let soft = (linear_pixel(q + vec2<f32>(far, far)) + linear_pixel(q + vec2<f32>(-far, far))
+        + linear_pixel(q + vec2<f32>(far, -far)) + linear_pixel(q - vec2<f32>(far, far))) * 0.25;
+    c = mix(c, soft, clamp(k * dot(uv, uv) * 2.4, 0.0, 0.8));
+    // a glass's golden cast
+    c = c * mix(vec3<f32>(1.0), vec3<f32>(1.06, 1.0, 0.88), k);
+    return vec4<f32>(c, textureLoad(source, vec2<i32>(at.xy), 0).a);
 }
 
 // Glow's first pass, at half the scene's size: each 2x2 of the scene's
