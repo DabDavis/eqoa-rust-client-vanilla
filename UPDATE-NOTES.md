@@ -5,6 +5,28 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Texture packs keep their textures
+
+- **Fixed: with a texture pack on, armor, faces, hair and other textures could go back to the game's own**, after logging
+  out and in for one, and stay that way until you restarted the game.
+- **Fixed: with more HD textures in view than your Pack Memory holds, the game kept throwing them out and loading them
+  again.** What doesn't fit is now shown less sharp instead, and stays put.
+
+## 2026-12-29 · Skin colors that match, and spells in a snowstorm
+
+- **Fixed: a skin color you choose is now the same on the face, the neck and the body.** Before, each took it its own way,
+  so an elf's neck stood out against the chest. The dark colors keep more of the light and shadow on a face, too.
+- **Fixed: in a snowstorm and other thick weather, a spell keeps its own look** instead of turning into a big white ball
+  that hid whoever cast it. A shine on armor no longer turns white there either.
+
+## 2026-12-29 · Auto Cast, and the item text in the bank and the pack
+
+- **Fixed: Auto Cast now takes the buffs that grow with your level**: Divine Wisdom, Minor Blessing, Shadow Tunic, the
+  Endures and Growl of Battle.
+- **Fixed: Auto Cast also takes the potions that come three at a time**: Infusion, Distillation and Purification.
+- **Fixed: with the keys or a controller, the item text in the bank and the pack follows your selection** even when the
+  mouse rests over the list. Move the mouse a little and it takes over again.
+
 ## 2026-12-29 · Smooth looking with R1 held, and a smooth character select
 
 - **Fixed: with R1 (or L1) held, the right stick turns your view at your display's full frame rate** instead of 30 times a

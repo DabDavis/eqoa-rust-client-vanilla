@@ -2303,14 +2303,14 @@ impl Renderer {
         }
     }
 
-    /// Room made in the pack's budget for `need` more bytes: the least
+    /// Room made in the pack's budget for the stand-in under `key`: the least
     /// recently drawn stand-ins nothing holds let go (`packmem::Budget::make_room`),
     /// then how many levels smaller each way the new one is made to fit
     /// (`bytes(k)` its bytes so), no more than `most`; `None`: the game's own.
-    fn room_for(&mut self, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
+    fn room_for(&mut self, key: u64, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
         let budget = pack_limits().budget.saturating_sub(self.model_textures.reserved_bytes());
-        for key in self.pack.make_room(bytes(0), budget) {
-            self.let_go(key);
+        for gone in self.pack.make_room(key, bytes(0), budget) {
+            self.let_go(gone);
         }
         self.pack.choose_step(budget, most, bytes)
     }
@@ -2350,7 +2350,7 @@ impl Renderer {
         // the game's own drawn for want of room: the stand-in's bytes
         let mut reduced = None;
         if let Some(size) = pending.filter(|_| self.blit.is_some()) {
-            if let Some(k) = self.room_for(most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
+            if let Some(k) = self.room_for(key, most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
                 let made_at = packmem::stepped(size, k);
                 let blit = self.blit.as_ref().expect("made above");
                 let made = made_safely(device, || standin::placeholder(device, queue, blit, &levels, made_at));
@@ -2371,7 +2371,7 @@ impl Renderer {
         } else if level_shift((levels[0].width, levels[0].height), native) > 0.0 {
             // a stand-in read already (larger than its surface)
             let size = (levels[0].width, levels[0].height, levels.len() as u32);
-            match self.room_for(most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
+            match self.room_for(key, most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
                 Some(k) => {
                     levels = packmem::step_down(levels, k);
                     let made = packmem::bytes((levels[0].width, levels[0].height, levels.len() as u32));
@@ -2428,7 +2428,7 @@ impl Renderer {
     fn make_packed(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, p: &packed::Packed, native: Option<(u32, u32)>) -> Option<(wgpu::TextureView, f32)> {
         let (w, h, _) = p.size();
         let most = (level_shift((w, h), native).max(0.0).floor() as u32).min(p.droppable());
-        let k = self.room_for(most, |k| p.bytes_without(k))?;
+        let k = self.room_for(key, most, |k| p.bytes_without(k))?;
         let q = p.without(k);
         let started = web_time::Instant::now();
         let Some(view) = made_safely(device, || packed::upload(device, queue, &q)) else {

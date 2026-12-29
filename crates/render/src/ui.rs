@@ -1558,7 +1558,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut ui = Ui::new(&device, crate::TARGET_FORMAT, crate::DEPTH_FORMAT);
         // sixteen colours and alphas, clear to whole; greys of the same
-        let px = |grey: bool| (0..16u8).flat_map(|i| if grey { [i * 9, i * 9, i * 9, i * 17] } else { [255 - i * 16, i * 15, i * 71 % 200, i * 17] }).collect::<Vec<u8>>();
+        let px = |grey: bool| (0..16u8).flat_map(|i| if grey { [i * 9, i * 9, i * 9, i * 17] } else { [255 - i * 16, i * 15, i.wrapping_mul(71) % 200, i * 17] }).collect::<Vec<u8>>();
         let art = ui.add_texture(&device, &queue, 4, 4, &px(false));
         let greys = ui.add_texture(&device, &queue, 4, 4, &px(true));
         let font = esf::font::Font { id: 0, height: 3, glyphs: vec![glyph(65, 3, [250, 120, 30])] };

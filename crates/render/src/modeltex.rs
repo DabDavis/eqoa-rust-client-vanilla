@@ -169,7 +169,7 @@ impl Stream {
             let started = Instant::now();
             let (w, h, _) = pixels.size();
             let most = (level_shift((w, h), native).max(0.0).floor() as u32).min(pixels.droppable());
-            let Some(k) = renderer.room_for(most, |k| pixels.bytes_without(k)) else {
+            let Some(k) = renderer.room_for(key, most, |k| pixels.bytes_without(k)) else {
                 self.waiting.remove(&key);
                 renderer.upload_budget.record(0, started);
                 continue;
