@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-28 · Loot Rules in the Group menu
+
+- **New: a group's leader sets the loot rule right from Community > Group > Loot Rules**: Free for All or Need Before Greed,
+  and Master Looter too in a raid. The rule in force has a star. It is still under Community > Group > Raid as well.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
