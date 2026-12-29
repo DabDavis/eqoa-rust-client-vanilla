@@ -5,6 +5,21 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · A sharper Edge Smoothing, PlayStation controllers on a Mac, and more fixes
+
+- **Edge Smoothing no longer blurs the picture.** It smooths the sides of things better than before and leaves what is
+  painted on them sharp.
+- **Fixed: on a Mac, a PlayStation controller could stop answering in the game over Bluetooth.** The game now reads it
+  itself, vibration included.
+- **Fixed: with the 2002 art on (F9), a skin color you chose showed only on the face, or not at all.** It is now on the
+  whole body there too.
+- **Fixed: a spell cast over snow could turn the whole screen white** with Dynamic Lighting on and Glow on Full. Snow no
+  longer lies on armor, either.
+- **Fixed: dwarves, gnomes, halflings, trolls and ogres leave their footprints when they run.**
+- **Fixed: a creature far away in a crowd could walk past a ledge and stand in the air.**
+- **On the map, 56 camps now name the right zone.** Sunnyvale is in Jared's Blight, around Darvar Manor.
+- **The time on a buff's icon rounds up**: a three-minute buff now starts at 3m instead of 2m.
+
 ## 2026-12-29 · More of the game in Spanish and Chinese
 
 - **What the server says is translated too, in Spanish and Simplified Chinese**: fights, merchants, bankers, raids,
