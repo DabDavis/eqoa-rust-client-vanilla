@@ -2538,23 +2538,30 @@ impl WndOptions {
         matches!(item, pc_cursor::SYSTEM..=pc_cursor::ARROW).then_some(item)
     }
 
+    /// The rows over the open page's first item (`page_lead`).
+    fn lead(&self) -> i32 {
+        if self.page != 3 { return 0; }
+        self.cat.map_or(0, |c| page_lead(category(c)))
+    }
+
     /// `draw_rows` with a value drawn in its own colour where `paints` gives
     /// one (a Number Colors row's, `numcolor::swatch`), shadowed so a light
     /// one reads on the window; every other as the game's pages draw them.
     fn draw_rows_painted(&mut self, vui: &Vui, r: &mut dyn Raster, labels: &[Vec<u16>], values: &[Option<Vec<u16>>], paints: &[Option<[f32; 4]>]) {
         self.window2.draw(vui, r);
         let width = self.window2.size[0];
+        let first = self.lead() + 1;
         for (k, label) in labels.iter().enumerate() {
             let c = UI_COLORS[(self.row == k as i32) as usize];
-            self.window2.text_box(vui, r, label, 40, k as i32 + 1, width - 80, 1, c, 0);
-            self.hits.push(rows_rect(&self.window2, vui, r, 40, k as i32 + 1, width - 176 - 48, 1), LABEL + k as i32);
+            self.window2.text_box(vui, r, label, 40, k as i32 + first, width - 80, 1, c, 0);
+            self.hits.push(rows_rect(&self.window2, vui, r, 40, k as i32 + first, width - 176 - 48, 1), LABEL + k as i32);
         }
         if (0..labels.len() as i32).contains(&self.row) {
-            self.window2.tick_r(vui, r, 36, self.row + 1, true);
+            self.window2.tick_r(vui, r, 36, self.row + first, true);
         }
         for (k, v) in values.iter().enumerate() {
             let Some(v) = v else { continue };
-            let row = k as i32 + 1;
+            let row = k as i32 + first;
             let arrows = self.row == k as i32 && self.cursor_row(self.row).is_none();
             self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if arrows { 96 } else { 64 });
             let (c, shadow) = paints.get(k).copied().flatten().map_or((UI_COLORS[0], 0), |c| (c, 1));
@@ -2744,6 +2751,10 @@ impl WndOptions {
         let paints: Vec<Option<[f32; 4]>> = cat.items.iter().map(|&i| value_paint(i)).collect();
         self.draw_rows_painted(vui, r, &labels, &values, &paints);
         let width = self.window2.size[0];
+        let first = page_lead(cat) + 1;
+        if first > 1 {
+            self.window2.text_box(vui, r, &wide(PACK_WARNING), 40, 1, width - 80, PACK_WARNING_ROWS, PACK_WARNING_COLOR, 8);
+        }
         let knob = vui.entry(166).uv1[0];
         let at = self.window2.top_left()[0] + width - 180;
         // a number ends before its slider's left arrow, two units off it:
@@ -2753,9 +2764,9 @@ impl WndOptions {
         for (k, &item) in cat.items.iter().enumerate() {
             let Some((t, number)) = slider_at(item) else { continue };
             let k = k as i32;
-            self.window2.draw_hscroll(vui, r, width - 180, k + 1, 140, t, if self.row == k { 32 } else { 0 });
+            self.window2.draw_hscroll(vui, r, width - 180, k + first, 140, t, if self.row == k { 32 } else { 0 });
             let mid = at + (t * (140 - knob) as f32) as i32 + knob / 2;
-            self.halves(rows_rect(&self.window2, vui, r, width - 180, k + 1, 140, 1), at - 4, mid, at + 144, k);
+            self.halves(rows_rect(&self.window2, vui, r, width - 180, k + first, 140, 1), at - 4, mid, at + 144, k);
             if let Some(n) = number {
                 // with its unit where that stands clear of the label, bare
                 // where it would not (a long label's: F3 20261025-071119, a
@@ -2763,7 +2774,7 @@ impl WndOptions {
                 let with = wide(&format!("{n}{}", slider_unit(item)));
                 let clear = 40 + self.window2.text_width(vui, r, &labels[k as usize]) + 6;
                 let s = if end - self.window2.text_width(vui, r, &with) >= clear { with } else { wide(&n.to_string()) };
-                self.window2.text_box(vui, r, &s, 40, k + 1, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
+                self.window2.text_box(vui, r, &s, 40, k + first, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
             }
         }
         if cat.note == Note::Vr {
@@ -3678,6 +3689,11 @@ const VR_WARNING_HEAD: &str = "EARLY ALPHA: USE WITH CARE";
 const VR_WARNING: &str = "VR is unfinished and may have bugs, freezes or flicker. It may cause nausea, dizziness or eye strain: stop at once if you feel unwell. You can't see the room around you: clear your play area and be aware of your surroundings.";
 const VR_WARNING_ROWS: i32 = 7;
 const VR_WARNING_COLOR: [f32; 4] = [0.6, 0.05, 0.02, 1.0];
+/// Texture Packs' page's warning, in red over its rows (Jibrish,
+/// 2026-12-28), in `PACK_WARNING_ROWS` rows with a row clear under them.
+const PACK_WARNING: &str = "WARNING: CAUSES LAG. An 8gb graphics card is the recommended minimum, 12gb is recommended. With 12gb+, set pack memory to 8gb. Under 8gb, use at your own risk: it will lag.";
+const PACK_WARNING_ROWS: i32 = 6;
+const PACK_WARNING_COLOR: [f32; 4] = [0.75, 0.03, 0.02, 1.0];
 /// Dark Places' item (Extended > Graphics > Ray Tracing, 2026-12-07): how Traced Light's
 /// Bounce Light draws caves, dungeons and rooms (`render::rt::Dark`), after
 /// Traced Light's row. 406, the next free.
@@ -4467,10 +4483,16 @@ const fn menu_rows(entries: usize) -> i32 {
     entries as i32 + 3
 }
 
-/// The rows a category's page is sized for: its items, and on VR Headset's
-/// the warning under them, a row clear.
+/// The rows over a category's first item: Texture Packs' warning and a row
+/// clear (the browser's page has no rows, so none).
+const fn page_lead(cat: Category) -> i32 {
+    if matches!(cat.note, Note::Textures) && !cat.items.is_empty() { PACK_WARNING_ROWS + 1 } else { 0 }
+}
+
+/// The rows a category's page is sized for: its items, what is over them
+/// (`page_lead`), and on VR Headset's the warning under them, a row clear.
 const fn page_entries(cat: Category) -> usize {
-    cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
+    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
 }
 
 /// A standard page fits six items and its legend over the category menu.
@@ -7729,6 +7751,40 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(!client().vr_headset, "off at once");
         testing::reset(false);
+    }
+
+    /// Texture Packs' page has its warning over its rows, and a click on a
+    /// row still answers for that row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_texture_packs_page_warns_over_its_rows() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "Texture Packs");
+        let lead = PACK_WARNING_ROWS + 1;
+        assert_eq!(w.lead(), lead);
+        assert_eq!(w.window2.rows, menu_rows(TEXTURES.len() + lead as usize), "room for it");
+        for k in 0..TEXTURES.len() as i32 {
+            let at = w.hits.middle_of(LABEL + k).unwrap();
+            let row = rows_rect(&w.window2, &vui, &r, 40, k + 1 + lead, 100, 1);
+            assert!((row[1] as f32..row[3] as f32).contains(&at[1]), "row {k} under the warning");
+        }
+        let at = w.hits.middle_of(LABEL + 2 * HIT_ROWS + 1).unwrap();
+        for k in w.point(at) {
+            w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
+        }
+        assert_eq!((w.item, crate::settings::client().pack_memory), (PACK_MEMORY, 512), "Pack Memory's right side");
+        go(&mut w, &vui, &mut o, "Display");
+        assert_eq!(w.lead(), 0, "no other page moves");
+        crate::settings::testing::reset(false);
     }
 
     /// Slow in Background (petition 1634): On by default (since 2026-12-08),

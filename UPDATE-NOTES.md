@@ -17,6 +17,12 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Fixed: a controller no longer pulls your run to one side** when your thumb leans a little off straight up. The stick now
   has the same room for that as a PS2 controller. Turning, diagonals and full sidesteps work as before; a light sidestep takes a slightly firmer push.
 
+## 2026-12-28 · A warning on Texture Packs
+
+- **Graphics > Texture Packs now warns you at the top, in red**, that HD texture packs cause lag. An 8 GB graphics card is
+  the recommended minimum and 12 GB is recommended; with less than 8 GB, use them at your own risk. With 12 GB or more, set
+  Pack Memory to 8 GB. The settings themselves work as before.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
@@ -1124,11 +1130,6 @@ is put on the page by `.github/workflows/notes.yml`.
   local textures to bring out surface detail and highlights.
 - In Foliage, Procedural Grass adds swaying blades on grassy ground.
   Keep Foliage Shown above zero to see them.
-
-
-
-
-
 
 ## 2026-12-14 · Walk Through Players
 
@@ -2756,12 +2757,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - Standing still the left button looks around as before, and the right button still turns your character with the
   camera.
 
-
-
-
-
-
-
 ## 2026-11-17 · An item's stats before you auction it
 - **See an item's stats before you put it up for auction**: in the bank's auction page, press □ (Q on the
   keyboard), or click or tap the item's text, to see everything about the selected item, its stat bonuses and
@@ -2838,7 +2833,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **Zone ambience now follows the Music volume**: the background sounds of each place (and the wind in snow and
   sandstorms) are turned down by Music Volume, not Fx Volume, so Music at 0 makes the world quiet of everything but
   its effects; Fx at 0 silences only the effects (swings, spells, the interface).
-
 
 ## 2026-11-17 · Santa's reindeer in Santa Hats
 - **Santa's reindeer can wear Santa Hats**, sitting between their ears and moving with their heads as they rear and
@@ -3317,7 +3311,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - Zoomed out, only the popular camps and the coaches are shown, as before; zoom in a few steps and the others
   appear.
 
-
 ## 2026-11-13 · Auto Save Options
 - **Auto Save Options** (Options > Extended > Other > General, off by default): turn it on and every change you
   make in the Options window is kept as soon as you back out of the page you made it on, so you no longer have to
@@ -3729,7 +3722,6 @@ Every loading tip is now a plain sentence ("You can type /stuck to return to you
 - **Class Mastery**: buying or switching a mastery no longer sends the cursor back to the top of the list. It
   stays where it was, with the list scrolled as it was, and when the mastery you bought has a next rank, that
   rank takes its place in the list and is highlighted.
-
 
 ## 2026-11-11 · Profanity Filter: Off, Medium or High
 - **Options > Interface > Profanity Filter** now has three settings instead of On and Off: **Off** shows chat as it
