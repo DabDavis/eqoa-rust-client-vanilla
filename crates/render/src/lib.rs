@@ -2975,6 +2975,17 @@ impl Renderer {
         self.held.borrow_mut().write(queue, &m.statics, 0, bytemuck::cast_slice(&lights[..n]), Some(&m.gone));
     }
 
+    /// `set_instances` and `set_static_lights` of a model `Draw::Instances`
+    /// alone draws (the flora, thousands of plants a frame): without the
+    /// bounds and the copy of the places that `set_instances` keeps, which
+    /// only `Draw::Model`'s culling, its shadows and its tracing read.
+    pub fn set_plants(&self, queue: &wgpu::Queue, m: &GpuModel, places: &[[[f32; 4]; 4]], fades: &[[f32; 4]]) {
+        let n = places.len().min(fades.len()).min(m.instance_count as usize);
+        let mut held = self.held.borrow_mut();
+        held.write(queue, &m.instances, 0, bytemuck::cast_slice(&places[..n]), Some(&m.gone));
+        held.write(queue, &m.statics, 0, bytemuck::cast_slice(&fades[..n]), Some(&m.gone));
+    }
+
     /// From now until they are sent (`send_writes_in`, `send_writes`), the
     /// models' palettes, instances and static lights set (`set_palette`,
     /// `set_instances`, `set_static_lights`), and the groups' members'

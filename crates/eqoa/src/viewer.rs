@@ -1549,8 +1549,8 @@ pub fn shot_with(
                     vec![crate::flora::Mover { at: [at.x.0, at.y.0, at.z.0], reach: 1.2 }]
                 }
             };
-            let drawn = fl.frame(&mut walker.scene, &vi::vect::Vect3::of(shot_eye.x, shot_eye.y, shot_eye.z), view.view_proj, &movers);
-            fl.upload(&mut renderer, &device, &queue, lib, &walker.scene, &drawn);
+            fl.frame(&mut walker.scene, &vi::vect::Vect3::of(shot_eye.x, shot_eye.y, shot_eye.z), view.view_proj, &movers, true);
+            fl.upload(&mut renderer, &device, &queue, lib, &walker.scene);
             eprintln!("{}", fl.describe());
         }
         // the characters' blob shadows at the shot's camera (`shadows`),
@@ -9630,8 +9630,8 @@ impl App {
                             } else {
                                 Vec::new()
                             };
-                            let drawn = fl.frame(&mut w.scene, &w.eye.position, proj * v, &movers);
-                            fl.upload(&mut g.renderer, &g.device, &g.queue, lib, &w.scene, &drawn);
+                            fl.frame(&mut w.scene, &w.eye.position, proj * v, &movers, false);
+                            fl.upload(&mut g.renderer, &g.device, &g.queue, lib, &w.scene);
                         } else {
                             fl.clear();
                         }

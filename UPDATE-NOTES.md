@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Thick, far foliage without the slowdown
+
+- **Foliage Density and Foliage Distance cost far less now, and look the same.** Where plants stand thick, as round
+  Neriak's gate, they took up to a third of each frame's work on High and Ultra: now next to nothing. If you had turned
+  them down for speed, try them again. On Retail nothing changes.
+
 ## 2026-12-29 · No more freeze as you come into the world
 
 - **Fixed: the game could freeze for several seconds as you came into the world**, or when you turned on a picture

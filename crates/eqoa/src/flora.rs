@@ -22,23 +22,38 @@
 //! first, then a pass or two more off seeds of their own), with room for
 //! that many more drawn; and Foliage Reacts, the plants round a player or a
 //! creature leaning away from it and easing back once it has passed
-//! (`React`): each plant's instance matrix sheared at its root, so the
-//! vertex shader bends it (its top furthest) with nothing new on the GPU.
+//! (`vi::field::lean`): each plant's instance matrix sheared at its root, so
+//! the vertex shader bends it (its top furthest) with nothing new on the GPU.
 //! A third (Heirloom petition 3356, 2026-11-27): Foliage Distance, the
 //! plants drawn out to 1.5, 2 or 3 times the game's 40 units on a grid of as
 //! many more swatches, the game's fade stretched to the radius and the outer
 //! quarter grown in from nothing (`vi::flora::System::distance`); Retail,
 //! the game's, exactly as before.
+//!
+//! Denser or farther than the game's, thousands of plants are drawn where the
+//! game draws 700 at most: those are picked, faded and put in order by
+//! `vi::field` (2026-12-29, Slagbreath 8042 and 7858: at 3x and 300% they
+//! took a third of a frame, half of it picking them and half their draws, one
+//! nearly every plant). At the game's density and distance they are the
+//! game's own list, `System::render`'s, in its order.
 
 use esf::Library;
 use glam::Mat4;
 use render::wgpu;
 use std::collections::HashMap;
+use vi::field::{Field, Stand, bent, ease, key, lean};
 use vi::flora::{Drawn, Frustum, System};
 use vi::fpu::{Ee, F};
 use vi::geom::Plane;
 use vi::vect::Vect3;
 use vi::world::World;
+
+pub use vi::field::Mover;
+
+/// How many swatches past the nine round the eye are grown a frame, with
+/// Foliage Distance farther: each is about a millisecond's work, and its
+/// plants are still nothing where it first comes in (`vi::field`).
+const SWATCHES_A_FRAME: usize = 1;
 
 /// The plants of `drawn` that the options' Flora draws at `share`
 /// (`settings::share_keeps`): each by where it stands, so a plant is drawn
@@ -52,29 +67,39 @@ pub fn kept(mut drawn: Vec<Drawn<Ee>>, share: u8) -> Vec<Drawn<Ee>> {
     drawn
 }
 
-/// A plant's key: where it stands (its world matrix's place, to the bit).
-fn plant_key(d: &Drawn<Ee>) -> u64 {
+/// Where a plant stands: its world matrix's place.
+fn root(d: &Drawn<Ee>) -> [f32; 3] {
     let t = &d.world.m[3];
-    let (x, y, z) = (t.x.0.to_bits() as u64, t.y.0.to_bits() as u64, t.z.0.to_bits() as u64);
-    x ^ z.rotate_left(32) ^ y.rotate_left(16)
+    [t.x.0, t.y.0, t.z.0]
+}
+
+/// A plant's key: where it stands, to the bit.
+fn plant_key(d: &Drawn<Ee>) -> u64 {
+    key(root(d))
 }
 
 #[derive(Default)]
 pub struct Flora {
     sys: System<Ee>,
+    /// The plants at a density or a distance past the game's (`own`: none).
+    field: Field,
+    /// The game's own: this frame's by their sprites, and whether they are
+    /// what is drawn (`frame`).
+    stands: Vec<(i32, Stand)>,
+    own: bool,
     /// Each flora sprite's model (by scene sprite), or None where it builds none.
     models: HashMap<usize, Option<render::GpuModel>>,
     /// Which zones were in at the last frame (`World::loaded`).
     loaded: Vec<bool>,
     /// This frame's draws: a model and its instances' range.
     runs: Vec<(usize, std::ops::Range<u32>)>,
-    /// The plants grown and drawn at the last frame (`describe`).
+    /// The plants grown, drawn and leaning at the last frame (`describe`).
     grown: usize,
     drawn: usize,
-    /// Foliage Reacts' leans, and this frame's, one a plant drawn (empty
-    /// with it off).
+    leaning: usize,
+    /// The game's plants' leans (Foliage Reacts), and when they last moved.
     react: React,
-    leans: Vec<[f32; 2]>,
+    last: Option<web_time::Instant>,
 }
 
 impl Flora {
@@ -86,8 +111,9 @@ impl Flora {
     /// `Render(cam)` through the view's frustum (`view_proj`'s planes, the
     /// window's own shape: a wide window sees the plants at its sides).
     /// `movers`: the players and creatures round the eye, which the plants
-    /// lean from with Foliage Reacts on.
-    pub fn frame(&mut self, world: &mut World<Ee>, eye: &Vect3<Ee>, view_proj: Mat4, movers: &[Mover]) -> Vec<Drawn<Ee>> {
+    /// lean from with Foliage Reacts on. `whole`: every swatch grown now (a
+    /// shot, which has no frames to come).
+    pub fn frame(&mut self, world: &mut World<Ee>, eye: &Vect3<Ee>, view_proj: Mat4, movers: &[Mover], whole: bool) {
         let c = crate::settings::client();
         // Foliage Density: every swatch grown again, and the models made
         // again with room for as many more drawn
@@ -99,9 +125,11 @@ impl Flora {
             self.sys.density = density;
             self.sys.distance = distance;
             self.sys.reset();
+            self.field.clear();
             self.models.clear();
             self.runs.clear();
         }
+        self.sys.at_once = if whole { usize::MAX } else { SWATCHES_A_FRAME };
         let came: Vec<i32> = world.loaded.iter().enumerate().filter(|&(z, &now)| now && !self.loaded.get(z).copied().unwrap_or(false)).map(|(z, _)| z as i32).collect();
         if !came.is_empty() {
             for s in self.sys.swatches.iter_mut() {
@@ -112,54 +140,83 @@ impl Flora {
         }
         self.loaded.clone_from(&world.loaded);
         self.sys.update(world, eye);
-        let mut fr = Frustum::<Ee>::default();
-        for (k, p) in crate::particles::frustum(view_proj).iter().enumerate() {
-            fr.planes[k] = Plane { n: Vect3::of(-p.x, -p.y, -p.z), d: F::new(-p.w) };
-        }
-        let drawn = kept(self.sys.render(&fr, eye), c.flora);
         self.grown = self.sys.swatches.iter().flatten().map(|s| s.insts.len()).sum();
-        self.drawn = drawn.len();
-        self.leans.clear();
-        if c.foliage_reacts {
-            let at = [eye.x.0, eye.y.0, eye.z.0];
-            self.leans = self.react.frame(&drawn, &nearest(movers, at, self.sys.radius().0), web_time::Instant::now());
+        let now = web_time::Instant::now();
+        let dt = self.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.25);
+        let at = eye.to_array();
+        let near = c.foliage_reacts.then(|| nearest(movers, at, self.sys.radius().0));
+        let planes = crate::particles::frustum(view_proj).map(|p| p.to_array());
+        self.own = density == 1 && distance == vi::flora::DISTANCE_RETAIL;
+        if self.own {
+            self.game(eye, &planes, c.flora, near.as_deref(), dt);
         } else {
-            self.react = React::default();
+            let share = |k| crate::settings::share_keeps(k, c.flora);
+            let keep: Option<&dyn Fn(u64) -> bool> = if c.flora < crate::settings::SHARE_FULL { Some(&share) } else { None };
+            self.field.frame(&self.sys, &planes, at, keep, near.as_deref(), dt);
+            (self.drawn, self.leaning) = self.field.drawn();
         }
-        drawn
     }
 
-    /// The plants `frame` gave to the GPU: each model made the first time a
-    /// plant of it is drawn (`world.sprite_refs`: the flora sprite's record),
-    /// its instances and their fades written in the drawing order, and a run
-    /// of one model a draw.
-    pub fn upload(&mut self, renderer: &mut render::Renderer, device: &wgpu::Device, queue: &wgpu::Queue, lib: &Library, world: &World<Ee>, drawn: &[Drawn<Ee>]) {
-        let mut per: HashMap<usize, (Vec<[[f32; 4]; 4]>, Vec<[f32; 4]>)> = HashMap::new();
+    /// The game's plants (`VIRadialFloraSystem::Render`), in its order.
+    fn game(&mut self, eye: &Vect3<Ee>, planes: &[[f32; 4]; 6], share: u8, movers: Option<&[Mover]>, dt: f32) {
+        let mut fr = Frustum::<Ee>::default();
+        for (q, p) in fr.planes.iter_mut().zip(planes) {
+            *q = Plane { n: Vect3::of(-p[0], -p[1], -p[2]), d: F::new(-p[3]) };
+        }
+        let drawn = kept(self.sys.render(&fr, eye), share);
+        let leans = match movers {
+            Some(m) => self.react.step(drawn.iter().map(|d| (plant_key(d), root(d))), m, dt),
+            None => {
+                self.react = React::default();
+                Vec::new()
+            }
+        };
+        self.drawn = drawn.len();
+        self.leaning = leans.iter().filter(|l| **l != [0.0, 0.0]).count();
+        for (_, s) in &mut self.stands {
+            s.places.clear();
+            s.fades.clear();
+        }
         self.runs.clear();
         for (k, d) in drawn.iter().enumerate() {
-            let Ok(s) = usize::try_from(d.prim) else { continue };
-            let e = per.entry(s).or_default();
-            let at = e.0.len() as u32;
-            let cols = d.world.to_cols();
-            e.0.push(match self.leans.get(k) {
-                Some(&l) => bent(cols, l),
-                None => cols,
+            let Ok(sprite) = usize::try_from(d.prim) else { continue };
+            let i = self.stands.iter().position(|s| s.0 == d.prim).unwrap_or_else(|| {
+                self.stands.push((d.prim, Stand::default()));
+                self.stands.len() - 1
             });
-            e.1.push([0.0, 0.0, 0.0, d.alpha.0]);
+            let s = &mut self.stands[i].1;
+            let at = s.places.len() as u32;
+            s.places.push(bent(d.world.to_cols(), leans.get(k).copied().unwrap_or_default()));
+            s.fades.push([0.0, 0.0, 0.0, d.alpha.0]);
             match self.runs.last_mut() {
-                Some((m, r)) if *m == s && r.end == at => r.end += 1,
-                _ => self.runs.push((s, at..at + 1)),
+                Some((m, r)) if *m == sprite && r.end == at => r.end += 1,
+                _ => self.runs.push((sprite, at..at + 1)),
             }
         }
-        for (s, (instances, fades)) in &per {
-            let model = self.models.entry(*s).or_insert_with(|| {
-                let r = world.sprite_refs.get(*s)?;
+    }
+
+    /// The plants of `frame` given to the GPU: each model made the first time
+    /// a plant of it is drawn (`world.sprite_refs`: the flora sprite's
+    /// record), its instances and their fades written in the drawing order,
+    /// and a run of one model a draw.
+    pub fn upload(&mut self, renderer: &mut render::Renderer, device: &wgpu::Device, queue: &wgpu::Queue, lib: &Library, world: &World<Ee>) {
+        let shown: Vec<(i32, &Stand)> = if self.own { self.stands.iter().map(|(p, s)| (*p, s)).collect() } else { self.field.stands().collect() };
+        if !self.own {
+            self.runs.clear();
+            self.runs.extend(self.field.runs().iter().filter_map(|(m, r)| Some((usize::try_from(shown[*m].0).ok()?, r.clone()))));
+        }
+        for (sprite, s) in shown {
+            let Ok(sprite) = usize::try_from(sprite) else { continue };
+            if s.places.is_empty() {
+                continue;
+            }
+            let model = self.models.entry(sprite).or_insert_with(|| {
+                let r = world.sprite_refs.get(sprite)?;
                 let m = lib.file(r.file).build_model(r.node)?;
                 Some(renderer.upload_flora(device, queue, &m, self.sys.drawn_most(), &render::library_textures(lib)))
             });
             if let Some(g) = model {
-                renderer.set_instances(queue, g, instances);
-                renderer.set_static_lights(queue, g, fades);
+                renderer.set_plants(queue, g, &s.places, &s.fades);
             }
         }
         let models = &self.models;
@@ -175,26 +232,26 @@ impl Flora {
     /// when it is turned on.
     pub fn clear(&mut self) {
         self.sys.reset();
+        self.field.clear();
+        self.stands.clear();
         self.runs.clear();
-        self.grown = 0;
-        self.drawn = 0;
         self.react = React::default();
-        self.leans.clear();
+        (self.grown, self.drawn, self.leaning) = (0, 0, 0);
     }
 
     pub fn describe(&self) -> String {
         let swatches = self.sys.swatches.iter().flatten().count();
-        let leaning = self.leans.iter().filter(|l| **l != [0.0, 0.0]).count();
-        format!("flora: {} plants in {swatches} swatches, {} drawn in {} runs, {} models, density {}, distance {}%, {leaning} leaning", self.grown, self.drawn, self.runs.len(), self.models.len(), self.sys.density(), self.sys.distance())
+        format!(
+            "flora: {} plants in {swatches} swatches, {} drawn in {} runs, {} models, density {}, distance {}%, {} leaning",
+            self.grown,
+            self.drawn,
+            self.runs.len(),
+            self.models.values().flatten().count(),
+            self.sys.density,
+            self.sys.distance,
+            self.leaning
+        )
     }
-}
-
-/// A body the plants lean from (Foliage Reacts): where its feet are and how
-/// far round it reaches.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mover {
-    pub at: [f32; 3],
-    pub reach: f32,
 }
 
 /// The most bodies the plants lean from at once: the nearest the eye.
@@ -202,17 +259,6 @@ pub const MOVERS: usize = 8;
 /// How far past the flora's radius (the game's 40, or Foliage Distance's) a
 /// body is looked for round the eye: a body's reach.
 const MOVER_PAST: f32 = 8.0;
-/// A plant's lean at its most: its top this many of its heights to the side
-/// (about 35 degrees).
-pub const LEAN_MOST: f32 = 0.7;
-/// How far past a body's reach the plants still feel it (their own spread).
-const SPREAD: f32 = 1.0;
-/// A body this far above or below a plant's root leaves it (on a bridge, a
-/// roof, a ledge).
-const OVER: f32 = 5.0;
-/// The ease's time constants, in seconds: quick to lean, slower back.
-const EASE_IN: f32 = 0.08;
-const EASE_OUT: f32 = 0.6;
 
 /// The `MOVERS` bodies nearest `eye`, within the flora's `radius` and
 /// `MOVER_PAST`, nearest first.
@@ -224,92 +270,24 @@ pub fn nearest(movers: &[Mover], eye: [f32; 3], radius: f32) -> Vec<Mover> {
     v.into_iter().take(MOVERS).map(|(_, m)| m).collect()
 }
 
-/// The lean a plant rooted at `root` takes from `movers` (x and z, in its
-/// heights): away from each body within its reach and `SPREAD`, by
-/// smoothstep of how near (all of `LEAN_MOST` at its feet), summed and held
-/// to `LEAN_MOST`.
-pub fn lean(root: [f32; 3], movers: &[Mover]) -> [f32; 2] {
-    let mut l = [0.0f32; 2];
-    for m in movers {
-        if (root[1] - m.at[1]).abs() > OVER {
-            continue;
-        }
-        let (dx, dz) = (root[0] - m.at[0], root[2] - m.at[2]);
-        let r = m.reach + SPREAD;
-        let d = (dx * dx + dz * dz).sqrt();
-        if d >= r {
-            continue;
-        }
-        let t = 1.0 - d / r;
-        let k = LEAN_MOST * t * t * (3.0 - 2.0 * t);
-        // right under it: away along x
-        let (ux, uz) = if d > 1e-4 { (dx / d, dz / d) } else { (1.0, 0.0) };
-        l[0] += ux * k;
-        l[1] += uz * k;
-    }
-    let n = (l[0] * l[0] + l[1] * l[1]).sqrt();
-    if n > LEAN_MOST {
-        l = [l[0] * LEAN_MOST / n, l[1] * LEAN_MOST / n];
-    }
-    l
-}
-
-/// `now` eased toward `to` over `dt` seconds: at `EASE_IN` while leaning
-/// further, at `EASE_OUT` on the way back.
-pub fn ease(now: [f32; 2], to: [f32; 2], dt: f32) -> [f32; 2] {
-    let n2 = |v: [f32; 2]| v[0] * v[0] + v[1] * v[1];
-    let tau = if n2(to) > n2(now) { EASE_IN } else { EASE_OUT };
-    let a = 1.0 - (-dt.max(0.0) / tau).exp();
-    [now[0] + (to[0] - now[0]) * a, now[1] + (to[1] - now[1]) * a]
-}
-
-/// A plant's instance matrix (column-major: the columns its local x, y, z
-/// in the world and its root) leaning by `l`: its up column sheared toward
-/// (l.x, 0, l.z) by its own length and shortened back to that length, so a
-/// vertex moves by its height times the lean, the root stays and the plant
-/// keeps its height along its stem. No lean: the matrix as it was, to the bit.
-pub fn bent(mut cols: [[f32; 4]; 4], l: [f32; 2]) -> [[f32; 4]; 4] {
-    if l == [0.0, 0.0] {
-        return cols;
-    }
-    let up = cols[1];
-    let len = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt();
-    let s = 1.0 / (1.0 + l[0] * l[0] + l[1] * l[1]).sqrt();
-    cols[1] = [(up[0] + l[0] * len) * s, up[1] * s, (up[2] + l[1] * len) * s, up[3]];
-    cols
-}
-
-/// Foliage Reacts' plants: each drawn one's lean, by where it stands
+/// The game's plants' leans: each drawn one's by where it stands
 /// (`plant_key`), eased from frame to frame; a plant first drawn (grown,
 /// come into the view, or in a shot) starts at its lean, as it would stand
 /// with the body there; one no longer drawn is let go.
 #[derive(Default)]
-pub struct React {
+struct React {
     bent: HashMap<u64, [f32; 2]>,
-    last: Option<web_time::Instant>,
 }
 
 impl React {
-    /// The leans of `drawn` (one each, in its order) at `now`, from `movers`.
-    pub fn frame(&mut self, drawn: &[Drawn<Ee>], movers: &[Mover], now: web_time::Instant) -> Vec<[f32; 2]> {
-        let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.25);
-        self.last = Some(now);
-        self.step(drawn.iter().map(|d| (plant_key(d), d.world.m[3].xyz())).map(|(k, p)| (k, [p.x.0, p.y.0, p.z.0])), movers, dt)
-    }
-
-    /// `frame`'s, by each plant's key and root, `dt` seconds on.
-    pub fn step(&mut self, plants: impl Iterator<Item = (u64, [f32; 3])>, movers: &[Mover], dt: f32) -> Vec<[f32; 2]> {
+    /// The leans of `plants` (one each, in their order: a key and a root)
+    /// from `movers`, `dt` seconds on.
+    fn step(&mut self, plants: impl Iterator<Item = (u64, [f32; 3])>, movers: &[Mover], dt: f32) -> Vec<[f32; 2]> {
         let mut out = Vec::new();
         let mut kept = HashMap::with_capacity(self.bent.len());
         for (key, root) in plants {
             let to = lean(root, movers);
-            let mut now = match self.bent.get(&key) {
-                Some(&was) => ease(was, to, dt),
-                None => to,
-            };
-            if to == [0.0, 0.0] && now[0].abs() < 1e-3 && now[1].abs() < 1e-3 {
-                now = [0.0, 0.0];
-            }
+            let now = self.bent.get(&key).map_or(to, |&was| ease(was, to, dt));
             kept.insert(key, now);
             out.push(now);
         }
@@ -328,48 +306,6 @@ mod tests {
         world.m[3].x = F::new(x);
         world.m[3].z = F::new(z);
         Drawn { world, prim: 0, pal: 0, alpha: F::ONE }
-    }
-
-    /// The lean: none out of reach, above or below; away from the body,
-    /// most at its feet; held to `LEAN_MOST` with several; two bodies on
-    /// either side cancel. The control: the body's side decides the way.
-    #[test]
-    fn plants_lean_away_from_a_body() {
-        let m = |x: f32, z: f32| Mover { at: [x, 10.0, z], reach: 1.5 };
-        assert_eq!(lean([0.0, 10.0, 0.0], &[m(5.0, 0.0)]), [0.0, 0.0], "out of reach");
-        assert_eq!(lean([0.0, 10.0, 0.0], &[Mover { at: [1.0, 20.0, 0.0], reach: 1.5 }]), [0.0, 0.0], "a body overhead");
-        let l = lean([0.0, 10.0, 0.0], &[m(1.0, 0.0)]);
-        assert!(l[0] < 0.0 && l[1] == 0.0, "away, to -x: {l:?}");
-        let r = lean([0.0, 10.0, 0.0], &[m(-1.0, 0.0)]);
-        assert!(r[0] > 0.0, "the control: the other side, to +x: {r:?}");
-        let near = lean([0.0, 10.0, 0.0], &[m(0.3, 0.0)]);
-        assert!(near[0].abs() > l[0].abs(), "nearer, further over");
-        let at = lean([0.0, 10.0, 0.0], &[m(0.0, 0.0)]);
-        assert!((at[0] - LEAN_MOST).abs() < 1e-6, "at its feet, all of it: {at:?}");
-        let many = lean([0.0, 10.0, 0.0], &[m(0.2, 0.0), m(0.0, 0.2), m(0.2, 0.2)]);
-        assert!((many[0] * many[0] + many[1] * many[1]).sqrt() <= LEAN_MOST + 1e-6, "held: {many:?}");
-        let both = lean([0.0, 10.0, 0.0], &[m(1.0, 0.0), m(-1.0, 0.0)]);
-        assert!(both[0].abs() < 1e-6, "either side: {both:?}");
-    }
-
-    /// The shear: no lean leaves the matrix to the bit; a lean moves a
-    /// vertex at height h by h times it, the root not at all, and keeps the
-    /// up column's length.
-    #[test]
-    fn the_bend_shears_from_the_root() {
-        let s = 1.7f32;
-        let cols = [[s, 0.0, 0.0, 0.0], [0.0, s, 0.0, 0.0], [0.0, 0.0, s, 0.0], [100.0, 5.0, -40.0, 1.0]];
-        assert_eq!(bent(cols, [0.0, 0.0]), cols, "no lean: as it was");
-        let b = bent(cols, [0.5, -0.25]);
-        let at = |c: &[[f32; 4]; 4], p: [f32; 3]| [0, 1, 2].map(|k| c[0][k] * p[0] + c[1][k] * p[1] + c[2][k] * p[2] + c[3][k]);
-        assert_eq!(at(&b, [0.0, 0.0, 0.0]), at(&cols, [0.0, 0.0, 0.0]), "the root stays");
-        let (top, was) = (at(&b, [0.0, 1.0, 0.0]), at(&cols, [0.0, 1.0, 0.0]));
-        let k = 1.0 / (1.0f32 + 0.25 + 0.0625).sqrt();
-        assert!((top[0] - (100.0 + 0.5 * s * k)).abs() < 1e-4 && (top[2] - (-40.0 - 0.25 * s * k)).abs() < 1e-4, "{top:?}");
-        assert!(top[1] < was[1], "it bows");
-        let len = |c: [f32; 4]| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-        assert!((len(b[1]) - s).abs() < 1e-4, "its height along the stem kept");
-        assert_eq!((b[0], b[2]), (cols[0], cols[2]), "its width as it was");
     }
 
     /// The ease: toward the lean quickly, back slowly, never past it; a plant

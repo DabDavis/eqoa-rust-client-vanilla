@@ -175,8 +175,8 @@ pub fn render(
                 fx.upload(&mut renderer, &device, &queue, lib);
             }
             if let Some(fl) = flora.as_mut() {
-                let drawn = fl.frame(&mut walker.scene, &walker.eye.position, vp, &[]);
-                fl.upload(&mut renderer, &device, &queue, lib, &walker.scene, &drawn);
+                fl.frame(&mut walker.scene, &walker.eye.position, vp, &[], false);
+                fl.upload(&mut renderer, &device, &queue, lib, &walker.scene);
             }
             let (sky_bb, world_bb) = weather.render(&walker.eye);
             renderer.particles_end = batches.len();
