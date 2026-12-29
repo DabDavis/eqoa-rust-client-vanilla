@@ -475,12 +475,16 @@ async def missing(page, check, site, base, q):
     """A page naming a build that is not there: the browser kept it from an older visit. It loads
     itself again, once, which brings the newest; still the same page, it says so."""
     (site.root / "gone.html").write_text(site.page.replace(f"v/{site.first}/", "v/" + "f" * 12 + "/"))
+    # after the other scenarios the newest is a build this tab was reloaded for already: forgotten
+    newest = json.loads((site.root / "version.json").read_text())["build"]
+    await page.open(base + q)
+    await page.js("sessionStorage.clear(); true")
     await page.call("Page.navigate", url=base + "gone.html" + q)
     said = await page.until("document.getElementById('status').textContent.includes('did not load')", 10)
     check("a page whose build is gone says so", bool(said))
     # it loaded itself again first, the once: the site's newest is another build
     check("it had loaded itself again, once", await page.js("performance.getEntriesByType('navigation')[0].type") == "reload"
-          and await page.js("sessionStorage.getItem('eqoa.reloadedFor')") == site.first)
+          and await page.js("sessionStorage.getItem('eqoa.reloadedFor')") == newest)
     # an older visit's page whose scripts the browser still has and whose client is gone: the reload brings the newest
     old = "0" * 12
     shutil.copytree(site.root / "v" / site.first, site.root / "v" / old)
