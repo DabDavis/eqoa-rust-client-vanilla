@@ -1113,8 +1113,8 @@ or a browser (each described where it lives below):
 - **A group finder** (jibrish, 2026-12-27; `groupfinder.rs`, `groupfinderplay.rs`), on a server that offers it
   (go-eqoa-server's 0x7EDA/0x7EDB): an icon on the minimap's frame at its bottom left corner (edged as the minimap is; Extended > Map & Quests > Map > Group Finder Button hides it, `client.opt`'s `finder_button=off`), Community > Group Finder and `/lfg` alone
   (which opens on Look for group; `/lfg on` and `off` put the player on its list and take it off) open the
-  groups looking for players (by level, highest or lowest first), the players looking for a group, and the player's own group's listing (three seats, each a
-  role or any classes, the levels, a note). Auto join, on for both a group and a player, joins them unasked. The server keeps the lists and holds the note to its strictest word filter. A
+  groups looking for players (by level, lowest or highest first), the players looking for a group, and the player's own group's listing (three seats, each a
+  role or any classes, the levels, a note). Auto join (on until turned off), on for both a group and a player, joins them unasked. The server keeps the lists and holds the note to its strictest word filter. A
   server that never offers it shows neither the icon nor the entry.
 - **A guild list to apply from** (a player's request, ticket 7153; `guildfinder.rs`,
   `guildfinderplay.rs`), on a server that offers it (go-eqoa-server's 0x7E7C): Community > Guild >

@@ -8,8 +8,8 @@
 //! Three pages, ○ (or a click on its name) turns to the next. Whatever can be done
 //! is a button that does it at once: no menus.
 //! - Find a Group: Look for group puts the player on the list of those looking, with
-//!   auto join or not; then every group looking for players, by level, the highest or the
-//!   lowest first (◄ ► or its button): each its leader, its levels, its note, and Join
+//!   auto join or not; then every group looking for players, by level, the lowest or the
+//!   highest first (◄ ► or its button): each its leader, its levels, its note, and Join
 //!   or Ask, or why it would not take the player.
 //! - Players: those looking for a group, the nearest in level first, and Invite.
 //! - My Group: three seats to fill, each a role or any classes (`Picker`), a note, the
@@ -118,7 +118,7 @@ pub struct Listing {
 
 impl Default for Listing {
     fn default() -> Self {
-        Listing { at_once: false, min: 1, max: 60, seats: [ANY; SEATS], note: String::new() }
+        Listing { at_once: true, min: 1, max: 60, seats: [ANY; SEATS], note: String::new() }
     }
 }
 
@@ -263,14 +263,14 @@ impl Finder {
         }
     }
 
-    /// Every group, by level: the highest it takes first, or (`low`) the lowest. Those
+    /// Every group, by level: the lowest it takes first, or (`high`) the highest. Those
     /// alike stay in the server's order (the newest first).
-    fn shown(&self, low: bool) -> Vec<&Group> {
+    fn shown(&self, high: bool) -> Vec<&Group> {
         let mut out: Vec<&Group> = self.groups.iter().collect();
-        if low {
-            out.sort_by_key(|g| (g.min, g.max));
-        } else {
+        if high {
             out.sort_by_key(|g| std::cmp::Reverse((g.max, g.min)));
+        } else {
+            out.sort_by_key(|g| (g.min, g.max));
         }
         out
     }
@@ -481,7 +481,7 @@ enum Page {
 #[derive(Default)]
 pub struct FinderWnd {
     page: Page,
-    /// auto join, as the player last set it for itself
+    /// auto join, as the player last set it for itself: on, till it is turned off
     auto: bool,
     /// the list on the page: its first row, and how many it has
     list: (i32, i32),
@@ -497,8 +497,8 @@ pub struct FinderWnd {
     top: i32,
     /// the seat My Group's first row is on
     seat: usize,
-    /// the groups of the lowest levels first, as the player last set it
-    low: bool,
+    /// the groups of the highest levels first, as the player last set it
+    high: bool,
     draft: Listing,
     window: Window,
     picker: Option<Picker>,
@@ -611,7 +611,7 @@ impl FinderWnd {
         // a first opening's levels are near the player's own
         let draft = if !self.opened { Listing { max: 0, ..Default::default() } } else { std::mem::take(&mut self.draft) };
         let (page, sel) = if mine { (Page::Mine, if asked { ASKERS } else { 0 }) } else { (Page::Find, GROUPS) };
-        *self = FinderWnd { page, low: self.low, draft, sel, auto: self.auto, opened: true, ..Default::default() };
+        *self = FinderWnd { page, high: self.high, draft, sel, auto: self.auto || !self.opened, opened: true, ..Default::default() };
         self.window.init(vui, r, [320, 218], 600, ROWS, 0);
         self.window.set_title(Some(&wide(TITLE)));
         self.window.open(true);
@@ -930,7 +930,7 @@ impl FinderWnd {
 
     /// The groups the other way round, from the top; on the order's own row, it stays there.
     fn sort(&mut self, cues: &mut Vec<i32>) {
-        self.low = !self.low;
+        self.high = !self.high;
         self.sel = self.sel.min(GROUPS);
         self.top = 0;
         self.turned();
@@ -1072,7 +1072,7 @@ impl FinderWnd {
     /// and the button.
     fn draw_groups(&mut self, vui: &Vui, r: &mut dyn Raster, f: &Finder, v: &View) -> (i32, Vec<(char, &'static str)>) {
         let [x0, y0] = origin(&self.window, vui, r);
-        let groups = f.shown(self.low);
+        let groups = f.shown(self.high);
         let n = groups.len() as i32;
         let alone = f.standing.alone();
         self.rows(groups.iter().map(|g| g.id).collect(), GROUPS);
@@ -1102,7 +1102,7 @@ impl FinderWnd {
         }
         say(vui, r, &lang::text("Groups looking for players"), [x0 + 4, y + 11], 340, UI_COLORS[0], 0);
         let a = [x0 + 364, y, x0 + WIDE, y + 22];
-        self.button(vui, r, &lang::text(if self.low { "Level: Low to High" } else { "Level: High to Low" }), a, YES + SORT_ROW, false);
+        self.button(vui, r, &lang::text(if self.high { "Level: High to Low" } else { "Level: Low to High" }), a, YES + SORT_ROW, false);
         if self.sel == SORT_ROW {
             outline(vui, r, a);
         }
@@ -1669,7 +1669,7 @@ pub(crate) mod tests {
         assert_eq!(FinderUp::Close.ask(), None);
     }
 
-    /// Every group is shown, by level, the highest first or the lowest, with its levels,
+    /// Every group is shown, by level, the lowest first or the highest, with its levels,
     /// and no button on one that would not take the player. ✕ and the button join, ask or
     /// take the asking back at once.
     #[test]
@@ -1684,32 +1684,35 @@ pub(crate) mod tests {
         far.fits = false;
         let twin = group(5, "Eve", (10, 20), "");
         let mut r = Rig::new(Finder { groups: vec![no, at_once, asked, far, twin], ..Default::default() });
-        let names = |r: &Rig| r.f.shown(r.w.low).iter().map(|g| g.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&r), ["Dee", "Cat", "Ann", "Bea", "Eve"], "those alike as the server has them");
+        let names = |r: &Rig| r.f.shown(r.w.high).iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&r), ["Bea", "Eve", "Ann", "Cat", "Dee"], "those alike as the server has them");
         let said = r.draw();
-        for s in ["Far off", "Levels: 50 to 60", "Not your level", "Not your class", "Level: High to Low"] {
+        for s in ["Guk", "Levels: 10 to 20", "Not your class", "Level: Low to High"] {
             assert!(said.iter().any(|t| t == s), "{s}");
         }
         assert_eq!(r.w.sel, GROUPS);
+        assert_eq!(r.press(key::CROSS), Some(FinderUp::Join(2)));
+        assert_eq!(r.click(GROUPS + 1), None, "a click beside the button only selects");
+        assert_eq!(r.w.sel, GROUPS + 1);
+        // the other way: by ◄ ►, by its button, and by ✕ on its row
+        r.press(key::RIGHT);
+        assert_eq!(names(&r), ["Dee", "Cat", "Ann", "Bea", "Eve"]);
+        assert_eq!((r.w.sel, r.w.top), (GROUPS, 0), "from the top");
+        let said = r.draw();
+        for s in ["Far off", "Levels: 50 to 60", "Not your level", "Level: High to Low"] {
+            assert!(said.iter().any(|t| t == s), "{s}");
+        }
         assert_eq!(r.press(key::CROSS), None, "Dee would not take him");
         assert!(r.w.hits.middle_of(YES + GROUPS).is_none(), "nor has she a button");
         r.press(key::DOWN);
         assert_eq!(r.press(key::CROSS), Some(FinderUp::TakeBack(3)));
         assert_eq!(r.click(YES + GROUPS + 3), Some(FinderUp::Join(2)), "by its button at once");
-        assert_eq!(r.click(GROUPS + 1), None, "a click beside the button only selects");
-        assert_eq!(r.w.sel, GROUPS + 1);
-        // the other way: by ◄ ►, by its button, and by ✕ on its row
-        r.press(key::RIGHT);
-        assert_eq!(names(&r), ["Bea", "Eve", "Ann", "Cat", "Dee"]);
-        assert_eq!((r.w.sel, r.w.top), (GROUPS, 0), "from the top");
-        assert!(r.draw().iter().any(|s| s == "Level: Low to High"));
-        assert_eq!(r.press(key::CROSS), Some(FinderUp::Join(2)), "what is drawn there now");
         assert_eq!(r.click(YES + SORT_ROW), None);
-        assert_eq!((r.w.low, r.w.sel), (false, SORT_ROW));
+        assert_eq!((r.w.high, r.w.sel), (false, SORT_ROW));
         assert_eq!(r.press(key::CROSS), None);
-        assert!(r.w.low);
+        assert!(r.w.high);
         r.w.open(&vui(), &NullRaster, &r.f, &VIEW);
-        assert!(r.w.low, "it stays as it was set");
+        assert!(r.w.high, "it stays as it was set");
         assert_eq!(r.press(key::TRIANGLE), Some(FinderUp::Close));
     }
 
@@ -1722,14 +1725,18 @@ pub(crate) mod tests {
         assert_eq!(r.w.page, Page::Mine);
     }
 
-    /// Looking for a group: on the list by one press, with auto join as it was set
-    /// before; on it, auto join goes out as it is turned, and the next press takes it
+    /// Looking for a group: on the list by one press, with auto join on
+    /// unless it was turned off before; on it, auto join goes out as it is turned, and the next press takes it
     /// off. The control: one grouped has neither button, by a click or by the keys.
     #[test]
     fn a_player_looks_for_a_group() {
         let mut r = Rig::new(Finder { standing: Standing { may: true, ..Default::default() }, ..Default::default() });
-        assert_eq!(r.press(key::CROSS), Some(FinderUp::Look(false)), "as it opens, with no group there");
+        assert_eq!(r.press(key::CROSS), Some(FinderUp::Look(true)), "as it opens, with no group there");
         assert_eq!(r.click(YES + LOOK_AUTO_ROW), None, "set, not on the list yet");
+        r.w.open(&vui(), &NullRaster, &r.f, &VIEW);
+        r.draw();
+        assert_eq!(r.click(YES + LOOK_ROW), Some(FinderUp::Look(false)), "turned off, it stays off");
+        assert_eq!(r.click(YES + LOOK_AUTO_ROW), None);
         assert_eq!(r.click(YES + LOOK_ROW), Some(FinderUp::Look(true)));
         r.f.standing.looking = Some(true);
         r.w.take(&r.f, &VIEW);
@@ -1763,7 +1770,7 @@ pub(crate) mod tests {
         assert_eq!(r.press(key::CROSS), Some(FinderUp::Join(1)), "the control");
         r.w.open_looking(&vui(), &NullRaster, &r.f, &VIEW);
         r.draw();
-        assert_eq!(r.press(key::CROSS), Some(FinderUp::Look(false)));
+        assert_eq!(r.press(key::CROSS), Some(FinderUp::Look(true)));
         r.f.standing.looking = Some(false);
         r.w.open_looking(&vui(), &NullRaster, &r.f, &VIEW);
         r.draw();
@@ -1940,7 +1947,7 @@ pub(crate) mod tests {
             r.press(c as i32);
         }
         assert_eq!(r.press(key::R2), None, "not listed: nothing sent");
-        let want = Listing { at_once: true, min: 15, max: 27, seats: [HEALER, 1 << 11 | 1 << 12, ANY], note: "Guk".into() };
+        let want = Listing { at_once: false, min: 15, max: 27, seats: [HEALER, 1 << 11 | 1 << 12, ANY], note: "Guk".into() };
         assert_eq!(r.click(YES + GO_ROW), Some(FinderUp::List(want.clone())));
         // opened again, what was set is there still
         r.w.open(&vui(), &NullRaster, &r.f, &VIEW);
@@ -1975,7 +1982,7 @@ pub(crate) mod tests {
         r.draw();
         assert_eq!(r.press(key::CROSS), None, "pressed twice, it is not stopped");
         assert!(r.w.hits.middle_of(SEAT + 1).is_none());
-        assert_eq!(r.click(YES + LISTED_AUTO_ROW), Some(FinderUp::List(Listing { at_once: true, ..l })), "auto join turned on while listed");
+        assert_eq!(r.click(YES + LISTED_AUTO_ROW), Some(FinderUp::List(Listing { at_once: false, ..l })), "auto join turned off while listed");
         assert_eq!(r.click(YES + STOP_ROW), Some(FinderUp::Unlist));
         r.f.standing = Standing::default();
         assert!(r.draw().iter().any(|s| s.contains("leader can")));
