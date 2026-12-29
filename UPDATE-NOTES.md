@@ -8,7 +8,7 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-12-28 · Ready for New Year's Eve
 
 - **New: this build can draw a New Year's party at Muniel's Tea Garden in Freeport.** Nothing shows until a server turns
-  the event on. When it does: a ball comes down its rod at each time zone's midnight, with signs that count down, big
+  the event on. When it does: a ball comes down its rod at each US time zone's midnight, with signs that count down, big
   fireworks, dragon breath rockets, and confetti from the Party Poppers you use on each other.
 - **Champagne makes the screen sway** for ten seconds a glass. With Screen Shake off, the picture stays still.
 
