@@ -5809,14 +5809,14 @@ mod tests {
         let title = |w: &WndOptions| String::from_utf16_lossy(&w.window2.title.chars());
         assert_eq!(title(&w), "Graphics: Custom", "titled as its entry, not Graphics > Preset");
         assert_eq!(PRESET_ROWS.iter().map(|&i| value_text(&vui, i)).collect::<Vec<_>>(), vec![Some(wide("Apply")); 4]);
-        assert_eq!(w.page_note(0).as_deref(), Some("Everything off"));
+        assert_eq!(w.page_note(0).as_deref(), Some("The original game's look"));
         press(&mut w, &mut o, key::RIGHT, &mut cues);
         assert_eq!((cues.last(), w.page_note(0).as_deref()), (Some(&11), Some("Press again to apply")), "armed");
         assert_eq!(settings::client(), settings::ClientOptions::default(), "nothing yet");
         press(&mut w, &mut o, key::CROSS, &mut cues);
         assert_eq!(cues.last(), Some(&8), "applied");
         assert_eq!(crate::presets::Preset::of(&settings::client()), Some(crate::presets::Preset::Low));
-        assert_eq!((settings::client().flora, settings::client().entity_slots, settings::client().brightness), (0, 24, settings::ClientOptions::default().brightness));
+        assert_eq!((settings::client().flora, settings::client().entity_slots, settings::client().brightness), (100, 24, settings::ClientOptions::default().brightness));
         assert_eq!((value_text(&vui, PRESET_LOW), value_text(&vui, PRESET_MEDIUM)), (Some(wide("Current")), Some(wide("Apply"))));
         assert_eq!((preset_entry(), title(&w)), ("Graphics: Low".to_string(), "Graphics: Low".to_string()), "the entry and the title name it at once");
         press(&mut w, &mut o, key::CROSS, &mut cues);

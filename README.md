@@ -296,7 +296,9 @@ or a browser (each described where it lives below):
   them, `options::preset_label`): Low, Medium, High
   and Ultra, each row putting its preset's Graphics rows on at a second press (`arm`),
   nothing else touched (Display's rows, Fog, the PS2 blends, Dark Places, World Art, the
-  texture packs are the player's). Low keeps Mipmaps and Level of Detail on for performance.
+  texture packs are the player's). Low is the original game's look: its
+  plants, ambient effects, weather, round shadows, Mipmaps and Level of Detail, and every
+  addition off, Advanced Weather, Footprints and the Exact blends too.
   Medium adds Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
   Distance 2x, Texture Filtering 4x, Terrain Blending and Wet Surfaces. High adds
   Material Detail, the rest of the lighting, Improved Water, 2x plants to 3x,
