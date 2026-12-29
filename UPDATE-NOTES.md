@@ -30,6 +30,11 @@ is put on the page by `.github/workflows/notes.yml`.
 - **New: hide it** with **Extended > Map & Quests > Map > Group Finder Button** (on by default). Community > Group Finder
   still opens the finder, and chat still tells you when someone asks to join.
 
+## 2026-12-28 · Loot Rules in the Group menu
+
+- **New: a group's leader sets the loot rule right from Community > Group > Loot Rules**: Free for All or Need Before Greed,
+  and Master Looter too in a raid. The rule in force has a star. It is still under Community > Group > Raid as well.
+
 ## 2026-12-28 · Linked items, Glamours and camp levels
 
 - **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.

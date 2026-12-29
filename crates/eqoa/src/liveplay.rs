@@ -504,6 +504,43 @@ pub(super) mod tests {
                     assert_eq!(click_bar(s, 6), raid_menu_of(s), "a click on the seventh bar opens the raid's menu");
                 }
             }
+            // a group's leader: Loot Rules on the seventh bar and Raid just under it,
+            // kept through the menu's rebuild; it opens the rules, which go to the
+            // server; no longer the leader, Raid is back on the seventh
+            let mut p = play();
+            p.start = Some(crate::startmenu::StartData::from_image(&img));
+            p.live_opcode(0x07F5, &0x1Bu32.to_le_bytes());
+            p.session.raid_offer = true;
+            (p.group.in_group, p.group.leader) = (true, true);
+            p.raid_menu();
+            for _ in 0..2 {
+                let s = p.start.as_mut().unwrap();
+                group_menu(&mut s.menus);
+                let bars = shown(s, false, &[420, 107]);
+                assert_eq!((&bars[..6], bars[6].as_str()), (&six.map(String::from)[..], "Loot Rules"));
+            }
+            let s = p.start.as_mut().unwrap();
+            let k = s.menus.index_of(GROUP_MENU).unwrap();
+            assert_eq!(s.menus.list[k].entries[7].sub, raid_menu_of(s), "Raid the eighth");
+            let rules = click_bar(s, 6).expect("Loot Rules opens a menu");
+            assert_eq!(s.menus.list[rules].entries.iter().map(|e| e.msg).collect::<Vec<_>>(), [super::super::raidplay::MSG_LOOT_FREE, super::super::raidplay::MSG_LOOT_NEED]);
+            p.group.leader = false;
+            p.raid_menu();
+            let s = p.start.as_mut().unwrap();
+            assert_eq!(shown(s, false, &[420, 107])[6], "Raid", "a member has no Loot Rules");
+            // the lead comes and goes with the Group menu up and Raid selected: a
+            // press still opens Raid, not what took its bar
+            let raid = raid_menu_of(s);
+            for leader in [true, false] {
+                let s = p.start.as_mut().unwrap();
+                shown(s, false, &[420, 107]);
+                let bar = if leader { 6 } else { 7 };
+                crate::startmenu::tests::select_entry(s, bar);
+                p.group.leader = leader;
+                p.raid_menu();
+                let s = p.start.as_mut().unwrap();
+                assert_eq!(crate::startmenu::tests::press_select(s), raid, "leader {leader}");
+            }
             // the control: put last, as 5d54c0c put it, Raid is on no bar
             let mut p = play();
             p.start = Some(crate::startmenu::StartData::from_image(&img));
