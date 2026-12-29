@@ -71,7 +71,8 @@ pub fn screen_touched() {
 /// compact face with Compact chosen and a keyboard at hand, whether the last
 /// key (`last_keyboard`) was the keyboard's or a controller's.
 pub fn compact_face(last_keyboard: bool, compact: bool) -> bool {
-    compact && (last_keyboard || KEYBOARD_SEEN.load(std::sync::atomic::Ordering::Relaxed))
+    // (a one-handed layout with no letters keeps the keys on the screen)
+    compact && !crate::onehand::screen_keyboard() && (last_keyboard || KEYBOARD_SEEN.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The compact face is showing.

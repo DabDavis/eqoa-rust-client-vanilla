@@ -142,9 +142,11 @@ mod numcolor;
 mod numsize;
 mod minimapcolor;
 mod autocast;
+mod onehand;
 mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;
+mod newyear;
 mod decorlights;
 mod cinderpool;
 mod cutscene;
@@ -226,6 +228,7 @@ mod toys;
 mod record;
 mod bestiary;
 mod memoryboard;
+mod groupfinder;
 mod guildfinder;
 mod memoryform;
 mod alarm;
@@ -297,6 +300,7 @@ mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;
+mod tempest;
 mod winplace;
 // Windows' Xbox controllers, read in the background (its mapping checked
 // natively by its tests)

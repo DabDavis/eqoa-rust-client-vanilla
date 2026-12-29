@@ -87,6 +87,16 @@ pub struct Guild {
     pub show_chat: bool,
 }
 
+/// Whether a line of the guild's chat is `own`'s own: "Name tells the guild: text"
+/// as the original's servers worded it (Live petition 7750), or "Name: text" as
+/// ours did before.
+pub fn own_line(text: &str, own: &str) -> bool {
+    !own.is_empty()
+        && text.split_once(": ").is_some_and(|(who, _)| {
+            crate::chat::plain_name(who.strip_suffix(" tells the guild").unwrap_or(who)).eq_ignore_ascii_case(own)
+        })
+}
+
 impl Guild {
     /// `Recv0468`: by its first byte.
     pub fn recv_0468(&mut self, data: &[u8]) -> Option<Out> {
@@ -1031,6 +1041,19 @@ mod tests {
         let mut w = Writer::default();
         w.u8(3).signed(id).string(name.as_bytes()).signed(6).signed(0).signed(12).signed(rank).u8(online as u8);
         w.data
+    }
+
+    /// The player's own guild line in both wordings, its tags left out; the controls:
+    /// another's line, one that only quotes the player's, no name known yet.
+    #[test]
+    fn the_own_line_of_the_guilds_chat() {
+        for own in ["Ann tells the guild: hi", "ann tells the guild: hi", "[HC]Ann tells the guild: hi", "Ann: hi", "Ann: Bob tells the guild: hi"] {
+            assert!(own_line(own, "Ann"), "{own:?}");
+        }
+        for other in ["Bob tells the guild: hi", "Bob: hi", "Bob tells the guild: Ann tells the guild: hi", "Bob tells the guild: Ann: hi", "Annie tells the guild: hi", "hi"] {
+            assert!(!own_line(other, "Ann"), "{other:?}");
+        }
+        assert!(!own_line("Ann tells the guild: hi", ""));
     }
 
     /// 0x0468: 1 joins (name and motd), 3 adds or replaces by id, the roster

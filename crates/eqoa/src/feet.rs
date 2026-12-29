@@ -222,18 +222,19 @@ impl Plant {
     /// model matrix `m` (the centre transform times the actor's), unless the
     /// row is off. `can`: the body is on a floor, out of liquid, alive, near.
     /// Once a pose: the skeleton is posed once a time (`Process`), and a body
-    /// posed in its turn keeps last frame's nodes, already fitted.
-    pub fn plant(&mut self, cs: &mut CSprite<Ee>, m: &Matrix44<Ee>, can: bool, now_ms: i64, ground: &mut Ground) {
+    /// posed in its turn keeps last frame's nodes, already fitted. Whether it
+    /// moved any node (what was made from them is to be made again).
+    pub fn plant(&mut self, cs: &mut CSprite<Ee>, m: &Matrix44<Ee>, can: bool, now_ms: i64, ground: &mut Ground) -> bool {
         if !crate::settings::feet_on_slopes() {
             self.weight = 0.0;
             self.last_ms = None;
-            return;
+            return false;
         }
-        self.plant_on(cs, m, can, now_ms, ground);
+        self.plant_on(cs, m, can, now_ms, ground)
     }
 
     /// `plant` with the row taken as on.
-    pub fn plant_on(&mut self, cs: &mut CSprite<Ee>, m: &Matrix44<Ee>, can: bool, now_ms: i64, ground: &mut Ground) {
+    pub fn plant_on(&mut self, cs: &mut CSprite<Ee>, m: &Matrix44<Ee>, can: bool, now_ms: i64, ground: &mut Ground) -> bool {
         let key = (cs.h.nodes.as_ptr() as usize, cs.h.nodes.len());
         if self.key != Some(key) {
             self.key = Some(key);
@@ -241,9 +242,9 @@ impl Plant {
             self.applied = None;
             self.planes = [None; 2];
         }
-        let Some(legs) = self.legs else { return };
+        let Some(legs) = self.legs else { return false };
         if self.applied == Some(cs.h.pose_time) {
-            return;
+            return false;
         }
         let dt = self.last_ms.map_or(EASE_MS, |l| (now_ms - l).clamp(0, 1000) as f32);
         self.last_ms = Some(now_ms);
@@ -252,7 +253,7 @@ impl Plant {
         self.weight = if fit.is_some() { (self.weight + step).min(1.0) } else { (self.weight - step).max(0.0) };
         if self.weight <= 0.0 {
             self.applied = Some(cs.h.pose_time);
-            return;
+            return false;
         }
         // going: the last fit's heights eased out. Each foot's height goes
         // to its ground at most [`RATE`] hip heights a second: the ground
@@ -269,6 +270,7 @@ impl Plant {
         self.last = dy;
         apply(cs, &legs, [dy[0] * self.weight, dy[1] * self.weight]);
         self.applied = Some(cs.h.pose_time);
+        true
     }
 }
 
@@ -757,11 +759,12 @@ mod tests {
                 cs.h.process(0, &anims);
                 let before = bits(&cs);
                 let m = cs.h.calc_trans_about_center(&actor, &anims);
-                match case {
+                let told = match case {
                     0 => plant.plant_on(&mut cs, &m, false, t, &mut slope(30.0)),
                     // the ground under it 2 m below: swimming, flying, a deck
                     _ => plant.plant_on(&mut cs, &m, true, t, &mut |_, _, _, _| Some((-2.0, [0.0, 1.0, 0.0]))),
-                }
+                };
+                assert!(!told, "it says it moved nothing");
                 assert!(bits(&cs) == before, "case {case} at {t}");
             }
         }
@@ -774,7 +777,9 @@ mod tests {
             let before = bits(&cs);
             let hip = at(&cs, 0).y;
             let m = cs.h.calc_trans_about_center(&actor, &anims);
-            plant.plant_on(&mut cs, &m, t < 900, t, &mut slope(30.0));
+            let told = plant.plant_on(&mut cs, &m, t < 900, t, &mut slope(30.0));
+            assert!(told || bits(&cs) == before, "a node moved and not told at {t}: the skin would be drawn by the old palette");
+            assert!(!plant.plant_on(&mut cs, &m, t < 900, t, &mut slope(30.0)), "once a pose");
             moved.push((t, bits(&cs) != before, (at(&cs, 0).y - hip).abs()));
         }
         let out: Vec<_> = moved.iter().filter(|m| m.0 >= 900).collect();

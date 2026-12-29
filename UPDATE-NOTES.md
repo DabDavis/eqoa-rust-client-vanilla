@@ -5,6 +5,271 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-29 · Texture packs keep their textures
+
+- **Fixed: with a texture pack on, armor, faces, hair and other textures could go back to the game's own**, after logging
+  out and in for one, and stay that way until you restarted the game.
+- **Fixed: with more HD textures in view than your Pack Memory holds, the game kept throwing them out and loading them
+  again.** What doesn't fit is now shown less sharp instead, and stays put.
+
+## 2026-12-29 · Skin colors that match, and spells in a snowstorm
+
+- **Fixed: a skin color you choose is now the same on the face, the neck and the body.** Before, each took it its own way,
+  so an elf's neck stood out against the chest. The dark colors keep more of the light and shadow on a face, too.
+- **Fixed: in a snowstorm and other thick weather, a spell keeps its own look** instead of turning into a big white ball
+  that hid whoever cast it. A shine on armor no longer turns white there either.
+
+## 2026-12-29 · Auto Cast, and the item text in the bank and the pack
+
+- **Fixed: Auto Cast now takes the buffs that grow with your level**: Divine Wisdom, Minor Blessing, Shadow Tunic, the
+  Endures and Growl of Battle.
+- **Fixed: Auto Cast also takes the potions that come three at a time**: Infusion, Distillation and Purification.
+- **Fixed: with the keys or a controller, the item text in the bank and the pack follows your selection** even when the
+  mouse rests over the list. Move the mouse a little and it takes over again.
+
+## 2026-12-29 · Smooth looking with R1 held, and a smooth character select
+
+- **Fixed: with R1 (or L1) held, the right stick turns your view at your display's full frame rate** instead of 30 times a
+  second. It turns just as fast as before.
+- **Fixed: character select and creation move at your display's frame rate too**: the camera going round your character, its
+  movements and the fires.
+
+## 2026-12-28 · Running straight on a controller
+
+- **Fixed: a controller no longer pulls your run to one side** when your thumb leans a little off straight up. The stick now
+  has the same room for that as a PS2 controller. Turning, diagonals and full sidesteps work as before; a light sidestep takes a slightly firmer push.
+
+## 2026-12-28 · A warning on Texture Packs
+
+- **Graphics > Texture Packs now warns you at the top, in red**, that HD texture packs cause lag. An 8 GB graphics card is
+  the recommended minimum and 12 GB is recommended; with less than 8 GB, use them at your own risk. With 12 GB or more, set
+  Pack Memory to 8 GB. The settings themselves work as before.
+
+## 2026-12-28 · Group Finder: every group in one list
+
+- **Find a Group shows every group looking for players**, each with the levels it takes. You no longer step through the
+  levels one at a time.
+- **Sort by level**, highest first or lowest first, with the button over the list, or left and right on a controller.
+- **Type `/lfg` to open the Group Finder** right on Look for group. `/lfg on` puts you on its looking for
+  group list, and `/lfg off` takes you off.
+- **Community > Group > Register still works.** Players who use it show in the Group Finder too, so groups can invite
+  them. Players in the Group Finder show in the old search.
+
+## 2026-12-28 · The Group Finder button
+
+- **The Group Finder button now looks like part of the minimap**: it is the frame's corner, with the same border, instead
+  of a grey square stuck over it. It still turns gold while you are listed.
+- **New: hide it** with **Extended > Map & Quests > Map > Group Finder Button** (on by default). Community > Group Finder
+  still opens the finder, and chat still tells you when someone asks to join.
+
+## 2026-12-28 · Loot Rules in the Group menu
+
+- **New: a group's leader sets the loot rule right from Community > Group > Loot Rules**: Free for All or Need Before Greed,
+  and Master Looter too in a raid. The rule in force has a star. It is still under Community > Group > Raid as well.
+
+## 2026-12-28 · Ready for New Year's Eve
+
+- **New: this build can draw a New Year's party at Muniel's Tea Garden in Freeport.** Nothing shows until a server turns
+  the event on. When it does: a ball comes down its rod at each US time zone's midnight, with signs that count down, big
+  fireworks, dragon breath rockets, and confetti from the Party Poppers you use on each other.
+- **Champagne makes the screen sway** for ten seconds a glass. With Screen Shake off, the picture stays still.
+
+## 2026-12-28 · Linked items, Glamours and camp levels
+
+- **Fixed: □ turns the page of a linked item** whenever its window says Page 1/2. It worked only while R2 was held.
+- **Fixed: auto-cast knows the enchanter's Glamours as buffs.** Right-click one and it is kept up; no **/autocast** needed.
+- **Camp levels on the map no longer count one stray creature:** the Pirates of Klick read 31-34 instead of 14-34. The Undead
+  Village near Darvar Manor carries its own name now, Sunnyvale, at 24-34.
+
+## 2026-12-28 · Move the spell tooltip
+
+- **New: `/hud` moves the spell tooltip**, in the PC and the Controller interface. Type **/hud**, drag the **Spell Tooltip**
+  sample where you want it, or drag a corner to resize it (50% to 200%), then press **Lock**. Every spell's description
+  then shows there. Until you move it, it stays by the spell bar. Each interface keeps its own place.
+- **The Controller interface shows spell descriptions too**: rest the mouse on a spell in the quick menu or on the
+  stacked spell bars. Pressing a button puts it away.
+
+## 2026-12-28 · Advanced Weather runs faster, and storms clear slowly
+
+- **Storms take less of your graphics card's time** at On and Ultra, and look the same, but for one thing: in heavy rain
+  you see a little less far.
+- **When a storm ends, the sky clears over about 8 seconds** instead of 2. Puddles, snow and sand still take their own time
+  to go.
+- On most computers, turning it on for the first time no longer holds the game up: the storm appears once it is ready.
+
+## 2026-12-28 · The web page brings itself up to date
+
+- **Fixed: a tab brought back from days ago could say "The client did not load"** and leave the reload to you. Such a page
+  now loads the newest version by itself.
+
+## 2026-12-28 · Advanced Weather: storms you can stand in
+
+- **New: Options > Extended > Graphics > Effects > Advanced Weather** (Off, On or Ultra; off until you turn it on).
+  Rain soaks the ground and fills puddles that ripple and mirror what stands over them. Snow and sand settle on the
+  ground and go again after. The fog drifts in banks and catches the sun, the lamps and the lightning, which now
+  strikes in forked bolts. Nothing falls under a roof, and a rainbow may follow the rain.
+- It uses the lighting you have on: Sun Shadows cut the light through the storm, and with Ray Tracing the puddles'
+  reflections are traced. It costs some frame rate while there is weather, and nothing when it is clear.
+- In a VR headset the storms are the game's own for now.
+- **To look at one now, type /weatherpreview rain** (or snow, sand, whiteout; light, moderate or heavy): a storm on your
+  own screen only, until **/weatherpreview off**. The command had answered "Unrecognized command" ever since it came; it
+  works now.
+
+## 2026-12-28 · The game wakes up with the PC
+
+- **Fixed: a PC that had slept with the game open could wake to a frozen game,** for minutes after a night, if its sound
+  had no speakers or headphones to play on when it went to sleep. The game now carries on at once.
+
+## 2026-12-28 · Shadows on snow are grey
+
+- **Fixed: Sun Shadows on snow were bright blue.** A shadow now keeps the colour of the ground round it, only darker, so
+  on snow it is grey. The same goes for every other ground that lay in a coloured shadow; where shadows looked right,
+  they look the same.
+
+## 2026-12-28 · D turns right
+
+- **Fixed: with A/D Keys on Turn, D turned the view to the left and A to the right** in the Tether camera, unless you set
+  the Camera Pitch Axis to Inverted, and that turned the mouse round as well. D now turns the view to the right and A to
+  the left in every camera, with either setting. J, L and the controller's stick keep the original game's way.
+
+## 2026-12-28 · One-Handed Mode
+
+- **Play with one hand.** Options > Extended > Accessibility > One-Handed. Pick a layout: Mouse, the left or right side of
+  the keyboard, the number pad, or either half of a controller. Every key can be changed on the Controls page, and
+  Off brings your own keys back just as they were.
+- **Smart Button:** each press uses your next ready ability, and it is outlined on your bar before you press. Choose what
+  it uses in the Action Menu. On Slagbreath it shows your next ability; to have it cast, ask for control assistance
+  under Support.
+- **Go To Target** walks the last few steps to a nearby target you picked, and stops in reach, or at spell range for
+  casters and archers.
+- **Action Menu:** large buttons for everything else, from spells and items to your group, the camera, the map and
+  chat. Chat opens the on-screen keyboard when your layout has no letters.
+- **On-screen buttons** for the main actions, on the side your hand is on. Move them with Move HUD and make them larger on
+  the same page.
+- **Fewer holds:** attack and chat history are a tap on and a tap off, and Steering Lock turns with the mouse with nothing
+  held down.
+
+## 2026-12-28 · Group Finder
+
+- **New: the Group Finder.** Click the three people at the corner of the minimap, or use Community > Group Finder in the
+  Start menu. It lists the groups that want your class and level, each with a short note and one button.
+- **Look for group.** One press puts you on the Players list, where any group leader can invite you.
+- **Auto join.** Turn it on when you look for a group, and the first group with Auto join that fits takes you in without
+  asking. If there is none, you are grouped with others who have it on. Whoever pressed Look for group first goes first. It is off
+  until you turn it on, and it will not move you while you are away or dead.
+- **List your own group** on the My Group page, even when you are alone. Choose who you want for each of the three seats: a
+  role (tank, healer, damage, melee, caster), one class, or several. Write a note of up to 50 characters if you like. With
+  Auto join off, you answer Yes or No to each player who asks.
+- Your group stays listed until it is full, you take it off, or you log out. The icon turns gold while you are listed or
+  looking, and shows how many players are asking to join.
+- You see it on a server once that server has the Group Finder. The old group search and Register work as before.
+- **Damage numbers move at your frame rate.** They rose, grew and faded in 30 steps a second, as the original game's, so
+  they looked choppy on a fast display. Now they are drawn on their way at every frame, in both Combat Text styles.
+
+## 2026-12-28 · No long stop when lights and water first appear
+
+- **Fixed: the game could stand still for 2 to 13 seconds as you came into the world, or after an update**, with lights,
+  shadows or Improved Water on (Windows, Linux and Android, except with DirectX 12). Your graphics driver was building what
+  they are drawn with, and the game waited for it. That now happens beside the game: the world is there at once, and the
+  lights and the water come on by themselves a few seconds later.
+- **The HUD keeps its places for each shape of the window.** What you move in full screen stays in full screen, and the
+  window's arrangement comes back with the window.
+- **"Ignore Guild" stays on** when you log in again. Until now every login turned guild chat back on.
+- **The arrow keys and the controller's d-pad always work in menus**, whatever the Controls page says. One could lose
+  "right" there and then not get to it again. Defaults on that page also puts lost keys of the PC interface back.
+- **Item links in the chat can be clicked while a character's question is open**, so you can look at a quest's rewards
+  before you choose one.
+- The game knows guild chat and tells in the words of the original game's servers ("Name tells the guild: ..."), which the
+  servers will use from their next updates on.
+- **Bug reports now say why the graphics were lost**, and how often, when your graphics driver gave up.
+
+## 2026-12-28 · Fixed: the camera stuck looking down on your character
+
+- **Fixed: in third person the view could stick looking down on your character**, and the mouse would not move it until you zoomed into first person and back out. It started on steep ground. The mouse now moves the view from there at once, and back on flat ground the view returns to the angle you chose.
+- On a steep hill the camera now rises only as far as the ground makes it, once you have tilted the view yourself. It used to jump to nearly overhead.
+
+## 2026-12-28 · VR: no more black bars on the PC screen
+
+- **In VR, the game's window on your PC is now filled**, so recordings and streams have no black bars at the sides. The
+  top and bottom of the view are trimmed to fit. What you see in the headset is the same as before.
+- Prefer the whole view with the bars? Turn **Fill Window** off (Options > Extended > System > VR (Early Alpha)).
+
+## 2026-12-27 · Busy places run faster on a computer
+
+- **Towns, raids and other busy places run faster when you play on a computer**, with nothing looking different. The game
+  now spreads a frame's drawing work over several of your processor's cores; until now one core did nearly all of it. In
+  Freeport's busiest room on our test laptop a frame took about a third less time. How much you gain depends on your
+  computer, and most of it is where your processor, not your graphics card, holds the game back.
+- **Creatures cost less to show**, everywhere.
+- VR gains as much. The web page's and Android's drawing works as before.
+
+## 2026-12-27 · VR: hold the view still, and talk to the game (early alpha)
+
+- **New VR option: View Lock.** The picture stays fixed to your head, so moving the headset moves nothing. Play lying down or
+  without moving; the stick or the mouse does all of the turning. **It can cause nausea**, so it is Off to start with and asks
+  twice. To let go at once, hold the camera button (Select, or the stick you point with pressed in) or press the , key.
+- **New VR option: Voice Commands**, in English. Hold the ; key (on motion controllers, hold the walking stick pressed in), say one
+  command, such as "next target" or "use slot one", and the game does what that key does. "Voice help" lists them all. It is Off
+  to start with. The microphone is open only while you hold the button, and what you say stays on your PC.
+- **Hide the screen from your controllers in VR:** hold the grip and press the stick in. The H key does it too, as before.
+- Both options are in Options > Extended > System > VR (Early Alpha). Their keys can be changed on the Controls page.
+
+## 2026-12-27 · Web page: a game window behind another keeps its connection
+
+- Playing several characters in the web page: a window left behind another could fall further and further behind the server, seconds at first, and be logged out after a few minutes. It keeps up now.
+
+## 2026-12-27 · Fixed: the game froze indoors
+
+- **Fixed: the game could freeze for 8 seconds, or for a minute or more, inside a city or building.** It happened when
+  the camera came exactly level with a doorway, and Neriak, with its many doorways in a row, had it most. At high frame
+  rates it was more likely. A frozen game can also have been closed as "stopped working". Thank you to the players whose
+  reports showed where it happened.
+
+## 2026-12-27 · Mail from the Who list
+
+- **Mail in the Who list now works.** Pick a player in the list, choose Mail, and a letter to them opens with their name
+  filled in. Until now that choice did nothing.
+
+## 2026-12-27 · 64 more XP camps on the map
+
+- **The map marks 64 more XP camps**: every creature camp in Runnyeye, two snake pits in Northwestern Ro (a player told
+  us they were missing), and many more across Tunaria, Rathe and Odus. The camps were last collected before a lot of
+  creatures were added to the world.
+- **15 camps show their right levels again.** Icetomb, for one, said 46-49 and is 50-51.
+- Two camps where nothing stands any more are gone, and the snake pits' neighbor in Northwestern Ro is now marked as the
+  Nasehir's, who live there today.
+- **Community > Guild now has "Find a Guild"** for the guilds you can apply to. It was called Guild List, the same as
+  the game's own entry with your guild's members.
+
+## 2026-12-27 · Your moves and presses no longer wait in a crowd
+
+- **Fixed: with Characters Shown set high, the game could hold your own moves and presses back for seconds**, then send
+  them all at once. It happened when about 100 or more characters moved around you, in towns, raids and busy camps, and
+  it looked like lag. The settings from 104 up had it; the normal 48 did not. If you turned Characters Shown down because
+  of it (Options > Extended > Graphics > Characters), you can turn it up again.
+- **In busy places your moves and presses also go out a little sooner** with Characters Shown above the game's own 24.
+
+## 2026-12-27 · Reports name the step behind a long stop
+
+- **If the game stands still for a second or more, your bug report now names the one step that took longest.** Until now
+  it only said which part of the frame the time went in, and each part is many steps. A player's web page stood still for
+  14 seconds and that was all we had to go on. If the game stops on you like that, please send a report (F3) afterwards.
+
+## 2026-12-27 · A frozen game starts again by itself on Windows
+
+- **When your graphics driver stops answering, the game now closes and starts again by itself after a minute** (Windows).
+  One player had this twice in an hour: both of their windows stood dead until they closed them by hand. If it happens,
+  please install your graphics card's newest driver too: the game can only start again, not repair the driver.
+- **If your game freezes, its report now names the exact step it stopped in**, whether it was waiting or busy, and what
+  your graphics settings were.
+- **Crash reports from Windows now say where in the game the crash happened.** Until now most of that came through blank.
+- **Android: when the update will not install, the app now says why** in Android's own words, and has a button to download
+  the newest app instead. Until now it only said "The update is not installed", even when your phone had blocked it.
+- **Samsung phones: Auto Blocker stops the app's updates**, and the app now tells you so. Turn it off for the update
+  (Settings > Security and privacy > Auto Blocker) and back on afterwards.
+- Reports also carry your graphics driver's version. They still hold no account name, chat or folder names of yours, and
+  they go only to the server you play on, at your next login.
+
 ## 2026-12-27 · Start opens the Start menu in PC mode
 
 - **Start on a controller now opens the Start menu in PC mode**, as Escape does. It used to open Settings, even after you
@@ -916,11 +1181,6 @@ is put on the page by `.github/workflows/notes.yml`.
   local textures to bring out surface detail and highlights.
 - In Foliage, Procedural Grass adds swaying blades on grassy ground.
   Keep Foliage Shown above zero to see them.
-
-
-
-
-
 
 ## 2026-12-14 · Walk Through Players
 
@@ -2548,12 +2808,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - Standing still the left button looks around as before, and the right button still turns your character with the
   camera.
 
-
-
-
-
-
-
 ## 2026-11-17 · An item's stats before you auction it
 - **See an item's stats before you put it up for auction**: in the bank's auction page, press □ (Q on the
   keyboard), or click or tap the item's text, to see everything about the selected item, its stat bonuses and
@@ -2630,7 +2884,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - **Zone ambience now follows the Music volume**: the background sounds of each place (and the wind in snow and
   sandstorms) are turned down by Music Volume, not Fx Volume, so Music at 0 makes the world quiet of everything but
   its effects; Fx at 0 silences only the effects (swings, spells, the interface).
-
 
 ## 2026-11-17 · Santa's reindeer in Santa Hats
 - **Santa's reindeer can wear Santa Hats**, sitting between their ears and moving with their heads as they rear and
@@ -3109,7 +3362,6 @@ All four are off unless you turn them on, and with them off the game looks exact
 - Zoomed out, only the popular camps and the coaches are shown, as before; zoom in a few steps and the others
   appear.
 
-
 ## 2026-11-13 · Auto Save Options
 - **Auto Save Options** (Options > Extended > Other > General, off by default): turn it on and every change you
   make in the Options window is kept as soon as you back out of the page you made it on, so you no longer have to
@@ -3521,7 +3773,6 @@ Every loading tip is now a plain sentence ("You can type /stuck to return to you
 - **Class Mastery**: buying or switching a mastery no longer sends the cursor back to the top of the list. It
   stays where it was, with the list scrolled as it was, and when the mastery you bought has a next rank, that
   rank takes its place in the list and is highlighted.
-
 
 ## 2026-11-11 · Profanity Filter: Off, Medium or High
 - **Options > Interface > Profanity Filter** now has three settings instead of On and Off: **Off** shows chat as it

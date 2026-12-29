@@ -39,8 +39,12 @@ jobs:
             runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
+          # An Intel Mac: the program is made for both kinds of Mac either
+          # way, and GitHub's Apple silicon machines run short (2026-12-27:
+          # jobs waited up to 27 minutes, two were dropped after 15, and with
+          # them every platform's update).
           - os: macos
-            runner: macos-15
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.os }})
     env:
@@ -67,6 +71,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
 
+      # A Windows program's functions have their names beside it, in
+      # eqoa.pdb, which the players' downloads do not carry: with the lines'
+      # tables in it, a crash's or a freeze's calls (crates/stackof: a module
+      # and an offset) are named from the file kept below.
+      - name: Names for the crash reports' calls (Windows)
+        if: matrix.os == 'windows'
+        shell: bash
+        run: echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.os }}
@@ -77,18 +90,17 @@ jobs:
         if: matrix.os == 'linux'
         run: cargo test --locked --workspace
 
-      # This runner is an Apple silicon Mac: the EE arithmetic's four lanes
-      # are NEON here (SSE2 on Linux's), and ee's tests hold them, and the
-      # one-lane arithmetic under them, to the reference on the machine that
-      # runs them (about 20 s).
-      - name: Test the EE arithmetic (arm64)
-        if: matrix.os == 'macos'
-        run: cargo test --locked --release -p ee
-
       - name: Build
         if: matrix.os != 'macos'
         shell: bash
         run: cargo build --release --locked -p eqoa
+
+      # Another thread's calls read as Windows gives them (a freeze's report):
+      # Linux's run in the tests above.
+      - name: Test the calls of a thread that stands (Windows)
+        if: matrix.os == 'windows'
+        shell: bash
+        run: cargo test --release --locked -p stackof
 
       # The lighting as this checkout builds it, on DirectX 12 (the runner
       # has no GPU: WARP, Windows' own software device). Sun Shadows' and
@@ -134,6 +146,10 @@ jobs:
           lipo -create -output target/release/eqoa \
             target/aarch64-apple-darwin/release/eqoa target/x86_64-apple-darwin/release/eqoa
           lipo -info target/release/eqoa
+          # an Apple silicon Mac starts no program without a signature: the
+          # linker's own (ad hoc), which it gives an arm64 program on either
+          # kind of Mac
+          codesign --verify --verbose --arch arm64 target/release/eqoa
 
       # Two assets a platform: an archive with the README and the licence,
       # and the program on its own.
@@ -185,6 +201,49 @@ jobs:
           # deleted by the publish job; a day at most if it never runs
           retention-days: 1
           if-no-files-found: error
+
+      # This build's functions by name, for the reports it will send
+      # (tools/callnames.py): they outlive the build (`cleanup` leaves them),
+      # with the program itself, gone from the release at the next build.
+      - name: Names for the reports
+        if: matrix.os != 'macos'
+        shell: bash
+        run: |
+          mkdir -p names
+          if [ "${{ matrix.os }}" = windows ]; then
+            cp target/release/eqoa.exe target/release/eqoa.pdb names/
+          else
+            cp target/release/eqoa names/
+          fi
+          ls -la names
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os != 'macos'
+        with:
+          name: symbols-${{ matrix.os }}
+          path: names/
+          retention-days: 90
+          if-no-files-found: error
+
+  # The EE arithmetic's four lanes are NEON on an arm64 machine (Apple silicon
+  # Macs, phones) and SSE2 on the builds' own: ee's tests hold them, and the
+  # one-lane arithmetic under them, to the reference on the machine that runs
+  # them. No code of ee's asks which system it runs on, only which processor.
+  arm64:
+    name: EE arithmetic (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Test the EE arithmetic
+        run: |
+          test "$(uname -m)" = aarch64
+          cargo test --locked --release -p ee
 
   # The Android app (android/build.sh, README "Android"): one APK for phones
   # and tablets (arm64-v8a) and the emulator and Chromebooks (x86_64), built
@@ -258,7 +317,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, android]
+    needs: [build, arm64, android]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     env:
@@ -271,9 +330,11 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # the programs alone: what lies in dist/ goes on the release
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "{linux,windows,macos,android}"
           merge-multiple: true
 
       # The build, its downloads and the update notes (release/notes.sh: what
@@ -340,15 +401,15 @@ jobs:
   # one: gone once the release has them. A run on master that did not publish
   # keeps them (a day at most), for its failed jobs to be run again.
   cleanup:
-    needs: [build, android, publish]
+    needs: [build, arm64, android, publish]
     if: always() && (needs.publish.result == 'success' || github.ref != 'refs/heads/master')
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Delete the run's artifacts
+      - name: Delete the run's artifacts, but the symbols
         run: |
-          for id in $(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[].id'); do
+          for id in $(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("symbols-") | not) | .id'); do
             gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"
           done

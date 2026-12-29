@@ -65,6 +65,22 @@ pub fn level(view: Mat4, at: Vec3) -> DMat4 {
     )
 }
 
+/// The game's `view` as it is, pitch and all, at `at` (its eye), in doubles:
+/// what `level` is for a head that turns nothing (`vr::lock`).
+pub fn fixed(view: Mat4, at: Vec3) -> DMat4 {
+    let row = |v: Vec4| DVec3::new(v.x as f64, v.y as f64, v.z as f64);
+    let back = row(view.row(2)).normalize_or(DVec3::Z);
+    let side = row(view.row(1)).cross(back).normalize_or(DVec3::X);
+    let up = back.cross(side);
+    let at = at.as_dvec3();
+    DMat4::from_cols(
+        DVec4::new(side.x, up.x, back.x, 0.0),
+        DVec4::new(side.y, up.y, back.y, 0.0),
+        DVec4::new(side.z, up.z, back.z, 0.0),
+        DVec4::new(-side.dot(at), -up.dot(at), -back.dot(at), 1.0),
+    )
+}
+
 /// The view matrix of `eye` on the base camera `base` (a view matrix too:
 /// `level`'s, or the game's own in doubles).
 pub fn eye_view(base: DMat4, eye: &Eye) -> DMat4 {
@@ -151,6 +167,24 @@ mod tests {
             assert!(got.abs_diff_eq(want, 1e-6), "{got} {want}");
             let (n, f) = planes(want);
             assert!((n - NEAR).abs() < 1e-5 && (f / FAR - 1.0).abs() < 1e-3, "{n} {f}");
+        }
+    }
+
+    /// A head that turns nothing sees what the flat game does, whichever way
+    /// its camera is tilted. The control: made level, it does not.
+    #[test]
+    fn a_fixed_base_is_the_games_view() {
+        for dir in [Vec3::new(0.3, -0.6, -0.8), Vec3::new(-0.5, 0.4, 0.2), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.02, -0.999, 0.01)] {
+            let view = game(dir);
+            let base = fixed(view, AT);
+            let ahead = AT.as_dvec3() + dir.normalize().as_dvec3() * 10.0;
+            assert!(base.transform_point3(ahead).abs_diff_eq(DVec3::new(0.0, 0.0, -10.0), 1e-4), "{dir}: {}", base.transform_point3(ahead));
+            assert!((base.transform_point3(AT.as_dvec3())).length() < 1e-6);
+            let turn = |m: DMat4| glam::DMat3::from_mat4(m);
+            assert!(turn(base).abs_diff_eq(glam::Mat3::from_mat4(view).as_dmat3(), 1e-5), "{dir}");
+            if dir.y != 0.0 {
+                assert!(!turn(level(view, AT)).abs_diff_eq(turn(base), 0.1), "the control, {dir}");
+            }
         }
     }
 

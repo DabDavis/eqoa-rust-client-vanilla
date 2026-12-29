@@ -507,6 +507,25 @@ mod tests {
         assert_eq!(text("loot"), "loot");
     }
 
+    /// A string the client renamed goes by the pack's words for its old
+    /// English, and by its own once the pack has them.
+    #[test]
+    fn a_renamed_string_keeps_its_words() {
+        {
+            let _l = testing("xx", &pack());
+            assert_eq!(text("Find a Guild"), "Find a Guild", "the control: neither");
+        }
+        let old = pack() + "\nu\tGuild List\tLista de gremios";
+        {
+            let _l = testing("xx", &old);
+            assert_eq!(text("Find a Guild"), "Lista de gremios");
+            assert_eq!(exact("Find a Guild").as_deref(), Some("Lista de gremios"));
+        }
+        let _l = testing("xx", &(old + "\nu\tFind a Guild\tBuscar gremio"));
+        assert_eq!(text("Find a Guild"), "Buscar gremio");
+        assert_eq!(text("Guild List"), "Lista de gremios");
+    }
+
     /// A legend's words are each looked up, with their glyph or without; a
     /// chosen row is the row. The controls: a glyph is no letter's, a name
     /// between glyphs stays, and nothing known is nothing.

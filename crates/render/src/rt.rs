@@ -273,8 +273,12 @@ pub fn set_gi(g: Option<Gi>) {
     }
 }
 
-/// Traced Light, if set.
+/// Traced Light, if set (on the thread that makes programs ahead, as it
+/// makes them: `ahead::asked`).
 pub fn gi() -> Option<Gi> {
+    if let Some(w) = crate::ahead::asked() {
+        return w.gi;
+    }
     GI.lock().ok().and_then(|g| *g)
 }
 
@@ -291,8 +295,12 @@ pub fn set_reflect(on: bool) {
     REFLECT.store(on, Ordering::Relaxed);
 }
 
-/// Traced Reflections, as set.
+/// Traced Reflections, as set (`gi`'s way on the thread that makes programs
+/// ahead).
 pub fn reflect() -> bool {
+    if let Some(w) = crate::ahead::asked() {
+        return w.reflect;
+    }
     REFLECT.load(Ordering::Relaxed)
 }
 
@@ -1101,9 +1109,11 @@ impl Rt {
                 mapped_at_creation: false,
             })
         };
-        let geo = pool("ray tracing cutouts", geometries() as u64 * size_of::<Geo>() as u64);
-        let uv = pool("ray tracing cutout uvs", UV_TRIANGLES as u64 * 24);
-        let mask = pool("ray tracing masks", MASKS as u64 * MASK_WORDS as u64 * 4);
+        // (made to be thrown away, `ahead`: a few entries do)
+        let few = |n: u32| if crate::ahead::dry() { 64 } else { n };
+        let geo = pool("ray tracing cutouts", few(geometries()) as u64 * size_of::<Geo>() as u64);
+        let uv = pool("ray tracing cutout uvs", few(UV_TRIANGLES) as u64 * 24);
+        let mask = pool("ray tracing masks", few(MASKS) as u64 * MASK_WORDS as u64 * 4);
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing skin"),
             entries: &[
@@ -1452,7 +1462,7 @@ impl Rt {
                 movers.places = Some((buf, bg, size));
             }
             let (places_buf, places_bg, _) = movers.places.as_ref().expect("made above");
-            queue.write_buffer(places_buf, 0, &bytes);
+            crate::pieces::write(queue, places_buf, 0, &bytes);
             let (_, out, _) = movers.buf.as_ref().expect("made above");
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ray tracing skin"), timestamp_writes: None });
             pass.set_pipeline(&self.skin);
@@ -1970,7 +1980,9 @@ mod tests {
                     let p = |v: f32| ((v / HALF * 0.5 + 0.5) * SIZE as f32) as usize;
                     px[(p(z) * SIZE as usize + p(x - side)) * 4 + c] as f32 / 255.0
                 };
-                assert!((at(3.0, 0.0, 0) - 0.1).abs() < 0.01, "the sun's shadow from {side}: {}", at(3.0, 0.0, 0));
+                // by brightness: a shadow keeps the lit floor's hue (`SUN_TAKEN`), here a red sun's
+                let shade = 0.299 * at(3.0, 0.0, 0) + 0.587 * at(3.0, 0.0, 1) + 0.114 * at(3.0, 0.0, 2);
+                assert!((shade - 0.1).abs() < 0.01, "the sun's shadow from {side}: {shade}");
                 assert_eq!(at(8.0, 8.0, 0) > 0.7, day, "the open floor from {side}: {}", at(8.0, 8.0, 0));
                 assert!((at(-9.0, -9.0, 1) - 0.1).abs() < 0.01, "the lamp's shadow from {side}: {}", at(-9.0, -9.0, 1));
                 assert!(at(-10.0, -6.0, 1) > 0.3, "the floor by the lamp from {side}: {}", at(-10.0, -6.0, 1));

@@ -1015,34 +1015,60 @@ pub(crate) fn ability_header(vui: &Vui, a: &Ability) -> String {
 /// The widest a tooltip's text runs before it wraps, frame pixels.
 const TIP_WRAP: i32 = 300;
 
-/// `a`'s tooltip by `cell` (x, y, w, h in frame points: across from the
-/// pointer, up and down the bar it is on), under it, else over it where the
-/// screen ends first, within `screen` (left, top, right, bottom): what the
-/// book says of it and its whole description, in the box that names a buff
-/// (`buffwnd`).
-pub(crate) fn draw_ability_tip(vui: &Vui, r: &mut dyn Raster, a: &Ability, cell: [f32; 4], screen: [f32; 4]) {
-    let header = ability_header(vui, a);
-    let head = wrap(vui, r, header.trim_end(), TIP_WRAP);
-    let desc = if a.desc.trim().is_empty() { Vec::new() } else { wrap(vui, r, &lang::server(a.desc.trim_end()), TIP_WRAP) };
-    let _keep = lang::keep(); // the lines are the translation's already
-    let fh = vui.font_height(r);
-    let gap = if desc.is_empty() { 0 } else { fh / 2 };
-    let w = head.iter().chain(&desc).map(|l| vui.string_width(r, l)).max().unwrap_or(0) + 20;
-    let h = (head.len() + desc.len()) as i32 * fh + gap + 10;
-    let at = crate::buffwnd::info_at(cell, [w, h], screen.map(|v| v as i32));
-    r.blit(icon_id("black"), 0, at, [0, 0], [w, h], 3, 0.85);
-    let fp = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
-    vui.blit_frame(r, at, [w, h], &fp, 3, 1.0, true);
-    let mut y = at[1] + 5;
-    for (k, line) in head.iter().enumerate() {
-        let colour = if k == 0 { [1.0, 1.0, 0.0, 1.0] } else { [0.75, 0.85, 1.0, 1.0] };
-        vui.draw_string_ex(r, line, at[0] + 10, y, colour, true);
-        y += fh;
+/// A spell's tooltip laid out: its heading's lines, its description's, the
+/// gap between and the box round them (frame pixels, at its own size).
+pub(crate) struct AbilityTip {
+    head: Vec<Vec<u16>>,
+    desc: Vec<Vec<u16>>,
+    gap: i32,
+    pub size: [i32; 2],
+}
+
+impl AbilityTip {
+    /// What the book says of `a` and its whole description.
+    pub fn of(vui: &Vui, r: &dyn Raster, a: &Ability) -> Self {
+        let header = ability_header(vui, a);
+        let head = wrap(vui, r, header.trim_end(), TIP_WRAP);
+        let desc = if a.desc.trim().is_empty() { Vec::new() } else { wrap(vui, r, &lang::server(a.desc.trim_end()), TIP_WRAP) };
+        Self::laid(vui, r, head, desc)
     }
-    y += gap;
-    for line in &desc {
-        vui.draw_string_ex(r, line, at[0] + 10, y, [1.0; 4], true);
-        y += fh;
+
+    /// Move HUD's sample. Its first line is empty: the piece's name is there.
+    pub fn sample(vui: &Vui, r: &dyn Raster) -> Self {
+        let mut head = vec![Vec::new()];
+        head.extend(wrap(vui, r, &lang::text("Spell details appear here."), TIP_WRAP));
+        let desc = wrap(vui, r, &lang::text("Drag to move or drag a corner to resize."), TIP_WRAP);
+        Self::laid(vui, r, head, desc)
+    }
+
+    fn laid(vui: &Vui, r: &dyn Raster, head: Vec<Vec<u16>>, desc: Vec<Vec<u16>>) -> Self {
+        let _keep = lang::keep(); // the lines are the translation's already
+        let fh = vui.font_height(r);
+        let gap = if desc.is_empty() { 0 } else { fh / 2 };
+        let w = head.iter().chain(&desc).map(|l| vui.string_width(r, l)).max().unwrap_or(0) + 20;
+        let h = (head.len() + desc.len()) as i32 * fh + gap + 10;
+        Self { head, desc, gap, size: [w, h] }
+    }
+
+    /// Drawn with its top left at `at`, in the box that names a buff
+    /// (`buffwnd`).
+    pub fn draw(&self, vui: &Vui, r: &mut dyn Raster, at: [i32; 2]) {
+        let _keep = lang::keep();
+        let fh = vui.font_height(r);
+        r.blit(icon_id("black"), 0, at, [0, 0], self.size, 3, 0.85);
+        let fp = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
+        vui.blit_frame(r, at, self.size, &fp, 3, 1.0, true);
+        let mut y = at[1] + 5;
+        for (k, line) in self.head.iter().enumerate() {
+            let colour = if k == 0 { [1.0, 1.0, 0.0, 1.0] } else { [0.75, 0.85, 1.0, 1.0] };
+            vui.draw_string_ex(r, line, at[0] + 10, y, colour, true);
+            y += fh;
+        }
+        y += self.gap;
+        for line in &self.desc {
+            vui.draw_string_ex(r, line, at[0] + 10, y, [1.0; 4], true);
+            y += fh;
+        }
     }
 }
 
@@ -1142,7 +1168,8 @@ mod tests {
         let words: Vec<String> = (0..30).map(|k| format!("word{k}")).collect();
         let a = Ability { name: "Frost Orb".into(), desc: words.join(" "), ..Ability::default() };
         let mut said = crate::pointer::testing::Said::default();
-        draw_ability_tip(&crate::pointer::testing::vui(), &mut said, &a, [302.0, 396.0, 36.0, 48.0], [0.0, 0.0, 640.0, 448.0]);
+        let vui = crate::pointer::testing::vui();
+        AbilityTip::of(&vui, &said, &a).draw(&vui, &mut said, [100, 100]);
         assert_eq!(said.0[0], "Frost Orb");
         let all = said.0.join(" ");
         assert!(words.iter().all(|w| all.split_whitespace().any(|s| s == w)), "{all}");

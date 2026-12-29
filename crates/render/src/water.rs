@@ -322,6 +322,34 @@ impl Water {
         self.pipelines_over(device, &lit_source(source, sun), layouts, layout3)
     }
 
+    /// The pipelines over the `k`th lighting, where there is one: 0 Dynamic
+    /// Lighting alone, 1 with Sun Shadows, 2 with Light Shadows, 3 with both
+    /// (`Renderer::make_water`, and `ahead`'s).
+    pub(crate) fn over_lighting(&self, device: &wgpu::Device, k: usize, layouts: [&wgpu::BindGroupLayout; 2], lit: Option<&crate::lit::Lit>, sun: Option<&crate::sunshadow::Sun>, points: Option<&crate::lightshadow::Points>) -> Option<[wgpu::RenderPipeline; 2]> {
+        use crate::{lit, rt, sunshadow};
+        Some(match k {
+            0 => self.lit_pipelines(device, lit::LIT_WGSL, false, layouts, &lit?.layout3),
+            1 => {
+                let s = sun?;
+                match &s.water3 {
+                    // traced: the top level in its own group 3 (`Sun::water3`),
+                    // and with Traced Reflections the water's ray through it
+                    Some((layout3, _)) if s.water_rf => self.pipelines_over(device, &traced_source(&rt::vertex_return(&rt::receivers_wgsl_in(false)?)?)?, layouts, layout3),
+                    Some((layout3, _)) => self.lit_pipelines(device, &rt::receivers_wgsl_in(false)?, true, layouts, layout3),
+                    None => self.lit_pipelines(device, &sunshadow::receivers_wgsl()?, true, layouts, &s.layout3),
+                }
+            }
+            2 => {
+                let r = &points?.receivers;
+                self.lit_pipelines(device, &r.source, false, layouts, &r.layout3)
+            }
+            _ => {
+                let r = points?.with_sun.as_ref()?;
+                self.lit_pipelines(device, &r.source, true, layouts, &r.layout3)
+            }
+        })
+    }
+
     /// `lit_pipelines` over a whole module's text `text` (the water's
     /// entry points in it already: `lit_source`, `traced_source`).
     pub(crate) fn pipelines_over(&self, device: &wgpu::Device, text: &str, layouts: [&wgpu::BindGroupLayout; 2], layout3: &wgpu::BindGroupLayout) -> [wgpu::RenderPipeline; 2] {

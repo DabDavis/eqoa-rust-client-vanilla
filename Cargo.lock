@@ -637,6 +637,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "snd",
+ "stackof",
  "sysfont",
  "ureq",
  "vi",
@@ -2439,6 +2440,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "stackof"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

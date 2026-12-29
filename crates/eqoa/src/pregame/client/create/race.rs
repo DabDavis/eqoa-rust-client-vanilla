@@ -12,7 +12,6 @@ use crate::pointer::{Hits, key};
 use crate::pregame::Ctx;
 use crate::pregame::stage::Stage;
 use net::session::NewChar;
-use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Window};
 
 /// What a hit is: a row of the list (its index), the sex's arrows, the legend.
@@ -323,7 +322,7 @@ impl RacePage {
         let (race, like) = (self.row().race, tables::like(self.row().race));
         let framing = super::body_framing(&cx.res.lib, framing, tables::model_of(race, self.sex), tables::model_of(like, self.sex));
         frame_camera(stage, framing);
-        stage.cam.orbit_right(F::<Ee>::new(0.3));
+        stage.orbit(0.3);
         stage.process(now);
         // the arena's particles: its braziers' flames
         stage.particles_frame(&cx.res.lib, now);

@@ -20,10 +20,13 @@ open page by writing new builds and version.json under it:
             device that threw nothing is called as before, and another error
             (a TypeError) is thrown as before (the controls). Run alone with
             --only gpuguard
-  missing   a page whose build is gone says so in its status line
+  missing   a page whose build is gone (an older visit's, kept by the browser)
+            loads itself again, once; if that brings the same page, its
+            status line says so. Alone: --only missing
   hidden    a hidden page's game is ticked at 30 frames a second (tick.js, a
             worker's timer, which a hidden page's own are not), a shown one's
-            not at all
+            not at all; a slow one is given one tick at a time, so what the
+            server sends does not wait behind them. Alone: --only hidden
   disc      the disc is named when picked (with a second image in --other-iso)
   worlds    a server's own world (go-eqoa-server's one-zone Aviak Village,
             its sizes and CRCs) is built off the disc picked in the page's
@@ -413,6 +416,86 @@ async def gpuguard(page, check, url):
         check("gpuguard: the client told of it as a RangeError", len(rt) == 1 and rt[0].startswith("GPUDevice.createBuffer: RangeError: "), str(rt))
 
 
+def devtools(a, path, method="GET"):
+    """The browser's own list of tabs: new, activate, close."""
+    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{a.port}/json/{path}", method=method)) as r:
+        body = r.read()
+    return json.loads(body) if body.strip().startswith(b"{") else body
+
+
+async def hidden(a, page, check, url):
+    """Another tab in front (the browser's own hiding: no animation frames,
+    the page's timers held back): the ticker runs the game while the page is
+    hidden (web::hidden_tick), never while it is shown. A slow page is given
+    the next tick only after its last, so what else comes to it (a server's
+    packets) is not kept waiting behind them (Live petition 7704)."""
+    # a turn of the ticker's made as long as `slowTurn` says (ms); the clock's
+    # messages below are heard by addEventListener, which this leaves alone
+    slow = await page.call("Page.addScriptToEvaluateOnNewDocument", source="""
+        const d = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+        Object.defineProperty(Worker.prototype, 'onmessage', { ...d, set(f) {
+            d.set.call(this, (e) => { const t = performance.now(); while (performance.now() - t < (window.slowTurn || 0)); return f.call(this, e); });
+        } });""")
+    await page.open(url)
+    ticks = "window.eqoaHiddenTicks || 0"
+    check("the page has a ticker for when it is hidden", await page.js("typeof window.eqoaHiddenTicks") == "number")
+    t0 = await page.js(ticks)
+    await asyncio.sleep(1.5)
+    check("a shown page's game is not ticked (control)", await page.js(ticks) == t0 and await page.js("document.visibilityState") == "visible")
+    blank = devtools(a, "new?about:blank", "PUT")
+    devtools(a, f"activate/{blank['id']}")
+    await asyncio.sleep(0.5)
+    t1 = await page.js(ticks)
+    await asyncio.sleep(3)
+    n = await page.js(ticks) - t1
+    vis = await page.js("document.visibilityState")
+    check("a hidden page's game is ticked at 30 frames a second", vis == "hidden" and 75 <= n <= 100, f"{vis}, {n} ticks in 3 s")
+    # each turn 50 ms, longer than the 33 between ticks: ten messages a second
+    # from another worker, each with the time it was sent
+    await page.js("""window.late = []; window.slowTurn = 50;
+        window.clock = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(Date.now()), 100)'])));
+        window.clock.addEventListener('message', (e) => window.late.push(Date.now() - e.data)); 0""")
+    t1 = await page.js(ticks)
+    await asyncio.sleep(5)
+    n = await page.js(ticks) - t1
+    late = await page.js("window.late.slice(-10)") or []
+    check("a slow hidden page is still ticked", 60 <= n <= 100, f"{n} ticks in 5 s")
+    check("and what comes to it does not wait behind its ticks", len(late) == 10 and max(late) < 250, f"the last ten messages {late} ms late")
+    await page.js("window.slowTurn = 0; window.clock.terminate(); 0")
+    devtools(a, f"activate/{a.target_id}")
+    devtools(a, f"close/{blank['id']}")
+    await asyncio.sleep(0.5)
+    t2 = await page.js(ticks)
+    await asyncio.sleep(1.5)
+    check("shown again, the ticks stop", await page.js(ticks) == t2 and await page.js("document.visibilityState") == "visible")
+    await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
+
+
+async def missing(page, check, site, base, q):
+    """A page naming a build that is not there: the browser kept it from an older visit. It loads
+    itself again, once, which brings the newest; still the same page, it says so."""
+    (site.root / "gone.html").write_text(site.page.replace(f"v/{site.first}/", "v/" + "f" * 12 + "/"))
+    await page.call("Page.navigate", url=base + "gone.html" + q)
+    said = await page.until("document.getElementById('status').textContent.includes('did not load')", 10)
+    check("a page whose build is gone says so", bool(said))
+    # it loaded itself again first, the once: the site's newest is another build
+    check("it had loaded itself again, once", await page.js("performance.getEntriesByType('navigation')[0].type") == "reload"
+          and await page.js("sessionStorage.getItem('eqoa.reloadedFor')") == site.first)
+    # an older visit's page whose scripts the browser still has and whose client is gone: the reload brings the newest
+    old = "0" * 12
+    shutil.copytree(site.root / "v" / site.first, site.root / "v" / old)
+    (site.root / "v" / old / "eqoa_bg.wasm").unlink()
+    (site.root / "old.html").write_text(site.page.replace(f"v/{site.first}/", f"v/{old}/"))
+    await page.js("sessionStorage.clear(); true")
+    await page.call("Page.navigate", url=base + "old.html" + q)
+    (site.root / "old.html").write_text(site.page)
+    os.utime(site.root / "old.html", (time.time() + 60, time.time() + 60))  # revalidated by whole seconds (deploy)
+    fresh = await page.until(f"window.eqoaBuild === '{site.first}' && document.getElementById('status').textContent.includes('ready')", 30)
+    check("an older visit's page whose client is gone loads the newest by itself", bool(fresh),
+          str(await page.js("window.eqoaBuild + ' ' + document.getElementById('status').textContent")))
+    check("and says nothing of it", not await page.js("!!document.querySelector('#notices .notice[data-key^=problem]')"))
+
+
 async def tests(a, site, base, page):
     failed = []
 
@@ -426,6 +509,12 @@ async def tests(a, site, base, page):
         return failed
     if a.only == "oldgpu":
         await oldgpu(a, page, check, base)
+        return failed
+    if a.only == "hidden":
+        await hidden(a, page, check, base + "?later=3000")
+        return failed
+    if a.only == "missing":
+        await missing(page, check, site, base, "?later=3000")
         return failed
 
     notices = "JSON.stringify([...document.querySelectorAll('#notices .notice')].map(n => n.dataset.key))"
@@ -581,41 +670,11 @@ async def tests(a, site, base, page):
 
     await gpuguard(page, check, base + q)
 
-    # ---- missing: a page naming a build that is not there
-    (site.root / "gone.html").write_text(site.page.replace(f"v/{site.first}/", "v/" + "f" * 12 + "/"))
-    await page.call("Page.navigate", url=base + "gone.html" + q)
-    said = await page.until("document.getElementById('status').textContent.includes('did not load')", 10)
-    check("a page whose build is gone says so", bool(said))
+    # ---- missing
+    await missing(page, check, site, base, q)
 
-    # ---- hidden: another tab in front (the browser's own hiding: no
-    # animation frames, the page's timers held back); the ticker runs the
-    # game while the page is hidden (web::hidden_tick), never while it is
-    # shown
-    def devtools(path, method="GET"):
-        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{a.port}/json/{path}", method=method)) as r:
-            body = r.read()
-        return json.loads(body) if body.strip().startswith(b"{") else body
-
-    await page.open(base + q)
-    ticks = "window.eqoaHiddenTicks || 0"
-    check("the page has a ticker for when it is hidden", await page.js("typeof window.eqoaHiddenTicks") == "number")
-    t0 = await page.js(ticks)
-    await asyncio.sleep(1.5)
-    check("a shown page's game is not ticked (control)", await page.js(ticks) == t0 and await page.js("document.visibilityState") == "visible")
-    blank = devtools("new?about:blank", "PUT")
-    devtools(f"activate/{blank['id']}")
-    await asyncio.sleep(0.5)
-    t1 = await page.js(ticks)
-    await asyncio.sleep(3)
-    n = await page.js(ticks) - t1
-    vis = await page.js("document.visibilityState")
-    check("a hidden page's game is ticked at 30 frames a second", vis == "hidden" and 75 <= n <= 100, f"{vis}, {n} ticks in 3 s")
-    devtools(f"activate/{a.target_id}")
-    devtools(f"close/{blank['id']}")
-    await asyncio.sleep(0.5)
-    t2 = await page.js(ticks)
-    await asyncio.sleep(1.5)
-    check("shown again, the ticks stop", await page.js(ticks) == t2 and await page.js("document.visibilityState") == "visible")
+    # ---- hidden
+    await hidden(a, page, check, base + q)
 
     # ---- disc
     await page.open(base + q)
@@ -1075,17 +1134,17 @@ async def tests(a, site, base, page):
     finally:
         await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=nolock["identifier"])
     await page.open(base + q)
-    other = devtools("new?" + base, "PUT")
+    other = devtools(a, "new?" + base, "PUT")
     try:
-        devtools(f"activate/{a.target_id}")
+        devtools(a, f"activate/{a.target_id}")
         both = await page.until("eqoaWindows.live.length === 2 && document.visibilityState === 'visible'", 5)
         await page.pick(a.iso)
         await page.gesture("document.getElementById('go').click(); true")
         went = await page.until(fs, 2)
         check("another window of the game open (multiboxing): no full screen", bool(both) and not went, str(both))
     finally:
-        devtools(f"close/{other['id']}")
-        devtools(f"activate/{a.target_id}")
+        devtools(a, f"close/{other['id']}")
+        devtools(a, f"activate/{a.target_id}")
     await page.call("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
     try:
         check("an iPhone: none (iOS lets no page there)", not await start())
@@ -1269,7 +1328,7 @@ async def tests(a, site, base, page):
 
 
 async def main(a):
-    dist = HERE / "dist"
+    dist = Path(a.dist)
     if not (dist / "version.json").exists():
         sys.exit("no web/dist: run web/build.sh first")
     site = Site(dist)
@@ -1325,8 +1384,9 @@ if __name__ == "__main__":
     ap.add_argument("--iso", default=str(HERE.parent / "run" / "eqoa.iso"))
     ap.add_argument("--other-iso", help="a disc image other than Frontiers, for the disc check's other half")
     ap.add_argument("--iso-2002", help="the EverQuest Online Adventures (USA) disc image, for the 2002 checks")
+    ap.add_argument("--dist", default=str(HERE / "dist"), help="the built page (build.sh's output)")
     ap.add_argument("--serve", action="store_true", help="only serve the site")
-    ap.add_argument("--only", choices=["gpuguard", "oldgpu"], help="run one scenario alone")
+    ap.add_argument("--only", choices=["gpuguard", "oldgpu", "hidden", "missing"], help="run one scenario alone")
     ap.add_argument("--http-port", type=int, default=0)
     ap.add_argument("--port", type=int, default=9335)
     ap.add_argument("--profile", default="~/.cache/eqoa-rs-web/pagetest/profile")

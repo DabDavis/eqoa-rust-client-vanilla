@@ -919,7 +919,7 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
     // what the renderer asks the device (`render::device_info`): Edge and
     // Chrome 131's GPUDevice has no adapterInfo (Heirloom crash report 3125)
     render::set_adapter_info(info.clone());
-    crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+    crate::bugnote::set_graphics(&info);
     if let Some(ua) = web_sys::window().and_then(|w| w.navigator().user_agent().ok()) {
         crate::bugnote::set_browser(&ua);
     }

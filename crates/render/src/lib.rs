@@ -12,6 +12,7 @@
 //! second pass goes in model order, where the game's goes rooms, flora, then
 //! actors in the order its tree walk met them.
 
+pub mod ahead;
 pub mod ao;
 pub mod billboard;
 pub mod curve;
@@ -34,11 +35,14 @@ mod rtgi;
 pub mod scale;
 pub mod shadow;
 pub mod shell;
+pub mod skinart;
 pub mod skyglow;
 pub mod standin;
 mod modeltex;
+pub mod pieces;
 pub mod sunshadow;
 pub mod tattoo;
+pub mod tempest;
 pub mod text;
 pub mod trimart;
 pub mod trimglow;
@@ -238,7 +242,7 @@ impl Retire {
         q.push_back(b);
         while q.len() > RETIRE_AFTER {
             if let Some(old) = q.pop_front() {
-                old.destroy();
+                pieces::destroy(old);
             }
         }
     }
@@ -1247,6 +1251,8 @@ struct Material {
     bg: wgpu::BindGroup,
     /// No texel fails its alpha test (`solid`).
     solid: bool,
+    /// `Renderer::material`'s
+    decal: bool,
 }
 
 /// A model as `upload_group` takes it: the mesh, a matrix per instance
@@ -1626,6 +1632,8 @@ pub struct Renderer {
     pub curve: curve::Curve,
     /// The options' Ambient Occlusion (`ao`): off until set.
     pub ao: ao::Ao,
+    /// the options' Advanced Weather (`tempest`)
+    pub tempest: tempest::Tempest,
     /// The aura shells' pipeline (`shell`), made at the first shell.
     shell: Option<shell::Pipeline>,
     /// The trims' auras' pipelines (`trimglow`), made at the first trim.
@@ -1641,6 +1649,13 @@ pub struct Renderer {
     water_seen: std::cell::Cell<bool>,
     /// Where the camera looks from this frame (`set_camera_focus`).
     camera_focus: std::cell::Cell<Option<Vec3>>,
+    /// A storm's fog on the world as last drawn (`View::fog`,
+    /// `View::storm_fog`: near, far, its share, its colour), which the
+    /// particles drawn after it fade into (`billboard`).
+    storm: std::cell::Cell<Option<(f32, f32, f32, Vec3)>>,
+    /// The programs compiled ahead of their use (`ahead`; a page makes none).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ahead: ahead::Ahead,
 }
 
 /// What to draw this frame. The lights are the VU1 strip programs' uniforms:
@@ -2083,6 +2098,7 @@ impl Renderer {
             scale: scale::Scale::new(format),
             curve: curve::Curve::new(format),
             ao: ao::Ao::new(format),
+            tempest: tempest::Tempest::new(format),
             shell: None,
             trim: None,
             water: None,
@@ -2090,6 +2106,8 @@ impl Renderer {
             water_gen: 0,
             water_seen: Default::default(),
             camera_focus: Default::default(),
+            storm: Default::default(),
+            ahead: Default::default(),
         }
     }
 
@@ -2285,14 +2303,14 @@ impl Renderer {
         }
     }
 
-    /// Room made in the pack's budget for `need` more bytes: the least
+    /// Room made in the pack's budget for the stand-in under `key`: the least
     /// recently drawn stand-ins nothing holds let go (`packmem::Budget::make_room`),
     /// then how many levels smaller each way the new one is made to fit
     /// (`bytes(k)` its bytes so), no more than `most`; `None`: the game's own.
-    fn room_for(&mut self, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
+    fn room_for(&mut self, key: u64, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
         let budget = pack_limits().budget.saturating_sub(self.model_textures.reserved_bytes());
-        for key in self.pack.make_room(bytes(0), budget) {
-            self.let_go(key);
+        for gone in self.pack.make_room(key, bytes(0), budget) {
+            self.let_go(gone);
         }
         self.pack.choose_step(budget, most, bytes)
     }
@@ -2332,7 +2350,7 @@ impl Renderer {
         // the game's own drawn for want of room: the stand-in's bytes
         let mut reduced = None;
         if let Some(size) = pending.filter(|_| self.blit.is_some()) {
-            if let Some(k) = self.room_for(most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
+            if let Some(k) = self.room_for(key, most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
                 let made_at = packmem::stepped(size, k);
                 let blit = self.blit.as_ref().expect("made above");
                 let made = made_safely(device, || standin::placeholder(device, queue, blit, &levels, made_at));
@@ -2353,7 +2371,7 @@ impl Renderer {
         } else if level_shift((levels[0].width, levels[0].height), native) > 0.0 {
             // a stand-in read already (larger than its surface)
             let size = (levels[0].width, levels[0].height, levels.len() as u32);
-            match self.room_for(most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
+            match self.room_for(key, most((size.0, size.1)), |k| packmem::bytes(packmem::stepped(size, k))) {
                 Some(k) => {
                     levels = packmem::step_down(levels, k);
                     let made = packmem::bytes((levels[0].width, levels[0].height, levels.len() as u32));
@@ -2410,7 +2428,7 @@ impl Renderer {
     fn make_packed(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, p: &packed::Packed, native: Option<(u32, u32)>) -> Option<(wgpu::TextureView, f32)> {
         let (w, h, _) = p.size();
         let most = (level_shift((w, h), native).max(0.0).floor() as u32).min(p.droppable());
-        let k = self.room_for(most, |k| p.bytes_without(k))?;
+        let k = self.room_for(key, most, |k| p.bytes_without(k))?;
         let q = p.without(k);
         let started = web_time::Instant::now();
         let Some(view) = made_safely(device, || packed::upload(device, queue, &q)) else {
@@ -2741,7 +2759,7 @@ impl Renderer {
             p.alpha_min = alpha_min;
         }
         p.blend = blend.min(4);
-        p.base.flags[1] = (p.blend != 0) as i32 as f32;
+        p.base.flags[1] = blend_flag(p.blend);
         p.base.tint = rgba;
         (p.base.uv0, p.base.uv1) = (uv0, uv1);
         queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&p.bound_uniform()));
@@ -3138,6 +3156,9 @@ impl Renderer {
         let rel = view.from_eye().as_dmat4();
         // Improved Sky (`skyglow`): the world's frame only, under a sky
         let sky_look = skyglow::look().filter(|_| view.sky_view_proj.is_some() && rect.is_none());
+        if rect.is_none() {
+            self.storm.set(view.fog.filter(|_| view.storm_fog > 0.0).map(|(n, f, c)| (n, f.max(n + 1e-3), view.storm_fog.min(1.0), c)));
+        }
         let time = self.time();
         let uniform = FrameUniform {
             view_proj: rel.as_mat4().to_cols_array_2d(),
@@ -3152,9 +3173,14 @@ impl Renderer {
                 Some((_, _, c)) => c.extend(1.0).to_array(),
                 None => [0.0; 4],
             },
-            fog: match view.fog {
-                Some((n, f, _)) => [n, f.max(n + 1e-3), 0.0, view.storm_fog.clamp(0.0, 1.0)],
-                None => [0.0, 1.0, 0.0, 0.0],
+            fog: {
+                // z: how far Advanced Weather's snow hides the zones' decals,
+                // fog or none
+                let under = if rect.is_none() { self.tempest.decals_under() } else { 0.0 };
+                match view.fog {
+                    Some((n, f, _)) => [n, f.max(n + 1e-3), under, view.storm_fog.clamp(0.0, 1.0)],
+                    None => [0.0, 1.0, under, 0.0],
+                }
             },
             point: match view.point {
                 Some((p, r, _)) => p.extend(r).to_array(),
@@ -3165,7 +3191,7 @@ impl Renderer {
             point_color: view.point.map_or(glam::Vec3::ZERO, |(_, _, c)| c)
                 .extend(if rect.is_none() { self.material_detail as i32 as f32 + self.wetness.clamp(0.0, 1.0) * 0.25 } else { 0.0 }).to_array(),
         };
-        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniform));
+        pieces::write(queue, &self.frame_buf, 0, bytemuck::bytes_of(&uniform));
         if let Some(vp) = view.sky_view_proj {
             // the sky's view has no translation: its eye is the origin
             let mut sky = FrameUniform { view_proj: vp.to_cols_array_2d(), eye: [0.0, 0.0, 0.0, uniform.eye[3]], ..uniform };
@@ -3192,7 +3218,7 @@ impl Renderer {
                     sky.fog_color = c.extend(1.0).to_array();
                 }
             }
-            queue.write_buffer(&self.sky_frame_buf, 0, bytemuck::bytes_of(&sky));
+            pieces::write(queue, &self.sky_frame_buf, 0, bytemuck::bytes_of(&sky));
         }
         // Traced Light reads and writes its light for the world's frame only
         // (`rtgi`), not a window's 3D drawn into part of the target
@@ -3228,10 +3254,18 @@ impl Renderer {
             }
             _ => None,
         };
+        // the shadow maps' last, then each half of the models, are pieces of
+        // their own (`pieces`)
+        pieces::cut(encoder, 0);
+        // Advanced Weather's ground after the opaque half (`tempest`), which is
+        // then drawn into the storm's own texture and the frame from that
+        let storm = rect.is_none() && self.tempest.take(depth);
+        let staged = if storm { self.tempest.stage(rel) } else { None };
+        let solid = staged.unwrap_or(target);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("models"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+                view: solid,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -3295,7 +3329,7 @@ impl Renderer {
         // pipelines and its groups' runs through their lit bundles (`lit`)
         let lit = match (view.lights.as_ref(), self.lit.as_ref()) {
             (Some(l), Some(lit)) if self.lit_on => {
-                queue.write_buffer(&lit.buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, l, view.eye, view.view_proj)));
+                pieces::write(queue, &lit.buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, l, view.eye, view.view_proj)));
                 Some(lit)
             }
             _ => None,
@@ -3350,13 +3384,13 @@ impl Renderer {
                         let over = glam::DMat4::from_cols(glam::DVec4::X, -glam::DVec4::Y, glam::DVec4::Z, glam::DVec4::new(0.0, 2.0 * hr, 0.0, 1.0));
                         let turned = glam::DMat4::from_diagonal(glam::DVec4::new(-1.0, 1.0, 1.0, 1.0));
                         let m = FrameUniform { view_proj: (turned * rel * over).as_mat4().to_cols_array_2d(), ..uniform };
-                        queue.write_buffer(&self.mirror_frame_buf, 0, bytemuck::bytes_of(&m));
+                        pieces::write(queue, &self.mirror_frame_buf, 0, bytemuck::bytes_of(&m));
                         // Dynamic Lighting's lights, their screen tiles the
                         // mirror's (the same in the world: `over` there)
                         if let (Some(l), Some(lights)) = (lit, view.lights.as_ref()) {
                             let world = glam::Mat4::from_cols(glam::Vec4::X, -glam::Vec4::Y, glam::Vec4::Z, glam::Vec4::new(0.0, 2.0 * h, 0.0, 1.0));
                             let vp = turned.as_mat4() * view.view_proj * world;
-                            queue.write_buffer(&l.mirror_buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, lights, view.eye, vp)));
+                            pieces::write(queue, &l.mirror_buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, lights, view.eye, vp)));
                         }
                         [1.0, 1.0, 0.0, hr as f32]
                     }
@@ -3369,7 +3403,7 @@ impl Renderer {
                     march: water::MARCH,
                     mirror,
                 };
-                queue.write_buffer(&w.uniform, 0, bytemuck::bytes_of(&u));
+                pieces::write(queue, &w.uniform, 0, bytemuck::bytes_of(&u));
                 ready.is_some()
             }
             None => false,
@@ -3393,19 +3427,40 @@ impl Renderer {
         // drawn through Sun Shadows' traced receivers, which read them
         // the frame's time, for Traced Light's eye (its step by the seconds passed)
         let time = self.time();
+        // (Advanced Weather's in doubles: hours in, a float's step is a drop's)
+        let clock = self.scroll_time.or(self.eye_time).map_or_else(|| self.start.elapsed().as_secs_f64(), f64::from);
         let gi = match (shade, lit, rt::gi()) {
             (Shade::Sun(s), Some(l), Some(g)) if rect.is_none() => s.rt.as_ref().and_then(|r| r.gi.as_ref().filter(|x| x.take()).map(|x| (r, x, l, g))),
             _ => None,
         };
+        // the draws before this pass began
+        let mut from = 0;
         for deferred in [false, true] {
-            if deferred && (ao || copy || gi.is_some()) {
+            if deferred && (ao || copy || gi.is_some() || storm) {
                 drop(pass);
+                pieces::cut(encoder, draws - from);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
                 if let Some((r, x, l, g)) = gi {
                     x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time, self.camera_focus.get());
                 }
                 if ao {
-                    self.ao.run(queue, encoder, target, rel, view.fog);
+                    self.ao.run(queue, encoder, solid, rel, view.fog);
+                }
+                if storm {
+                    // the bodies marked, so the storm's ground is not taken for
+                    // on a leg that turns up as it runs
+                    if staged.is_some() && let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
+                        mask.set_pipeline(pipeline);
+                        mask.set_bind_group(0, &self.frame_bg, &[]);
+                        for item in items {
+                            let Draw::Model(m) = item else { continue };
+                            let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < tempest::MOVERS_REACH);
+                            if near && seen(m) {
+                                self.encode_mask(&mut mask, m);
+                            }
+                        }
+                    }
+                    self.tempest.ground(queue, encoder, target, rel, view, sun, clock);
                 }
                 // the water's copy of what the opaque layers drew (and the
                 // occlusion darkened), which its blended layer reads
@@ -3416,28 +3471,21 @@ impl Renderer {
                         self.draw_mirror(encoder, w, &mirrored, lit);
                     }
                 }
-                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("models, blended"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                pass = Self::models_on(encoder, "models, blended", target, depth);
+                from = draws;
             }
             // the pass's state, unset again by each bundle it executes
             let mut bound = false;
             let mut current = usize::MAX;
             for item in items {
+                // (a long pass goes on in another, over what this one drew,
+                // so that no piece of the frame is long: `pieces`)
+                if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
+                    drop(pass);
+                    pieces::cut(encoder, draws - from);
+                    pass = Self::models_on(encoder, "models, on", if deferred { target } else { solid }, depth);
+                    (from, bound, current) = (draws, false, usize::MAX);
+                }
                 match item {
                     Draw::Model(m) => {
                         if !seen(m) {
@@ -3498,6 +3546,12 @@ impl Renderer {
                         // pipelines as they are (map or traced, `sun_gen`)
                         let current = g.sun_gen == self.sun_gen;
                         for r in g.runs.iter().filter(shown) {
+                            if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
+                                drop(pass);
+                                pieces::cut(encoder, draws - from);
+                                pass = Self::models_on(encoder, "models, on", if deferred { target } else { solid }, depth);
+                                (from, bound) = (draws, false);
+                            }
                             let earlier = match (lit, sun, &r.sun, &r.lit) {
                                 (Some(_), Some(_), Some(b), _) if current => b,
                                 (Some(_), _, _, Some(b)) => b,
@@ -3520,6 +3574,27 @@ impl Renderer {
             }
         }
         self.drawn.set((drawn_models, draws));
+    }
+
+    /// A pass that goes on drawing models over what `target` and `depth` hold.
+    fn models_on<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView, depth: &wgpu::TextureView) -> wgpu::RenderPass<'e> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
     }
 
     /// A model's aura shell (`shell`), if it has one and a pipeline was
@@ -3713,18 +3788,40 @@ impl Renderer {
         draws
     }
 
+    /// A model's opaque batches into Advanced Weather's mask (`tempest`), its
+    /// first layer's shape.
+    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) {
+        let opaque = |p: &[Pass], lod: Option<u8>| p.first().is_some_and(|p| p.blend == 0) && level_drawn(lod, m.level);
+        if m.sky || !m.batches.iter().any(|(_, _, p, lod)| opaque(p, *lod)) {
+            return;
+        }
+        pass.set_vertex_buffer(0, m.vertices.slice(..));
+        pass.set_vertex_buffer(1, m.instances.slice(..));
+        pass.set_vertex_buffer(2, m.statics.slice(..));
+        pass.set_bind_group(2, &m.palette_bg, &[]);
+        for (indices, count, passes, lod) in &m.batches {
+            if opaque(passes, *lod) {
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(1, passes[0].bind_group(), &[]);
+                pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+            }
+        }
+    }
+
     /// The shared bind group of a layer (cached by texture, sampler and
     /// uniform), and its blend mode.
-    fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures) -> Material {
+    fn material(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, l: &esf::Layer, textures: &Textures, decal: bool) -> Material {
         let (view, shift) = self.texture_shifted(device, queue, l.texture, textures).unzip();
         let (blend, mut base, si) = layer_state(l, view.is_some());
         // World groups only. Single models (including player gear) keep 0.
-        base.flags[3] = -1.0;
+        // -1.25 for a flat decal over the ground, which lying snow hides
+        // (`snowed`, shader.wgsl); alike else.
+        base.flags[3] = if decal { -1.25 } else { -1.0 };
         base.flags[2] += shift.unwrap_or(0.0);
         let solid = solid(if view.is_some() { self.alpha_min(l.texture, textures) } else { 255 }, base.tint[3]);
         let key = (textures.key(l.texture), si, bytemuck::cast(base));
         if let Some(bg) = self.materials.get(&key) {
-            return Material { layer: l.clone(), blend, bg: bg.clone(), solid };
+            return Material { layer: l.clone(), blend, bg: bg.clone(), solid, decal };
         }
         let uniform = device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
@@ -3741,7 +3838,7 @@ impl Renderer {
             ],
         });
         self.materials.insert(key, bg.clone());
-        Material { layer: l.clone(), blend, bg, solid }
+        Material { layer: l.clone(), blend, bg, solid, decal }
     }
 
     /// Uploads `parts` as one [`GpuGroup`], drawn as `draw` would draw them
@@ -3791,7 +3888,12 @@ impl Renderer {
                 }
                 // rebased here: WebGL2 has no base vertex
                 part_indices.extend(b.indices.iter().map(|&i| i + base));
-                let passes: Vec<Material> = layers_of(b).iter().map(|l| self.material(device, queue, l, textures)).collect();
+                // blended over the ground, still and unlit of itself: no water,
+                // no glow; the terrain's own only, where the ground's snow is:
+                // a rug or a floor's marks in a room stay
+                let still = |l: &esf::Layer| l.blend == 3 && l.uv_rate == [0.0; 2] && l.emissive[..3].iter().all(|&e| e == 0);
+                let decal = chunked && !p.model.water_batches.get(bi).copied().unwrap_or(false) && !p.moves && layers_of(b).iter().all(still);
+                let passes: Vec<Material> = layers_of(b).iter().map(|l| self.material(device, queue, l, textures, decal)).collect();
                 if self.rt_device {
                     cut.push(self.rt_cut(b, &passes, &verts, textures));
                     let layers: Vec<(usize, bool, esf::Layer)> = passes.iter().map(|p| (p.blend, p.solid, p.layer.clone())).collect();
@@ -3857,7 +3959,7 @@ impl Renderer {
         for member in &mut group.members {
             for (_, passes) in &mut member.batches {
                 for pass in passes {
-                    *pass = self.material(device, queue, &pass.layer, textures);
+                    *pass = self.material(device, queue, &pass.layer, textures, pass.decal);
                 }
             }
         }
@@ -4243,6 +4345,53 @@ impl Renderer {
         Some((self.lit.as_ref().filter(|_| self.lit_on)?, self.sun.as_ref().filter(|_| self.sun_on)?))
     }
 
+    /// Readies Advanced Weather for this frame's scene (`tempest`), after
+    /// `curve.scene_target`; nothing with none.
+    pub fn prepare_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &scale::Targets, scene: &wgpu::TextureView) {
+        if self.tempest.wanted() {
+            self.make_tempest(device, queue);
+        }
+        self.tempest.prepare(device, queue, f, scene);
+    }
+
+    /// Advanced Weather's pipelines, those not made yet, unless refused
+    /// (`guarded`): then there is no storm.
+    fn make_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let sun = self.sun.as_ref().filter(|_| self.lit_on && self.sun_on);
+        if !self.refused.contains(&TEMPEST) && self.tempest.unmade(sun) {
+            let (t, layouts) = (&mut self.tempest, [&self.frame_layout, &self.material_layout, &self.palette_layout]);
+            guarded(device, &mut self.refused, &mut self.refusals, TEMPEST, || {
+                t.make(device, queue, layouts, sun);
+                Some(())
+            });
+        }
+        if self.refused.contains(&TEMPEST) {
+            self.tempest.refuse();
+        }
+    }
+
+    /// Whether the device would not take Advanced Weather (`guarded`).
+    pub fn tempest_refused(&self) -> bool {
+        self.refused.contains(&TEMPEST)
+    }
+
+    /// Advanced Weather's passes made while the option is on, before there is
+    /// a storm to draw.
+    pub fn warm_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.make_tempest(device, queue);
+    }
+
+    /// What falls in Advanced Weather's air, after `curve.finish_scene`.
+    pub fn draw_tempest_drops(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        self.tempest.drops(encoder, target, depth);
+    }
+
+    /// Advanced Weather's air (`tempest`), after the particles and before the
+    /// name plates.
+    pub fn draw_tempest(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        self.tempest.air(encoder, target, depth, self.sun_drawn().map(|(_, s)| s));
+    }
+
     /// Whether Dynamic Lighting is on (`set_dynamic_lighting`).
     pub fn dynamic_lighting(&self) -> bool {
         self.lit_on
@@ -4343,26 +4492,18 @@ impl Renderer {
         let layouts = [&self.material_layout, &self.palette_layout];
         let mut made: [Option<[wgpu::RenderPipeline; 2]>; 4] = Default::default();
         let (refused, said) = (&mut self.refused, &mut self.refusals);
-        if let Some(l) = self.lit.as_ref().filter(|_| w.lit.is_none()) {
-            made[0] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, lit::LIT_WGSL, false, layouts, &l.layout3)));
-        }
-        if let Some(s) = self.sun.as_ref().filter(|_| w.sun.is_none() && !refused.contains(&WATER)) {
-            made[1] = guarded(device, refused, said, WATER, || {
-                Some(match &s.water3 {
-                    // traced: the top level in its own group 3 (`Sun::water3`),
-                    // and with Traced Reflections the water's ray through it
-                    Some((layout3, _)) if s.water_rf => w.pipelines_over(device, &water::traced_source(&rt::vertex_return(&rt::receivers_wgsl_in(false)?)?)?, layouts, layout3),
-                    Some((layout3, _)) => w.lit_pipelines(device, &rt::receivers_wgsl_in(false)?, true, layouts, layout3),
-                    None => w.lit_pipelines(device, &sunshadow::receivers_wgsl()?, true, layouts, &s.layout3),
-                })
-            });
-        }
-        if let Some(p) = self.points.as_ref() {
-            if w.points.is_none() && !refused.contains(&WATER) {
-                made[2] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &p.receivers.source, false, layouts, &p.receivers.layout3)));
-            }
-            if let Some(r) = p.with_sun.as_ref().filter(|_| w.both.is_none() && !refused.contains(&WATER)) {
-                made[3] = guarded(device, refused, said, WATER, || Some(w.lit_pipelines(device, &r.source, true, layouts, &r.layout3)));
+        let (lit, sun, points) = (self.lit.as_ref(), self.sun.as_ref(), self.points.as_ref());
+        // each lighting there is, but those the water has (`over_lighting`'s
+        // order)
+        let wanted = [
+            lit.is_some() && w.lit.is_none(),
+            sun.is_some() && w.sun.is_none(),
+            points.is_some() && w.points.is_none(),
+            points.is_some_and(|p| p.with_sun.is_some()) && w.both.is_none(),
+        ];
+        for (k, _) in wanted.iter().enumerate().filter(|w| *w.1) {
+            if !refused.contains(&WATER) {
+                made[k] = guarded(device, refused, said, WATER, || w.over_lighting(device, k, layouts, lit, sun, points));
             }
         }
         if made.iter().any(Option::is_some) {
@@ -4557,6 +4698,17 @@ fn layers_of(b: &esf::Batch) -> &[esf::Layer] {
     if b.layers.is_empty() { &UNTEXTURED } else { &b.layers }
 }
 
+/// A layer's blend as the shaders read it (flags.y): 0 opaque and alpha
+/// tested, 1 blended over what is behind, 2 added to it or taken from it, which
+/// a storm's fog only fades (shader.wgsl's `fogged`).
+fn blend_flag(blend: usize) -> f32 {
+    match blend {
+        0 => 0.0,
+        1 | 2 => 2.0,
+        _ => 1.0,
+    }
+}
+
 /// A layer's blend mode, uniform and sampler (0 repeat, 1 clamp, 2 mirror),
 /// `textured` if its texture resolved.
 fn layer_state(l: &esf::Layer, textured: bool) -> (usize, LayerUniform, usize) {
@@ -4567,7 +4719,7 @@ fn layer_state(l: &esf::Layer, textured: bool) -> (usize, LayerUniform, usize) {
     let tint = l.color.map(|c| c as f32 / 255.0);
     let base = LayerUniform {
         tint,
-        flags: [textured as i32 as f32, (blend != 0) as i32 as f32, gs_lod_k(l.lod_bias), 0.0],
+        flags: [textured as i32 as f32, blend_flag(blend), gs_lod_k(l.lod_bias), 0.0],
         uv0: [k[0], k[1], k[2], k[3]],
         uv1: [k[4], k[5], l.uv_rate[0], l.uv_rate[1]],
         // as UploadPerMaterial converts it: c/255; w a White dye's flag
@@ -4592,6 +4744,7 @@ const POINTS: &str = "Light Shadows";
 const SHELL: &str = "Aura shells";
 const TRIM: &str = "Trim auras";
 const WATER: &str = "Improved Water";
+const TEMPEST: &str = "Advanced Weather";
 
 /// What `make` makes (a lighting feature's maps, samplers and pipelines),
 /// unless a page's WebGL2 refuses it. A browser's GL driver may refuse a
@@ -4839,6 +4992,7 @@ pub fn capture_around(
     // and Improved Water's copy, while it is on (`water`)
     renderer.prepare_water(device, st, &f.depth);
     renderer.note_frame(&f);
+    renderer.prepare_tempest(device, queue, &f, st);
     renderer.draw(queue, &mut enc, st, &f.depth, view, items);
     if let Some((v, p, batches, textures)) = sky {
         renderer.draw_sky_billboards(device, queue, &mut enc, st, &f.depth, v, p, batches, textures);
@@ -4849,14 +5003,18 @@ pub fn capture_around(
     renderer.draw_fans(device, queue, &mut enc, st, &f.depth, view);
     // with Edge Smoothing or Glow the plates after their passes (`finish`)
     let finishing = renderer.curve.finishing();
-    if !finishing {
+    // and with Advanced Weather after its air
+    let late = finishing || renderer.tempest.over_plates();
+    if !late {
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     if let Some((v, p, batches, textures)) = particles {
         renderer.draw_billboards_and_shadows(device, queue, &mut enc, st, &f.depth, v, p, batches, textures, view);
     }
-    if finishing {
+    renderer.draw_tempest(&mut enc, st, &f.depth);
+    if late {
         renderer.curve.finish_scene(queue, &mut enc);
+        renderer.draw_tempest_drops(&mut enc, st, &f.depth);
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     renderer.curve.apply(queue, &mut enc, &f.color);
@@ -5041,7 +5199,15 @@ impl TextureSource for LibraryTextures<'_> {
                 Some((source, r)) => {
                     let mut levels = self.levels(source);
                     let mut rgba: Vec<Vec<u8>> = levels.iter_mut().map(|l| std::mem::take(&mut l.rgba)).collect();
-                    recolor::recolor_levels(&mut rgba, r);
+                    // clothes that paint some of the skin: a shade there alone
+                    match skinart::painted(recolor::root_of(source) as u32).filter(|_| r >> 24 == recolor::SKIN).zip(recolor::shaded_from(id)) {
+                        Some((parts, from)) => {
+                            for (l, px) in levels.iter().zip(&mut rgba) {
+                                recolor::recolor_skin_in(px, l.width, l.height, r, &from, parts);
+                            }
+                        }
+                        None => recolor::recolor_levels_from(&mut rgba, r, recolor::shaded_from(id)),
+                    }
                     for (l, px) in levels.iter_mut().zip(rgba) {
                         l.rgba = px;
                     }
@@ -5062,7 +5228,7 @@ impl TextureSource for LibraryTextures<'_> {
         if self.surface(id).is_none()
             && let Some((source, r)) = recolor::source_of(id)
         {
-            return recolor::key_of(self.key(source), r);
+            return recolor::key_for(id, self.key(source), r);
         }
         if self.surface(id).is_none() && decor_texture(id).is_some() {
             return id as u32 as u64 | DECOR_KEY;
@@ -5110,7 +5276,7 @@ impl TextureSource for LibraryTextures<'_> {
         if self.surface(id).is_none()
             && let Some((source, r)) = recolor::source_of(id)
         {
-            return recolor::key_of(self.own_key(source), r);
+            return recolor::key_for(id, self.own_key(source), r);
         }
         self.0.texture_key(id)
     }
@@ -5299,12 +5465,15 @@ mod tests {
     ///
     /// - All in use (none drawn since: this frame's): what fits is the
     ///   pack's at its size, the next a level smaller each way (128), the
-    ///   last, with no room even at its surface's 64, the game's own; the
-    ///   surfaces' own textures count nothing. With room for all four, all
-    ///   four the pack's at their size.
+    ///   last, with no room left, the pack's at its surface's 64, the one
+    ///   size made past the budget (`packmem`'s `SMALL`); the surfaces' own
+    ///   textures count nothing. With room for all four, all four the pack's
+    ///   at their size.
     /// - A frame on, nothing holding them: a new one lets the least recently
-    ///   drawn go and is the pack's at its size, and the one let go, asked
-    ///   for again, is the pack's again, letting the next go.
+    ///   drawn go and is the pack's at its size. The one let go, asked for
+    ///   again, pushes out none that is still drawn: it is at its surface's
+    ///   64 while they are, and at its own size once one has not been drawn
+    ///   for a while (`packmem::BACK`), which goes.
     /// - One a model or group holds (`begin_holds`) is never let go: the
     ///   other goes.
     #[test]
@@ -5350,8 +5519,7 @@ mod tests {
             let owns = sides.iter().filter(|&&s| s == 64).count() as u64;
             assert_eq!(bytes, pbytes + (1 + owns) * own, "the rest at their own 64");
             let m = r.pack_memory();
-            assert_eq!((m.used, m.evicted, m.held()), (pbytes, 0, budget != 4 * one));
-            assert!(m.used <= budget);
+            assert_eq!((m.used, m.evicted, m.held()), (pbytes + owns * own, 0, budget != 4 * one), "the last counted, past the budget");
         }
         // a frame on, nothing holding them
         let mut r = super::Renderer::new(&device, &queue, super::TARGET_FORMAT);
@@ -5363,19 +5531,36 @@ mod tests {
         r.pack.next_frame();
         r.texture(&device, &queue, 3, &Src);
         assert_eq!([1, 2, 3].map(|id| side(&r, id)), [None, Some(256), Some(256)], "1, drawn longest ago, let go for 3");
-        r.pack.next_frame();
-        r.texture(&device, &queue, 1, &Src);
-        assert_eq!([1, 2, 3].map(|id| side(&r, id)), [Some(256), None, Some(256)], "1 the pack's again, 2 let go");
+        let back = super::packmem::BACK;
+        for k in 0..2 * back {
+            r.pack.next_frame();
+            for id in 1..=3 {
+                r.texture(&device, &queue, id, &Src);
+            }
+            assert_eq!([1, 2, 3].map(|id| side(&r, id)), [Some(64), Some(256), Some(256)], "frame {k} of all three drawn: none goes for 1");
+        }
+        assert_eq!((r.pack_memory().used, r.pack_memory().evicted), (2 * one + own, 1));
+        for k in 1..=back {
+            r.pack.next_frame();
+            for id in [1, 3] {
+                r.texture(&device, &queue, id, &Src);
+            }
+            let want = if k < back { [Some(64), Some(256), Some(256)] } else { [Some(256), None, Some(256)] };
+            assert_eq!([1, 2, 3].map(|id| side(&r, id)), want, "2 not drawn for {k} frames");
+        }
         assert_eq!((r.pack_memory().used, r.pack_memory().evicted), (2 * one, 2));
         // held
         r.pack.next_frame();
         let outer = r.begin_holds();
         r.texture(&device, &queue, 3, &Src);
         let holds = r.end_holds(outer);
+        let drawn = r.pack.frame();
         assert_eq!(holds.len(), 1);
         for _ in 0..3 {
             r.pack.next_frame();
+            r.texture(&device, &queue, 1, &Src);
         }
+        r.pack.next_frame();
         r.texture(&device, &queue, 4, &Src);
         assert_eq!([1, 3, 4].map(|id| side(&r, id)), [None, Some(256), Some(256)], "3 held though drawn before 1: 1 let go");
         // and with nothing to let go but what is held, smaller
@@ -5385,11 +5570,16 @@ mod tests {
         let more = r.end_holds(outer);
         r.pack.next_frame();
         r.texture(&device, &queue, 2, &Src);
-        assert_eq!(side(&r, 2), Some(64), "no room: the game's own");
+        assert_eq!((side(&r, 2), r.pack_memory().used), (Some(64), 2 * one + own), "no room: the pack's at its surface's size");
         drop((holds, more));
+        while r.pack.frame() + 1 < drawn + back {
+            r.pack.next_frame();
+            r.texture(&device, &queue, 2, &Src);
+            assert_eq!(side(&r, 2), Some(64), "3 and 4 drawn too lately to go for it");
+        }
         r.pack.next_frame();
         r.texture(&device, &queue, 2, &Src);
-        assert_eq!(side(&r, 2), Some(256), "made again at its size once there is room");
+        assert_eq!([2, 3, 4].map(|id| side(&r, id)), [Some(256), None, Some(256)], "made again at its size once there is room");
         // the options' Texture Pack Memory over the device's
         super::set_pack_memory(512);
         assert_eq!(super::pack_limits().budget, 512 << 20);

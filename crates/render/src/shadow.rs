@@ -382,7 +382,7 @@ impl Shadows {
             },
             bias: [s.bias.clip_z, s.bias.k, s.bias.behind, 0.0],
         };
-        queue.write_buffer(&s.frame_buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &s.frame_buf, 0, bytemuck::bytes_of(&u));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadows"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -19,10 +19,27 @@
 //! what is held and drawn fills the budget, the new stand-in is made a level
 //! smaller each way, then smaller again (`choose_step`, `step_down`), down
 //! to its surface's own size; only past that is it the game's own texture.
+//!
+//! One let go and asked for again at once is one still in use: it takes no
+//! room from what else is (`BACK`), or two that do not both fit push each
+//! other out for as long as they are drawn.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Frames: a stand-in let go for room less than this long ago and asked for
+/// again takes the room only of those not drawn for as long, and is made
+/// smaller where that is not enough. What is asked for every frame (the
+/// particles', the sky's) and does not all fit went round without end, each
+/// read, made and let go again (Live petition 8076: 71,639 let go).
+pub(crate) const BACK: u64 = 120;
+
+/// The bytes a stand-in at its surface's own size may take past the budget:
+/// a surface of 128 x 128 with its levels, as much as the game's own drawn in
+/// its place would. With none, a model met once the budget was full kept the
+/// game's own among the pack's for as long as it lived.
+const SMALL: u64 = 128 << 10;
 
 /// What a model or group made with a stand-in keeps of it: its stamp, set
 /// to the frame each time it is drawn (`Renderer::draw`), and kept alive
@@ -55,6 +72,9 @@ pub struct Budget {
     frame: std::cell::Cell<u64>,
     /// How many stand-ins were let go to make room, this run.
     pub evicted: u64,
+    /// The frame each was last let go in to make room, the last `BACK`
+    /// frames' at least.
+    gone: HashMap<u64, u64>,
 }
 
 /// What the Textures page says of a pack's memory (`Renderer::pack_memory`).
@@ -132,42 +152,60 @@ impl Budget {
         Arc::strong_count(&e.stamp) == 1 && e.stamp.load(Ordering::Relaxed) < self.frame.get()
     }
 
+    /// `free`, and not drawn for `BACK` frames.
+    fn idle(&self, e: &Entry) -> bool {
+        self.free(e) && e.stamp.load(Ordering::Relaxed) + BACK <= self.frame.get()
+    }
+
     /// Whether the stand-in under `key` was made smaller (or as the game's
     /// own), nothing holds it now, and it would fit at its size in `budget`
-    /// were the others nothing holds let go: worth making again.
+    /// were the others nothing holds and nothing drew lately let go: worth
+    /// making again.
     pub fn retry(&self, key: u64, budget: u64) -> bool {
         let Some(e) = self.entries.get(&key).filter(|e| e.reduced() && self.free(e)) else { return false };
-        let others: u64 = self.entries.iter().filter(|(k, o)| **k != key && self.free(o)).map(|(_, o)| o.bytes).sum();
+        let others: u64 = self.entries.iter().filter(|(k, o)| **k != key && self.idle(o)).map(|(_, o)| o.bytes).sum();
         self.used - e.bytes + e.want <= budget + others
     }
 
-    /// The stand-in to let go first: of those nothing holds and not drawn
-    /// this frame, the least recently drawn (the smaller key of two drawn
-    /// last together, so the order is the same every run).
-    pub fn least_recent(&self) -> Option<u64> {
-        self.entries.iter().filter(|(_, e)| self.free(e) && e.bytes > 0).min_by_key(|(k, e)| (e.stamp.load(Ordering::Relaxed), **k)).map(|(k, _)| *k)
+    /// The stand-in to let go first for the one under `key`: of those nothing
+    /// holds and not drawn this frame, the least recently drawn (the smaller
+    /// key of two drawn last together, so the order is the same every run);
+    /// only one not drawn lately where `key` was itself let go lately
+    /// (`BACK`).
+    pub fn least_recent(&self, key: u64) -> Option<u64> {
+        let again = self.gone.get(&key).is_some_and(|f| f + BACK > self.frame.get());
+        self.entries.iter().filter(|(_, e)| e.bytes > 0 && if again { self.idle(e) } else { self.free(e) }).min_by_key(|(k, e)| (e.stamp.load(Ordering::Relaxed), **k)).map(|(k, _)| *k)
     }
 
     /// Lets go of the least recently drawn stand-ins (`least_recent`) until
-    /// `need` more bytes fit in `budget` or none is left to let go: the keys
-    /// let go, for the renderer to drop their textures.
-    pub fn make_room(&mut self, need: u64, budget: u64) -> Vec<u64> {
+    /// `need` more bytes, those of the one under `key`, fit in `budget` or
+    /// none is left to let go: the keys let go, for the renderer to drop
+    /// their textures.
+    pub fn make_room(&mut self, key: u64, need: u64, budget: u64) -> Vec<u64> {
         let mut gone = Vec::new();
         while self.used + need > budget {
-            let Some(k) = self.least_recent() else { break };
+            let Some(k) = self.least_recent(key) else { break };
             self.remove(k);
             self.evicted += 1;
             gone.push(k);
+        }
+        if !gone.is_empty() {
+            let now = self.frame.get();
+            if self.gone.len() >= 4096 {
+                self.gone.retain(|_, f| *f + BACK > now);
+            }
+            self.gone.extend(gone.iter().map(|k| (*k, now)));
         }
         gone
     }
 
     /// How many levels smaller each way a stand-in is made to fit in
     /// `budget` (`bytes(k)` its bytes made `k` smaller), no more than
-    /// `most` (its surface's own size): the least that fits, `None` for
-    /// none (the game's own then).
+    /// `most` (its surface's own size): the least that fits, else its
+    /// surface's size where that is `SMALL`, and `None` for none (the game's
+    /// own then).
     pub fn choose_step(&self, budget: u64, most: u32, bytes: impl Fn(u32) -> u64) -> Option<u32> {
-        (0..=most).find(|&k| self.used + bytes(k) <= budget)
+        (0..=most).find(|&k| self.used + bytes(k) <= budget).or_else(|| (bytes(most) <= SMALL).then_some(most))
     }
 
     /// The stand-ins of another pack than generation `generation` (a
@@ -193,6 +231,7 @@ impl Budget {
     /// Everything let go (`Renderer::forget_textures`).
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.gone.clear();
         self.used = 0;
     }
 }
@@ -253,6 +292,16 @@ mod tests {
 
     const MB: u64 = 1 << 20;
 
+    impl Budget {
+        /// `retry` as it was: the room of whatever is not drawn yet this
+        /// frame counted.
+        fn retry_before(&self, key: u64, budget: u64) -> bool {
+            let Some(e) = self.entries.get(&key).filter(|e| e.reduced() && self.free(e)) else { return false };
+            let others: u64 = self.entries.iter().filter(|(k, o)| **k != key && self.free(o)).map(|(_, o)| o.bytes).sum();
+            self.used - e.bytes + e.want <= budget + others
+        }
+    }
+
     /// The least recently drawn stand-in goes first, then the next; one a
     /// model holds, or drawn this frame, never; the bytes counted as each
     /// goes.
@@ -269,11 +318,11 @@ mod tests {
         b.touch(1);
         b.next_frame();
         drop(holds);
-        assert_eq!(b.least_recent(), Some(2));
-        assert_eq!(b.make_room(10 * MB, 40 * MB), vec![2], "room for one: the least recently drawn");
+        assert_eq!(b.least_recent(0), Some(2));
+        assert_eq!(b.make_room(0, 10 * MB, 40 * MB), vec![2], "room for one: the least recently drawn");
         assert_eq!(b.used(), 30 * MB);
-        assert_eq!(b.make_room(30 * MB, 40 * MB), vec![3, 4], "then the next, in order");
-        assert_eq!(b.make_room(40 * MB, 40 * MB), vec![1], "the most recent last");
+        assert_eq!(b.make_room(0, 30 * MB, 40 * MB), vec![3, 4], "then the next, in order");
+        assert_eq!(b.make_room(0, 40 * MB, 40 * MB), vec![1], "the most recent last");
         assert_eq!((b.used(), b.evicted), (0, 4));
     }
 
@@ -287,12 +336,12 @@ mod tests {
         drop(b.insert(2, 10 * MB, 0));
         b.next_frame();
         b.touch(2);
-        assert_eq!(b.make_room(20 * MB, 20 * MB), Vec::<u64>::new(), "1 held, 2 drawn this frame");
+        assert_eq!(b.make_room(0, 20 * MB, 20 * MB), Vec::<u64>::new(), "1 held, 2 drawn this frame");
         b.next_frame();
-        assert_eq!(b.make_room(20 * MB, 20 * MB), vec![2]);
-        assert_eq!(b.make_room(20 * MB, 20 * MB), Vec::<u64>::new(), "1 still held");
+        assert_eq!(b.make_room(0, 20 * MB, 20 * MB), vec![2]);
+        assert_eq!(b.make_room(0, 20 * MB, 20 * MB), Vec::<u64>::new(), "1 still held");
         drop(held);
-        assert_eq!(b.make_room(20 * MB, 20 * MB), vec![1]);
+        assert_eq!(b.make_room(0, 20 * MB, 20 * MB), vec![1]);
     }
 
     /// A model drawing a stand-in keeps it to the front: the stamp it holds
@@ -308,7 +357,7 @@ mod tests {
         h1.store(b.frame(), Ordering::Relaxed);
         b.next_frame();
         drop((h1, h2));
-        assert_eq!(b.make_room(MB, 2 * MB), vec![2], "2 not drawn since it was made");
+        assert_eq!(b.make_room(0, MB, 2 * MB), vec![2], "2 not drawn since it was made");
     }
 
     /// Nothing refused while there is anything to let go: a thousand
@@ -320,7 +369,7 @@ mod tests {
         let size = (1024, 1024, 11);
         let budget = 256 * MB;
         for key in 0..1000u64 {
-            b.make_room(bytes(size), budget);
+            b.make_room(key, bytes(size), budget);
             let k = b.choose_step(budget, 4, |k| bytes(stepped(size, k)));
             assert_eq!(k, Some(0), "stand-in {key} at its size");
             drop(b.insert(key, bytes(size), 0));
@@ -340,13 +389,19 @@ mod tests {
         let size = (1024, 1024, 11);
         let _held = b.insert(1, 250 * MB, 0);
         let budget = 256 * MB;
-        assert!(b.make_room(bytes(size), budget).is_empty());
+        assert!(b.make_room(0, bytes(size), budget).is_empty());
         // 6 MB left: 5.3 MB at its size fits; 4.0 at 1 left does not
         assert_eq!(b.choose_step(budget, 4, |k| bytes(stepped(size, k))), Some(0));
         let _also = b.insert(2, 5 * MB, 0);
         // 1 MB left: 1024 (5.3) no, 512 (1.3) no, 256 (0.33) yes
         assert_eq!(b.choose_step(budget, 4, |k| bytes(stepped(size, k))), Some(2));
         assert_eq!(b.choose_step(budget, 1, |k| bytes(stepped(size, k))), None, "not below its surface's size");
+        // a small surface's size is made past the budget
+        assert_eq!(bytes((128, 128, 8)), 87_380);
+        let small = (512, 512, 10);
+        let _more = b.insert(3, MB, 0);
+        assert_eq!(b.choose_step(budget, 2, |k| bytes(stepped(small, k))), Some(2), "at 128 x 128");
+        assert_eq!(b.choose_step(budget, 1, |k| bytes(stepped(small, k))), None, "a surface of 256 is not small");
         assert_eq!((bytes(size), bytes(stepped(size, 1)), bytes(stepped(size, 2))), (4 * 1_398_101, 4 * 349_525, 4 * 87_381), "a quarter a step");
     }
 
@@ -385,6 +440,66 @@ mod tests {
         assert_eq!(s, vec![old(1), old(2)]);
     }
 
+    /// More drawn every frame than the budget holds, asked for as
+    /// `Renderer::texture_shifted` asks, the order one further on each frame
+    /// (what is in view changes as one looks about): each settles, some made
+    /// smaller, for one made smaller is made again only in the room of what
+    /// has not been drawn lately, and one let go and asked for again takes no
+    /// more. The control is the rule before (2026-12-29), whatever was not
+    /// drawn yet this frame free to go: they went round, each let go and made
+    /// again, for as long as they were drawn (Live petition 8076: 71,639 let
+    /// go).
+    #[test]
+    fn those_in_use_do_not_push_each_other_out() {
+        let size = (1024, 1024, 11);
+        let budget = 10 * bytes(size) + MB;
+        let run = |before: bool| {
+            let mut b = Budget::default();
+            let (mut made, mut last) = (0u64, 0u64);
+            for frame in 0..600u64 {
+                for key in (0..14u64).map(|i| 1 + (i + frame) % 14) {
+                    let again = if before { b.retry_before(key, budget) } else { b.retry(key, budget) };
+                    if again {
+                        b.remove(key);
+                    }
+                    if b.touch(key).is_some() {
+                        continue;
+                    }
+                    b.make_room(if before { 1000 + key } else { key }, bytes(size), budget);
+                    let k = b.choose_step(budget, 3, |k| bytes(stepped(size, k)));
+                    drop(b.insert(key, k.map_or(0, |k| bytes(stepped(size, k))), bytes(size)));
+                    (made, last) = (made + 1, frame);
+                }
+                b.next_frame();
+            }
+            (made, last, b.used() <= budget + SMALL * 14, (1..=14).filter(|k| b.contains(*k)).count())
+        };
+        let (made, last, within, there) = run(false);
+        assert!(made <= 60 && last < 2 * BACK, "{made} made, the last in frame {last}");
+        assert!(within);
+        assert_eq!(there, 14, "all of them drawn, some smaller");
+        let (made, last, ..) = run(true);
+        assert!(made > 1000 && last == 599, "the control goes round: {made} made, the last in frame {last}");
+    }
+
+    /// One let go for room long ago takes room as any other does.
+    #[test]
+    fn one_let_go_long_ago_is_as_any_other() {
+        let mut b = Budget::default();
+        drop(b.insert(1, 10 * MB, 0));
+        b.next_frame();
+        assert_eq!(b.make_room(2, 10 * MB, 10 * MB), vec![1]);
+        drop(b.insert(2, 10 * MB, 0));
+        b.next_frame();
+        assert_eq!(b.make_room(1, 10 * MB, 10 * MB), Vec::<u64>::new(), "1 let go a frame ago, 2 in use");
+        for _ in 0..BACK {
+            b.next_frame();
+            b.touch(2);
+        }
+        b.next_frame();
+        assert_eq!(b.make_room(1, 10 * MB, 10 * MB), vec![2], "long ago");
+    }
+
     /// A stand-in made smaller is made again once nothing holds it; one at
     /// its size is not.
     #[test]
@@ -397,6 +512,10 @@ mod tests {
         assert!(!b.retry(1, 8 * MB), "held");
         drop((small, full));
         assert!(b.retry(1, 8 * MB) && !b.retry(2, 8 * MB));
+        assert!(!b.retry(1, 4 * MB), "2 drawn a frame ago: still in use, its room is not counted");
+        for _ in 0..BACK {
+            b.next_frame();
+        }
         assert!(b.retry(1, 4 * MB), "room once 2 is let go");
         assert!(!b.retry(1, 3 * MB), "no room for its 4 MB however much goes: not made again every frame");
         b.touch(2);

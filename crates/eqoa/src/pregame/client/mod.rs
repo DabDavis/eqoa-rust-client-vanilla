@@ -661,6 +661,17 @@ impl Client {
         self.set_active(Wnd::Select);
     }
 
+    /// A frame of the display's between two of the game's: the 3D of the
+    /// window on top moved on (`Select::between`), nothing else.
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, now: i64) {
+        let Some(st) = self.stage.as_mut() else { return };
+        match self.top {
+            Wnd::Select => self.select.between(lib, g, st, now),
+            Wnd::Create => self.create.between(lib, g, st, now),
+            _ => {}
+        }
+    }
+
     /// One frame: the session's messages, then the window on top draws.
     pub fn frame(&mut self, cx: &mut Ctx) -> Next {
         self.now = cx.now;

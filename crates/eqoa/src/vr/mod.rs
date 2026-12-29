@@ -12,11 +12,15 @@ pub mod hands;
 mod fake;
 #[cfg_attr(not(windows), path = "none.rs")]
 pub mod headset;
+#[cfg(windows)]
+pub mod listen;
+pub mod lock;
 pub mod pair;
 pub mod panel;
 pub mod pointer;
 pub mod snap;
 pub mod standing;
+pub mod voice;
 // what the game does not use of it yet
 #[cfg(windows)]
 #[allow(dead_code)]
@@ -78,6 +82,12 @@ pub fn on() -> bool {
     switch().is_some() || headset::drawn()
 }
 
+/// Whether the picture is held to the head (View Lock, `lock`): never but
+/// where the world is drawn for two eyes.
+pub fn locked() -> bool {
+    on() && crate::settings::client().vr_lock
+}
+
 /// Whether shadows are traced in a frame, on a device that `can`: with the
 /// Ray Tracing row on (`row`), and for a headset whatever it says, with
 /// `shadows` on (their maps cost two eyes more than the rays do).
@@ -99,17 +109,24 @@ pub struct Opened {
 /// The frame's eyes on the game's camera at `at` (`camera` its projection and
 /// view for a picture's shape): in a headset's frame (`headset`) its own
 /// (`seen`; none, the frame is flat), else the switch's, each half of a window
-/// `aspect` wide.
-pub fn rig(headset: bool, seen: Option<[Eye; 2]>, camera: impl Fn(f32) -> (Mat4, Mat4), aspect: f32, at: Vec3) -> Option<Rig> {
-    if headset {
-        return Some(Rig::new(seen?, camera(aspect), at));
+/// `aspect` wide. `locked` (`lock`): on the camera as it is, not made level.
+pub fn rig(headset: bool, seen: Option<[Eye; 2]>, camera: impl Fn(f32) -> (Mat4, Mat4), aspect: f32, at: Vec3, locked: bool) -> Option<Rig> {
+    let (eyes, game) = if headset {
+        (seen?, camera(aspect))
+    } else {
+        let s = switch()?;
+        let game = camera(aspect * 0.5);
+        (s.eyes(game.0, aspect * 0.5), game)
+    };
+    let mut rig = Rig::new(eyes, game, at);
+    if locked {
+        rig.base = eyes::fixed(game.1, at);
     }
-    let s = switch()?;
-    let game = camera(aspect * 0.5);
-    Some(Rig::new(s.eyes(game.0, aspect * 0.5), game, at))
+    Some(rig)
 }
 
-/// A frame's two eyes on the level base camera, made once a frame.
+/// A frame's two eyes on the base camera, level but for View Lock's, made once
+/// a frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Rig {
     pub base: DMat4,
@@ -179,6 +196,29 @@ mod tests {
         assert!(eyes::projection(l.tan, near, far).abs_diff_eq(game, 2e-3));
         let [l, _] = Switch { ipd: 0.06, fov: Some(90.0) }.eyes(game, 0.5);
         assert!((l.tan[2] - 1.0).abs() < 1e-6 && (l.tan[1] - 0.5).abs() < 1e-6);
+    }
+
+    /// The headset looks round by itself: however the head is turned, the base
+    /// the body, the walk and the stick go by is the game's camera's, and the
+    /// head's turn is on top of it, the same after the stick turned the body.
+    /// With View Lock the base is that camera's as it is, its tilt too.
+    #[test]
+    fn the_head_looks_free_of_the_body() {
+        let at = Vec3::new(120.0, 7.0, -35.0);
+        let look = |heading: f32| Quat::from_rotation_y(heading) * Quat::from_rotation_x(-0.5) * Vec3::NEG_Z;
+        let game = |heading: f32| move |aspect: f32| (crate::walker::projection(aspect), glam::camera::rh::view::look_to_mat4(at, look(heading), Vec3::Y));
+        let eyes = |turn: Quat| [-0.032f32, 0.032].map(|x| Eye { tan: [-1.0, 1.0, 1.0, -1.0], offset: turn * Vec3::new(x, 0.0, 0.0), turn });
+        let rig = |heading, turn, locked| super::rig(true, Some(eyes(turn)), game(heading), 1.0, at, locked).unwrap();
+        let ahead = |r: &Rig| (r.camera(0).view.inverse().transform_vector3(Vec3::NEG_Z)).normalize();
+        let aside = Quat::from_rotation_y(-1.2) * Quat::from_rotation_x(0.4);
+        assert_eq!(rig(0.3, aside, false).base, rig(0.3, Quat::IDENTITY, false).base, "the head turned, not the body");
+        for heading in [0.3f32, 1.1] {
+            let r = rig(heading, aside, false);
+            let want = Quat::from_rotation_y(heading) * aside * Vec3::NEG_Z;
+            assert!(ahead(&r).abs_diff_eq(want, 1e-4), "{heading}: {} {want}", ahead(&r));
+            assert!(ahead(&rig(heading, Quat::IDENTITY, true)).abs_diff_eq(look(heading), 1e-4), "locked: the flat game's view");
+            assert!(ahead(&rig(heading, Quat::IDENTITY, false)).y.abs() < 1e-4, "the control: level");
+        }
     }
 
     /// An eye's view keeps the frame's eye and is drawn through its own

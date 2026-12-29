@@ -16,7 +16,11 @@
 //!   - A attack, and Select in a window; B the next target (held: the
 //!     target's target), and Back in a window.
 //!
-//! The other hand: the stick walks (pressed: autorun), the trigger targets
+//! The main stick pressed and held is View Lock's (`vr::lock`); pressed with
+//! the grip held it is Hide UI's.
+//!
+//! The other hand: the stick walks (pressed: autorun; with Voice Commands on,
+//! held: the talk button, `vr::voice`), the trigger targets
 //! the player, the group and the pet in turn, the grip is the quick chat, X
 //! talks, Y is the map (held: the start menu). Its menu button is the start
 //! menu (held: recentre).
@@ -84,6 +88,8 @@ pub struct Out {
     pub rows: Vec<&'static str>,
     pub pull: Option<Pull>,
     pub recentre: bool,
+    /// The voice button is held.
+    pub talk: bool,
 }
 
 /// What came of the pointer's trigger.
@@ -127,6 +133,10 @@ enum Does {
     Tap(Act, Act),
     /// a pad button tapped at once
     Once(u16),
+    /// a row pressed at once
+    Row(&'static str),
+    /// the voice button; let go early, this pad button's tap (0 none)
+    Talk(u16),
     Point,
 }
 
@@ -164,6 +174,8 @@ pub struct Controls {
     way: Option<u16>,
     /// The main hand the last frame had.
     main: Option<usize>,
+    /// Voice Commands is on: the other stick's press is the voice button.
+    pub voice: bool,
 }
 
 impl Controls {
@@ -181,7 +193,7 @@ impl Controls {
             if self.held.iter().flatten().any(|h| h.0 == Does::Point) {
                 out.pull = Some(Pull::Taken);
             }
-            *self = Controls { wait: true, stale: [true; INPUTS], ..Default::default() };
+            *self = Controls { wait: true, stale: [true; INPUTS], voice: self.voice, ..Default::default() };
             return out;
         }
         self.main = Some(at);
@@ -195,10 +207,11 @@ impl Controls {
             }
             match (down, self.held[i]) {
                 (true, None) => {
-                    let does = does(i, place, grip);
+                    let does = does(i, place, grip, self.voice);
                     match does {
                         Does::Once(b) => self.taps.push((b, now + TAP)),
                         Does::Point => out.pull = Some(Pull::Pulled),
+                        Does::Row(r) => out.rows.push(r),
                         _ => {}
                     }
                     self.held[i] = Some((does, now));
@@ -207,8 +220,9 @@ impl Controls {
                     self.act(long, now, &mut out);
                     self.held[i] = Some((Does::Nothing, since));
                 }
-                (false, Some((does, _))) => {
+                (false, Some((does, since))) => {
                     match does {
+                        Does::Talk(b) if now - since < LONG => self.act(Act::Pad(b), now, &mut out),
                         Does::Tap(short, _) => self.act(short, now, &mut out),
                         Does::Point => out.pull = Some(Pull::LetGo),
                         _ => {}
@@ -218,6 +232,7 @@ impl Controls {
                 _ => {}
             }
         }
+        out.talk = self.held.iter().flatten().any(|h| matches!(h.0, Does::Talk(_)));
         let [hand, other] = pair;
         out.report.sticks[2..].copy_from_slice(&[other.stick[0], -other.stick[1]]);
         self.main_stick(now, hand.stick, place, grip, &mut out);
@@ -293,8 +308,9 @@ impl Controls {
     }
 }
 
-/// What input `i` does pressed in `place`, `grip` the main hand's held.
-fn does(i: usize, place: Place, grip: bool) -> Does {
+/// What input `i` does pressed in `place`, `grip` the main hand's held,
+/// `voice` with Voice Commands on.
+fn does(i: usize, place: Place, grip: bool, voice: bool) -> Does {
     use Place::*;
     let input = i % 6;
     let button = if input < 4 { 1u8 << input } else { 0 };
@@ -315,7 +331,9 @@ fn does(i: usize, place: Place, grip: bool) -> Does {
             (button::LOWER, _) => Does::Hold(bit::CROSS),
             (button::UPPER, Play) => Does::Tap(Act::Pad(bit::R1), Act::Row("target_target")),
             (button::UPPER, _) => Does::Hold(bit::TRIANGLE),
-            (button::STICK, Play) => Does::Once(bit::SELECT),
+            (button::STICK, Play) if grip => Does::Row("hide_ui"),
+            // (as long as it is held: `vr::lock::Held` tells a tap by it)
+            (button::STICK, Play) => Does::Hold(bit::SELECT),
             _ => Does::Nothing,
         },
         _ => match (button, place) {
@@ -324,6 +342,7 @@ fn does(i: usize, place: Place, grip: bool) -> Does {
             // the map's own Close, and its places
             (button::UPPER, Map) => Does::Tap(Act::Pad(bit::TRIANGLE), Act::Pad(bit::START)),
             (button::UPPER, _) => Does::Once(bit::START),
+            (button::STICK, _) if voice => Does::Talk(if place == Play { bit::L3 } else { 0 }),
             (button::STICK, Play) => Does::Once(bit::L3),
             _ => Does::Nothing,
         },
@@ -578,9 +597,47 @@ mod tests {
         assert!(run(&mut c, 1000 + LONG, Place::Play, |l, _| l.buttons = button::MENU).recentre);
     }
 
+    /// The main stick pressed is the camera's as long as it is down
+    /// (`vr::lock::Held` parts a tap from a hold), and with the grip held
+    /// Hide UI, once.
+    #[test]
+    fn the_main_stick_pressed_is_the_cameras_and_with_the_grip_hide_ui() {
+        let mut c = Controls::default();
+        for now in [0, 300, 900] {
+            assert_eq!(run(&mut c, now, Place::Play, |_, r| r.buttons = button::STICK), Out { report: Report { buttons: bit::SELECT, ..Default::default() }, ..Default::default() });
+        }
+        assert_eq!(run(&mut c, 1000, Place::Play, |_, _| {}), Out::default());
+        run(&mut c, 1100, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 1200, Place::Play, |_, r| (r.squeeze, r.buttons) = (1.0, button::STICK));
+        assert_eq!((o.rows, o.report.buttons), (vec!["hide_ui"], 0));
+        assert_eq!(run(&mut c, 1300, Place::Play, |_, r| (r.squeeze, r.buttons) = (1.0, button::STICK)), Out::default(), "once");
+    }
+
+    /// With Voice Commands on the other stick held is the voice button, and
+    /// tapped still autorun; taken away, it is let go. The control: off, it is
+    /// autorun's at once.
+    #[test]
+    fn the_other_stick_held_talks_with_voice_on() {
+        let mut c = Controls { voice: true, ..Default::default() };
+        let press = |c: &mut Controls, now, down| run(c, now, Place::Play, |l, _| l.buttons = if down { button::STICK } else { 0 });
+        let o = press(&mut c, 0, true);
+        assert_eq!((o.talk, o.report.buttons), (true, 0));
+        let o = press(&mut c, 100, false);
+        assert_eq!((o.talk, o.report.buttons), (false, bit::L3), "a tap");
+        press(&mut c, 1000, true);
+        assert!(press(&mut c, 3000, true).talk);
+        assert_eq!(press(&mut c, 3100, false), Out::default(), "held: no autorun");
+        press(&mut c, 4000, true);
+        assert_eq!(c.frame(4100, &Hands::default(), Main::Right, Place::Play), Out::default(), "taken away");
+        assert!(c.voice);
+        let mut c = Controls::default();
+        let o = press(&mut c, 0, true);
+        assert_eq!((o.talk, o.report.buttons), (false, bit::L3), "the control");
+    }
+
     #[test]
     fn every_row_is_one_of_the_clients() {
-        for id in ["jump", "map", "target_target"] {
+        for id in ["jump", "map", "target_target", "hide_ui"] {
             assert!(crate::binds::row_named(id).is_some_and(|k| !crate::binds::ROWS[k].keys.is_empty()), "{id}");
         }
     }

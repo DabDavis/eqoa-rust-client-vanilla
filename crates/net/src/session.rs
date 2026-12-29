@@ -512,12 +512,21 @@ pub const OP_COMBAT_RECORD_DATA: u16 = 0x7E21;
 /// go-eqoa-server's own, no retail message either: the guild list and its
 /// applications (`guildfinder`), a u32 after the opcode. The server offers it
 /// (1) once the player is in the world; this client answers 1 at once and shows
-/// Community > Guild > Guild List. A PS2 ignores the offer (it has the chat
+/// Community > Guild > Find a Guild. A PS2 ignores the offer (it has the chat
 /// commands); a server that never makes one gets no answer and no entry shows.
 pub const OP_GUILD_FINDER: u16 = 0x7E7C;
 /// The list and its asks: this client's (a u8 of which, its words), the
 /// server's parts (`guildfinder::Finder::recv`).
 pub const OP_GUILD_FINDER_DATA: u16 = 0x7E7D;
+/// go-eqoa-server's own, no retail message either: the group finder
+/// (`groupfinder`), a u32 after the opcode. The server offers it (1) once the
+/// player is in the world; this client answers 1 at once and shows its icon at
+/// the minimap's corner and Community > Group Finder. A PS2 ignores the
+/// offer; a server that never makes one gets no answer and neither shows.
+pub const OP_GROUP_FINDER: u16 = 0x7EDA;
+/// Its lists and asks, both ways, a u8 first saying which
+/// (`groupfinder::Finder::recv`, `groupfinder::FinderUp::ask`).
+pub const OP_GROUP_FINDER_DATA: u16 = 0x7EDB;
 /// go-eqoa-server's own, no retail message either: the character's bestiary, the
 /// creatures it met by zone (`bestiary`), a u32 after the opcode, both ways. The
 /// server offers it (1) once the player is in the world, where its quality-of-life
@@ -1322,6 +1331,12 @@ pub const OP_DECOR_LIGHTS_ANSWER: u16 = 0x7E81;
 /// The decorations, from a server the client answered, at once and whenever a
 /// season turns or a GM edits them: the whole set (`crate::decor::read`).
 pub const OP_DECOR_LIGHTS: u16 = 0x7E82;
+/// go-eqoa-server's own: the New Year's ball drop (`crate::party`), both ways, a
+/// u8: the server's offer, the newest layout of [`OP_PARTY_DATA`] it sends, and
+/// this client's answer, the layout it reads.
+pub const OP_PARTY: u16 = 0x7EE1;
+/// The show, a firework near, or the player's champagne (`crate::party::read`).
+pub const OP_PARTY_DATA: u16 = 0x7EE2;
 /// go-eqoa-server's own: a pet's dyes, two colours on two areas of its body
 /// (the server owner, 2026-11-16; its Pet Groomers put them on: `crate::petdye`).
 /// The offer, server to client once the player is in the world: a u8, the
@@ -1393,7 +1408,9 @@ pub const OP_VANILLA_UI: u16 = 0x7EA0;
 /// spells of the player's book, a u32 id and a u8 kind each
 /// ([`Automation::kinds`]). Flag 1 begins the list anew (a long one comes in
 /// parts, a spell learned comes alone); flag 2 says [`OP_VANILLA_UI`]'s
-/// auto-cast bit is there only for a client that cannot read this.
+/// auto-cast bit is there only for a client that cannot read this; flag 4 that
+/// this account's Smart Button (One-Handed Mode) may cast, a press at a time
+/// (without it, it shows the next ability and casts nothing: an older server's).
 pub const OP_AUTOMATION: u16 = 0x7EA4;
 
 /// What [`OP_AUTOMATION`] said.
@@ -1402,6 +1419,8 @@ pub struct Automation {
     pub off: u32,
     /// `OP_VANILLA_UI`'s auto-cast bit is this message's own
     pub splits: bool,
+    /// the Smart Button may cast at a press
+    pub pressed: bool,
     /// each spell's kind, as the server reads what it does; one not here may
     /// not be cast by the client itself
     pub kinds: std::sync::Arc<std::collections::BTreeMap<i64, u8>>,
@@ -2027,6 +2046,9 @@ pub struct Session {
     /// takes them (`decorlights`): the empty set at its offer and at a new
     /// connection, this client holding none then.
     pub decor: Option<crate::decor::Decor>,
+    /// What the New Year's show last said ([`OP_PARTY_DATA`]), until the game
+    /// takes it (`newyear`).
+    pub party: Vec<crate::party::Party>,
     /// The dyed pets the server last sent ([`OP_PET_DYES`], by the id this
     /// client knows each by), until the game takes them (`petdye`): the empty
     /// set at its offer and at a new connection, this client holding none
@@ -2089,8 +2111,11 @@ pub struct Session {
     /// client took it: Character > Combat Record. Kept for the session.
     pub combat_record: bool,
     /// The server offered the guild list ([`OP_GUILD_FINDER`]) and this client
-    /// took it: Community > Guild > Guild List. Kept for the session.
+    /// took it: Community > Guild > Find a Guild. Kept for the session.
     pub guild_list: bool,
+    /// The server offered the group finder ([`OP_GROUP_FINDER`]) and this client
+    /// took it.
+    pub group_finder: bool,
     /// The server offered the bestiary ([`OP_BESTIARY`]) and this client took
     /// it: Character > Bestiary. Kept for the session.
     pub bestiary: bool,
@@ -2417,6 +2442,7 @@ impl Session {
             npc_tints: None,
             npc_tints_layout: 1,
             decor: None,
+            party: Vec::new(),
             pet_dyes: None,
             dye_picker: false,
             dye_picker_version: 0,
@@ -2434,6 +2460,7 @@ impl Session {
             raid_roster_kinds: false,
             combat_record: false,
             guild_list: false,
+            group_finder: false,
             bestiary: false,
             capes: false,
             item_lists: [ITEM_LIST_DISC; 2],
@@ -2853,8 +2880,12 @@ impl Session {
 
     /// [`OP_ENTITY_VIEW`] to the server: how many entity slots this client
     /// keeps and how far it draws them (a server that offered them fills that
-    /// many from that far).
+    /// many from that far). The connection makes room for that many
+    /// acknowledgements (`connection_set_entity_slots`).
     pub fn send_entity_view(&mut self, slots: u32, view: u32) {
+        if let Some(c) = self.game_conn() {
+            self.drdp.connection_set_entity_slots(c, slots as usize);
+        }
         let mut w = Writer::op(OP_ENTITY_VIEW);
         w.u32(slots).u32(view);
         self.send(&w.data);
@@ -3611,6 +3642,7 @@ impl Session {
                 self.npc_tints = Some(Vec::new());
                 // and the decorations (offered again)
                 self.decor = Some(Default::default());
+                self.party = vec![crate::party::Party::Show(None)];
                 // and the pets' dyes (the next world entry offers them)
                 self.pet_dyes = Some(Vec::new());
                 // the mercs and the group search's standing (offered again)
@@ -3839,6 +3871,13 @@ impl Session {
                     self.send_op_int(OP_GUILD_FINDER, 1);
                 }
             }
+            // the group finder offered: taken (`groupfinder`)
+            OP_GROUP_FINDER => {
+                if r.u32() != 0 && !r.error {
+                    self.group_finder = true;
+                    self.send_op_int(OP_GROUP_FINDER, 1);
+                }
+            }
             // the bestiary offered: taken (`bestiary`, Character > Bestiary)
             OP_BESTIARY => {
                 if r.u32() != 0 && !r.error {
@@ -4056,6 +4095,19 @@ impl Session {
                     self.send(&w.data);
                 }
             }
+            // the New Year's show offered: taken (`newyear`)
+            OP_PARTY => {
+                let layout = r.u8().min(crate::party::LAYOUT);
+                if !r.error && layout > 0 {
+                    let mut w = Writer::op(OP_PARTY);
+                    w.u8(layout);
+                    self.send(&w.data);
+                }
+            }
+            OP_PARTY_DATA => match crate::party::read(&m.data[2.min(m.data.len())..]) {
+                Some(p) => self.party.push(p),
+                None => debug_line(&format!("[net] party: {} bytes not read", m.data.len())),
+            },
             OP_DECOR_LIGHTS => match crate::decor::read(&m.data[2.min(m.data.len())..]) {
                 Some(d) => self.decor = Some(d),
                 None => debug_line(&format!("[net] decorations: {} bytes not read", m.data.len())),
@@ -4128,7 +4180,7 @@ impl Session {
                     let was = self.automation.take().unwrap_or_default();
                     let mut kinds = if flags & 1 != 0 { Default::default() } else { was.kinds };
                     std::sync::Arc::make_mut(&mut kinds).extend(spells);
-                    self.automation = Some(Automation { off, splits: flags & 2 != 0, kinds });
+                    self.automation = Some(Automation { off, splits: flags & 2 != 0, pressed: flags & 4 != 0, kinds });
                 }
             }
             // the NPCs' roles (at the bug report answer): the spell merchants
@@ -5780,6 +5832,93 @@ mod tests {
 
         deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
         assert_eq!(s.entity_view_offer, None, "a new connection, no offer yet");
+    }
+
+    /// `n` entity channels moved, as the server's packets say it: each one's
+    /// acknowledgement is due in the next two packets.
+    fn moved(s: &mut Session, n: usize) {
+        let c = s.conn.unwrap();
+        let conn = &mut s.drdp.conns[c];
+        for slot in 0..n {
+            let ch = &mut conn.channels.as_mut().unwrap()[crate::entity::channel_of_slot(slot).unwrap() as usize];
+            ch.rx = ch.rx.wrapping_add(1);
+            ch.rx_flag = 2;
+        }
+        conn.flags |= 5; // a packet to acknowledge, and its states
+    }
+
+    /// Two seconds of a player walking and pressing a button twice a second,
+    /// `n` characters in view moving all the while: how many steps of the walk
+    /// and how many presses went out in the same tenth of a second. With
+    /// `long`, a 3,000-byte message is sent halfway: how many tenths of a
+    /// second it took (none: it never went).
+    fn two_seconds_among(n: usize, view: Option<u32>, long: bool) -> (usize, usize, Option<usize>) {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        s.send_state(0x40, &[0; 41]);
+        if let Some(v) = view {
+            s.send_entity_view(v, 200);
+        }
+        s.flush();
+        sent.borrow_mut().clear();
+        // the server has answered: a connection in sync
+        let c = s.conn.unwrap();
+        s.drdp.conns[c].flags |= 0x40;
+        let (mut walk, mut press, mut gone, mut whole) = (0, 0, 0, None);
+        for step in 1..=20u8 {
+            s.start -= std::time::Duration::from_millis(100);
+            let t = s.now();
+            s.drdp.set_time(t);
+            moved(&mut s, n);
+            let mut state = [0; 41];
+            state[0] = step;
+            s.send_state(0x40, &state);
+            if step % 5 == 0 {
+                s.send(&[0x04, 0, step]);
+            }
+            if long && step == 10 {
+                s.send(&[0x77; 3000]);
+            }
+            s.flush();
+            for (ty, d) in sent.borrow_mut().drain(..).flat_map(|d| messages(&d)) {
+                match ty {
+                    0x40 if d[0] == step => walk += 1,
+                    drdp::TYPE_GUARANTEED if d == [0x04, 0, step] => press += 1,
+                    // the pieces of the long one, a resend's not again
+                    _ if d.first() == Some(&0x77) && whole.is_none() => {
+                        gone += d.len();
+                        if gone >= 3000 {
+                            whole = Some(step as usize - 10);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (walk, press, whole)
+    }
+
+    // Petition 7614 (2026-12-27, "getting ridiculous lag / delay right now"):
+    // a client with more characters in view than the game's 24 acknowledges
+    // each that moves, and past 97 of them in a packet the game's rule of 300
+    // bytes kept the player's walk out of it, and every press behind it. A
+    // client that asked for its characters makes room for them. The controls:
+    // the game's own 24 were always well, and 150 without the room stop dead.
+    #[test]
+    fn a_crowd_holds_back_neither_the_walk_nor_a_press() {
+        assert_eq!(two_seconds_among(24, None, false), (20, 4, None), "the game's 24");
+        assert_eq!(two_seconds_among(150, None, false), (0, 0, None), "150 on the game's own limits: nothing of the player's goes out");
+        for n in [48, 97, 98, 150, 204] {
+            assert_eq!(two_seconds_among(n, Some(n as u32), false), (20, 4, None), "{n} in view");
+        }
+        // a long message (a mail, a report) fits beside few acknowledgements:
+        // it goes once those in the way have, as soon as the game's own does
+        let game = two_seconds_among(24, None, true).2.unwrap();
+        assert_eq!(two_seconds_among(150, None, true).2, None, "150 on the game's own limits: it never goes");
+        for n in [48, 97, 98, 150, 204] {
+            let whole = two_seconds_among(n, Some(n as u32), true).2;
+            assert!(whole.is_some_and(|t| t <= game), "{n} in view: a 3,000-byte message took {whole:?} tenths, the game's {game}");
+        }
     }
 
     // Bug reports: the offer taken (answered 1, kept), a short one not; the

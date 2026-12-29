@@ -1453,6 +1453,9 @@ impl<A: Api> Session<A> {
         let space = session
             .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)
             .map_err(|e| xr_error("xrCreateReferenceSpace", e))?;
+        let head = session
+            .create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)
+            .map_err(|e| xr_error("xrCreateReferenceSpace", e))?;
 
         let formats = session.enumerate_swapchain_formats().map_err(|e| xr_error("xrEnumerateSwapchainFormats", e))?;
         let format = [A::SRGB, A::PLAIN]
@@ -1472,6 +1475,7 @@ impl<A: Api> Session<A> {
             input: Input::new(&system.instance, &session).inspect_err(|e| eprintln!("VR: no motion controllers: {e:?}")).ok(),
             controllers: String::new(),
             space,
+            head,
             stream,
             waiter,
             session,
@@ -1485,6 +1489,8 @@ impl<A: Api> Session<A> {
             // Forward starts where the player looks first.
             recentre_from: Some(i64::MIN),
             poses: [xr::Posef::IDENTITY; 2],
+            // (a usual pair of eyes until the runtime says)
+            held_poses: [-0.032, 0.032].map(|x| to_posef(Vec3::new(x, 0.0, 0.0), Quat::IDENTITY)),
             device: device.clone(),
             queue: queue.clone(),
         })
@@ -1551,6 +1557,8 @@ pub struct XrFrame {
     pub hands: Hands,
     /// As the runtime gave them; sent back unchanged.
     poses: [xr::Posef; 2],
+    /// Held to the head (`XrSession::begin_frame`): the poses are the view's.
+    locked: bool,
     fovs: [xr::Fovf; 2],
 }
 
@@ -1626,9 +1634,11 @@ impl XrSession {
     }
 
     /// Waits for the headset (this paces the loop), starts a frame and says where
-    /// the eyes will be when it is shown.
-    pub fn begin_frame(&mut self) -> Result<XrFrame, XrError> {
-        either!(&mut self.0, s => s.begin_frame())
+    /// the eyes will be when it is shown. `locked`: from the head itself, not
+    /// the seat, the eyes, the controllers and what is shown, so that moving
+    /// the head moves nothing of it.
+    pub fn begin_frame(&mut self, locked: bool) -> Result<XrFrame, XrError> {
+        either!(&mut self.0, s => s.begin_frame(locked))
     }
 
     /// Makes (or resizes) the flat panel's texture and returns the view to draw
@@ -1843,6 +1853,8 @@ struct Session<A: Api> {
     input: Option<Input>,
     controllers: String,
     space: xr::Space,
+    /// The head's own, for a locked frame.
+    head: xr::Space,
     stream: xr::FrameStream<A>,
     waiter: xr::FrameWaiter,
     session: xr::Session<A>,
@@ -1856,6 +1868,8 @@ struct Session<A: Api> {
     /// Recentre on the first tracked frame shown at or after this time.
     recentre_from: Option<i64>,
     poses: [xr::Posef; 2],
+    /// The eyes from the head.
+    held_poses: [xr::Posef; 2],
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
@@ -1948,14 +1962,15 @@ impl<A: Api> Session<A> {
         self.format == A::SRGB
     }
 
-    fn begin_frame(&mut self) -> Result<XrFrame, XrError> {
+    fn begin_frame(&mut self, locked: bool) -> Result<XrFrame, XrError> {
         if !self.machine.running {
             return Err(XrError::NotRunning);
         }
         let state = self.waiter.wait().map_err(|e| self.fail("xrWaitFrame", e))?;
         self.stream.begin().map_err(|e| self.fail("xrBeginFrame", e))?;
         let time = state.predicted_display_time;
-        let located = self.session.locate_views(STEREO, time, &self.space);
+        let space = if locked { &self.head } else { &self.space };
+        let located = self.session.locate_views(STEREO, time, space);
         let (flags, views) = match located {
             Ok((flags, views)) if views.len() == 2 => (flags, views),
             other => {
@@ -1971,7 +1986,8 @@ impl<A: Api> Session<A> {
         // Untracked parts keep their last good value.
         let turned = flags.contains(xr::ViewStateFlags::ORIENTATION_VALID);
         let placed = flags.contains(xr::ViewStateFlags::POSITION_VALID);
-        for (kept, view) in self.poses.iter_mut().zip(&views) {
+        let kept = if locked { &mut self.held_poses } else { &mut self.poses };
+        for (kept, view) in kept.iter_mut().zip(&views) {
             if turned {
                 kept.orientation = view.pose.orientation;
             }
@@ -1979,15 +1995,16 @@ impl<A: Api> Session<A> {
                 kept.position = view.pose.position;
             }
         }
-        let poses = self.poses;
-        if turned && placed && self.recentre_from.is_some_and(|from| time.as_nanos() >= from) {
+        let poses = *kept;
+        if !locked && turned && placed && self.recentre_from.is_some_and(|from| time.as_nanos() >= from) {
             let ((left, turn), (right, _)) = (from_posef(poses[0]), from_posef(poses[1]));
             self.baseline = Baseline::from_head((left + right) / 2.0, turn);
             self.recentre_from = None;
         }
+        let baseline = if locked { Baseline::IDENTITY } else { self.baseline };
         let eye = |i: usize| {
             let (position, orientation) = from_posef(poses[i]);
-            let (position, orientation) = self.baseline.to_app(position, orientation);
+            let (position, orientation) = baseline.to_app(position, orientation);
             let target = &self.eyes[i].eye;
             XrEye {
                 fov: EyeFov::from_angles(views[i].fov),
@@ -2003,8 +2020,9 @@ impl<A: Api> Session<A> {
             display_time_ns: time.as_nanos(),
             display_period_ns: state.predicted_display_period.as_nanos(),
             eyes: [eye(0), eye(1)],
-            hands: self.input.as_mut().and_then(|i| i.read(&self.session, &self.space, time, self.baseline).ok()).unwrap_or_default(),
+            hands: self.input.as_mut().and_then(|i| i.read(&self.session, if locked { &self.head } else { &self.space }, time, baseline).ok()).unwrap_or_default(),
             poses,
+            locked,
             fovs: [views[0].fov, views[1].fov],
         })
     }
@@ -2035,14 +2053,15 @@ impl<A: Api> Session<A> {
             xr::CompositionLayerProjectionView::new().pose(frame.poses[i]).fov(frame.fovs[i]).sub_image(self.eyes[i].sub_image())
         };
         let views = [eye(0), eye(1)];
-        let world = xr::CompositionLayerProjection::new().space(&self.space).views(&views);
+        let (space, baseline) = if frame.locked { (&self.head, Baseline::IDENTITY) } else { (&self.space, self.baseline) };
+        let world = xr::CompositionLayerProjection::new().space(space).views(&views);
         let quad = panel.zip(self.panel.as_ref()).map(|(at, target)| {
-            let (position, orientation) = self.baseline.to_runtime(at.position, at.orientation.normalize());
+            let (position, orientation) = baseline.to_runtime(at.position, at.orientation.normalize());
             let blend = xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA;
             let flags = if at.premultiplied { blend } else { blend | xr::CompositionLayerFlags::UNPREMULTIPLIED_ALPHA };
             xr::CompositionLayerQuad::new()
                 .layer_flags(flags)
-                .space(&self.space)
+                .space(space)
                 .eye_visibility(xr::EyeVisibility::BOTH)
                 .sub_image(target.sub_image())
                 .pose(to_posef(position, orientation))

@@ -61,11 +61,15 @@ impl Headset {
         match *self {}
     }
 
-    pub fn show_world(&mut self, _: &wgpu::Device, _: &mut wgpu::CommandEncoder, _: Option<(&wgpu::TextureView, (u32, u32))>, _: Option<&super::panel::Panel>) {
+    pub fn show_world(&mut self, _: &wgpu::Device, _: &mut wgpu::CommandEncoder, _: Option<(&wgpu::TextureView, (u32, u32))>, _: Option<&super::panel::Panel>, _: bool) {
         match *self {}
     }
 
     pub fn show_picture(&mut self, _: &wgpu::Device, _: &mut wgpu::CommandEncoder, _: Option<(&wgpu::TextureView, (u32, u32))>) {
+        match *self {}
+    }
+
+    pub fn lock(&mut self, _: bool) {
         match *self {}
     }
 

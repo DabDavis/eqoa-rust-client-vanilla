@@ -52,10 +52,27 @@ pub enum GlowLook {
     Full,
 }
 
+/// A drunk player's sight (the New Year's champagne; jibrish, 2026-12-27:
+/// "turns your screen woozy"): the scene swaying and seen double, its edges
+/// soft. The name plates and the 2D layer come after it, so every word stays
+/// where it is and sharp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Woozy {
+    /// how strong, 0 to 1
+    pub amount: f32,
+    /// seconds, the sway's clock
+    pub time: f32,
+    /// false: nothing moves (Screen Shake off), the double sight and the soft
+    /// edges alone
+    pub sway: bool,
+}
+
 /// The two settings and the GPU's half once either is first on.
 pub struct Finish {
     pub fxaa: bool,
     pub glow: GlowLook,
+    /// The champagne's sway ([`Woozy`]), none sober.
+    pub woozy: Option<Woozy>,
     gpu: Option<Gpu>,
 }
 
@@ -63,6 +80,8 @@ pub struct Finish {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
     glow: [f32; 4],
+    /// the champagne's: its strength, its clock, 1 to sway
+    woozy: [f32; 4],
 }
 
 struct Gpu {
@@ -71,6 +90,7 @@ struct Gpu {
     /// what a pass reads at a binding it does not use
     dummy: wgpu::TextureView,
     fxaa: wgpu::RenderPipeline,
+    woozy: wgpu::RenderPipeline,
     extract: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     blur_h: wgpu::RenderPipeline,
@@ -117,13 +137,18 @@ impl Default for Finish {
 
 impl Finish {
     pub fn new() -> Self {
-        Finish { fxaa: false, glow: GlowLook::Off, gpu: None }
+        Finish { fxaa: false, glow: GlowLook::Off, woozy: None, gpu: None }
     }
 
     /// Edge Smoothing and Glow, from the next frame.
     pub fn set(&mut self, fxaa: bool, glow: GlowLook) {
         self.fxaa = fxaa;
         self.glow = glow;
+    }
+
+    /// A pass reads a copy of the scene: Edge Smoothing's or the champagne's.
+    fn copying(&self) -> bool {
+        self.fxaa || self.woozy.is_some()
     }
 
     /// Glow is on, either look.
@@ -133,7 +158,7 @@ impl Finish {
 
     /// Either is on: the scene goes through the curve's texture.
     pub fn on(&self) -> bool {
-        self.fxaa || self.glowing()
+        self.copying() || self.glowing()
     }
 
     /// Readies the passes for the scene drawn in `scene` (`size`) and the
@@ -146,7 +171,7 @@ impl Finish {
             }
             return;
         }
-        let (fxaa, glowing) = (self.fxaa, self.glowing());
+        let (fxaa, glowing) = (self.copying(), self.glowing());
         let g = self.gpu.get_or_insert_with(|| Gpu::new(device, format));
         let fits = g.buffers.as_ref().is_some_and(|b| b.size == size && b.scene == *scene && b.table == *table && b.copy.is_some() == fxaa && b.glow.is_some() == glowing);
         if !fits {
@@ -167,9 +192,12 @@ impl Finish {
     pub(crate) fn run(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) -> bool {
         let Some(g) = &self.gpu else { return false };
         let Some(b) = &g.buffers else { return false };
-        if let Some(gl) = b.glow.as_ref().filter(|_| self.glowing()) {
+        if self.glowing() || self.woozy.is_some() {
             let halo = if self.glow == GlowLook::Halo { 1.0 } else { 0.0 };
-            queue.write_buffer(&g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0] }));
+            let woozy = self.woozy.map_or([0.0; 4], |w| [w.amount.clamp(0.0, 1.0), w.time, if w.sway { 1.0 } else { 0.0 }, 0.0]);
+            crate::pieces::write(queue, &g.params, 0, bytemuck::bytes_of(&Params { glow: [GLOW_STRENGTH, GLOW_THRESHOLD, halo, 0.0], woozy }));
+        }
+        if let Some(gl) = b.glow.as_ref().filter(|_| self.glowing()) {
             pass(encoder, &g.extract, &gl.extract, &gl.half[0].view, "glow extract");
             pass(encoder, &g.blur_h, &gl.half_h, &gl.half[1].view, "glow half across");
             pass(encoder, &g.blur_v, &gl.half_v, &gl.half[0].view, "glow half down");
@@ -177,9 +205,11 @@ impl Finish {
             pass(encoder, &g.blur_h, &gl.quarter_h, &gl.quarter[1].view, "glow quarter across");
             pass(encoder, &g.blur_v, &gl.quarter_v, &gl.quarter[0].view, "glow quarter down");
         }
-        if let Some((copy, bind)) = b.copy.as_ref().filter(|_| self.fxaa) {
-            encoder.copy_texture_to_texture(texture.as_image_copy(), copy.texture.as_image_copy(), wgpu::Extent3d { width: b.size.0, height: b.size.1, depth_or_array_layers: 1 });
-            pass(encoder, &g.fxaa, bind, &b.scene, "edge smoothing");
+        if let Some((copy, bind)) = b.copy.as_ref() {
+            for (_, pipeline, label) in [(self.fxaa, &g.fxaa, "edge smoothing"), (self.woozy.is_some(), &g.woozy, "champagne")].into_iter().filter(|p| p.0) {
+                encoder.copy_texture_to_texture(texture.as_image_copy(), copy.texture.as_image_copy(), wgpu::Extent3d { width: b.size.0, height: b.size.1, depth_or_array_layers: 1 });
+                pass(encoder, pipeline, bind, &b.scene, label);
+            }
         }
         b.copy.is_some() || b.glow.is_some()
     }
@@ -275,6 +305,7 @@ impl Gpu {
         let dummy = target(device, (1, 1), format, "finish dummy", false).view;
         Gpu {
             fxaa: pipeline("fs_fxaa"),
+            woozy: pipeline("fs_woozy"),
             extract: pipeline("fs_extract"),
             down: pipeline("fs_down"),
             blur_h: pipeline("fs_blur_h"),

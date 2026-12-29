@@ -342,8 +342,21 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         return None;
     }
     let k = s.rain * s.rain / 200.0 + s.snow * s.snow / 100.0 + s.sand * s.sand / 40.0 + s.whiteout * s.whiteout / 20.0;
-    let far = (1.0 / k.max(1e-5)).min(800.0);
+    let mut far = (1.0 / k.max(1e-5)).min(800.0);
     let sum = s.rain + s.snow + s.sand + s.whiteout;
+    // Advanced Weather draws the storm's own banks (`tempest`): the flat fog
+    // stands farther off behind them
+    let mut near = 0.08;
+    if crate::tempest::on() {
+        let to = |rain: f32| (far * (s.rain * rain + s.snow * 2.6 + s.sand * 2.4 + s.whiteout * 1.8) / sum).min(800.0);
+        // rain's not so far as the snow's: the farthest that is drawn is much
+        // of a frame's time and little to be seen through the rain (Jibrish,
+        // 2026-12-28). As much as that brings it in it begins farther off, so
+        // the middle distance stays as clear
+        let (off, by) = (to(2.6), to(2.0));
+        near += 0.17 * (1.0 - by / off) / (1.0 - 2.0 / 2.6);
+        far = by;
+    }
     let mut color = [0.0f32; 3];
     for (kind, c) in COLORS {
         let w = match kind {
@@ -357,7 +370,7 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         }
     }
     let dim = 1.0 - 0.78 * night(hour);
-    Some(Fog { near: 0.08 * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
+    Some(Fog { near: near * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
 }
 
 /// How much of a storm's fog colour its sky takes overhead (`Fog::sky`,
@@ -587,6 +600,33 @@ mod tests {
         let half = Sample { sand: 0.5, ..heavy };
         assert!((hold(&heavy, &half, 0.1).sand - 0.95).abs() < 1e-6);
         assert_eq!(hold(&half, &heavy, 0.1).sand, 1.0);
+    }
+
+    /// Advanced Weather's rain has its flat fog at twice the game's distance,
+    /// begun farther off; a light rain's, at the 800 none goes past, and the
+    /// other storms' are where they were. The control, the option off: the
+    /// game's own.
+    #[test]
+    fn advanced_weathers_rain_is_nearer_than_its_snow() {
+        let at = |s: Sample| fog(&s, 12.0).map(|f| (f.near, f.far)).expect("a storm");
+        let close = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1, "{a:?} for {b:?}");
+        let rain = |rain: f32| Sample { rain, ..Default::default() };
+        {
+            let _o = crate::tempest::tests::Options::set(0, 100);
+            close(at(rain(1.0)), (16.0, 200.0));
+        }
+        let _o = crate::tempest::tests::Options::set(1, 100);
+        close(at(rain(1.0)), (100.0, 400.0));
+        close(at(rain(0.5)), (64.0, 800.0));
+        close(at(Sample { snow: 1.0, ..Default::default() }), (20.8, 260.0));
+        close(at(Sample { sand: 1.0, ..Default::default() }), (7.68, 96.0));
+        // and no step on the way from the one to the other
+        let mut last = at(rain(0.5));
+        for k in 501..=1000 {
+            let now = at(rain(k as f32 / 1000.0));
+            assert!((now.0 - last.0).abs() < 2.0 && (now.1 - last.1).abs() < 3.5, "{last:?} to {now:?} at {k}");
+            last = now;
+        }
     }
 
     /// A liquid at the camera gives the storm's fog way to the game's; a

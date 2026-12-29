@@ -4,7 +4,7 @@
 //! of the loop, and each frame begun, shown the world or the flat picture,
 //! and ended. A failure is said once and ends VR; the game goes on flat.
 
-use super::blit::{Blit, fitted};
+use super::blit::{Blit, filled, fitted};
 use super::eyes::Eye;
 use super::hands::Hands;
 use super::panel::{self, Panel};
@@ -106,6 +106,8 @@ pub struct Headset {
     shown: Shown,
     /// Where the last frame's flat picture was, for the pointer.
     board: Option<Board>,
+    /// View Lock on (`lock`).
+    locked: bool,
     /// A failure said: VR is over at the next `poll`.
     over: bool,
     /// Until the first picture is shown.
@@ -240,6 +242,7 @@ impl Headset {
             frame: None,
             shown: Shown::Nothing,
             board: None,
+            locked: false,
             over: false,
             marker: None,
             session,
@@ -294,7 +297,7 @@ impl Headset {
         if self.over || !showing() {
             return;
         }
-        match self.session.begin_frame() {
+        match self.session.begin_frame(self.locked) {
             Ok(f) => self.frame = Some(f),
             Err(e) => self.fail(e),
         }
@@ -361,14 +364,17 @@ impl Headset {
 
     /// The world, drawn into `targets`, shown by this frame, the 2D layer
     /// (`panel`, none with nothing on it) before it, and the left eye of both
-    /// in the window (`window`, its size; none covered).
-    pub fn show_world(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, window: Option<(&wgpu::TextureView, (u32, u32))>, panel: Option<&Panel>) {
+    /// in the window (`window`, its size; none covered): all of it, or with
+    /// `fill` as much as covers the window, the panel's middle in its middle.
+    pub fn show_world(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, window: Option<(&wgpu::TextureView, (u32, u32))>, panel: Option<&Panel>, fill: bool) {
         let Some(f) = &self.frame else { return };
         if let Some(w) = window {
             let e = &f.eyes[0];
-            self.blit.lay(device, enc, (&e.view, e.size), w);
+            let seen = eye(e.fov, e.position, e.orientation);
+            let at = if fill { filled(e.size, w.1, panel::seen_at(seen.tan), device.limits().max_texture_dimension_2d) } else { fitted(e.size, w.1) };
+            self.blit.lay_at(device, enc, &e.view, w.0, at);
             if let Some(p) = panel {
-                p.draw_over(device, enc, w.0, fitted(e.size, w.1), &eye(e.fov, e.position, e.orientation));
+                p.draw_over(device, enc, w.0, at, &seen);
             }
         }
         self.shown = Shown::World;
@@ -433,6 +439,14 @@ impl Headset {
         self.session.recentre();
     }
 
+    /// View Lock (`vr::lock`) on or off, from the next frame begun. Off, the
+    /// player may have moved a long way since: where they look is ahead.
+    pub fn lock(&mut self, on: bool) {
+        if std::mem::replace(&mut self.locked, on) && !on {
+            self.recentre();
+        }
+    }
+
     /// The game quits: the runtime asked to close the session, and empty
     /// frames given it while it does, a second at most.
     pub fn quit(mut self) {
@@ -446,7 +460,7 @@ impl Headset {
                 XrStatus::Ended(_) => break,
                 XrStatus::Waiting => std::thread::sleep(Duration::from_millis(5)),
                 XrStatus::Running => {
-                    let ended = self.session.begin_frame().and_then(|f| self.session.end_frame(f, false, None));
+                    let ended = self.session.begin_frame(false).and_then(|f| self.session.end_frame(f, false, None));
                     if ended.is_err() {
                         break;
                     }

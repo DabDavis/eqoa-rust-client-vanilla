@@ -1623,6 +1623,9 @@ function hiddenTicker() {
   ticker.onmessage = () => {
     window.eqoaHiddenTicks++; // for web/pagetest.py
     try { hidden_tick(); } catch { /* the client stopped: its notice says so */ }
+    // the frame runs in a microtask hidden_tick queued (winit's); this one
+    // comes after it, and only then the next tick (tick.js)
+    queueMicrotask(() => ticker.postMessage('done'));
   };
   const tell = () => ticker.postMessage(document.hidden);
   document.addEventListener('visibilitychange', tell);
@@ -1636,12 +1639,15 @@ ready.then((wasm) => {
   clientReady = true;
   hiddenTicker();
   status(() => T('status.ready', 'ready'));
-}).catch((e) => {
+}).catch(async (e) => {
   if (!SIMD) {
     status(() => T('status.cannot', 'this browser cannot run the game: no {what}', { what: WASM ? 'WebAssembly SIMD' : 'WebAssembly' }));
     problem(WASM ? 'simd' : 'wasm', () => game(WASM ? NO_SIMD : NO_WASM));
     return;
   }
+  // an older visit's page, its scripts still kept by the browser and its client
+  // gone from the site: it loads the newest by itself (index.html)
+  if (window.eqoaStale && await window.eqoaStale()) return;
   status(() => T('status.failed', 'could not load the client: {why}', { why: game(String(e)) }));
   problem('load', () => T('load.client', 'The client did not load ({why}). Reload the page.', { why: game(String(e)) }));
 });

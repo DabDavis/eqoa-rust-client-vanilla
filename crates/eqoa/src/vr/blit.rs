@@ -45,6 +45,22 @@ pub(super) fn fitted(from: (u32, u32), to: (u32, u32)) -> [f32; 4] {
     [(tw - w) * 0.5, (th - h) * 0.5, w, h]
 }
 
+/// Where a picture of size `from` goes in one of size `to` so that it covers
+/// all of it, its shape kept and what does not fit past the edges, with `at`
+/// of it (parts of its width and height) as near the middle as covering lets
+/// it. `fitted` where it would be drawn larger than `most` a side, the
+/// device's largest viewport.
+pub(super) fn filled(from: (u32, u32), to: (u32, u32), at: [f32; 2], most: u32) -> [f32; 4] {
+    let [fw, fh, tw, th] = [from.0, from.1, to.0, to.1].map(|v| v.max(1) as f32);
+    let k = (tw / fw).max(th / fh);
+    let (w, h) = ((fw * k).max(tw), (fh * k).max(th));
+    if w.max(h) > most as f32 {
+        return fitted(from, to);
+    }
+    let place = |size: f32, room: f32, at: f32| (room * 0.5 - size * at).clamp(room - size, 0.0);
+    [place(w, tw, at[0]), place(h, th, at[1]), w, h]
+}
+
 impl Blit {
     /// Into targets of `format`.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Blit {
@@ -75,7 +91,13 @@ impl Blit {
 
     /// `from` into the middle of `to`, each with its size, the rest black.
     pub fn lay(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: (&wgpu::TextureView, (u32, u32)), to: (&wgpu::TextureView, (u32, u32))) {
-        self.draw(&self.pipeline, device, encoder, from, to);
+        self.lay_at(device, encoder, from.0, to.0, fitted(from.1, to.1));
+    }
+
+    /// `from` over `rect` of `to` (x, y, width, height; it may reach past the
+    /// edges), the rest black.
+    pub fn lay_at(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: &wgpu::TextureView, to: &wgpu::TextureView, rect: [f32; 4]) {
+        self.draw(&self.pipeline, device, encoder, from, to, rect);
     }
 
     /// `from`, whose colours are multiplied by its alpha, into `to` of its own
@@ -84,22 +106,22 @@ impl Blit {
     /// is then what lets through as much over black and over white as the
     /// game's does, near it between.
     pub fn lay_over(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: &wgpu::TextureView, to: &wgpu::TextureView, size: (u32, u32), light: bool) {
-        self.draw(&self.over[usize::from(!light)], device, encoder, (from, size), (to, size));
+        self.draw(&self.over[usize::from(!light)], device, encoder, from, to, fitted(size, size));
     }
 
-    fn draw(&self, pipeline: &wgpu::RenderPipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: (&wgpu::TextureView, (u32, u32)), to: (&wgpu::TextureView, (u32, u32))) {
+    fn draw(&self, pipeline: &wgpu::RenderPipeline, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, from: &wgpu::TextureView, to: &wgpu::TextureView, [x, y, w, h]: [f32; 4]) {
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vr blit"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from.0) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("vr blit"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: to.0,
+                view: to,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
@@ -109,7 +131,6 @@ impl Blit {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let [x, y, w, h] = fitted(from.1, to.1);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
@@ -119,7 +140,27 @@ impl Blit {
 
 #[cfg(test)]
 mod tests {
-    use super::fitted;
+    use super::{filled, fitted};
+
+    /// The window is covered whatever the shapes, the picture's shape kept,
+    /// the part asked for in the middle unless an edge would come in; and
+    /// fitted where the device has no viewport so large.
+    #[test]
+    fn a_picture_fills_with_its_shape_kept() {
+        assert_eq!(filled((1000, 1000), (1600, 900), [0.5, 0.5], 8192), [0.0, -350.0, 1600.0, 1600.0]);
+        assert_eq!(filled((1000, 1000), (1600, 900), [0.5, 0.4], 8192), [0.0, -190.0, 1600.0, 1600.0]);
+        assert_eq!(filled((1000, 1000), (1600, 900), [0.5, 0.0], 8192), [0.0, 0.0, 1600.0, 1600.0], "no gap above");
+        assert_eq!(filled((1000, 1000), (1600, 900), [0.5, 1.0], 8192), [0.0, -700.0, 1600.0, 1600.0], "nor below");
+        assert_eq!(filled((1000, 1000), (500, 1000), [0.6, 0.5], 8192), [-350.0, 0.0, 1000.0, 1000.0], "a tall window");
+        assert_eq!(filled((1000, 1000), (1000, 1000), [0.1, 0.9], 8192), [0.0, 0.0, 1000.0, 1000.0]);
+        assert_eq!(filled((1000, 1000), (1600, 900), [0.5, 0.5], 1599), fitted((1000, 1000), (1600, 900)));
+        for from in [(1680, 1760), (3, 7), (0, 0)] {
+            for to in [(1279, 717), (1, 1), (333, 1001), (3440, 1440)] {
+                let [x, y, w, h] = filled(from, to, [0.47, 0.43], 16384);
+                assert!(x <= 0.0 && y <= 0.0 && x + w >= to.0 as f32 - 0.01 && y + h >= to.1 as f32 - 0.01, "{from:?} in {to:?}: {x} {y} {w} {h}");
+            }
+        }
+    }
 
     #[test]
     fn a_picture_fits_with_its_shape_kept() {

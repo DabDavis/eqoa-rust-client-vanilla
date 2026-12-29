@@ -134,6 +134,11 @@ pub struct Weather {
     /// the sandstorm's blowing dust (`sanddust`)
     pub dust: crate::sanddust::Dust,
     probed: Option<i64>,
+    /// Advanced Weather's: what of the storm lies and stands (`tempest`)
+    pub tempest: crate::tempest::Tempest,
+    /// the last `frame`'s eye, and where it looks
+    eye: glam::Vec3,
+    looks: glam::Vec3,
 }
 
 impl Weather {
@@ -215,6 +220,9 @@ impl Weather {
             drawn_at: None,
             dust: Default::default(),
             probed: None,
+            tempest: Default::default(),
+            eye: glam::Vec3::ZERO,
+            looks: glam::Vec3::Z,
         };
         if let Some(b) = preview.and_then(|p| p.retail_byte()) {
             w.atm.set_weather(atmosphere::weather_from_wire(b), true);
@@ -235,7 +243,9 @@ impl Weather {
     pub fn set_regional(&mut self, server: Option<crate::weather_zones::Sample>, now_ms: i64) {
         let s = server.or_else(|| self.preview.map(|p| p.sample(now_ms))).unwrap_or_default();
         self.drawn = match self.drawn_at {
-            Some(t) => crate::weather_zones::hold(&self.drawn, &s, ((now_ms - t).max(0) as f32 / 1000.0).min(1.0)),
+            // (Advanced Weather's sky clears more slowly than the game's, as
+            // what its storm left on the ground goes slowly: `tempest`)
+            Some(t) => crate::weather_zones::hold(&self.drawn, &s, ((now_ms - t).max(0) as f32 / 1000.0).min(1.0) * if crate::tempest::on() { crate::tempest::clearing(self.drawn.intensity()) } else { 1.0 }),
             None => s,
         };
         self.drawn_at = Some(now_ms);
@@ -260,6 +270,7 @@ impl Weather {
         self.drawn_at = None;
         self.roof_eased = None;
         self.damp = None;
+        self.tempest.forget();
         if let Some(g) = &world.grid {
             self.atm.set_sky(&g.profile_blend(&eye.position), true);
             self.first = false;
@@ -305,6 +316,7 @@ impl Weather {
             a.p1198.0,
             a.pf48.0
         ) + &format!(", dome {:?}", a.pals.get(&a.sky_sprite).and_then(|p| p.first()).map(|m| m.used().iter().map(|l| (l.texture, l.blend, l.color)).collect::<Vec<_>>()))
+            + &format!("; {}", self.tempest.describe())
             + &format!(", dust {} grains {} wisps, ground {:?}", self.dust.grain_count, self.dust.wisp_count, self.dust.ground)
     }
 
@@ -389,6 +401,7 @@ impl Weather {
             let volume = s.dev.sound_class_volume(crate::sound::AMBIENCE_CLASS);
             s.set_wind(crate::weather_zones::wind_target(&r, volume, self.roof || self.upwind_wall));
         }
+        (self.eye, self.looks) = (glam::Vec3::from(eye.position.to_array()), glam::Vec3::from(eye.direction.to_array()));
         let cam = camera(eye);
         let mut voices = Voices(sound, &mut self.silent_handles);
         self.atm.update(&mut Rays(world), &mut voices, &mut self.sys, &cam, time, F::new(hour), o, &mut self.rand);
@@ -400,6 +413,21 @@ impl Weather {
         let amount = crate::settings::client().weather as f32 / crate::settings::SHARE_FULL as f32;
         let target = r.rain.max(legacy * amount).clamp(0.0, 1.0);
         self.damp = Some((time, surface_water(self.damp, time, target)));
+        // Advanced Weather (`tempest`): the retail bytes' snow with the
+        // regions'; the snow a whiteout sends as its byte is the whiteout's
+        let flakes = |kind| match kind { 4 => 0.15, 5 => 0.5, 6 => 1.0, _ => 0.0 };
+        let byte = (flakes(a.p5fc) + (flakes(a.p600) - flakes(a.p5fc)) * a.p608.0.clamp(0.0, 1.0)) * amount;
+        let falling = crate::tempest::Falling {
+            rain: target,
+            snow: r.snow.max(byte * (1.0 - r.whiteout.clamp(0.0, 1.0))).clamp(0.0, 1.0),
+            sand: r.sand.clamp(0.0, 1.0),
+            whiteout: r.whiteout.clamp(0.0, 1.0),
+            wet: self.damp.map_or(0.0, |d| d.1),
+            wind: r.wind.map(|w| w * crate::weather_zones::gust(r.seed, r.time_s)),
+            roof: self.roof_share,
+            outdoors: self.outdoors.intensity.0,
+        };
+        self.tempest.frame(world, glam::Vec3::new(at.x.0, at.y.0, at.z.0), falling, time);
         // the sand's drops on the sampled sand and wind (none at 0)
         let (e, d) = (eye.position, eye.direction);
         self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
@@ -421,6 +449,7 @@ impl Weather {
     /// kept for the frame.
     pub fn lightning(&mut self) -> Option<F<Ee>> {
         self.flash = self.atm.get_lightning(&mut self.rand);
+        self.tempest.flash(self.flash, self.atm.p11a8, self.eye, self.looks);
         self.flash
     }
 
@@ -458,6 +487,10 @@ impl Weather {
     /// The sandstorm's dust as strips seen from `eye`, in `color` (the
     /// storm's fog colour): for the renderer's strips, after the frame's own.
     pub fn dust_strips(&self, eye: glam::Vec3, color: [f32; 3]) -> Vec<render::billboard::Strips> {
+        // Advanced Weather's own sand in its place
+        if crate::tempest::on() {
+            return Vec::new();
+        }
         self.dust.strips(eye.to_array(), color, self.tex[1])
     }
 
@@ -467,6 +500,8 @@ impl Weather {
         r.runs
             .iter()
             .filter(|(_, b)| !b.is_empty())
+            // Advanced Weather's own drops, flakes and splashes in their place
+            .filter(|(m, _)| *m > 2 || !crate::tempest::on())
             .map(|(m, bbs)| {
                 let k = (*m).clamp(0, MATERIALS.len() as i32 - 1) as usize;
                 Batch { texture: self.tex[k], blend: MATERIALS[k].1, ztest: MATERIALS[k].2, zwrite: false, quads: weathered(quads(bbs), k, share) }
@@ -721,6 +756,130 @@ mod tests {
         w.take(&mut ops, &world, &eye(), false);
         assert!(ops.is_empty(), "the control: the world entered, all are taken");
         assert_eq!(w.atm.p604, 0, "the last weather is the next change");
+    }
+
+    /// A storm run on a made world with no disc: `frame` at `fps` for `secs`
+    /// more, `rain` and `sand` sampled, `now` the clock (ms).
+    fn blow(w: &mut Weather, world: &mut World<Ee>, now: &mut i64, fps: i64, secs: i64, rain: f32, sand: f32, mut each: impl FnMut(&Weather, f32)) {
+        let from = *now;
+        for k in 1..=fps * secs {
+            *now = from + k * 1000 / fps;
+            w.set_regional(Some(crate::weather_zones::Sample { rain, sand, wind: [4.0, 1.0], ..Default::default() }), *now);
+            w.frame(world, None, &eye(), &Vect3::of(25275.0, 58.0, 15766.0), *now, 12.0);
+            each(w, k as f32 / fps as f32);
+        }
+    }
+
+    /// With Advanced Weather on, the sand is its own and the dust's strips
+    /// are none, nor the game's drops; the control, off: every strip the dust
+    /// gives, to the last number, and every drop.
+    #[test]
+    fn the_sand_is_drawn_once() {
+        let _off = crate::tempest::tests::Options::set(0, 100);
+        let mut world = crate::tempest::tests::world(Some(40.0));
+        let mut w = Weather::new(&mut Library::new(), 0);
+        blow(&mut w, &mut world, &mut 0, 30, 3, 0.0, 1.0, |_, _| ());
+        let (at, color) = (glam::Vec3::new(25275.0, 60.0, 15766.0), [0.6, 0.5, 0.3]);
+        let strips = |w: &Weather| format!("{:?}", w.dust_strips(at, color).iter().map(|s| (s.texture, s.blend, &s.strips, &s.colors)).collect::<Vec<_>>());
+        let was = format!("{:?}", w.dust.strips(at.to_array(), color, w.tex[1]).iter().map(|s| (s.texture, s.blend, &s.strips, &s.colors)).collect::<Vec<_>>());
+        assert!(was.len() > 1000 && strips(&w) == was, "the control: off, as it was");
+        let mut r = Raster::<Ee>::default();
+        let b = Billboard { location: Vect3::of(0.0, 0.0, 0.0), frame: 0, width: F::ONE, height: F::ONE, color: vi::particle::Color { r: F::ONE, g: F::ONE, b: F::ONE, a: F::ONE } };
+        r.runs = (0..5).map(|k| (k, vec![b; 3])).collect();
+        assert_eq!(w.batches(&r, 100).len(), 5);
+        for advanced in [1, 2] {
+            let _on = crate::tempest::tests::Options::set(advanced, 100);
+            assert!(w.dust_strips(at, color).is_empty(), "none at {advanced}");
+            assert_eq!(w.batches(&r, 100).iter().map(|b| b.texture).collect::<Vec<_>>(), [w.tex[3], w.tex[4]], "the stars and the lightning's patches only");
+        }
+        assert_eq!(strips(&w), was, "off again");
+    }
+
+    /// After the rain the puddles drain over some 75 seconds, the ground damp
+    /// under them all that while, and no mist outlasts them, after a long
+    /// storm, a light one and a short one alike.
+    #[test]
+    fn the_puddles_drain_and_the_mist_goes_with_them() {
+        let _o = crate::tempest::tests::Options::set(1, 100);
+        for (what, rain, secs, least, most) in [("a storm", 1.0, 40, 74.0, 78.0), ("a light rain", 0.15, 60, 30.0, 34.0), ("a short storm", 1.0, 10, 45.0, 49.0), ("a shower", 1.0, 5, 35.0, 40.0)] {
+            for fps in [30, 165] {
+                let mut world = crate::tempest::tests::world(Some(40.0));
+                let mut w = Weather::new(&mut Library::new(), 0);
+                let mut now = 0;
+                // dry first, so the rain fills the hollows itself
+                blow(&mut w, &mut world, &mut now, fps, 1, 0.0, 0.0, |_, _| ());
+                blow(&mut w, &mut world, &mut now, fps, secs, rain, 0.0, |_, _| ());
+                let (mut pools, mut mist) = (0.0f32, 0.0f32);
+                blow(&mut w, &mut world, &mut now, fps, 100, 0.0, 0.0, |w, t| {
+                    let Some(s) = w.tempest.storm(&render::View::daylight(glam::Mat4::IDENTITY)) else { return };
+                    if s.pools > 0.0 {
+                        pools = t;
+                        assert!(s.wet > 0.0, "{what}: a puddle on dry ground at {t}");
+                    }
+                    if s.mist > 0.0 {
+                        mist = t;
+                    }
+                });
+                eprintln!("{what} at {fps}: puddles {pools:.1} s, mist {mist:.1} s");
+                assert!((least..most).contains(&pools), "{what} at {fps}: puddles {pools} s");
+                assert!(mist <= pools + 0.1, "{what} at {fps}: mist {mist} s, puddles {pools} s");
+            }
+        }
+    }
+
+    /// A heavy storm a server ends at once is still a storm for 8 seconds, the
+    /// slower the thinner, and what it left on the ground is there after.
+    /// The control, the option off: the game's own 2 seconds.
+    #[test]
+    fn a_storm_that_ends_clears_slowly() {
+        for (level, secs) in [(1, 8.0f32), (0, 2.0)] {
+            let _o = crate::tempest::tests::Options::set(level, 100);
+            for fps in [30, 165] {
+                let mut world = crate::tempest::tests::world(Some(40.0));
+                let mut w = Weather::new(&mut Library::new(), 0);
+                let mut now = 0;
+                blow(&mut w, &mut world, &mut now, fps, 30, 1.0, 0.0, |_, _| ());
+                let (mut last, mut over) = (1.0f32, 0.0f32);
+                blow(&mut w, &mut world, &mut now, fps, 12, 0.0, 0.0, |w, t| {
+                    let rain = w.regional.rain;
+                    // (heavy, a quarter of it a second at the most; the last of it a twentieth)
+                    let most = if level > 0 { 0.2 * (0.25 + last) } else { 0.5 };
+                    assert!(last - rain <= (1.0 / fps as f32 + 0.0011) * most + 1e-4, "{fps}: {last} to {rain} in a frame");
+                    if rain > 0.0 {
+                        over = t;
+                    }
+                    last = rain;
+                });
+                assert!((over - secs).abs() < 0.25, "level {level} at {fps}: the rain over after {over} s");
+                if level > 0 {
+                    let s = w.tempest.storm(&render::View::daylight(glam::Mat4::IDENTITY)).expect("the ground still wet");
+                    assert!(s.pools > 0.5 && s.wet > 0.3 && s.rain == 0.0, "{s:?}");
+                }
+            }
+        }
+    }
+
+    /// The camera under Freeport's water says so to the storm (`viewer::lit`),
+    /// and over it again the storm is back. Needs the disc.
+    #[test]
+    fn a_camera_under_water_has_no_storm() {
+        let _o = crate::tempest::tests::Options::set(1, 100);
+        let Some(mut world) = crate::walker::tests::tunaria_round(25275.0, 15766.0) else { return };
+        // a place in the water, and the first height over it out of it
+        let wet = |world: &World<Ee>, p: glam::Vec3| crate::weather_zones::in_liquid(world.env_flags(&Vect3::of(p.x, p.y, p.z)));
+        let under = (0..4000)
+            .map(|k| glam::Vec3::new(25_075.0 + (k % 20) as f32 * 20.0, 40.0 + (k / 400) as f32 * 2.0, 15_566.0 + (k / 20 % 20) as f32 * 20.0))
+            .find(|&p| wet(&world, p))
+            .expect("the sea by Freeport");
+        let over = (1..100).map(|k| under + glam::Vec3::Y * k as f32).find(|&p| !wet(&world, p)).unwrap() + glam::Vec3::Y * 3.0;
+        let mut w = Weather::new(&mut Library::new(), 0);
+        blow(&mut w, &mut world, &mut 0, 30, 2, 1.0, 0.0, |_, _| ());
+        let proj = glam::camera::rh::proj::directx::perspective(1.0, 1.5, 0.3, 800.0);
+        for (what, at, drawn) in [("over", over, true), ("under", under, false), ("over again", over, true)] {
+            let view = glam::camera::rh::view::look_at_mat4(at, at + glam::Vec3::X, glam::Vec3::Y);
+            let (v, _) = crate::viewer::lit(proj, view, 12.0, Some((at, &world)), Some(&mut w));
+            assert_eq!(w.tempest.storm(&v).is_some(), drawn, "{what} at {at}");
+        }
     }
 }
 

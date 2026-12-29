@@ -327,6 +327,16 @@ impl Figure {
         }
     }
 
+    /// A frame of the display's between two of the game's, on its stage: the
+    /// camera on its way (`Stage::between`), the pose, and the particles of
+    /// the arena and of its hands, all at `now`.
+    pub fn between(&mut self, lib: &Library, g: &Gpu, st: &mut super::stage::Stage, now: i64) {
+        st.between(now);
+        self.pose(g, now);
+        st.particles_frame(lib, now);
+        self.particles_frame(lib, &st.eye.position, now);
+    }
+
     /// The particles of the items in its hands one frame at `now`, for a
     /// camera at `eye`: each item's particle sprites under its node, as the
     /// scene rasters an attached item (`VIParticleSprite::Raster`, the copy

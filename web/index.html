@@ -362,9 +362,27 @@
   // The page's own scripts: when one does not load (a cache that kept a page
   // whose files are gone, a deploy caught half way), nothing after it runs.
   // notices.js says so; this says so if it cannot.
-  addEventListener('error', (e) => {
+  // First, though: a page the browser kept from an older visit (a phone's tab
+  // brought back) names a build the site has let go. Loaded again it is the
+  // newest, so it does that by itself, once for each new build (version.json
+  // beside it names the newest; main.js's checkUpdate keeps the same mark).
+  // True when it is on its way.
+  window.eqoaStale = async () => {
+    try {
+      const mine = /\/v\/([0-9a-f]+)\//.exec((document.querySelector('script[src*="/v/"]') || {}).src || '');
+      const r = await fetch('version.json', { cache: 'no-store' });
+      const newest = r.ok && (await r.json()).build;
+      if (!mine || !newest || newest === mine[1] || sessionStorage.getItem('eqoa.reloadedFor') === newest) return false;
+      sessionStorage.setItem('eqoa.reloadedFor', newest);
+      location.reload();
+      return true;
+    } catch {
+      return false; // offline, or a browser that keeps nothing: said, as ever
+    }
+  };
+  addEventListener('error', async (e) => {
     const t = e.target;
-    if (t && t.tagName === 'SCRIPT' && !window.eqoaNotices) {
+    if (t && t.tagName === 'SCRIPT' && !window.eqoaNotices && !await window.eqoaStale()) {
       eqoaLang.put(document.getElementById('status'), () => eqoaLang.T('load.files', 'The client\u2019s files did not load ({file}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.', { file: t.src }));
     }
   }, true);

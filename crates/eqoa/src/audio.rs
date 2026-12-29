@@ -198,6 +198,13 @@ struct Shared {
 /// taken it, and a sound played meanwhile would come that much late.
 const CATCH_UP_MAX: u64 = 4800;
 
+/// How far behind the wall clock (`Shared::wall`) its thread still catches up
+/// (one second). Farther behind, the PC has slept: Windows' clock runs on
+/// through that, and the driver, mixing every hour of it at once with its lock
+/// held, stood the game still for minutes at the waking and kept some 700 MB of
+/// frames an hour asleep (Live petition 7863: two windows at once).
+const WALL_BEHIND_MAX: u64 = 48_000;
+
 impl Shared {
     fn new(disc: Box<dyn Disc>) -> Self {
         Shared { drv: Driver::new(disc), status: [0; 128], pcm: Vec::new(), handed: None, called: None, wall: None, ran_on: 0, wind: Default::default() }
@@ -208,6 +215,20 @@ impl Shared {
         if self.wall.is_none() {
             self.wall = Some((now, self.drv.now));
         }
+    }
+
+    /// The frames the wall clock asks for at `now`, none without one. Past
+    /// `WALL_BEHIND_MAX` the time was not the game's: the clock goes on from
+    /// here.
+    fn wall_due(&mut self, now: Instant) -> Option<u64> {
+        let (at, from) = self.wall?;
+        let due = from + (now.saturating_duration_since(at).as_secs_f64() * 48000.0) as u64;
+        let n = due.saturating_sub(self.drv.now);
+        if n > WALL_BEHIND_MAX {
+            self.wall = Some((now, self.drv.now));
+            return Some(0);
+        }
+        Some(n)
     }
 
     /// The driver mixed up to the output's present: what the device was last
@@ -280,9 +301,7 @@ fn wall_clock(s: Arc<Mutex<Shared>>) {
                 return;
             }
             let mut g = s.lock().unwrap();
-            let Some((at, from)) = g.wall else { continue };
-            let due = from + (at.elapsed().as_secs_f64() * 48000.0) as u64;
-            let n = due.saturating_sub(g.drv.now);
+            let Some(n) = g.wall_due(Instant::now()) else { continue };
             g.pump(n);
             if let Some(w) = wav.as_mut() {
                 w.write(&g.pcm);
@@ -1536,5 +1555,23 @@ mod tests {
             n - 480
         );
         assert!(a.shared.lock().unwrap().pcm.is_empty(), "dropped, not kept");
+    }
+
+    /// A PC that slept on the wall clock (Live petition 7863): the hours
+    /// asleep are left out, not mixed at the waking, and the clock goes on
+    /// from there. The control: a second late is caught up whole.
+    #[test]
+    fn the_hours_a_pc_slept_are_not_mixed_at_its_waking() {
+        let a = Audio::offline(Box::new(snd::NoDisc));
+        a.render(480);
+        let mut g = a.shared.lock().unwrap();
+        let from = Instant::now();
+        assert_eq!(g.wall_due(from), None, "no wall clock, nothing due");
+        g.wall_from(from);
+        assert_eq!(g.wall_due(from + Duration::from_secs(1)), Some(48_000), "a second late: all of it");
+        let woke = from + Duration::from_secs(8 * 3600);
+        assert_eq!(g.wall_due(woke), Some(0), "eight hours asleep: none of them");
+        assert_eq!(g.wall_due(woke + Duration::from_millis(10)), Some(480), "and on from the waking");
+        assert_eq!(g.drv.now, 480, "asked, not mixed");
     }
 }

@@ -289,7 +289,7 @@ impl Fans {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if matches!(blend, 1 | 2) { "fs_added" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (the models' pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(blend), write_mask: wgpu::ColorWrites::COLOR })],
@@ -420,7 +420,7 @@ impl Renderer {
             point: view.point.map_or([0.0; 4], |(p, r, _)| (p - view.eye).extend(r).to_array()),
             point_color: view.point.map_or([0.0; 4], |(_, _, c)| c.extend(1.0).to_array()),
         };
-        queue.write_buffer(&f.frame_buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &f.frame_buf, 0, bytemuck::bytes_of(&u));
         // The PS2 runs (`fog16`) where the target can be copied: the runs
         // before the first drawn as they are, then the PS2 runs' sums and
         // the GS's steps over them, then the other runs after it. Elsewhere

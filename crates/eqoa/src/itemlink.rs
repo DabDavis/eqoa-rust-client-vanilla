@@ -26,6 +26,11 @@
 //!   the oldest; each its item's icon, name and its lines (`infotext`'s
 //!   `link_item`), and its own X; Escape or △ (the game's Exit) close the
 //!   newest.
+//! - While a creature talks or asks (`Links::talk`, Live petition 7677: a
+//!   quest's choice writes its rewards' links in the chat just before it
+//!   asks): the links in the chat box open there too, over the conversation's
+//!   window and at the picture's edges beside it, the first at the right, the
+//!   second at the left, so the answers stay in sight.
 
 use net::dump::NetItem;
 use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
@@ -48,6 +53,12 @@ const W: i32 = 220;
 const BAND: [i32; 2] = [134, 470];
 const TOP: i32 = 52;
 const GAP: i32 = 4;
+
+/// The windows' frames (`pcwindows`) in play, and while a creature talks:
+/// each its own, so one moved there stays where it was put in either.
+const FRAME: i32 = 1001;
+pub const TALK_RIGHT: i32 = FRAME + WINDOWS as i32;
+pub const TALK_LEFT: i32 = TALK_RIGHT + 1;
 
 /// The windows' foot at most: over the chat box's top (y 321 with its five
 /// rows), where they cut their text.
@@ -99,6 +110,18 @@ impl Wnd {
         inside(self.rect, p) || inside(self.panel, p)
     }
 
+    /// The first row shown, the rows in all and the rows a page shows.
+    #[cfg(test)]
+    pub(crate) fn page_of(&self) -> (i32, i32, i32) {
+        (self.top, self.lines, self.rows)
+    }
+
+    /// As if drawn with a text of `lines` rows, `rows` of them shown.
+    #[cfg(test)]
+    pub(crate) fn set_lines(&mut self, lines: i32, rows: i32) {
+        (self.lines, self.rows) = (lines, rows);
+    }
+
     /// □: a page further down, back to the top from the end. Whether there
     /// is more than a page.
     fn page(&mut self) -> bool {
@@ -124,6 +147,9 @@ pub struct Links {
     pub windows: Vec<Wnd>,
     known: std::collections::VecDeque<(u32, Option<NetItem>)>,
     frames: [crate::pcwindows::Windows; WINDOWS],
+    /// A creature's words or its question are up: the windows keep to the
+    /// picture's edges beside them (`Play::run_links` says so each frame).
+    pub talk: bool,
 }
 
 impl Links {
@@ -163,19 +189,25 @@ impl Links {
         }
     }
 
-    /// □ (the game's Inspect key, while the chat box's history is held): the
-    /// newest window's description a page on, from the top again after its
-    /// end (petition 2961). False with none, or none longer than its window.
+    /// □ (the game's Inspect key): the newest window whose description goes on
+    /// past it, a page on, from the top again after its end (petition 2961).
+    /// False with none, or none longer than its window.
     pub fn page_newest(&mut self) -> bool {
-        self.windows.last_mut().is_some_and(Wnd::page)
+        self.windows.iter_mut().rev().any(Wnd::page)
+    }
+
+    /// Whether a window's description goes on past it: its foot is
+    /// "□ Page 1/2", and □ is its (`page_newest`).
+    pub fn paged(&self) -> bool {
+        self.windows.iter().any(|w| w.lines > w.rows)
     }
 
     /// The wheel's `lines` (up positive) over the window at frame point `p`,
     /// or a finger's drag over it: its description a page a notch (`pages`).
     /// Whether one was there.
     pub fn wheel(&mut self, p: [f32; 2], lines: f32) -> bool {
-        let frames = &self.frames;
-        let Some(w) = self.windows.iter_mut().rev().find(|w| if frames[w.slot].frame_body().is_some() { frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) }) else { return false };
+        let (frames, talk) = (&self.frames, self.talk);
+        let Some(w) = self.windows.iter_mut().rev().find(|w| if frames[w.slot].frame_body().is_some() { frames[w.slot].covers(Self::key(w.slot, talk), p) } else { w.on(p) }) else { return false };
         w.wheel(lines);
         true
     }
@@ -186,9 +218,9 @@ impl Links {
     pub fn page_click(&mut self, p: [f32; 2]) -> bool {
         for w in self.windows.iter_mut().rev() {
             let local = if self.frames[w.slot].frame_body().is_some() {
-                let frame = &self.frames[w.slot];
-                if !frame.covers(Self::key(w.slot), p) { continue; }
-                frame.input(Some(Self::key(w.slot)), p)
+                let (frame, key) = (&self.frames[w.slot], Self::key(w.slot, self.talk));
+                if !frame.covers(key, p) { continue; }
+                frame.input(Some(key), p)
             } else if inside(w.rect, p) { Some(p) } else { continue };
             let Some(local) = local else { return false };
             let Some(top) = w.foot.click(local, w.top, w.lines, w.rows).filter(|_| w.lines > w.rows) else { return false };
@@ -215,7 +247,7 @@ impl Links {
 
     /// Whether frame point `p` is on a window (a click there is theirs).
     pub fn covers(&self, p: [f32; 2]) -> bool {
-        self.windows.iter().any(|w| if self.frames[w.slot].frame_body().is_some() { self.frames[w.slot].covers(Self::key(w.slot), p) } else { w.on(p) })
+        self.windows.iter().any(|w| if self.frames[w.slot].frame_body().is_some() { self.frames[w.slot].covers(Self::key(w.slot, self.talk), p) } else { w.on(p) })
     }
 
     /// A click at frame point `p`: on a window's X it closes (true); anywhere
@@ -224,7 +256,7 @@ impl Links {
         let hit = self.windows.iter().enumerate().rev().find_map(|(i, w)| {
             if self.frames[w.slot].frame_body().is_some() {
                 let frame = &self.frames[w.slot];
-                if !frame.covers(Self::key(w.slot), p) { return None; }
+                if !frame.covers(Self::key(w.slot, self.talk), p) { return None; }
                 let [x0, y0, x1, y1] = w.pc_x;
                 Some((i, p[0] >= x0 && p[0] < x1 && p[1] >= y0 && p[1] < y1))
             } else if w.on(p) { Some((i, inside(w.x_hit, p))) } else { None }
@@ -239,19 +271,23 @@ impl Links {
         }
     }
 
-    fn key(slot: usize) -> i32 { 1001 + slot as i32 }
+    /// The frame's key of window `slot` (`talk`: as `Links::talk`).
+    fn key(slot: usize, talk: bool) -> i32 {
+        (if talk { TALK_RIGHT } else { FRAME }) + slot as i32
+    }
 
     /// Topmost visible comparison owns its frame and prevents click-through.
     pub fn press(&mut self, p: [f32; 2]) -> bool {
         for w in self.windows.iter().rev() {
             let frame = &mut self.frames[w.slot];
-            if frame.covers(Self::key(w.slot), p) { return frame.press(Some(Self::key(w.slot)), p); }
+            let key = Self::key(w.slot, self.talk);
+            if frame.covers(key, p) { return frame.press(Some(key), p); }
         }
         false
     }
 
     pub fn drag(&mut self, p: [f32; 2]) -> bool {
-        self.windows.iter().rev().any(|w| self.frames[w.slot].drag(Some(Self::key(w.slot)), p))
+        self.windows.iter().rev().any(|w| self.frames[w.slot].drag(Some(Self::key(w.slot, self.talk)), p))
     }
 
     pub fn release(&mut self) -> bool {
@@ -271,7 +307,7 @@ impl Links {
 
     #[cfg(test)]
     pub(crate) fn slot_covers(&self, slot: usize, p: [f32; 2]) -> bool {
-        self.frames[slot].covers(Self::key(slot), p)
+        self.frames[slot].covers(Self::key(slot, self.talk), p)
     }
 
     /// The windows' width and where each goes when `n` are open, the band
@@ -286,6 +322,14 @@ impl Links {
         (w, (0..n).map(|k| [x0 + k * (w + GAP), TOP]).collect())
     }
 
+    /// Window `slot`'s place while a creature talks (`side` as `places` has
+    /// it): the first at the picture's right edge, the second at its left, a
+    /// panel (`beside`, its width and gap) taking the edge.
+    fn place_beside(slot: usize, side: i32, beside: i32) -> [i32; 2] {
+        let side = side.max(0);
+        [if slot == 0 { 640 + side - GAP - W - beside } else { GAP - side }, TOP]
+    }
+
     /// The windows, each where `places` puts it (`side` as there): `describe` is
     /// an item's lines, told what fits on one of its rows (`fits`), `icon` its
     /// surface (`inventory::item_icon`). Each one's place and its X are noted
@@ -293,7 +337,12 @@ impl Links {
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, side: i32, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
         let mut comparisons: Vec<_> = self.windows.iter().map(|w| w.item.as_ref().and_then(compare)).collect();
         let panels: Vec<bool> = comparisons.iter().map(Option::is_some).collect();
-        let (ww, at_of, shown) = Self::places_compared(&panels, side);
+        let (ww, at_of, shown) = if self.talk {
+            let beside = |p: bool| if p { crate::compare::Inspection::WIDTH + crate::compare::Inspection::GAP } else { 0 };
+            (W, self.windows.iter().zip(&panels).map(|(w, &p)| Self::place_beside(w.slot, side, beside(p))).collect(), panels.clone())
+        } else {
+            Self::places_compared(&panels, side)
+        };
         for (c, shown) in comparisons.iter_mut().zip(&shown) {
             if !shown {
                 *c = None;
@@ -343,7 +392,7 @@ impl Links {
     /// A pair shares one source layout so opening the second comparison
     /// cannot move the first. With no edits keep the native Controller band.
     pub fn use_frames(&mut self) -> bool {
-        self.windows.iter().any(|w| self.frames[w.slot].enabled(Self::key(w.slot)))
+        self.windows.iter().any(|w| self.frames[w.slot].enabled(Self::key(w.slot, self.talk)))
     }
 
     pub fn draw_framed(&mut self, vui: &Vui, r: &mut crate::ui::UiRaster, describe: &dyn Fn(&NetItem, &dyn Fn(&str) -> bool) -> String, icon: &dyn Fn(&NetItem) -> i32, compare: &crate::compare::InspectCompare<'_>) {
@@ -352,12 +401,13 @@ impl Links {
         // The fixed band extension gives both sources their full width.
         let padding = (2 * W + GAP - (BAND[1] - BAND[0]) + 1) / 2;
         let (ww, at_of) = Self::places(WINDOWS, padding);
+        let talk = self.talk;
         for w in &mut self.windows {
             let at = at_of[w.slot];
             let comparison = w.item.as_ref().and_then(compare);
             let layer = crate::pcwindows::begin(r);
             Self::draw_one(w, vui, r, ww, at, describe, icon, false, comparison.as_ref().map(|c| (c, crate::compare::Inspection::WIDTH)));
-            self.frames[w.slot].show(r, layer, Some((Self::key(w.slot), "Item Inspection")));
+            self.frames[w.slot].show(r, layer, Some((Self::key(w.slot, talk), "Item Inspection")));
             if let Some([_, top, right, _]) = self.frames[w.slot].frame_body() {
                 w.pc_x = [right - 21.0, top, right, top + 20.0];
                 vui.draw_string_ex(r, &wide("x"), (right - 14.0) as i32, (top + 2.0) as i32, [1.0; 4], true);
@@ -509,6 +559,30 @@ mod tests {
         l.record(3, None);
         assert!(l.windows[0].gone, "the server holds no such link");
         assert!(l.close_newest() && l.close_newest() && !l.close_newest());
+    }
+
+    /// While a creature talks the windows keep to the picture's edges, the
+    /// first at the right, the second at the left, each where it is whether
+    /// the other is open or not, and clear of the middle where the answers
+    /// are. The control: in play both are in the band at the top middle.
+    #[test]
+    fn beside_a_conversation_at_the_edges() {
+        let (v, mut r) = (vui(), NullRaster);
+        let mut l = Links::default();
+        l.open(7, "Sword");
+        l.open(8, "Shield");
+        let draw = |l: &mut Links, r: &mut NullRaster| {
+            l.draw(&v, r, 106, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
+            l.windows.iter().map(|w| [w.rect[0], w.rect[2]]).collect::<Vec<_>>()
+        };
+        let play = draw(&mut l, &mut r);
+        assert!(play[0][0] > 60 && play[1][1] < 580, "the control: {play:?}");
+        l.talk = true;
+        // the conversation's window is x 70 to 570, its answers from 120
+        assert_eq!(draw(&mut l, &mut r), [[640 + 106 - GAP - W, 640 + 106 - GAP], [GAP - 106, GAP - 106 + W]]);
+        assert!(640 + 106 - GAP - W > 520 && GAP - 106 + W <= 120, "the answers in sight");
+        l.windows.remove(0);
+        assert_eq!(draw(&mut l, &mut r), [[GAP - 106, GAP - 106 + W]], "the left one stays");
     }
 
     #[test]

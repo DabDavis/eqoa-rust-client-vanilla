@@ -81,13 +81,13 @@ fn cube(c: Vec3, h: f32, l: esf::Layer) -> esf::Model {
 }
 
 /// Looking straight down from HALF over `origin`, +x to the right; the sun
-/// red alone, its light along `sun_dir`; ambient 0.1; Dynamic Lighting's
-/// lights (none) on.
+/// white, its light along `sun_dir`; ambient 0.1; Dynamic Lighting's lights
+/// (none) on.
 fn view(origin: Vec3, sun_dir: Vec3) -> View {
     let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
     let eye = origin + Vec3::new(0.0, HALF, 0.0);
     let v = glam::camera::rh::view::look_at_mat4(eye, origin, Vec3::new(0.0, 0.0, -1.0));
-    View { eye, sun: Vec3::X, sun_dir: sun_dir.normalize(), ambient: Vec3::splat(0.1), clear: Vec3::ZERO, lights: Some(Lights::default()), ..View::daylight(proj * v) }
+    View { eye, sun: Vec3::ONE, sun_dir: sun_dir.normalize(), ambient: Vec3::splat(0.1), clear: Vec3::ZERO, lights: Some(Lights::default()), ..View::daylight(proj * v) }
 }
 
 const SUN45: Vec3 = Vec3::new(1.0, -1.0, 0.0);
@@ -174,6 +174,37 @@ fn a_box_shadows_the_floor_beside_it_and_nothing_else() {
         }
         assert!(worst <= 1, "at {origin}: the open floor off Dynamic Lighting's by {worst}");
     }
+}
+
+/// Over the snow the light a shadow leaves is a strong blue, which the lit snow
+/// never shows (Live petition 7858): a shadow there keeps the snow's hue, as dark
+/// as with the sun's light gone. The ground no shadow is on is Dynamic Lighting's
+/// to a level.
+#[test]
+fn a_shadow_keeps_the_hue_of_the_ground_round_it() {
+    let Some(g) = gpu() else { return };
+    let none = |_: i32| None;
+    let ambient = Vec3::new(0.3, 0.35, 0.8);
+    let frame = |sun: bool| {
+        let mut r = renderer(&g, sun);
+        let f = r.upload(&g.device, &g.queue, &floor(HALF, 1.0), &[at(Vec3::ZERO, Mat4::IDENTITY)], &none);
+        let b = r.upload(&g.device, &g.queue, &cube(Vec3::new(0.0, 3.0, 0.0), 1.0, layer(0, 0)), &[at(Vec3::ZERO, Mat4::IDENTITY)], &none);
+        let v = View { ambient, sun: Vec3::new(0.8, 0.8, 0.15), ..view(Vec3::ZERO, SUN45) };
+        shot(&g, &mut r, &v, &[Draw::Model(&f), Draw::Model(&b)])
+    };
+    let rgb = |px: &[u8], (x, z): (f32, f32)| {
+        let (x, y) = pixel(x, z);
+        let k = ((y * SIZE + x) * 4) as usize;
+        Vec3::new(px[k] as f32, px[k + 1] as f32, px[k + 2] as f32) / 255.0
+    };
+    let luma = |c: Vec3| c.dot(Vec3::new(0.299, 0.587, 0.114));
+    let (on, off) = (frame(true), frame(false));
+    let (shade, open, bare) = (rgb(&on, SHADE), rgb(&on, OPEN), rgb(&off, OPEN));
+    assert!((open - bare).abs().max_element() <= 1.5 / 255.0, "the open ground is Dynamic Lighting's: {open} against {bare}");
+    assert!((luma(shade) - luma(ambient)).abs() <= 2.5 / 255.0, "as dark as the light that is left: {} against {}", luma(shade), luma(ambient));
+    // the light that is left is 2.67 times as blue as it is red, the lit ground's 1.05
+    let blue = |c: Vec3| c.z / c.x;
+    assert!(blue(open) < 1.1 && blue(shade) < 1.35, "its hue near the ground's: {shade}, blue {} times red, on {open}, {}", blue(shade), blue(open));
 }
 
 /// A box cleared of casting (`GpuModel::casts` false, as a Wisp's body and

@@ -18,7 +18,11 @@
     <string name="update_later">La actualización no se instaló: el juego la ofrecerá otra vez más tarde.</string>
     <string name="update_refused">EQOA no tiene permiso para instalar apps, así que la actualización no se instaló: el juego la ofrecerá otra vez más tarde.</string>
     <string name="no_confirm">El instalador de Android no mostró la pantalla de confirmación.</string>
-    <string name="update_failed">No se pudo instalar la actualización. El juego la ofrecerá otra vez más tarde; el APK más reciente también está en la página de versiones del proyecto.</string>
-    <string name="update_failed_why">No se pudo instalar la actualización (%1$s). El juego la ofrecerá otra vez más tarde; el APK más reciente también está en la página de versiones del proyecto.</string>
+    <string name="update_failed">Android no instaló la actualización.</string>
+    <string name="update_failed_why">Android no instaló la actualización:\n\n%1$s</string>
+    <string name="update_browser">También puedes descargar la app más reciente en tu navegador y abrirla allí. Se instala encima de esta, y se conservan tus ajustes, servidores y disco.</string>
+    <string name="auto_blocker">Si no la cancelaste tú, puede que la haya detenido el Bloqueador automático de tu teléfono. Desactívalo (Ajustes &gt; Seguridad y privacidad &gt; Bloqueador automático), pulsa de nuevo Instalar ahora y luego vuelve a activarlo.</string>
+    <string name="download">Descargar</string>
+    <string name="later">Más tarde</string>
     <string name="ok">Aceptar</string>
 </resources>

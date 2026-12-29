@@ -137,7 +137,8 @@ pub fn group_counts(raid: &[net::session::RaidMember]) -> Vec<(u8, usize)> {
 /// full one dimmed (petition 1687).
 ///
 /// Out of a raid, a plain group's leader (`party`) has Loot Rules too, first:
-/// Free for All and Need Before Greed (a GM's petition 1878; master
+/// Free for All and Need Before Greed (a GM's petition 1878; Loot Rules is
+/// in the Group menu itself as well, `startmenu::set_raid`; master
 /// looter stays a raid's), the group's rule as the server says it marked
 /// (`State::group_rule`), dimmed in its fight. Everyone has Add to Instance and
 /// Remove from Instance (petition 1879: the target; the server says who may),
@@ -442,10 +443,12 @@ impl Play {
             return;
         }
         let Some(s) = self.start.as_mut() else { return };
+        let held = s.menu.main.held(&s.menus);
         s.set_raid_groups(want.as_ref().map(|(main, loot, moves)| (&main[..], &loot[..], &moves[..])));
-        // the open menus' selections kept within their entries: the Raid menu's
-        // rows change with the raid's state while it may be up
-        s.menu.main.refit(&s.menus);
+        // the open menus' selections kept on their entries: the Raid menu's rows
+        // and the Group menu's Loot Rules change with the raid's state and the
+        // group's leader while they may be up
+        s.menu.main.refit_to(&s.menus, &held);
         self.raid.menu = Some(want);
     }
 

@@ -217,6 +217,15 @@ impl Cust {
         None
     }
 
+    /// A frame of the display's between two of the game's (`Select::between`).
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, st: &mut Stage, now: i64) {
+        if self.shown
+            && let Some(f) = self.figure.as_mut()
+        {
+            f.between(lib, g, st, now);
+        }
+    }
+
     /// `DrawRows`: the gem corners of the model's box and its foot, the
     /// rows' panel (a filled frame and two studded frames), the legend bar.
     fn draw_rows(&mut self, cx: &mut UiCx) {

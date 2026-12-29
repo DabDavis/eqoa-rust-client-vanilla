@@ -13,6 +13,12 @@
 //! (`render::ui::frame_from_ndc`), cut only to the window, so a number over a
 //! creature off the frame's sides is still drawn there.
 //!
+//! The game moves them once a frame of its own (`frames.rs`), 30 a second. A
+//! faster display draws them where they have got to since (`between`): as
+//! high, large and faded as that much later, and shaken part of the way to
+//! where the game's next frame throws them. A frame of the game's own is as
+//! the game draws it.
+//!
 //! Combat Text at Split Rows (Extended > Combat > Damage Numbers; jibrish,
 //! 2026-12-11: "2 rows of floating combat text ... outbound damage you do on
 //! the left row and inbound heals or damage on the right row side by side",
@@ -76,17 +82,29 @@ pub struct Shown {
     pub size: f32,
     pub defender: u32,
     pub from: Vec3,
+    /// how high it bounces
+    pub height: f32,
 }
+
+/// How far a number's digits are thrown while it shakes: each one's four
+/// corners, -1 to 1 across and down (`Draw`'s `rand()`s).
+type Jolt = Vec<[[f32; 2]; 4]>;
 
 /// A number laid out on a frame of the game's: its creature, where it
 /// floats from that creature's point (`rel`: slot 4's offset and the
-/// bounce), where that was then (`at`, for a creature gone since), and its
-/// digits' quads about the point.
+/// bounce), where that was then (`at`, for a creature gone since), how high
+/// it bounces and what `Draw` is handed; and its digits thrown, this frame
+/// and the game's next.
 struct Laid {
     defender: u32,
     rel: Vec3,
     at: Vec3,
-    quads: Vec<Quad>,
+    height: f32,
+    amount: i32,
+    color: [f32; 4],
+    time: f32,
+    size: f32,
+    jolt: [Jolt; 2],
 }
 
 /// A number in a row (Split Rows): its row (0 left, what the player did; 1
@@ -173,22 +191,23 @@ pub struct Damage {
     last: Option<i64>,
     history: [f32; 8],
     /// The numbers `frame` laid out: each one's creature and where it floats
-    /// from it, and its digits' quads about that point (shaken, faded and
-    /// grown as `Draw` drew them).
+    /// from it, and its digits as `Draw` drew them.
     laid: Vec<Laid>,
     /// Split Rows' numbers, oldest first, and the last frame's delta.
     rows: Vec<Row>,
     dt: f32,
-    /// The rows' numbers laid out: each one's row, lift and digits' quads
-    /// about its point; the font they were laid out in.
-    laid_rows: Vec<(u8, f32, Vec<Quad>)>,
-    row_tex: Option<usize>,
+    /// Seconds since the game's last frame, at the frame being drawn
+    /// (`between`): 0 on one of the game's.
+    ahead: f32,
+    /// The font the numbers are drawn in, and the UI's white texel.
+    tex: Option<usize>,
+    white: Option<usize>,
 }
 
 impl Default for Damage {
     /// `Init`: all 32 numbers on the free list, in order.
     fn default() -> Self {
-        Damage { slot: [0; 2], numbers: [Number::default(); 32], active: Vec::new(), free: (0..32).collect(), rand: Rand(1), last: None, history: [0.0; 8], laid: Vec::new(), rows: Vec::new(), dt: 0.0, laid_rows: Vec::new(), row_tex: None }
+        Damage { slot: [0; 2], numbers: [Number::default(); 32], active: Vec::new(), free: (0..32).collect(), rand: Rand(1), last: None, history: [0.0; 8], laid: Vec::new(), rows: Vec::new(), dt: 0.0, ahead: 0.0, tex: None, white: None }
     }
 }
 
@@ -230,24 +249,6 @@ impl Damage {
         self.rows.push(Row { amount, side: side.min(1), time: 0.0, lift: 0.0, rgb, size });
     }
 
-    /// The rows moved on by `dt`: each number older, gone past its life or
-    /// its row's top; each rising, and pushed up to clear the newer one
-    /// under it.
-    fn step_rows(&mut self, dt: f32) {
-        for r in &mut self.rows {
-            r.time += dt / ROW_LIFE;
-        }
-        for side in 0..2u8 {
-            let mut floor: Option<f32> = None;
-            for r in self.rows.iter_mut().rev().filter(|r| r.side == side) {
-                r.lift = (r.time * ROW_RISE).max(floor.unwrap_or(f32::MIN));
-                // the next one up clears this one's digits
-                floor = Some(r.lift + 24.0 * 1.15 * r.size + 2.0);
-            }
-        }
-        self.rows.retain(|r| r.time <= 1.0 && r.lift <= ROW_TOP);
-    }
-
     /// How many numbers are up.
     #[cfg(test)]
     fn len(&self) -> usize {
@@ -269,7 +270,6 @@ impl Damage {
     /// on its first frame; moved on and bounced. `find` is `FindEntity` over
     /// the 24 slots, answering for an entity with an actor.
     pub fn step(&mut self, now_ms: i64, find: impl Fn(u32) -> Option<Target>) -> Vec<Shown> {
-        const BOUNCE: [f32; 3] = [0.8, 1.0, 1.25];
         let vision = crate::accessibility::current();
         let dt = self.delta(now_ms);
         self.dt = dt;
@@ -288,7 +288,8 @@ impl Damage {
             }
             n.time += dt * 1.1;
             let mut at = Vec3::from(e.pos) + Vec3::from(n.offset);
-            at.y += (n.time * 3.1415 * 0.7).sin() * BOUNCE[n.slot as usize];
+            let height = BOUNCE[n.slot as usize];
+            at.y += bounce(n.time, height);
             let color = if let Some(color) = vision.combat(n.amount, n.z != 0) {
                 color
             } else if let Some([r, g, b]) = n.rgb {
@@ -300,7 +301,7 @@ impl Damage {
             } else {
                 [1.0, 1.0, 1.0, 1.0]
             };
-            out.push(Shown { at, amount: n.amount, color, time: n.time, size: n.size, defender: n.defender, from: Vec3::from(e.pos) });
+            out.push(Shown { at, amount: n.amount, color, time: n.time, size: n.size, defender: n.defender, from: Vec3::from(e.pos), height });
             k += 1;
         }
         out
@@ -328,30 +329,51 @@ impl Damage {
     /// is `place`'s, every frame drawn, so a number keeps to its creature
     /// while the view and the creature move between the game's frames.
     pub fn frame(&mut self, tex: Option<usize>, white: Option<usize>, now_ms: i64, view_proj: Mat4, find: impl Fn(u32) -> Option<Target>) {
-        let vision = crate::accessibility::current();
         let shown = self.step(now_ms, find);
         self.laid.clear();
-        self.step_rows(self.dt);
-        self.laid_rows.clear();
-        self.row_tex = tex;
-        let Some(tex) = tex else { return };
-        for k in 0..self.rows.len() {
-            let r = self.rows[k];
-            let mut quads = Vec::new();
-            let color = vision.combat(r.amount, r.side != 0).unwrap_or_else(|| row_color(&r));
-            draw_row(&mut quads, tex, r.amount, color, r.time, r.size);
-            decorate(&mut quads, white, r.amount, &vision);
-            self.laid_rows.push((r.side, r.lift, quads));
+        step_rows(&mut self.rows, self.dt);
+        (self.tex, self.white, self.ahead) = (tex, white, 0.0);
+        if tex.is_none() {
+            return;
         }
         for s in shown {
             if !in_frustum(view_proj * s.at.extend(1.0)) {
                 continue;
             }
-            let mut quads = Vec::new();
-            self.draw(&mut quads, tex, [0.0, 0.0], s.amount, s.color, s.time, s.size);
-            decorate(&mut quads, white, s.amount, &vision);
-            self.laid.push(Laid { defender: s.defender, rel: s.at - s.from, at: s.at, quads });
+            let jolt = [roll(&mut self.rand, s.amount), Vec::new()];
+            self.laid.push(Laid { defender: s.defender, rel: s.at - s.from, at: s.at, height: s.height, amount: s.amount, color: s.color, time: s.time, size: s.size, jolt });
         }
+        // the next frame's, looked at early: what its `rand()`s will be
+        // unless a number comes or goes
+        let mut next = self.rand.clone();
+        for l in &mut self.laid {
+            l.jolt[1] = roll(&mut next, l.amount);
+        }
+    }
+
+    /// The frame drawn next is at `now_ms`, the game's last having been
+    /// `frame`'s: the numbers are drawn as they are by then, no further on
+    /// than the game's next will have them.
+    pub fn between(&mut self, now_ms: i64) {
+        self.ahead = self.last.map_or(0.0, |last| ((now_ms - last) as f32 * 0.001).clamp(0.0, self.dt));
+    }
+
+    /// A number laid out, as it is at the frame drawn: how far it has risen
+    /// since, and its digits' quads about where it floats.
+    fn drawn(&self, l: &Laid) -> (Vec3, Vec<Quad>) {
+        let t = l.time + self.ahead * 1.1;
+        let risen = Vec3::Y * (bounce(t, l.height) - bounce(l.time, l.height));
+        let part = if self.dt > 0.0 { self.ahead / self.dt } else { 0.0 };
+        let jolt: Jolt = l.jolt[0]
+            .iter()
+            .zip(&l.jolt[1])
+            .map(|(now, next)| std::array::from_fn(|c| std::array::from_fn(|k| now[c][k] + (next[c][k] - now[c][k]) * part)))
+            .collect();
+        let vision = crate::accessibility::current();
+        let mut quads = Vec::new();
+        lay(&mut quads, self.tex.unwrap_or_default(), [0.0, 0.0], l.amount, l.color, t, l.size, &jolt);
+        decorate(&mut quads, self.white, l.amount, &vision);
+        (risen, quads)
     }
 
     /// The laid-out numbers through this frame's view, into the HUD's frame:
@@ -362,16 +384,13 @@ impl Damage {
     /// after it), else from where it was laid out.
     pub fn place(&self, view_proj: Mat4, size: (u32, u32), find: impl Fn(u32) -> Option<[f32; 3]>) -> Vec<Quad> {
         let mut out = Vec::new();
-        for l in &self.laid {
-            let at = find(l.defender).map_or(l.at, |p| Vec3::from(p) + l.rel);
-            let quads = &l.quads;
+        for (at, quads) in self.standing(find) {
             let h = view_proj * at.extend(1.0);
             if !in_frustum(h) {
                 continue;
             }
             let p = render::ui::frame_from_ndc(size, [h.x / h.w, h.y / h.w]);
-            for q in quads {
-                let mut q = *q;
+            for mut q in quads {
                 for v in &mut q.pos {
                     v[0] += p[0];
                     v[1] += p[1];
@@ -384,75 +403,137 @@ impl Damage {
     }
 
     /// The laid-out numbers and where each floats (`place`'s point), for a
-    /// picture of two eyes: their quads round it as `frame` left them.
-    pub fn standing(&self, find: impl Fn(u32) -> Option<[f32; 3]>) -> impl Iterator<Item = (Vec3, &[Quad])> {
-        self.laid.iter().map(move |l| (find(l.defender).map_or(l.at, |p| Vec3::from(p) + l.rel), &l.quads[..]))
+    /// picture of two eyes: their quads round it.
+    pub fn standing(&self, find: impl Fn(u32) -> Option<[f32; 3]>) -> impl Iterator<Item = (Vec3, Vec<Quad>)> {
+        self.laid.iter().map(move |l| {
+            let (risen, quads) = self.drawn(l);
+            (find(l.defender).map_or(l.at, |p| Vec3::from(p) + l.rel) + risen, quads)
+        })
     }
 
     /// A row as the HUD draws it (`hudlayout::Piece::HitRow`, `TakenRow`:
     /// moved where the player put it), in the frame where it stands unmoved,
-    /// beside the frame's middle: first its column, unseen (what the HUD
-    /// outlines, picks up and keeps on the screen, the same whether a number
-    /// is up or not), then its numbers. None before the font is in.
-    pub fn row_quads(&self, side: u8) -> Option<(Quad, Vec<Quad>)> {
-        let tex = self.row_tex?;
-        let x = 320.0 + if side == 0 { -ROW_DX } else { ROW_DX };
+    /// beside the frame's middle: its column, unseen (what the HUD outlines,
+    /// picks up and keeps on the screen, the same whether a number is up or
+    /// not). None before the font is in.
+    pub fn row_column(&self, side: u8) -> Option<Quad> {
+        let x = row_x(side);
         let [l, t, r, b] = [x - ROW_HALF_W, ROW_FOOT - ROW_TOP - 16.0, x + ROW_HALF_W, ROW_FOOT + 16.0];
-        let column = Quad { tex, blend: 3, pos: [[l, t], [r, t], [r, b], [l, b]], uv: glyph_uv(0), color: [0.0; 4], clip: None };
-        let mut numbers = Vec::new();
-        for (s, lift, quads) in &self.laid_rows {
-            if *s != side {
-                continue;
-            }
-            for q in quads {
-                let mut q = *q;
-                for v in &mut q.pos {
-                    v[0] += x;
-                    v[1] += ROW_FOOT - lift;
-                }
-                numbers.push(q);
-            }
-        }
-        Some((column, numbers))
+        Some(Quad { tex: self.tex?, blend: 3, pos: [[l, t], [r, t], [r, b], [l, b]], uv: glyph_uv(0), color: [0.0; 4], clip: None })
     }
 
-    /// `Draw`: the digits of |amount| from `pos` less half their width and
-    /// 13 up, each 12x24 scaled by 0.9 + 1.2 t and 10 apart, fading in over
-    /// 0.2 s and out from 0.5, each corner thrown up to 10 pixels while it
-    /// shakes (two `rand()`s a corner, drawn whether it shakes or not; the
-    /// y's first, as the oracle's compiler evaluates a call's arguments). All
-    /// of it, the shake too, is `size` times that about `pos` (`numsize`; 1,
-    /// the game's, to the bit).
+    /// And the row's numbers, as they are at the frame drawn.
+    pub fn row_numbers(&self, side: u8) -> Vec<Quad> {
+        let Some(tex) = self.tex else { return Vec::new() };
+        let vision = crate::accessibility::current();
+        let mut rows = self.rows.clone();
+        step_rows(&mut rows, self.ahead);
+        let mut out = Vec::new();
+        for r in rows.iter().filter(|r| r.side == side) {
+            let mut quads = Vec::new();
+            let color = vision.combat(r.amount, r.side != 0).unwrap_or_else(|| row_color(r));
+            draw_row(&mut quads, tex, r.amount, color, r.time, r.size);
+            decorate(&mut quads, self.white, r.amount, &vision);
+            for q in &mut quads {
+                for v in &mut q.pos {
+                    v[0] += row_x(side);
+                    v[1] += ROW_FOOT - r.lift;
+                }
+            }
+            out.append(&mut quads);
+        }
+        out
+    }
+
+    /// `Draw`: `lay` with the `rand()`s it draws.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn draw(&mut self, out: &mut Vec<Quad>, tex: usize, pos: [f32; 2], amount: i32, col: [f32; 4], t: f32, size: f32) {
-        let a = if t < 0.2 {
-            t / 0.2
-        } else if t > 0.5 {
-            1.0 - (t - 0.5) * 2.0
-        } else {
-            1.0
-        };
-        let vision = crate::accessibility::current();
-        let steady = vision.contrast || vision.cue(crate::accessibility::Cue::Signs);
-        let shake = if !steady && t < 0.6 { 1.0 - t / 0.6 } else { 0.0 };
-        let a = a.clamp(0.0, 1.0);
-        let text = amount.wrapping_abs().to_string();
-        let len = text.len() as f32;
-        let scale = (t * 1.2 + 0.9) * size;
-        let mut p = [pos[0] - (len * 10.0 * 0.5 * scale + scale), pos[1] - scale * 13.0];
-        let corners = [[0.0, 0.0], [scale * 12.0, 0.0], [scale * 12.0, scale * 24.0], [0.0, scale * 24.0]];
-        for c in text.bytes() {
-            let uv = glyph_uv(c as i32 - '0' as i32);
-            let mut q = [[0.0f32; 2]; 4];
-            for (v, c) in q.iter_mut().zip(corners) {
-                let y = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake * size;
-                let x = ((self.rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0) * 10.0 * shake * size;
-                *v = [p[0] + c[0] + x, p[1] + c[1] + y];
-            }
-            out.push(Quad { tex, blend: 3, pos: q, uv, color: [col[0], col[1], col[2], a], clip: None });
-            p[0] += scale * 10.0;
+        let jolt = roll(&mut self.rand, amount);
+        lay(out, tex, pos, amount, col, t, size, &jolt);
+    }
+}
+
+/// How high a number bounces, by its slot (`m_slot`).
+const BOUNCE: [f32; 3] = [0.8, 1.0, 1.25];
+
+/// How far up a number that bounces `height` is at `t` of its second.
+fn bounce(t: f32, height: f32) -> f32 {
+    (t * 3.1415 * 0.7).sin() * height
+}
+
+/// `Draw`'s `rand()`s for the digits of |amount|: two a corner, drawn whether
+/// it shakes or not; the y's first, as the oracle's compiler evaluates a
+/// call's arguments.
+fn roll(rand: &mut Rand, amount: i32) -> Jolt {
+    let mut one = || ((rand.rand() & 0xFF) - 128) as f32 * (1.0 / 128.0);
+    let digits = amount.wrapping_abs().to_string().len();
+    (0..digits)
+        .map(|_| {
+            std::array::from_fn(|_| {
+                let y = one();
+                [one(), y]
+            })
+        })
+        .collect()
+}
+
+/// `Draw`: the digits of |amount| from `pos` less half their width and
+/// 13 up, each 12x24 scaled by 0.9 + 1.2 t and 10 apart, fading in over
+/// 0.2 s and out from 0.5, each corner thrown up to 10 pixels while it
+/// shakes (`jolt`). All of it, the shake too, is `size` times that about
+/// `pos` (`numsize`; 1, the game's, to the bit).
+#[allow(clippy::too_many_arguments)]
+fn lay(out: &mut Vec<Quad>, tex: usize, pos: [f32; 2], amount: i32, col: [f32; 4], t: f32, size: f32, jolt: &Jolt) {
+    let a = if t < 0.2 {
+        t / 0.2
+    } else if t > 0.5 {
+        1.0 - (t - 0.5) * 2.0
+    } else {
+        1.0
+    };
+    let vision = crate::accessibility::current();
+    let steady = vision.contrast || vision.cue(crate::accessibility::Cue::Signs);
+    let shake = if !steady && t < 0.6 { 1.0 - t / 0.6 } else { 0.0 };
+    let a = a.clamp(0.0, 1.0);
+    let text = amount.wrapping_abs().to_string();
+    let len = text.len() as f32;
+    let scale = (t * 1.2 + 0.9) * size;
+    let mut p = [pos[0] - (len * 10.0 * 0.5 * scale + scale), pos[1] - scale * 13.0];
+    let corners = [[0.0, 0.0], [scale * 12.0, 0.0], [scale * 12.0, scale * 24.0], [0.0, scale * 24.0]];
+    for (c, thrown) in text.bytes().zip(jolt) {
+        let uv = glyph_uv(c as i32 - '0' as i32);
+        let mut q = [[0.0f32; 2]; 4];
+        for ((v, c), j) in q.iter_mut().zip(corners).zip(thrown) {
+            let [x, y] = j.map(|j| j * 10.0 * shake * size);
+            *v = [p[0] + c[0] + x, p[1] + c[1] + y];
+        }
+        out.push(Quad { tex, blend: 3, pos: q, uv, color: [col[0], col[1], col[2], a], clip: None });
+        p[0] += scale * 10.0;
+    }
+}
+
+/// The rows moved on by `dt`: each number older, gone past its life or
+/// its row's top; each rising, and pushed up to clear the newer one
+/// under it.
+fn step_rows(rows: &mut Vec<Row>, dt: f32) {
+    for r in rows.iter_mut() {
+        r.time += dt / ROW_LIFE;
+    }
+    for side in 0..2u8 {
+        let mut floor: Option<f32> = None;
+        for r in rows.iter_mut().rev().filter(|r| r.side == side) {
+            r.lift = (r.time * ROW_RISE).max(floor.unwrap_or(f32::MIN));
+            // the next one up clears this one's digits
+            floor = Some(r.lift + 24.0 * 1.15 * r.size + 2.0);
         }
     }
+    rows.retain(|r| r.time <= 1.0 && r.lift <= ROW_TOP);
+}
+
+/// The middle of the row of `side`, across the frame.
+fn row_x(side: u8) -> f32 {
+    320.0 + if side == 0 { -ROW_DX } else { ROW_DX }
 }
 
 /// The disc's damage texture only supplies digits. Use the UI's white texel
@@ -565,9 +646,9 @@ mod tests {
         d.add(7, -120, 0);
         d.add_row(120, 1, None, 1.0);
         d.frame(Some(1), Some(2), 33, Mat4::IDENTITY, target);
-        let hit = &d.laid[0].quads;
-        let heal = &d.laid_rows[0].2;
-        for q in [hit,heal] {
+        let (_, hit) = d.drawn(&d.laid[0]);
+        let heal = d.row_numbers(1);
+        for q in [&hit, &heal] {
             assert_eq!(q.iter().filter(|d| d.tex == 1).count(), 3);
             assert_eq!(q[0].color[..3], [0.0;3]);
             assert_eq!(q[0].tex, 2);
@@ -579,7 +660,7 @@ mod tests {
         c.vision.contrast = false;
         settings::set_client(c);
         d.frame(Some(1),Some(2),66,Mat4::IDENTITY,target);
-        assert_eq!((d.laid[0].quads.len(), d.laid_rows[0].2.len()), (3,3));
+        assert_eq!((d.drawn(&d.laid[0]).1.len(), d.row_numbers(1).len()), (3,3));
         settings::testing::reset(false);
     }
 
@@ -621,7 +702,8 @@ mod tests {
         // the classic list is untouched: none over a creature, nothing placed
         assert!(d.active.is_empty() && d.laid.is_empty());
         assert!(d.place(Mat4::IDENTITY, (640, 448), |_| None).is_empty());
-        let ((lcol, left), (rcol, right)) = (d.row_quads(0).unwrap(), d.row_quads(1).unwrap());
+        let (lcol, rcol) = (d.row_column(0).unwrap(), d.row_column(1).unwrap());
+        let (left, right) = (d.row_numbers(0), d.row_numbers(1));
         let quads: Vec<Quad> = left.iter().chain(&right).copied().collect();
         assert_eq!(quads.len(), 2 + 2 + 2 + 2, "four numbers of two digits");
         let mid = |q: &Quad| (q.pos[0][0] + q.pos[2][0]) * 0.5;
@@ -645,7 +727,7 @@ mod tests {
         // the column stays put while numbers come and go
         d.add_row(-5, 0, None, 1.0);
         d.frame(Some(1), None, 340, Mat4::IDENTITY, none);
-        assert_eq!(d.row_quads(0).unwrap().0.pos, lcol.pos);
+        assert_eq!(d.row_column(0).unwrap().pos, lcol.pos);
         // 40 at most, the oldest giving way
         for k in 0..50 {
             d.add_row(-(k + 1), (k % 2) as u8, None, 1.0);
@@ -656,7 +738,7 @@ mod tests {
         for k in 0..60 {
             d.frame(Some(1), None, 400 + k * 33, Mat4::IDENTITY, none);
         }
-        assert!(d.rows.is_empty() && d.row_quads(0).unwrap().1.is_empty() && d.row_quads(1).unwrap().1.is_empty());
+        assert!(d.rows.is_empty() && d.row_numbers(0).is_empty() && d.row_numbers(1).is_empty());
     }
 
     /// Combat Text's two choices and their `client.opt` keys.
@@ -828,7 +910,7 @@ mod tests {
         let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
         let vp = proj * view;
         let mut d = Damage::default();
-        let show = |z: f32, x: f32| Shown { at: Vec3::new(x, 0.0, z), amount: -5, color: [1.0; 4], time: 0.7, size: 1.0, defender: 0, from: Vec3::ZERO };
+        let show = |z: f32, x: f32| Shown { at: Vec3::new(x, 0.0, z), amount: -5, color: [1.0; 4], time: 0.7, size: 1.0, defender: 0, from: Vec3::ZERO, height: 0.0 };
         // ahead, behind, past the far plane, off to the side
         let q = d.quads(&[show(-10.0, 0.0), show(10.0, 0.0), show(-901.0, 0.0), show(-10.0, 50.0)], vp, (640, 480), 0);
         assert_eq!(q.len(), 1);
@@ -940,5 +1022,90 @@ mod tests {
         }
         d.frame(Some(7), None, 1066, vp, find);
         assert_ne!(left, look(&d), "the control: the next frame");
+    }
+
+    /// A display faster than the game's 30 a second draws the numbers on their
+    /// way (a player's report, 2026-12-28: they stepped at 30 a second at 170):
+    /// higher, larger, more faded in and shaken on, from one of the game's frames
+    /// to just where the next has them, both layouts. A frame of the game's own
+    /// is as it was; no display frame, however late, runs past the next.
+    #[test]
+    fn numbers_move_between_the_games_frames() {
+        let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
+        let vp = proj * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let find = |id: u32| (id == 3).then_some(Target { pos: [1.0, 0.0, -12.0], slot4: Some([1.0, 2.0, -12.0]) });
+        let mut d = Damage::default();
+        let mut now = 1000;
+        let mut frame = |d: &mut Damage| {
+            now += 40;
+            d.frame(Some(7), None, now, vp, find);
+            now
+        };
+        for _ in 0..9 {
+            frame(&mut d); // the delta's mean steady
+        }
+        d.add(3, -42, 0);
+        d.add_row(-42, 0, None, 1.0);
+        for _ in 0..2 {
+            frame(&mut d);
+        }
+        let look = |d: &Damage| {
+            let (over, row) = (d.place(vp, (640, 448), |id| find(id).map(|t| t.pos)), d.row_numbers(0));
+            [over, row].map(|q| {
+                assert_eq!(q.len(), 2, "two digits");
+                q.iter().map(|q| (q.pos, q.color[3])).collect::<Vec<_>>()
+            })
+        };
+        let near = |a: &[Vec<([[f32; 2]; 4], f32)>; 2], b: &[Vec<([[f32; 2]; 4], f32)>; 2]| {
+            a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a.1 - b.1).abs() < 1e-3 && a.0.as_flattened().iter().zip(b.0.as_flattened()).all(|(a, b)| (a - b).abs() < 2e-2))
+        };
+        for _ in 0..12 {
+            let at = d.last.unwrap();
+            let was = look(&d);
+            d.between(at);
+            assert_eq!(look(&d), was, "the game's own frame, as it is");
+            let mut on = vec![was.clone()];
+            for late in [10, 20, 30, 40] {
+                d.between(at + late);
+                on.push(look(&d));
+            }
+            assert!(on.windows(2).all(|w| w[0] != w[1]), "each on its way");
+            d.between(at + 90);
+            assert_eq!(&look(&d), on.last().unwrap(), "held at the next");
+            frame(&mut d);
+            let then = look(&d);
+            assert!(near(on.last().unwrap(), &then), "{:?} {then:?}", on.last());
+            assert!(!near(&was, &then), "the control: a frame moves them");
+            // half way is between the two, digit by digit
+            for ((a, m), b) in was.iter().flatten().zip(on[2].iter().flatten()).zip(then.iter().flatten()) {
+                for ((a, m), b) in a.0.as_flattened().iter().zip(m.0.as_flattened()).zip(b.0.as_flattened()) {
+                    assert!((m - (a + b) * 0.5).abs() < 0.35, "{a} {m} {b}");
+                }
+            }
+        }
+    }
+
+    /// The next frame's shake is the game's own, looked at early: with the
+    /// same numbers up it is what that frame then draws, and looking takes no
+    /// `rand()` of the game's.
+    #[test]
+    fn the_next_shake_is_the_games() {
+        let vp = Mat4::IDENTITY;
+        let find = |_: u32| Some(Target { pos: [0.0, 0.0, 0.2], slot4: None });
+        let (mut d, mut plain) = (Damage::default(), Damage::default());
+        for (id, n) in [(3, -42), (4, 118)] {
+            d.add(id, n, 0);
+            plain.add(id, n, 0);
+        }
+        d.frame(Some(7), None, 1000, vp, find);
+        plain.step(1000, find);
+        for n in [-42, 118] {
+            roll(&mut plain.rand, n);
+        }
+        assert_eq!(d.rand.0, plain.rand.0);
+        let next: Vec<Jolt> = d.laid.iter().map(|l| l.jolt[1].clone()).collect();
+        assert_eq!((next[0].len(), next[1].len()), (2, 3));
+        d.frame(Some(7), None, 1033, vp, find);
+        assert_eq!(d.laid.iter().map(|l| l.jolt[0].clone()).collect::<Vec<_>>(), next);
     }
 }

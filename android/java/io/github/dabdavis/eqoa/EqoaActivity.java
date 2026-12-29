@@ -741,6 +741,14 @@ public class EqoaActivity extends NativeActivity {
     private String installWaiting;
     /** The player was sent to Android's setting for it; asked on the way back (onResume). */
     private boolean installAsked;
+    /**
+     * The installer session of the last Install now (install): an answer for
+     * another is the end of one an earlier Install now left open, which this
+     * one gave up, and says nothing of the update.
+     */
+    private volatile int installSession = -1;
+    /** The newest APK (.github/workflows/dev.yml), for a phone whose installer refuses the game's own. */
+    private static final String NEWEST_APK = "https://github.com/DabDavis/eqoa-rust-client-vanilla/releases/download/dev/eqoa-vanilla-android.apk";
 
     /**
      * Install now (android::install_update): the APK at `path` to Android's
@@ -798,7 +806,7 @@ public class EqoaActivity extends NativeActivity {
             install(path);
         } else {
             nativeInstall(INSTALL_DENIED, null);
-            toast(getString(R.string.update_refused));
+            notInstalled(getString(R.string.update_refused));
         }
     }
 
@@ -812,6 +820,7 @@ public class EqoaActivity extends NativeActivity {
             try {
                 PackageInstaller pi = getPackageManager().getPackageInstaller();
                 // a session an earlier Install now left open (its screen left with Back)
+                installSession = -1;
                 for (PackageInstaller.SessionInfo old : pi.getMySessions()) {
                     try {
                         pi.abandonSession(old.getSessionId());
@@ -824,6 +833,7 @@ public class EqoaActivity extends NativeActivity {
                 File apk = new File(path);
                 params.setSize(apk.length());
                 int id = pi.createSession(params);
+                installSession = id;
                 try (PackageInstaller.Session session = pi.openSession(id)) {
                     try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                         byte[] buf = new byte[256 * 1024];
@@ -849,7 +859,11 @@ public class EqoaActivity extends NativeActivity {
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
+                if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, installSession) != installSession) {
+                    return; // an earlier Install now's
+                }
                 int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                String why = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
                 switch (status) {
                     case PackageInstaller.STATUS_PENDING_USER_ACTION: {
                         // Android's own screen: Update, or Cancel
@@ -872,11 +886,18 @@ public class EqoaActivity extends NativeActivity {
                         nativeInstall(INSTALL_DONE, null);
                         break;
                     case PackageInstaller.STATUS_FAILURE_ABORTED:
-                        nativeInstall(INSTALL_CANCELLED, null);
-                        toast(getString(R.string.update_later));
+                        // the player's Cancel or Back; or Android's own check of
+                        // the APK stopping it (Play Protect), which used to be
+                        // told as if they had cancelled it
+                        if (why == null || why.contains("User rejected")) {
+                            nativeInstall(INSTALL_CANCELLED, null);
+                            notInstalled(getString(R.string.update_later));
+                        } else {
+                            installFailed(why);
+                        }
                         break;
                     default:
-                        installFailed(i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+                        installFailed(why);
                         break;
                 }
             }
@@ -890,12 +911,41 @@ public class EqoaActivity extends NativeActivity {
         }
     }
 
-    private void installFailed(String why) {
-        nativeInstall(INSTALL_FAILED, why);
+    /**
+     * What else can stop an update on a Samsung: its Auto Blocker, on from the
+     * start, takes no app from outside the stores, and the installer then
+     * answers as if the player had cancelled (Live 7590). Null on another's.
+     */
+    private String autoBlocker() {
+        return "samsung".equalsIgnoreCase(Build.MANUFACTURER)
+                ? getString(R.string.auto_blocker)
+                : null;
+    }
+
+    /** The update is not installed, by the player's word or, on a Samsung, perhaps not. */
+    private void notInstalled(String what) {
+        String blocker = autoBlocker();
+        if (blocker == null) {
+            toast(what);
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
-                .setMessage(why != null ? getString(R.string.update_failed_why, why) : getString(R.string.update_failed))
+                .setMessage(what + "\n\n" + blocker)
                 .setPositiveButton(R.string.ok, null)
+                .show();
+    }
+
+    /** Android refused the update: told with its own words, and the way round it, the APK by the browser. */
+    private void installFailed(String why) {
+        nativeInstall(INSTALL_FAILED, why);
+        String blocker = autoBlocker();
+        new AlertDialog.Builder(this)
+                .setTitle(TITLE)
+                .setMessage((why != null ? getString(R.string.update_failed_why, why) : getString(R.string.update_failed)) + (blocker != null ? "\n\n" + blocker : "")
+                        + "\n\n" + getString(R.string.update_browser))
+                .setPositiveButton(R.string.download, (d, w) -> openLink(NEWEST_APK))
+                .setNegativeButton(R.string.later, null)
                 .show();
     }
 

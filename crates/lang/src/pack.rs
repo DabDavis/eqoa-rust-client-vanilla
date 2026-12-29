@@ -533,6 +533,10 @@ impl Edge {
     }
 }
 
+/// The client's strings whose English was changed while the packs' words for them
+/// stay right: the new, the old.
+const RENAMED: &[(&str, &str)] = &[("Find a Guild", "Guild List")];
+
 impl Pack {
     /// A pack's text read (`entries`). Of two of a kind the last counts.
     pub fn parse(text: &str) -> Pack {
@@ -623,9 +627,11 @@ impl Pack {
         self.game.get(key(&holed(s, player)?)).map(|t| t.replace("{}", player))
     }
 
-    /// The entry whose English is `s`, whole.
+    /// The entry whose English is `s`, whole; for a string that was renamed
+    /// (`RENAMED`), that of its old English until the packs have the new one.
     pub fn exact(&self, s: &str) -> Option<&str> {
-        self.exact.get(s).map(String::as_str)
+        let old = |s| RENAMED.iter().find(|r| r.0 == s).and_then(|r| self.exact.get(r.1));
+        self.exact.get(s).or_else(|| old(s)).map(String::as_str)
     }
 
     /// The `{}` entry whose English is `en`, its holes yet to fill.

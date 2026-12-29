@@ -1,5 +1,6 @@
 //! A frame's creatures posed on threads kept for it: each one's
-//! `VIHSprite::Process` and centre transform (`calc_trans_about_center`).
+//! `VIHSprite::Process`, skin palette (`SetBlendMatrices`) and centre
+//! transform (`calc_trans_about_center`).
 //!
 //! A pose reads only its own skeleton and its own clips and writes only its
 //! own skeleton, and `F` keeps no state of its own (the EE's rounding and its
@@ -20,11 +21,13 @@ use crate::geom::Matrix44;
 use crate::hsprite::{AnimScene, HSprite};
 
 /// One sprite's pose at `level` (`None`: not posed this frame, its last pose
-/// stands) and its centre transform under `actor`, as `Play::frame` did them in
-/// turn.
+/// stands), the palette its skin is drawn by, from the nodes just posed (made
+/// again by a caller that moves them after), and its centre transform under
+/// `actor`.
 pub fn pose_one<M: Model>(h: &mut HSprite<M>, sc: &AnimScene<M>, level: Option<i32>, actor: &Matrix44<M>) -> Matrix44<M> {
     if let Some(level) = level {
         h.process(level, sc);
+        h.set_blend_matrices();
     }
     h.calc_trans_about_center(actor, sc)
 }
@@ -321,6 +324,40 @@ mod tests {
         assert!(one.windows(2).all(|w| w[0] != w[1]), "the poses move from frame to frame");
         for threads in [2, 3, 4, 8] {
             assert_eq!(run(threads, 12, None), one, "{threads} threads");
+        }
+    }
+
+    /// A posed sprite with a skin comes back with the palette its nodes make
+    /// (`set_blend_matrices` after the pose, as the frame did it); one not
+    /// posed keeps the palette it had.
+    #[test]
+    fn a_posed_sprite_brings_its_palette() {
+        for threads in [1, 4] {
+            let mut pool = Pool::<Ee>::new(threads);
+            let (mut hs, mut scs) = crowd(6, 9);
+            for h in &mut hs {
+                h.attach_skin(0);
+                h.nodes.iter_mut().for_each(|n| n.inv_bind_world = Matrix44::identity());
+            }
+            let mut last: Vec<String> = hs.iter().map(|h| format!("{:?}", h.blend)).collect();
+            for t in 1..6i64 {
+                for (i, (h, sc)) in hs.iter_mut().zip(scs.iter_mut()).enumerate() {
+                    sc.time = t * 40;
+                    let _ = pool.lend(i, h, sc, (i % 2 == 0).then_some(-1), Matrix44::identity());
+                }
+                pool.take_back(|i, h, sc, _| (hs[i], scs[i]) = (h, sc));
+                for (i, h) in hs.iter_mut().enumerate() {
+                    let came = format!("{:?}", h.blend);
+                    if i % 2 == 0 {
+                        assert_ne!(came, last[i], "{threads} threads, sprite {i} at {t}: it moved");
+                        assert!(h.set_blend_matrices());
+                        assert_eq!(came, format!("{:?}", h.blend), "{threads} threads, sprite {i} at {t}");
+                    } else {
+                        assert_eq!(came, last[i], "{threads} threads, sprite {i} at {t}: not posed");
+                    }
+                    last[i] = came;
+                }
+            }
         }
     }
 

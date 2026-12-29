@@ -136,6 +136,49 @@ pub fn draw_scroll(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, f: [i32; 4]) {
     }
 }
 
+/// The corner piece's border, thinner than the minimap's own.
+pub const CORNER_EDGE: i32 = 3;
+
+/// A corner piece on the minimap's frame at its bottom left, `w` by `h`
+/// inside, in the HUD frame: flush with the outer edge of all the minimap
+/// draws (`drawn`), so most of it is on the border and little on the map.
+pub fn corner(w: i32, h: i32, scroll: bool) -> [i32; 4] {
+    let [x, _, _, y] = drawn(scroll);
+    [x, y - h - 2 * CORNER_EDGE, x + w + 2 * CORNER_EDGE, y]
+}
+
+/// Inside a corner piece's border.
+pub fn corner_inner(p: [i32; 4]) -> [i32; 4] {
+    let e = CORNER_EDGE;
+    [p[0] + e, p[1] + e, p[2] - e, p[3] - e]
+}
+
+/// A corner piece's border, in the parchment (or, `scroll` off, the window
+/// frame's edges) the minimap wears.
+pub fn draw_corner(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, p: [i32; 4], scroll: bool) {
+    let i = corner_inner(p);
+    let d = CORNER_EDGE;
+    let xs = [(p[0], d), (i[0], i[2] - i[0]), (i[2], d)];
+    let ys = [(p[1], d), (i[1], i[3] - i[1]), (i[3], d)];
+    let mut put = |entry: i32, flags: u32, (col, row): (usize, usize), from: [i32; 2], of: [i32; 2]| {
+        let e = vui.entry(entry);
+        r.stretch_blit(vui.entry_id(&e), flags, [xs[col].0, ys[row].0], [xs[col].1, ys[row].1], [e.uv0[0] + from[0], e.uv0[1] + from[1]], of, 3, 1.0);
+    };
+    if scroll {
+        let [cw, ch] = vui.entry(SCROLL_CELL).uv1;
+        let e = CELL_EDGE.min(cw / 2).min(ch / 2);
+        let (us, vs) = ([(0, e), (e, cw - 2 * e), (cw - e, e)], [(0, e), (e, ch - 2 * e), (ch - e, e)]);
+        for at in (0..9).filter(|&k| k != 4).map(|k| (k % 3, k / 3)) {
+            put(SCROLL_CELL, 0, at, [us[at.0].0, vs[at.1].0], [us[at.0].1, vs[at.1].1]);
+        }
+    } else {
+        let f = &vi::ui::frame_sets()[0];
+        for (part, at) in [(f.tl, (0, 0)), (f.top, (1, 0)), (f.tr, (2, 0)), (f.left, (0, 1)), (f.right, (2, 1)), (f.bl, (0, 2)), (f.bottom, (1, 2)), (f.br, (2, 2))] {
+            put(part.0, part.1, at, [0, 0], vui.entry(part.0).uv1);
+        }
+    }
+}
+
 /// World units a frame pixel at first: the pictures' 100 frame pixels across
 /// show 600 units, a couple of camps' worth round the player. The wheel's
 /// limits (`Map::mini_wheel`): 200 to 2,500 units across.

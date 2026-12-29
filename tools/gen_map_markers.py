@@ -37,8 +37,8 @@ Every camp's levels are its creatures' on the server (the database's npc_level):
 the lowest and highest of the names gen_camp_teles.py gives it (camps.go's
 campNotes, mapcamps.go's Creatures) within its reach (CREATURE_REACH of its
 anchor; a FAQ, census or hand-placed camp's own centre and reach; a camp the
-FAQ re-levelled, its kinds in the FAQ's box; a lone boss above them all left
-out), never the
+FAQ re-levelled, its kinds in the FAQ's box; a lone boss above them all and a
+lone weakling far under them left out), never the
 guide's own range (Live petition 5675: the guide's siloths 45-50, the Salt
 Mine's 39-41). Only a camp none of whose creatures stand there keeps the
 guide's (said). --check-db <another shard's eqoa.db> says every camp whose
@@ -66,9 +66,21 @@ import re
 import sqlite3
 import sys
 
+# How far under every other creature of a camp a single one stands to be no part of the camp's levels.
+LONE_GAP = 4
+# The name players know a camp by, by its key: QuestMasters' camp guide has the Undead Village as "Sunnyvale Village"
+# (Live petition 7910).
+KNOWN_AS = {"undeadvillage": "Sunnyvale (Undead Village)"}
+# Creatures of a camp its list on the server leaves out, for its levels.
+ALSO_THERE = {"undeadvillage": ["enraged villager", "village guard", "village pet", "raised pet", "undead banker", "undead shopkeeper",
+                                "Mari Hesper", "Jonathan Hesper", "Kieran Douglas", "Tristan Daren", "Jake Jenkins"]}
 # How far from a camp a rare creature counts as the camp's, in game units, by
 # world: Tunaria's fit comes within a few units, Odus's within a few hundred.
 RARE_REACH = {0: 700.0, 2: 1500.0}
+# A rare creature EQOA-Data's map marks near camps it never spawned at, and those
+# camps' keys: Quintashi spawned in his lair, at none of these three (Live
+# petitions 5738-5740, jibrish 2026-11-30).
+NOT_RARE = {"Quintashi": {"kerranabyssmalseasouth", "hamadryadsabyssmalsea", "kerranpriestsabyssmalsea"}}
 # The notable drops listed: the items of the camp's table at its levels
 # (within this many of its range), the highest first.
 DROPS = 4
@@ -187,6 +199,11 @@ def server_levels(rows, names, world, inside):
     top = max(mine, key=lambda r: r[4])
     if len(mine) >= 4 and sum(1 for r in mine if r[1] == top[1]) == 1 and all(r[4] < top[4] for r in mine if r is not top):
         mine = [r for r in mine if r is not top]
+    # nor is a lone weakling's: one spawn LONE_GAP or more levels under every other, with three or more others (the
+    # one raised villager of level 20 among Sunnyvale's 24-34, the one pirate of 14 among Klick's 31-34)
+    low = min(mine, key=lambda r: r[4])
+    if len(mine) >= 4 and all(r[4] >= low[4] + LONE_GAP for r in mine if r is not low):
+        mine = [r for r in mine if r is not low]
     lv = [r[4] for r in mine]
     return min(lv), max(lv), len(lv)
 
@@ -272,7 +289,7 @@ def main():
     others = []
     for key, c in map_camps(os.path.join(a.server, "internal", "handlers", "mapcamps.go")).items():
         lo, hi = level_range(c["levels"] if key in relevelled else (c["guide"] or c["levels"]))
-        others.append(dict(key=key, name=c["name"], label=c["zone"], world=c["world"], at=(c["x"], c["z"]), map=(c["mx"], c["my"]),
+        others.append(dict(key=key, name=KNOWN_AS.get(key, c["name"]), label=c["zone"], world=c["world"], at=(c["x"], c["z"]), map=(c["mx"], c["my"]),
                            lo=lo, hi=hi, note="", guide=False))
 
     # the map laid over the game by the camps themselves
@@ -311,7 +328,7 @@ def main():
     other = npc_rows(a.check_db) if a.check_db else None
     for c in camps:
         names, inside = reaches.get(c["key"], (None, None))
-        names = names or named.get(c["key"], [])
+        names = list(names or named.get(c["key"], [])) + ALSO_THERE.get(c["key"], [])
         if inside is None:
             inside = lambda c, x, z: math.hypot(x - c["at"][0], z - c["at"][1]) <= teles.CREATURE_REACH
         here = lambda x, z, c=c, inside=inside: inside(c, x, z)
@@ -343,7 +360,8 @@ def main():
         near = sorted(
             (math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]), r[0], r[1])
             for r in rares
-            if r[2] == c["world"] and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
+            if r[2] == c["world"] and c["key"] not in NOT_RARE.get(r[0], ())
+            and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
         )
         c["rare"] = [n + (" (raid)" if kind == "raid-mob" else "") for _, n, kind in near]
         # a rare creature's own drops, where EQOA-Data names it as their source

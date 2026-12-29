@@ -25,7 +25,6 @@ use crate::pointer::{Hits, key};
 use crate::pregame::Ctx;
 use crate::pregame::stage::Stage;
 use net::session::NewChar;
-use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Window};
 
 const TRIANGLE: i32 = 1;
@@ -330,7 +329,7 @@ impl ReviewPage {
             let framing = env.race_camera(tables::like(form.race)).map_or(super::DEFAULT_FRAMING, |c| c.review);
             let framing = super::body_framing(&cx.res.lib, framing, tables::chosen(form).0, tables::model_of(tables::like(form.race), form.sex));
             frame_camera(stage, framing);
-            stage.cam.orbit_right(F::<Ee>::new(0.3));
+            stage.orbit(0.3);
             stage.process(now);
             // the arena's particles: its braziers' flames
             stage.particles_frame(&cx.res.lib, now);

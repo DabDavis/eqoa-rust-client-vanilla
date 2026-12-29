@@ -311,6 +311,8 @@ struct FrameU {
     view_proj: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
     flags: [f32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
 }
 
 pub(crate) struct Billboards {
@@ -511,7 +513,7 @@ impl Billboards {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if blend == 4 { "fs_dims" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (render's model pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: state, write_mask: wgpu::ColorWrites::COLOR })],
@@ -807,12 +809,18 @@ impl Renderer {
             *kept = Some(Kept { verts, capacity, frames });
         }
         let Some(kept) = bb.slots[slot as usize].as_ref() else { return };
-        queue.write_buffer(&kept.verts, 0, bytes);
+        crate::pieces::write(queue, &kept.verts, 0, bytes);
+        // the world's particles behind a storm's fog (not the weather's own,
+        // `Late`, nor the sky's)
+        let (fog, fog_color) = match self.storm.get().filter(|_| rect.is_none() && !matches!(slot, Slot::Sky | Slot::Late)) {
+            Some((near, far, share, c)) => ([near, far, share, 0.0], c.extend(1.0).to_array()),
+            None => ([0.0, 1.0, 0.0, 0.0], [0.0; 4]),
+        };
         // an opaque run alpha-tests at 128 (the TEST of an unblended layer)
         for (i, opaque) in [true, false].into_iter().enumerate() {
             if draws.iter().any(|d| (d.0.0 == 0) == opaque) {
-                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
-                queue.write_buffer(&kept.frames[i].0, 0, bytemuck::bytes_of(&u));
+                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0], fog, fog_color };
+                crate::pieces::write(queue, &kept.frames[i].0, 0, bytemuck::bytes_of(&u));
             }
         }
         for (_, _, _, id, tex, _) in &draws {

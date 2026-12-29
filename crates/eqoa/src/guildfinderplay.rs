@@ -1,4 +1,4 @@
-//! The guild list in play (`guildfinder.rs`): Community > Guild > Guild List in
+//! The guild list in play (`guildfinder.rs`): Community > Guild > Find a Guild in
 //! the start menu while the server offers it (`Session::guild_list`), its asks
 //! and its window (mode [`MODE`], the client's own), with the list as the server
 //! last sent it. A child of `play`, for `Play`'s fields.
@@ -43,7 +43,7 @@ impl Play {
         self.guild_list.wnd.point(f)
     }
 
-    /// `DoAction`'s part: Community > Guild > Guild List asks the server for the
+    /// `DoAction`'s part: Community > Guild > Find a Guild asks the server for the
     /// list and opens the window, which waits for it. True when the message was
     /// its.
     pub(super) fn guild_list_action(&mut self, id: u32) -> bool {
@@ -74,7 +74,7 @@ impl Play {
         }
     }
 
-    /// The start menu's Community > Guild > Guild List, there while the server
+    /// The start menu's Community > Guild > Find a Guild, there while the server
     /// offers the list (`Session::guild_list`).
     pub(super) fn guild_list_menu(&mut self) {
         let on = self.session.guild_list;

@@ -344,6 +344,23 @@ impl SkinRef {
         SkinRef { hue: (v[1].atan2(v[0]) / std::f32::consts::TAU).rem_euclid(1.0), sat: sat / n as f32, light: ls[ls.len() / 2], chroma: cs[cs.len() / 2] }
     }
 
+    /// This skin as it is seen through a layer's colour (an erudite's and a
+    /// barbarian's limbs are drawn through one; white is the skin itself).
+    pub fn through(self, colour: [u8; 4]) -> SkinRef {
+        if colour[..3] == [255; 3] {
+            return self;
+        }
+        let k = [colour[0], colour[1], colour[2]].map(|v| v as f32 / 255.0);
+        let seen = rgb(self.hue, self.sat, self.light);
+        let (hue, sat, light) = hsl(std::array::from_fn(|i| seen[i] * k[i]));
+        SkinRef { hue, sat, light, chroma: self.chroma * (k[0] + k[1] + k[2]) / 3.0 }
+    }
+
+    /// Its numbers' bits, to know one from another by.
+    fn bits(&self) -> [u32; 4] {
+        [self.hue, self.sat, self.light, self.chroma].map(f32::to_bits)
+    }
+
     /// One colour's skin: the colour itself (an untextured layer's).
     fn of_colour(c: [f32; 3]) -> SkinRef {
         let (hue, sat, light) = hsl(c);
@@ -391,7 +408,17 @@ fn skin(c: [f32; 3], r: u32, from: &SkinRef) -> [f32; 3] {
     let nh = h + wc * turn(th + turn(h - from.hue) * 0.25 - h);
     let ns = s + wc * (ts + (s - from.sat) / 3.0 - s);
     let m = from.light.clamp(0.02, 0.98);
-    let curve = if l <= m { l * tl / m } else { tl + (l - m) * (1.0 - tl) / (1.0 - m) };
+    // past the skin's lightness at twice the shade's own slope (a sheen stands
+    // out more on dark skin), bending to white only near white: a straight line
+    // there drew a dark shade's highlights up to nine times as strong (a
+    // gnome's brown crown over an ebony face)
+    let curve = if l <= m {
+        l * tl / m
+    } else {
+        let x = (l - m) / (1.0 - m);
+        let a = (2.0 * tl * (1.0 - m) / m).min(1.0 - tl);
+        tl + a * x + (1.0 - tl - a) * x * x
+    };
     let nl = l + wl * (curve - l);
     rgb(nh.rem_euclid(1.0), ns.clamp(0.0, 1.0), nl.clamp(0.0, 1.0))
 }
@@ -493,9 +520,15 @@ pub fn recolor_rgba(rgba: &mut [u8], r: u32) {
 /// shade moves every level from the base's skin, so a far level is the near
 /// one's colour.
 pub fn recolor_levels(levels: &mut [Vec<u8>], r: u32) {
+    recolor_levels_from(levels, r, None);
+}
+
+/// [`recolor_levels`], a [`SKIN`] shade moving the texels from the skin `from`
+/// ([`shaded`]) instead of the texture's own.
+pub fn recolor_levels_from(levels: &mut [Vec<u8>], r: u32, from: Option<SkinRef>) {
     if r >> 24 == SKIN {
         let Some(base) = levels.first() else { return };
-        let from = SkinRef::of(base);
+        let from = from.unwrap_or_else(|| SkinRef::of(base));
         for l in levels {
             recolor_skin(l, r, &from);
         }
@@ -503,6 +536,20 @@ pub fn recolor_levels(levels: &mut [Vec<u8>], r: u32) {
     }
     for l in levels {
         recolor_rgba(l, r);
+    }
+}
+
+/// The texels of a `w` by `h` image inside `parts` (`[u0, v0, u1, v1]`, 0..1
+/// across and down) moved from skin `from` to shade `r` ([`SKIN`]), the rest as
+/// they are (`crate::skinart::painted`).
+pub fn recolor_skin_in(rgba: &mut [u8], w: u32, h: u32, r: u32, from: &SkinRef, parts: &[[f32; 4]]) {
+    let (w, h) = (w.max(1) as usize, h.max(1) as usize);
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let (u, v) = (((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32);
+        if parts.iter().any(|p| (p[0]..p[2]).contains(&u) && (p[1]..p[3]).contains(&v)) {
+            let c = skin([px[0], px[1], px[2]].map(|v| v as f32 / 255.0), r, from);
+            px[..3].copy_from_slice(&c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+        }
     }
 }
 
@@ -516,11 +563,12 @@ fn recolor_skin(rgba: &mut [u8], r: u32, from: &SkinRef) {
     }
 }
 
-/// The recoloured textures named so far: id to (source, recolour), and back.
+/// The recoloured textures named so far: id to (source, recolour, the skin a
+/// shade moves from), and back.
 #[derive(Default)]
 struct Names {
-    of: HashMap<i32, (i32, u32)>,
-    by: HashMap<(i32, u32), i32>,
+    of: HashMap<i32, (i32, u32, Option<SkinRef>)>,
+    by: HashMap<(i32, u32, Option<[u32; 4]>), i32>,
 }
 
 static NAMES: Mutex<Option<Names>> = Mutex::new(None);
@@ -530,12 +578,25 @@ static NAMES: Mutex<Option<Names>> = Mutex::new(None);
 /// library's lookup: a DictID is a hash, so a name is drawn again past one that
 /// is taken). `source` itself when `r` changes nothing.
 pub fn recolored(source: i32, r: u32, taken: impl Fn(i32) -> bool) -> i32 {
+    name(source, r, None, taken)
+}
+
+/// [`recolored`] by a skin shade (`r`, [`SKIN`]) that moves the texels from the
+/// skin `from`, not from the texture's own: a body's face and limbs moved from
+/// one skin meet in one colour wherever the disc's do (the eqoa crate's
+/// `raceopts`). The same id for the same three every time.
+pub fn shaded(source: i32, r: u32, from: SkinRef, taken: impl Fn(i32) -> bool) -> i32 {
+    name(source, r, Some(from), taken)
+}
+
+fn name(source: i32, r: u32, from: Option<SkinRef>, taken: impl Fn(i32) -> bool) -> i32 {
     if !changes(r) || source == 0 {
         return source;
     }
     let mut g = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let names = g.get_or_insert_with(Names::default);
-    if let Some(&id) = names.by.get(&(source, r)) {
+    let key = (source, r, from.map(|f| f.bits()));
+    if let Some(&id) = names.by.get(&key) {
         return id;
     }
     // a hash of the pair, never 0, never a name another pair has, never a
@@ -544,8 +605,8 @@ pub fn recolored(source: i32, r: u32, taken: impl Fn(i32) -> bool) -> i32 {
     while names.of.contains_key(&id) || taken(id) {
         id = (id as u32).wrapping_mul(0x85EB_CA6B).wrapping_add(0xC2B2_AE35) as i32 | 1;
     }
-    names.of.insert(id, (source, r));
-    names.by.insert((source, r), id);
+    names.of.insert(id, (source, r, from));
+    names.by.insert(key, id);
     id
 }
 
@@ -553,7 +614,14 @@ pub fn recolored(source: i32, r: u32, taken: impl Fn(i32) -> bool) -> i32 {
 /// any id [`recolored`] did not hand out.
 pub fn source_of(id: i32) -> Option<(i32, u32)> {
     let g = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().and_then(|n| n.of.get(&id).copied())
+    g.as_ref().and_then(|n| n.of.get(&id)).map(|&(s, r, _)| (s, r))
+}
+
+/// The skin a [`shaded`] texture's texels are moved from; none for any other
+/// id (a shade [`recolored`] named moves them from the texture's own).
+pub fn shaded_from(id: i32) -> Option<SkinRef> {
+    let g = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().and_then(|n| n.of.get(&id)).and_then(|n| n.2)
 }
 
 /// The texture a recoloured texture's id is made from at the first: its
@@ -577,6 +645,16 @@ pub fn key_of(source_key: u64, r: u32) -> u64 {
     h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     h ^= h >> 29;
     h | 1 << 63
+}
+
+/// [`key_of`] for a texture's id: a [`shaded`] one's with the skin it is moved
+/// from, as the same texture in the same shade is another picture from another.
+pub fn key_for(id: i32, source_key: u64, r: u32) -> u64 {
+    let key = key_of(source_key, r);
+    match shaded_from(id) {
+        Some(f) => f.bits().iter().fold(key, |k, &b| key_of(k, b)),
+        None => key,
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +770,58 @@ mod tests {
             assert_eq!(v, skin_of([214, 156, 135]), "the control {r:#x}");
         }
         assert!(changes(dark) && !changes(0x0900_0000));
+    }
+
+    /// A shade's highlights keep near the skin's own strength: a tenth over the
+    /// skin's lightness is two tenths over a dark shade's, and white is white (a
+    /// straight line from the skin to white made it 90 per cent over). A shade
+    /// lighter than the skin still never goes past white, nor back.
+    #[test]
+    fn a_shades_highlights() {
+        let from = SkinRef { hue: 0.05, sat: 0.4, light: 0.6, chroma: 0.3 };
+        let to = |l: f32, r: u32| hsl(skin(rgb(0.05, 0.4, l), r, &from)).2;
+        let ebony = SKIN << 24 | 18 << 16 | 77 << 8 | 36;
+        let shade = to(0.6, ebony);
+        assert!((shade - 36.0 / 255.0).abs() < 0.002, "{shade}");
+        let lit = to(0.66, ebony) / shade;
+        assert!((1.15..1.4).contains(&lit), "a tenth over: {lit}");
+        let porcelain = SKIN << 24 | 16 << 16 | 102 << 8 | 204;
+        for r in [ebony, porcelain] {
+            let l: Vec<f32> = (0..=20).map(|k| to(0.6 + 0.02 * k as f32, r)).collect();
+            assert!(l.windows(2).all(|w| w[1] >= w[0] - 1e-4) && l[20] <= 1.0, "{r:#x}: {l:?}");
+        }
+        assert!(to(0.995, ebony) > 0.9, "white stays white");
+    }
+
+    /// A shade from a given skin ([`shaded`]) is a name and a key of its own,
+    /// apart from the same shade from another and from the texture's own; the
+    /// levels are moved from it; a part ([`recolor_skin_in`]) moves inside its
+    /// rectangles alone. A skin seen through white is itself, through an
+    /// erudite's colour a darker one.
+    #[test]
+    fn shades_from_a_given_skin() {
+        let r = SKIN << 24 | 0x13_6B3B;
+        let (a, b) = (SkinRef { hue: 0.05, sat: 0.4, light: 0.6, chroma: 0.3 }, SkinRef { hue: 0.05, sat: 0.4, light: 0.3, chroma: 0.3 });
+        let (ia, ib, own) = (shaded(0x77, r, a, |_| false), shaded(0x77, r, b, |_| false), recolored(0x77, r, |_| false));
+        assert!(ia != ib && ia != own && ib != own);
+        assert_eq!((ia, shaded_from(ia), shaded_from(own)), (shaded(0x77, r, a, |_| false), Some(a), None));
+        assert_eq!(source_of(ia), Some((0x77, r)));
+        assert_eq!(root_of(ia), 0x77);
+        assert!(key_for(ia, 5, r) != key_for(ib, 5, r) && key_for(ia, 5, r) != key_for(own, 5, r) && key_for(own, 5, r) == key_of(5, r));
+        assert_ne!(key_for(ia, 5, r) & (1 << 63), 0);
+        let px = [200u8, 140, 110, 90].repeat(16);
+        let by = |from| {
+            let mut l = vec![px.clone()];
+            recolor_levels_from(&mut l, r, Some(from));
+            l.remove(0)
+        };
+        assert!(by(b)[0] > by(a)[0], "from a darker skin the same texel comes out lighter");
+        let mut part = px.clone();
+        recolor_skin_in(&mut part, 4, 4, r, &a, &[[0.0, 0.0, 0.5, 1.0]]);
+        assert_eq!((&part[..4], &part[8..12]), (&by(a)[..4], &px[8..12]), "the left half alone");
+        assert_eq!(a.through([255, 255, 255, 40]), a);
+        let through = a.through([109, 83, 77, 255]);
+        assert!(through.light < 0.3 && through.sat > a.sat, "{through:?}");
     }
 
     /// A pair names one id every time, never 0 and never one taken; another

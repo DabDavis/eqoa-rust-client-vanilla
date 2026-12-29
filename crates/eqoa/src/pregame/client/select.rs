@@ -652,7 +652,7 @@ impl CharSelect {
                 st.cam.set_def_orbit_pitch_angle(f(p));
                 st.cam.set_orbit_distance(f(d));
             }
-            st.cam.orbit_right(F::new(0.3));
+            st.orbit(0.3);
             st.process(cx.now);
             // the cape its record wears now (the server's list of them comes
             // after the characters', `cape`)
@@ -739,6 +739,19 @@ impl CharSelect {
                 }
             }
             None => {}
+        }
+    }
+
+    /// A frame of the display's between two of the game's: the 3D alone moved
+    /// on (`Stage::between`, the character's animation and the particles by
+    /// the clock), under the windows the last of the game's frames drew.
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, st: &mut Stage, now: i64) {
+        if self.child == Some(Child::Cust) {
+            self.cust.between(lib, g, st, now);
+        } else if self.shown
+            && let Some(f) = self.figure.as_mut()
+        {
+            f.between(lib, g, st, now);
         }
     }
 

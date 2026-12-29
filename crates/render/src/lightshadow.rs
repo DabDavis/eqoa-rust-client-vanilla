@@ -687,7 +687,7 @@ pub(crate) struct Points {
 
 impl Points {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], lit: &lit::Lit, sun: Option<&sunshadow::Sun>, format: wgpu::TextureFormat) -> Option<Points> {
-        let size = map_size(device);
+        let size = if crate::ahead::dry() { 1 } else { map_size(device) };
         let slots = most_slots();
         let filter = Filter::for_device(device);
         // a layer more than the maps use: wgpu's GL backend makes a square 2D
@@ -948,7 +948,10 @@ impl Points {
                 _ => {}
             }
         }
+        let mut before = 0;
         for (k, slot) in st.slots.iter_mut().enumerate() {
+            crate::pieces::cut(encoder, drawn.draws - before);
+            before = drawn.draws;
             let Some(s) = slot else { continue };
             let l = lights[s.j];
             // drawn again from where the light is (on its leash) and as far
@@ -1062,10 +1065,11 @@ impl Points {
                 s.dirty[face] = !here.is_empty();
             }
         }
+        crate::pieces::cut(encoder, drawn.draws - before);
         if drawn.maps > 0 {
-            queue.write_buffer(&self.faces, 0, &faces);
+            crate::pieces::write(queue, &self.faces, 0, &faces);
         }
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
         self.drawn.set(drawn);
     }
 
