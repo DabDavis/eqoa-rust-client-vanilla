@@ -102,10 +102,10 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSProcessInfo"] }
 # ... and the Dock's picture (`icon`): the program's, as an image of a PNG
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSImage"] }
-# A PlayStation controller's motors over IOKit (`hidpad::mac`): gilrs reads
-# it there and has no force feedback. The versions and features gilrs's own
-# IOKit reading already brings.
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFNumber", "CFSet", "CFString"] }
+# A PlayStation controller read and shaken over IOKit (`hidpad::mac`): gilrs
+# cannot read every one there, and has no force feedback. The versions gilrs's
+# own IOKit reading already brings.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDate", "CFDictionary", "CFNumber", "CFRunLoop", "CFSet", "CFString"] }
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "hid"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -751,7 +751,7 @@ pub fn trace() -> bool {
 
 /// A connected controller as a window reads it: its name among the client's
 /// windows (`multibox`: natively a Linux device node, `xinput<i>` for one of
-/// Windows' Xbox controllers, `hid-<ids>-<hash>` for one of its PlayStation
+/// Windows' Xbox controllers, `hid-<ids>-<hash>` for one of its or a Mac's PlayStation
 /// controllers (`hidpad::name`), else `pad<k>` by gilrs's slot; in a page
 /// `pad<k>` by the Gamepad API's index), what it holds, whether it rumbles,
 /// and what it calls itself.
@@ -784,7 +784,7 @@ enum Source {
     /// a PlayStation controller read over HID (`hidpad`), by its place among
     /// them, its motors set there too; and gilrs's reading of it, if gilrs
     /// has one
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Hid(u32, Option<gilrs::GamepadId>),
     #[cfg(target_arch = "wasm32")]
     Page(u32),
@@ -929,21 +929,21 @@ fn shares_pad(focus: Focus, seat: &Seat) -> bool {
 const WAIT_MS: u128 = 15_000;
 
 /// How long gilrs's reading of a PlayStation controller is passed over while
-/// HID has not read it (Windows: `hidpad` looks once a second).
-#[cfg(any(windows, test))]
+/// HID has not read it (Windows, a Mac: `hidpad` looks once a second).
+#[cfg(any(windows, target_os = "macos", test))]
 const HID_GRACE_MS: u128 = 2_000;
 
 /// Whether gilrs's reading of a PlayStation controller that HID does not read
-/// is passed over (Windows), `ms` after gilrs first had it: for a moment, in
+/// is passed over (Windows, a Mac), `ms` after gilrs first had it: for a moment, in
 /// case HID is about to (`HID_GRACE_MS`), but not when HID could not open it
 /// (`hidpad::Hid::refused`): then it is gilrs's.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn wait_for_hid(refused: bool, ms: u128) -> bool {
     !refused && ms < HID_GRACE_MS
 }
 
 /// The controllers: natively through gilrs (SDL's layout) and, on Windows,
-/// the Xbox controllers through XInput (`xinput`) and the PlayStation ones
+/// the Xbox controllers through XInput (`xinput`) and, there and on a Mac, the PlayStation ones
 /// over HID (`hidpad`), which every window reads, in front or not; in a page
 /// straight from the Gamepad API (`padmap`: every button and axis, and the
 /// layout each browser gives). The ones this window reads (`pick`) as one
@@ -955,15 +955,11 @@ pub struct Gamepads {
     effect: Option<gilrs::ff::Effect>,
     #[cfg(windows)]
     xinput: Option<crate::xinput::XInput>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hid: Option<crate::hidpad::Hid>,
-    /// a Mac's PlayStation controllers' motors (`hidpad::mac`), from the
-    /// first time they are to run
-    #[cfg(target_os = "macos")]
-    mac: Option<crate::hidpad::mac::Mac>,
     /// gilrs's PlayStation controllers not (yet) read over HID, each since
     /// when gilrs has it (`read`)
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     unmatched: std::collections::HashMap<gilrs::GamepadId, web_time::Instant>,
     /// each pad's reading, by its index and id (in a page)
     #[cfg(target_arch = "wasm32")]
@@ -1046,11 +1042,9 @@ impl Gamepads {
             effect: None,
             #[cfg(windows)]
             xinput: (!none).then(crate::xinput::XInput::default),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hid: (!none).then(crate::hidpad::Hid::start),
-            #[cfg(target_os = "macos")]
-            mac: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             unmatched: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             web: Vec::new(),
@@ -1253,9 +1247,9 @@ impl Gamepads {
         // each with its USB ids:
         // gilrs's reading of the same one is passed over; their motors are
         // set over HID too (`hidpad::Hid::rumble`)
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut hid: Vec<(Controller, (u16, u16))> = Vec::new();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(h) = self.hid.as_mut() {
             for (k, f) in h.read().into_iter().enumerate() {
                 let mut report = f.pad.report();
@@ -1320,7 +1314,7 @@ impl Gamepads {
                 // a controller with the USB ids of one read over HID is that
                 // one: read there, its motors set there (Windows.Gaming.Input
                 // takes a PlayStation controller's vibration and drops it)
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some((c, _)) = hid.iter_mut().find(|(c, ids)| matches!(c.source, Source::Hid(_, None)) && Some(*ids) == pad.vendor_id().zip(pad.product_id())) {
                     if let Source::Hid(k, _) = c.source {
                         c.source = Source::Hid(k, Some(id));
@@ -1332,10 +1326,10 @@ impl Gamepads {
                 // passed over a moment, so no window takes gilrs's reading of
                 // it, a name that would go; gilrs keeps one HID cannot open,
                 // or does not find
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(h) = self.hid.as_ref()
                     && let Some(ids) = pad.vendor_id().zip(pad.product_id())
-                    && crate::hidpad::Model::of(ids.0, ids.1).is_some()
+                    && crate::hidpad::Model::of(ids.0, ids.1).is_some_and(|m| cfg!(windows) || m.rumbles())
                 {
                     let since = *self.unmatched.entry(id).or_insert_with(web_time::Instant::now);
                     if wait_for_hid(h.refused(ids), since.elapsed().as_millis()) {
@@ -1367,9 +1361,9 @@ impl Gamepads {
                     (path, n.map_or((2, slot), |n| (1, n)))
                 };
                 // after XInput's and the HID ones
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let (name, order) = (format!("pad{slot}"), (2, slot));
-                #[cfg(not(any(target_os = "linux", windows)))]
+                #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
                 let (name, order) = (format!("pad{slot}"), (1, slot));
                 let read = read_gilrs(&pad);
                 let mut report = report_from(&read);
@@ -1384,11 +1378,6 @@ impl Gamepads {
                 let between = self.gilrs_seen.get_mut(&id).map_or(0, |l| l.take(report.buttons));
                 let withheld = cfg!(windows) && pad.uuid() != [0; 16] && withheld(&report);
                 report.rest(self.dead_zone);
-                // a Mac's PlayStation controller rumbles through IOKit
-                // (`hidpad::mac`), gilrs having no force feedback there
-                #[cfg(target_os = "macos")]
-                let rumbles = pad.is_ff_supported() || pad.vendor_id().zip(pad.product_id()).is_some_and(|(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()));
-                #[cfg(not(target_os = "macos"))]
                 let rumbles = GILRS_FF && pad.is_ff_supported();
                 out.push(Controller { name, report, between, rumbles, label, how, source: Source::Gilrs(id), order, withheld });
             }
@@ -1400,7 +1389,7 @@ impl Gamepads {
             self.gilrs_seen.retain(|id, _| g.connected_gamepad(*id).is_some());
             self.gilrs_dpad.retain(|id, _| g.connected_gamepad(*id).is_some());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let gone: Vec<gilrs::GamepadId> = self.unmatched.keys().copied().filter(|id| self.gilrs.as_ref().is_none_or(|g| g.connected_gamepad(*id).is_none())).collect();
             for id in gone {
@@ -1480,7 +1469,7 @@ impl Gamepads {
     /// the small one on or off, the large one's level, for at most `ms` (the
     /// longer one's time left; they are set again when it ends). Natively an
     /// Xbox controller's through XInput (Windows), a PlayStation one's read
-    /// over HID through its own reports (`hidpad`, Windows), any other's
+    /// over HID through its own reports (`hidpad`, Windows, a Mac), any other's
     /// through gilrs (evdev's force feedback on Linux, Windows.Gaming.Input's
     /// vibration; macOS has none); in a page the Gamepad API's dual-rumble.
     pub fn rumble(&mut self, act: [u8; 2], ms: i64) {
@@ -1503,7 +1492,7 @@ impl Gamepads {
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(h) = self.hid.as_mut() {
                 for s in &self.rumble_to {
                     if let Source::Hid(k, _) = s {
@@ -1513,25 +1502,6 @@ impl Gamepads {
             }
             self.effect = None;
             let Some(g) = self.gilrs.as_mut() else { return };
-            #[cfg(target_os = "macos")]
-            {
-                let ps: Vec<(u16, u16)> = self
-                    .rumble_to
-                    .iter()
-                    .filter_map(|s| match s {
-                        Source::Gilrs(id) => g.connected_gamepad(*id).and_then(|p| p.vendor_id().zip(p.product_id())),
-                    })
-                    .filter(|&(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()))
-                    .collect();
-                if !ps.is_empty() && self.mac.is_none() && act != [0, 0] {
-                    self.mac = crate::hidpad::mac::Mac::start();
-                }
-                if let Some(mac) = &self.mac {
-                    for ids in ps {
-                        mac.rumble(ids, crate::hidpad::Motors::of_act(act), ms);
-                    }
-                }
-            }
             if act == [0, 0] || ms == 0 || !GILRS_FF {
                 return;
             }
@@ -1541,8 +1511,10 @@ impl Gamepads {
                 .iter()
                 .filter_map(|s| match s {
                     Source::Gilrs(id) => Some(*id),
+                    #[cfg(any(windows, target_os = "macos"))]
+                    Source::Hid(..) => None,
                     #[cfg(windows)]
-                    Source::Hid(..) | Source::XInput(_) => None,
+                    Source::XInput(_) => None,
                     #[cfg(target_os = "android")]
                     Source::Android(_) => None,
                 })
@@ -1579,13 +1551,9 @@ impl Gamepads {
             if let Some(x) = self.xinput.as_mut() {
                 x.stop();
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(h) = self.hid.as_mut() {
                 h.stop_motors();
-            }
-            #[cfg(target_os = "macos")]
-            if self.mac.is_some() && !self.rumble_to.is_empty() {
-                self.rumble([0, 0], 0);
             }
         }
     }
