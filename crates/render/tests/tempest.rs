@@ -215,6 +215,61 @@ fn nothing_lies_under_a_roof_or_the_sea() {
     assert!(s.light(&px, OPEN) - s.light(&bare, OPEN) > 20.0, "over the sea");
 }
 
+/// What is added to the frame takes none of a storm's colour, only fades by
+/// its fog: a black shine over a body (an armour's second layer), a black fan
+/// and a black particle add nothing at all, where the fog's near white was
+/// added with each (Live petitions 8113 and 8114); a glow near the fog's end
+/// adds little and one behind it nothing. The controls: the game's own fog
+/// still puts its colour into a layer, as the GS does.
+#[test]
+fn a_glow_only_fades_in_a_storms_fog() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    let none = |_: i32| -> Option<esf::Image> { None };
+    s.view.fog = Some((2.0, 30.0, Vec3::splat(0.9)));
+    s.view.storm_fog = 1.0;
+    let plain = s.shot(None);
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 2.0, "{what}: {a} {b}");
+    // a body's added layer
+    let mut shiny = flat(AT + BODY, 1.5, 0.2, 0);
+    let black = esf::Layer { blend: 1, color: [0, 0, 0, 255], ..shiny.batches[0].layers[0].clone() };
+    shiny.batches[0].layers.push(black);
+    let was = std::mem::replace(&mut s.body, s.r.upload(&s.device, &s.queue, &shiny, &[render::IDENTITY], &none));
+    let shone = s.shot(None);
+    near(s.light(&shone, BODY), s.light(&plain, BODY), "a shine");
+    s.view.storm_fog = 0.0;
+    let own = s.shot(None);
+    s.body = was;
+    let own_plain = s.shot(None);
+    assert!(s.light(&own, BODY) > s.light(&own_plain, BODY) + 20.0, "the control, the game's fog: {} {}", s.light(&own, BODY), s.light(&own_plain, BODY));
+    // a fan and a particle, `up` over the ground at OPEN, of brightness `c`
+    let quad = |up: f32| [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, z)| (AT + Vec3::new(x * 1.5, up, z * 1.5)).to_array());
+    let with = |s: &mut Scene, c: f32, fan: bool, far: f32, storm: f32| {
+        s.view.storm_fog = storm;
+        s.view.fog = Some((2.0, far, Vec3::splat(0.9)));
+        // (a fan's colour goes on the frame's ambient)
+        let c = if fan { c - s.view.ambient.x } else { c };
+        let color = [c, c, c, 1.0];
+        let runs = [render::fans::Run { blend: 1, quads: vec![render::fans::Quad { corners: quad(0.1).map(|p| (Vec3::from(p) - s.view.eye).to_array()), uvs: [[0.5; 2]; 4], color, normal: [0.0, 1.0, 0.0] }], ..Default::default() }];
+        s.r.set_fans(&s.device, &s.queue, if fan { &runs } else { &[] }, s.view.eye, &none);
+        let strip = quad(0.1);
+        let glow = render::billboard::Strips { texture: 0, blend: 1, ztest: true, zwrite: false, color, strips: vec![[0, 1, 3, 2].map(|k: usize| ([0.5; 2], strip[k])).to_vec()], colors: vec![] };
+        s.r.strips = if fan { vec![] } else { vec![glow] };
+        let (v, p) = (glam::camera::rh::view::look_at_mat4(s.view.eye, AT, Vec3::Y), glam::camera::rh::proj::directx::perspective(50f32.to_radians(), SIZE.0 as f32 / SIZE.1 as f32, 0.3, 6000.0));
+        let items = [Draw::Model(&s.body), Draw::Group(&s.group)];
+        let px = render::capture(&s.device, &s.queue, &mut s.r, SIZE.0, SIZE.1, &s.view, &items, Some((v, p, &[], &none)));
+        s.light(&px, OPEN)
+    };
+    for fan in [true, false] {
+        let what = if fan { "a fan" } else { "a particle" };
+        near(with(&mut s, 0.0, fan, 30.0, 1.0), s.light(&plain, OPEN), what);
+        // (17 from the eye) the fog's end just past it, and before it
+        let (bare, glow) = (with(&mut s, 0.0, fan, 21.0, 1.0), with(&mut s, 0.3, fan, 21.0, 1.0));
+        assert!(glow > bare && glow < bare + 0.3 * 255.0 * 0.4, "{what} near the fog's end: {bare} {glow}");
+        near(with(&mut s, 1.0, fan, 12.0, 1.0), with(&mut s, 0.0, fan, 12.0, 1.0), &format!("{what} behind the fog"));
+    }
+}
+
 /// Every kind at its hardest at once draws, with a bolt, and leaves no pixel
 /// a wrong number (a black or a white one where its neighbours are neither).
 #[test]

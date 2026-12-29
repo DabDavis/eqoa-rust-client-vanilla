@@ -289,7 +289,7 @@ impl Fans {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if matches!(blend, 1 | 2) { "fs_added" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (the models' pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(blend), write_mask: wgpu::ColorWrites::COLOR })],

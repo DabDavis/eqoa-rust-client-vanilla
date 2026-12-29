@@ -1649,6 +1649,10 @@ pub struct Renderer {
     water_seen: std::cell::Cell<bool>,
     /// Where the camera looks from this frame (`set_camera_focus`).
     camera_focus: std::cell::Cell<Option<Vec3>>,
+    /// A storm's fog on the world as last drawn (`View::fog`,
+    /// `View::storm_fog`: near, far, its share, its colour), which the
+    /// particles drawn after it fade into (`billboard`).
+    storm: std::cell::Cell<Option<(f32, f32, f32, Vec3)>>,
     /// The programs compiled ahead of their use (`ahead`; a page makes none).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ahead: ahead::Ahead,
@@ -2102,6 +2106,7 @@ impl Renderer {
             water_gen: 0,
             water_seen: Default::default(),
             camera_focus: Default::default(),
+            storm: Default::default(),
             ahead: Default::default(),
         }
     }
@@ -2754,7 +2759,7 @@ impl Renderer {
             p.alpha_min = alpha_min;
         }
         p.blend = blend.min(4);
-        p.base.flags[1] = (p.blend != 0) as i32 as f32;
+        p.base.flags[1] = blend_flag(p.blend);
         p.base.tint = rgba;
         (p.base.uv0, p.base.uv1) = (uv0, uv1);
         queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&p.bound_uniform()));
@@ -3151,6 +3156,9 @@ impl Renderer {
         let rel = view.from_eye().as_dmat4();
         // Improved Sky (`skyglow`): the world's frame only, under a sky
         let sky_look = skyglow::look().filter(|_| view.sky_view_proj.is_some() && rect.is_none());
+        if rect.is_none() {
+            self.storm.set(view.fog.filter(|_| view.storm_fog > 0.0).map(|(n, f, c)| (n, f.max(n + 1e-3), view.storm_fog.min(1.0), c)));
+        }
         let time = self.time();
         let uniform = FrameUniform {
             view_proj: rel.as_mat4().to_cols_array_2d(),
@@ -4690,6 +4698,17 @@ fn layers_of(b: &esf::Batch) -> &[esf::Layer] {
     if b.layers.is_empty() { &UNTEXTURED } else { &b.layers }
 }
 
+/// A layer's blend as the shaders read it (flags.y): 0 opaque and alpha
+/// tested, 1 blended over what is behind, 2 added to it or taken from it, which
+/// a storm's fog only fades (shader.wgsl's `fogged`).
+fn blend_flag(blend: usize) -> f32 {
+    match blend {
+        0 => 0.0,
+        1 | 2 => 2.0,
+        _ => 1.0,
+    }
+}
+
 /// A layer's blend mode, uniform and sampler (0 repeat, 1 clamp, 2 mirror),
 /// `textured` if its texture resolved.
 fn layer_state(l: &esf::Layer, textured: bool) -> (usize, LayerUniform, usize) {
@@ -4700,7 +4719,7 @@ fn layer_state(l: &esf::Layer, textured: bool) -> (usize, LayerUniform, usize) {
     let tint = l.color.map(|c| c as f32 / 255.0);
     let base = LayerUniform {
         tint,
-        flags: [textured as i32 as f32, (blend != 0) as i32 as f32, gs_lod_k(l.lod_bias), 0.0],
+        flags: [textured as i32 as f32, blend_flag(blend), gs_lod_k(l.lod_bias), 0.0],
         uv0: [k[0], k[1], k[2], k[3]],
         uv1: [k[4], k[5], l.uv_rate[0], l.uv_rate[1]],
         // as UploadPerMaterial converts it: c/255; w a White dye's flag

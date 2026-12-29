@@ -2,7 +2,8 @@
 // particle's centre in view space, its corners (±width, ±height) about it at
 // its own depth, so the quad faces the screen; the UVs from the seven
 // sprite-sheet layouts; the colour the gradient's times 128, modulating the
-// texture as the GS's MODULATE does; no fog (the billboard PRIM has none).
+// texture as the GS's MODULATE does; no fog (the billboard PRIM has none) but
+// a storm's (the client's weather, `stormed`).
 //
 // The alpha is the texel's times the particle's, whether the layer tests or
 // blends. The program sends a × 128 when the layer tests and a × 64 when it
@@ -20,6 +21,9 @@ struct Frame {
     // x: 1 to alpha-test at 128 (an unblended layer's TEST), y: 1 for the
     // sky's (at the far plane), z: the GS's K (levels: `effects_lod_k`)
     flags: vec4<f32>,
+    // a storm's fog: near, far, how much the fog is the storm's (0: none)
+    fog: vec4<f32>,
+    fog_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -39,6 +43,8 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     // the depth before the camera, the texel's level (1/Q: shader.wgsl's)
     @location(2) depth: f32,
+    // how much of a storm's fog is before it
+    @location(3) storm: f32,
 };
 
 @vertex
@@ -53,6 +59,8 @@ fn vs_main(i: VsIn) -> VsOut {
     o.uv = i.uv;
     o.color = i.color;
     o.depth = o.pos.w;
+    // the centre comes from the eye
+    o.storm = clamp(frame.fog.z, 0.0, 1.0) * clamp((length(i.center) - frame.fog.x) / max(frame.fog.y - frame.fog.x, 1e-3), 0.0, 1.0);
     return o;
 }
 
@@ -60,7 +68,18 @@ fn vs_main(i: VsIn) -> VsOut {
 // blend.
 fn shade(i: VsOut) -> vec4<f32> {
     let t = textureSampleLevel(tex, samp, i.uv, log2(max(i.depth, 1e-6)) + frame.flags.z);
-    return vec4<f32>(min(t.rgb * i.color.rgb, vec3<f32>(1.0)), t.a * i.color.a);
+    return stormed(vec4<f32>(min(t.rgb * i.color.rgb, vec3<f32>(1.0)), t.a * i.color.a), i.storm);
+}
+
+// A particle behind a storm's fog: an opaque one takes its colour, a blended
+// one fades into it, for the fog is on what is behind it already. With no fog
+// at all a spell a storm hid stood out of it at its brightest (Live petition
+// 8113).
+fn stormed(c: vec4<f32>, storm: f32) -> vec4<f32> {
+    if (frame.flags.x > 0.5) {
+        return vec4<f32>(mix(c.rgb, frame.fog_color.rgb, storm), c.a);
+    }
+    return vec4<f32>(c.rgb, c.a * (1.0 - storm));
 }
 
 @fragment
@@ -70,6 +89,14 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return c;
+}
+
+// A particle that darkens what is behind it (blend 4, `Cd * As`): its alpha
+// goes to one behind the fog, not to none.
+@fragment
+fn fs_dims(i: VsOut) -> @location(0) vec4<f32> {
+    let t = textureSampleLevel(tex, samp, i.uv, log2(max(i.depth, 1e-6)) + frame.flags.z);
+    return vec4<f32>(vec3<f32>(0.0), mix(t.a * i.color.a, 1.0, i.storm));
 }
 
 // The particles a PS2 frame keeps (`fog16.wgsl`, as the fans' in

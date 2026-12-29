@@ -258,6 +258,31 @@ fn fog_rgb(rel: vec3<f32>) -> vec3<f32> {
     return sky_look(rel, frame.fog_color.rgb);
 }
 
+// A layer's colour in the fog. The game's own fog goes to every layer, as the
+// GS mixes it before the blend. A storm's (fog.w) lies on what is behind a
+// layer already, so one that adds its light to that, or takes it away
+// (flags.y 2), only fades by it: with the fog's colour in it a glow or an
+// armour's shine added the near white of a snowstorm once more, and stood out
+// of the storm as white (Live petitions 8113 and 8114).
+fn fogged(rgb: vec3<f32>, per_vertex: f32, rel: vec3<f32>) -> vec3<f32> {
+    let c = fog_rgb(rel);
+    let mixed = mix(c, rgb, storm_fog(per_vertex, rel));
+    if (layer.flags.y < 1.5) {
+        return mixed;
+    }
+    return max(mixed - c * storm_share(rel), vec3<f32>(0.0));
+}
+
+// How much of what is seen at `rel` from the eye is a storm's fog: 0 near or
+// with no storm, up to how much the fog is the storm's (`storm_fog`'s mix).
+// None on the sky (fog.w 2 and over).
+fn storm_share(rel: vec3<f32>) -> f32 {
+    if (frame.fog.w <= 0.0 || frame.fog.w > 1.5) {
+        return 0.0;
+    }
+    return min(frame.fog.w, 1.0) * clamp((length(rel) - frame.fog.x) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+}
+
 // The skin palette, `VIRStrip4`'s: four node matrices per vertex, weighted.
 // Unskinned models carry identities and bone 255 (unused). Its size is
 // `MAX_BONES` (lib.rs), which tests/skin_palette.rs holds this to.
@@ -487,7 +512,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     rgb = wet_ground(rgb, i.rel, select(face, -face, dot(face, i.rel) > 0.0));
     rgb = dusted(rgb, own, i.light);
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
+        rgb = fogged(rgb, i.fog, i.rel);
     }
     return vec4<f32>(rgb, alpha * snowed(select(face, -face, dot(face, i.rel) > 0.0), i.rel));
 }

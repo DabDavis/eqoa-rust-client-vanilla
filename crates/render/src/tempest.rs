@@ -57,6 +57,12 @@ pub const LIQUID: f32 = 10_000.0;
 /// Bodies past this are drawn too small to be told from the ground
 /// (`Tempest::mask`).
 pub(crate) const MOVERS_REACH: f32 = 160.0;
+
+/// How much of a lamp's glow in a storm's air a light of the moment has (a
+/// spell's, `PointLight::fixed` false). As a lamp's, a ball of white 10 across
+/// stood round every cast, over the spell's own glow, and hid the caster (Live
+/// petition 8113).
+const SPELL_HALO: f32 = 0.08;
 /// Frames the passes' textures are kept with no storm (a camera dipping
 /// under the sea and out).
 const KEEP: u32 = 240;
@@ -384,13 +390,19 @@ impl Tempest {
     }
 
     /// How much of a lamp's glow the storm's air shows: as open as the sky is
-    /// over it, and none of the personal light's. That one has no lamp in the
+    /// over it, little of a spell's (`SPELL_HALO`) and none of the personal
+    /// light's. That one has no lamp in the
     /// world: the game hangs it over the player's head by night and in heavy
     /// rain, so that the ground there is seen, and glowing in the air it stood
     /// an orange ball in the middle of the view, whichever way that turned. The
     /// ground and the drops take its light as they do a lamp's.
     fn halo(&self, l: &lit::PointLight, at: Vec3) -> f32 {
-        if l.key == lit::PERSONAL_KEY { 0.0 } else { self.open_over(l.at, at) }
+        let share = match l.key {
+            lit::PERSONAL_KEY => return 0.0,
+            _ if l.fixed => 1.0,
+            _ => SPELL_HALO,
+        };
+        share * self.open_over(l.at, at)
     }
 
     /// How open the sky is over a place, by its cell (1 where not known, or
@@ -1140,16 +1152,17 @@ mod tests {
     }
 
     /// The personal light has no halo in the storm's air, though it is in the
-    /// frame's list for the ground and the drops. The control: a lamp of the
-    /// world's at the same place, as bright, has all of it.
+    /// frame's list for the ground and the drops, and a spell's light has
+    /// little of one. The control: a lamp of the world's at the same place, as
+    /// bright, has all of it.
     #[test]
     fn the_personal_light_has_no_halo() {
         let t = Tempest::new(crate::TARGET_FORMAT);
         let at = Vec3::new(25_300.0, 60.0, 15_730.0);
         let (range, color) = (20.0, Vec3::new(1.0, 0.69, 0.36));
-        let list = lit::listed(Some((at, range, color)), &lit::Lights::new(&[lit::PointLight { at, range, color, key: 7, ..Default::default() }]));
+        let list = lit::listed(Some((at, range, color)), &lit::Lights::new(&[true, false].map(|fixed| lit::PointLight { at, range, color, fixed, key: 7, ..Default::default() })));
         let halos: Vec<f32> = list.as_slice().iter().map(|l| t.halo(l, at)).collect();
-        assert_eq!(halos, [0.0, 1.0], "the personal light's, first in the list, and the lamp's");
+        assert_eq!(halos, [0.0, 1.0, SPELL_HALO], "the personal light's, first in the list, the lamp's and the spell's");
     }
 
     /// A lamp past the shelter map keeps its halo: the map, which repeats,
