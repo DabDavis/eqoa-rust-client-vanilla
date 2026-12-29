@@ -9169,8 +9169,15 @@ impl Play {
         }
         let rest_at = if wide.get(n) == Some(&(b' ' as u16)) { n + 1 } else { n };
         let rest = String::from_utf16_lossy(&wide[rest_at.min(wide.len())..]);
-        // the live client's `/lfg` on a server that sends its feature word (`liveplay`)
-        if cmd == "/lfg" && crate::live::features().live() && self.lfg_command(&wide[n..]) {
+        // `/lfg` alone: the group finder, on a server that has it
+        if cmd == "/lfg" && rest.trim().is_empty() && self.group_finder_command() {
+            return;
+        }
+        // the live client's `/lfg` on a server that sends its feature word (`liveplay`);
+        // with the group finder `/lfg on`, `off` and `auto` go as typed: the server puts the
+        // player on the finder's list, or takes it off
+        let finders = self.session.group_finder && matches!(rest.trim().to_ascii_lowercase().as_str(), "on" | "off" | "register" | "unregister" | "auto" | "auto on" | "auto off");
+        if cmd == "/lfg" && !finders && crate::live::features().live() && self.lfg_command(&wide[n..]) {
             return;
         }
         if let Some(channel) = Channel::command(&cmd) {
@@ -11867,8 +11874,9 @@ impl Play {
                 0x0B0F_0000 => {
                     self.chat_line_linked(&text, &links);
                     // /bug opened F3's form (support.rs), /macro the quick
-                    // chat (`macro_command`): each keeps its mode
-                    if matches!(self.mode, 30 | 31) {
+                    // chat (`macro_command`), /lfg the group finder: each keeps
+                    // its mode
+                    if matches!(self.mode, 30 | 31 | groupfinderplay::MODE) {
                         self.edit.title.clear();
                         keep = true;
                     }
