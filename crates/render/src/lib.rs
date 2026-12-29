@@ -5465,12 +5465,15 @@ mod tests {
     ///
     /// - All in use (none drawn since: this frame's): what fits is the
     ///   pack's at its size, the next a level smaller each way (128), the
-    ///   last, with no room even at its surface's 64, the game's own; the
-    ///   surfaces' own textures count nothing. With room for all four, all
-    ///   four the pack's at their size.
+    ///   last, with no room left, the pack's at its surface's 64, the one
+    ///   size made past the budget (`packmem`'s `SMALL`); the surfaces' own
+    ///   textures count nothing. With room for all four, all four the pack's
+    ///   at their size.
     /// - A frame on, nothing holding them: a new one lets the least recently
-    ///   drawn go and is the pack's at its size, and the one let go, asked
-    ///   for again, is the pack's again, letting the next go.
+    ///   drawn go and is the pack's at its size. The one let go, asked for
+    ///   again, pushes out none that is still drawn: it is at its surface's
+    ///   64 while they are, and at its own size once one has not been drawn
+    ///   for a while (`packmem::BACK`), which goes.
     /// - One a model or group holds (`begin_holds`) is never let go: the
     ///   other goes.
     #[test]
@@ -5516,8 +5519,7 @@ mod tests {
             let owns = sides.iter().filter(|&&s| s == 64).count() as u64;
             assert_eq!(bytes, pbytes + (1 + owns) * own, "the rest at their own 64");
             let m = r.pack_memory();
-            assert_eq!((m.used, m.evicted, m.held()), (pbytes, 0, budget != 4 * one));
-            assert!(m.used <= budget);
+            assert_eq!((m.used, m.evicted, m.held()), (pbytes + owns * own, 0, budget != 4 * one), "the last counted, past the budget");
         }
         // a frame on, nothing holding them
         let mut r = super::Renderer::new(&device, &queue, super::TARGET_FORMAT);
@@ -5529,19 +5531,36 @@ mod tests {
         r.pack.next_frame();
         r.texture(&device, &queue, 3, &Src);
         assert_eq!([1, 2, 3].map(|id| side(&r, id)), [None, Some(256), Some(256)], "1, drawn longest ago, let go for 3");
-        r.pack.next_frame();
-        r.texture(&device, &queue, 1, &Src);
-        assert_eq!([1, 2, 3].map(|id| side(&r, id)), [Some(256), None, Some(256)], "1 the pack's again, 2 let go");
+        let back = super::packmem::BACK;
+        for k in 0..2 * back {
+            r.pack.next_frame();
+            for id in 1..=3 {
+                r.texture(&device, &queue, id, &Src);
+            }
+            assert_eq!([1, 2, 3].map(|id| side(&r, id)), [Some(64), Some(256), Some(256)], "frame {k} of all three drawn: none goes for 1");
+        }
+        assert_eq!((r.pack_memory().used, r.pack_memory().evicted), (2 * one + own, 1));
+        for k in 1..=back {
+            r.pack.next_frame();
+            for id in [1, 3] {
+                r.texture(&device, &queue, id, &Src);
+            }
+            let want = if k < back { [Some(64), Some(256), Some(256)] } else { [Some(256), None, Some(256)] };
+            assert_eq!([1, 2, 3].map(|id| side(&r, id)), want, "2 not drawn for {k} frames");
+        }
         assert_eq!((r.pack_memory().used, r.pack_memory().evicted), (2 * one, 2));
         // held
         r.pack.next_frame();
         let outer = r.begin_holds();
         r.texture(&device, &queue, 3, &Src);
         let holds = r.end_holds(outer);
+        let drawn = r.pack.frame();
         assert_eq!(holds.len(), 1);
         for _ in 0..3 {
             r.pack.next_frame();
+            r.texture(&device, &queue, 1, &Src);
         }
+        r.pack.next_frame();
         r.texture(&device, &queue, 4, &Src);
         assert_eq!([1, 3, 4].map(|id| side(&r, id)), [None, Some(256), Some(256)], "3 held though drawn before 1: 1 let go");
         // and with nothing to let go but what is held, smaller
@@ -5551,11 +5570,16 @@ mod tests {
         let more = r.end_holds(outer);
         r.pack.next_frame();
         r.texture(&device, &queue, 2, &Src);
-        assert_eq!(side(&r, 2), Some(64), "no room: the game's own");
+        assert_eq!((side(&r, 2), r.pack_memory().used), (Some(64), 2 * one + own), "no room: the pack's at its surface's size");
         drop((holds, more));
+        while r.pack.frame() + 1 < drawn + back {
+            r.pack.next_frame();
+            r.texture(&device, &queue, 2, &Src);
+            assert_eq!(side(&r, 2), Some(64), "3 and 4 drawn too lately to go for it");
+        }
         r.pack.next_frame();
         r.texture(&device, &queue, 2, &Src);
-        assert_eq!(side(&r, 2), Some(256), "made again at its size once there is room");
+        assert_eq!([2, 3, 4].map(|id| side(&r, id)), [Some(256), None, Some(256)], "made again at its size once there is room");
         // the options' Texture Pack Memory over the device's
         super::set_pack_memory(512);
         assert_eq!(super::pack_limits().budget, 512 << 20);

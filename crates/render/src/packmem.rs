@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// smaller where that is not enough. What is asked for every frame (the
 /// particles', the sky's) and does not all fit went round without end, each
 /// read, made and let go again (Live petition 8076: 71,639 let go).
-const BACK: u64 = 120;
+pub(crate) const BACK: u64 = 120;
 
 /// The bytes a stand-in at its surface's own size may take past the budget:
 /// a surface of 128 x 128 with its levels, as much as the game's own drawn in
