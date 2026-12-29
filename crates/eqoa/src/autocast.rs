@@ -289,11 +289,21 @@ fn potion_product(a: &Ability) -> Option<String> {
         "severupidus' cocktail of torment" => "severupidus' cocktail",
         _ => {
             // "SELF Summons Acidic Potion", "Summon Acidic Potion X3",
-            // "CM: Creates 1 Major Corrective", "Makes a Frosty Potion."
+            // "CM: Creates 1 Major Corrective", "Creates 3 Minor Tonics."
+            // (Live petition 8092), "Makes a Frosty Potion."
             let line = desc.strip_prefix("ascended (+10%): ").unwrap_or(&desc);
             let line = line.strip_prefix("self ").or_else(|| line.strip_prefix("cm: ")).unwrap_or(line);
-            let product = ["summon ", "summons ", "creates 1 ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?;
+            let counted = line.strip_prefix("creates ").and_then(|l| l.split_once(' ')).filter(|(n, _)| n.parse::<u32>().is_ok());
+            let product = match counted {
+                Some((_, made)) => made,
+                None => ["summon ", "summons ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?,
+            };
             let product = product.trim_end_matches('.').trim_end_matches(" x3");
+            // several are named together, the pack's record names one
+            let product = match counted {
+                Some((n, _)) if n != "1" => product.strip_suffix('s').unwrap_or(product),
+                _ => product,
+            };
             let product = product.strip_prefix("self ").unwrap_or(product);
             match product.split_ascii_whitespace().last()? {
                 "potion" | "draught" | "tonic" | "corrective" | "restorative" | "cocktail" | "vaccine" | "pill" => product,
@@ -1415,6 +1425,9 @@ mod tests {
             ("Neriak Cocktail", "SELF Summon Grobb Cocktail", "grobb cocktail"),
             ("Frosty Mixture", "Makes a Frosty Potion.", "frosty potion"),
             ("Major Distillation", "CM: Creates 1 Major Corrective.", "major corrective"),
+            ("Minor Infusion", "Creates 3 Minor Tonics.", "minor tonic"),
+            ("Distillation", "Creates 3 Correctives.", "corrective"),
+            ("Lesser Purification", "Creates 3 Lesser Restoratives.", "lesser restorative"),
             ("Ascended Freezing Mixture", "Ascended (+10%): SELF Summon Freezing Potion", "ascended freezing potion"),
         ] {
             let a = ab(9, 0, name, desc, 0);
@@ -1427,6 +1440,8 @@ mod tests {
             ("Alchemic Condensation", "SELF Summon Aqueous Potion (Breath Underwater)", 1),
             ("Bake", "CM: Creates 1 Halfling Pie.", 0),
             ("Brew", "CM: Creates 1 Dwarven Brew.", 0),
+            ("Bake", "Creates 3 Halfling Pies.", 0),
+            ("Summon: Weak Ale", "Creates drinks that give PoT out of Combat", 0),
             ("Hardening Agent", "Increases the armor class of the caster.", 0),
             ("Clay Golem", "Summons a clay golem to aid you.", 0),
         ] {
