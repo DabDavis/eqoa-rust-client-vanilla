@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Steadier movement in VR
+
+- **In a headset, walls, trees and other things close to you should shake less as you move.** Your character now moves by
+  the time the headset shows each picture, not by when the game began drawing it.
+
 ## 2026-12-30 · Cancel Cast
 
 - **New: press Y to stop the spell you are casting**, when you picked the wrong one or something more urgent comes up.

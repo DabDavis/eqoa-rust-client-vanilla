@@ -33,6 +33,10 @@ impl Headset {
         match *self {}
     }
 
+    pub fn shown_at(&self) -> Option<i64> {
+        match *self {}
+    }
+
     pub fn eyes(&self) -> Option<[Eye; 2]> {
         match *self {}
     }
