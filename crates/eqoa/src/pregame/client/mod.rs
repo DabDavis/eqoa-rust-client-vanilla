@@ -893,6 +893,9 @@ impl Client {
         if let Some(b) = s.race_looks.take() {
             crate::raceopts::take_looks(&b);
         }
+        // the live look is asked after a session's first list, and the list
+        // sent again in it: the first is not the one to dress a figure from
+        let look_to_come = !s.live_look && net::session::wants_live_look();
         for (k, e) in events.iter().enumerate() {
             match e {
                 Event::ShardList(list) if matches!(self.phase, 0 | 1) => {
@@ -905,6 +908,11 @@ impl Client {
                 Event::Characters(list) if matches!(self.phase, 2 | 3) => {
                     self.phase = 3;
                     self.state = 21;
+                    if look_to_come && self.chars.is_empty() {
+                        self.select.wait_for_look();
+                    } else {
+                        self.select.look_came();
+                    }
                     self.character_list(list);
                 }
                 // 0x0012: `m_wndCharCreate->SetName`, whatever is up

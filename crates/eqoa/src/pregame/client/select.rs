@@ -210,6 +210,9 @@ enum Child {
     Cust,
 }
 
+/// How long the figure waits for the live game's list, in ms.
+const LOOK_WAIT: i64 = 1500;
+
 #[derive(Default)]
 pub struct CharSelect {
     pub sel: i32,
@@ -218,6 +221,12 @@ pub struct CharSelect {
     /// the character shown is drawn otherwise now (`list_replaced`, `relook`):
     /// dressed again where it stands at the next frame, its animation going on
     redress: bool,
+    /// the session's first list came in the disc's look and the live one is to
+    /// follow (`wait_for_look`): the figure is not made before it, or it showed
+    /// its armour plain for a second (Slagbreath petition 8362)
+    look_wait: bool,
+    /// when that wait is given up (0: not yet started)
+    look_until: i64,
     deleting: bool,
     busy: bool,
     /// `m_p5EC`: a character being made is in the list
@@ -429,6 +438,30 @@ impl CharSelect {
     /// dressed again in its own at the next frame.
     pub fn relook(&mut self) {
         self.redress = true;
+    }
+
+    /// The session's first list is in the disc's look and the client is to ask
+    /// for the live one: the figure waits for that list.
+    pub fn wait_for_look(&mut self) {
+        self.look_wait = true;
+        self.look_until = 0;
+    }
+
+    /// A list the figure may be made from.
+    pub fn look_came(&mut self) {
+        self.look_wait = false;
+    }
+
+    /// Whether the figure still waits at `now`: until the live list, at most
+    /// `LOOK_WAIT` (a server that never sends one).
+    fn look_waits(&mut self, now: i64) -> bool {
+        if self.look_wait {
+            if self.look_until == 0 {
+                self.look_until = now + LOOK_WAIT;
+            }
+            self.look_wait = now < self.look_until;
+        }
+        self.look_wait
     }
 
     /// The server's list came again (`CharacterList`; the selection stays at
@@ -645,7 +678,9 @@ impl CharSelect {
                 }
             }
         }
+        let waits = self.look_waits(cx.now);
         if self.figure.is_none()
+            && !waits
             && self.sel < count
             && !in_cust
             && let (Some(g), Some(lib), Some(st)) = (cx.gpu.as_mut(), cx.lib, stage.as_deref_mut())
@@ -1242,6 +1277,20 @@ mod tests {
     /// server that sends nothing more (the control); four from one that does,
     /// the mastery points ("1 CM" alone singular) and the race between them, a
     /// server's race by the server's name, a game race in the game's words.
+    #[test]
+    fn a_figure_waits_for_the_live_list_and_no_longer_than_its_limit() {
+        let mut s = CharSelect::default();
+        assert!(!s.look_waits(100), "no wait was asked");
+        s.wait_for_look();
+        assert!(s.look_waits(200));
+        assert!(s.look_waits(200 + LOOK_WAIT - 1));
+        assert!(!s.look_waits(200 + LOOK_WAIT), "a server that never sends one");
+        s.wait_for_look();
+        assert!(s.look_waits(5000));
+        s.look_came();
+        assert!(!s.look_waits(5001), "the live list came");
+    }
+
     #[test]
     fn the_info_lines() {
         let word = |id: i32| wide(&format!("w{id}"));

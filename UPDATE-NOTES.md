@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Character select waits for your colours
+
+- **Fixed: at the first look at character select, your character showed its armour and undergarment plain for a
+  moment before their colours came.** The figure now appears once, in its colours.
+
 ## 2026-12-30 · No leftover copy after an update on Windows
 
 - **Fixed: after an update on Windows, the old program (its name ending in `.old`) stayed beside the game.** It is now

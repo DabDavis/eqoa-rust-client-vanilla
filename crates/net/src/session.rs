@@ -4980,7 +4980,7 @@ pub fn new_char_message(c: &NewChar) -> Vec<u8> {
 /// Whether to take the live game's look when a server offers it: always, but
 /// for a test's `EQOA_LIVE_LOOK=0`, which keeps the disc's (a PS2's view of
 /// the same server).
-fn wants_live_look() -> bool {
+pub fn wants_live_look() -> bool {
     std::env::var("EQOA_LIVE_LOOK").map_or(true, |v| v != "0")
 }
 
