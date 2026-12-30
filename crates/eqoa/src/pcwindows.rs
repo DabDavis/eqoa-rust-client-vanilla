@@ -262,7 +262,7 @@ fn reset_grows(width: f32) -> f32 {
     if lang::on() { (width + 6. - 29.).clamp(0., RESET_MOST).ceil() } else { 0. }
 }
 
-std::thread_local! {
+thread_local! {
     /// `reset_grows` at the last frame drawn, which a click is held to.
     static RESET_GROWS: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }

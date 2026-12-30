@@ -44,6 +44,10 @@
 // terminal beside it. Run from a terminal it writes there (`attach_console`).
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "android")]
+#[macro_use]
+extern crate locals;
+
 mod audio;
 mod era;
 #[cfg(target_os = "macos")]

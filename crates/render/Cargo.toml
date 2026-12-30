@@ -21,6 +21,10 @@ web-time.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"
 
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+[target.'cfg(target_os = "android")'.dependencies]
+locals.workspace = true
+
 [dev-dependencies]
 iso.workspace = true
 pollster = "1.0.1"

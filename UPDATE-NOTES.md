@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Android: the app no longer closes by itself
+
+- **Fixed: on Android the game closed by itself after a few minutes, in whatever you were doing.** Android gives every
+  app a fixed number of one kind of memory slot, and the updates of the last days had taken the game past it. It now
+  takes a single one. If yours still closes after this update, please tell us your device and what you were doing.
+- Nothing else changes in this update, on any system.
+
 ## 2026-12-30 · Character select waits for your colours
 
 - **Fixed: at the first look at character select, your character showed its armour and undergarment plain for a

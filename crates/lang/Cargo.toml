@@ -4,3 +4,7 @@ description = "The game's words in other languages: the packs, what is looked up
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+[target.'cfg(target_os = "android")'.dependencies]
+locals.workspace = true

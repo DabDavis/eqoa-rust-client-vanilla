@@ -8,6 +8,10 @@
 //! holds a `keep` while it does, and a name that reads as a string of the
 //! client's (`names`: a player called "Bank") is left alone everywhere.
 
+#[cfg(target_os = "android")]
+#[macro_use]
+extern crate locals;
+
 pub mod file;
 mod lzma;
 mod pack;
