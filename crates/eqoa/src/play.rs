@@ -15570,6 +15570,11 @@ impl Play {
         self.regional.sample(self.world_id(), x, z, self.regional_ms())
     }
 
+    /// The squares it rains on round (x, z), for the waterspouts (`tempest`).
+    pub fn rain_squares(&self, x: f32, z: f32) -> Vec<crate::weather_zones::Square> {
+        self.regional.squares(self.world_id(), x, z, crate::tempest::SPOUT_REACH, self.regional_ms())
+    }
+
     /// `/weatherpreview rain|snow|sand|whiteout|clear [light|moderate|heavy]`
     /// and `/weatherpreview off`: the client's own look at a weather, which
     /// stands in for the server's until off or another world. A rain or snow

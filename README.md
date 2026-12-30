@@ -508,7 +508,9 @@ or a browser (each described where it lives below):
   sixth and an eighth past 1,440 lines), laid over it by four reads where what stands there is even, the rings are drawn once a frame into a tile the ground reads, and the
   opaque half of the frame is drawn into the storm's own texture, which the ground's pass draws the frame from. A storm
   that ends thins over 8 seconds, and what it left on the ground goes in its own time. In a VR headset the game's own
-  weather is drawn: its passes are for one view. When and where it storms, its strength and its sound are
+  weather is drawn: its passes are for one view. In heavy rain (0.75 of the server's 1 and up, never moderate) waterspouts
+  come down over open, deep water, three at most, and do nothing but show; each square's come from its storm's seed and clock
+  (`tempest::due`), so every player near one sees the same. When and where it storms, its strength and its sound are
   the game's and the server's as before.
 - **Wet Surfaces** (Graphics > World, `wet_surfaces=on`) darkens upward
   facing world surfaces and adds a sky sheen in rain. The effect follows

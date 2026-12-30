@@ -1345,6 +1345,7 @@ pub fn shot_with(
             // are the shot's
             let e = walker.cam.walk.phys.position;
             weather.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), t);
+            weather.set_squares(play.as_ref().map(|p| p.rain_squares(e.x.0, e.z.0)), e.x.0, e.z.0, t);
             if let Some(p) = play.as_mut() {
                 p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far, f.look));
             }
@@ -9515,6 +9516,9 @@ impl App {
                         // Sample the server's regional weather at the body during play and at the eye during a tour.
                         let e = world_at;
                         wx.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), now);
+                        if crate::tempest::on() {
+                            wx.set_squares(play.as_ref().map(|p| p.rain_squares(e.x.0, e.z.0)), e.x.0, e.z.0, now);
+                        }
                         if let Some(p) = play.as_mut() {
                             p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
                         }

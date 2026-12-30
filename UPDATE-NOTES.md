@@ -18,6 +18,13 @@ is put on the page by `.github/workflows/notes.yml`.
 - **VR Controls is a page of its own now**, with Snap Turn and Motion Controllers. The headset itself, View Lock, Voice
   Commands and Fill Window are still on VR (Early Alpha).
 
+## 2026-12-30 · Waterspouts
+
+- **New: waterspouts.** In a heavy rainstorm, look out over the sea or a big lake: a funnel may come down out of the
+  clouds, throw up spray and wander with the wind for a minute or two. Everyone nearby sees the same one in the same
+  place. They are only to look at and do no harm.
+- You see them with Advanced Weather on (Options > Extended > Graphics > Effects). Light and medium rain have none.
+
 ## 2026-12-30 · Even snow, steady grass, and Auto Cast through point notices
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
