@@ -1417,7 +1417,7 @@ impl HudMenus {
     pub fn draw_name(&self, vui: &Vui, r: &mut dyn Raster, now: i64, utility: bool, screen: Option<[i32; 2]>, name: &dyn Fn(u32, i64) -> Vec<u16>) {
         let up = self.up();
         let m = &self.menus[up];
-        if !self.named || m.lit <= 0 || m.time < now {
+        if !self.named || self.pad_cell.is_some() || m.lit <= 0 || m.time < now {
             return;
         }
         let hits = if utility { &self.utility_hits } else { &self.stacked_hits };
@@ -1574,7 +1574,8 @@ impl HudMenus {
                 }
             }
             draw_count(r, &e, c, 1.0);
-            if menu == up && n == self.menus[menu].sel {
+            // (not while the d-pad stands on a PC row past the second: that cell has the frame)
+            if self.pad_cell.is_none() && menu == up && n == self.menus[menu].sel {
                 outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], slot_highlight());
             }
         }
@@ -1606,7 +1607,7 @@ impl HudMenus {
     pub fn draw_equipment_name(&self, vui: &Vui, r: &mut dyn Raster, now: i64, screen: Option<[i32; 2]>, name: &dyn Fn(u32, i64) -> Vec<u16>) {
         let n = self.equipment_hover.or_else(|| {
             let m = &self.menus[GEAR];
-            (self.named && self.up() == GEAR && m.lit > 0 && m.time >= now).then_some(m.sel)
+            (self.named && self.pad_cell.is_none() && self.up() == GEAR && m.lit > 0 && m.time >= now).then_some(m.sel)
         });
         let Some(n) = n else { return };
         let Some(&(_, _, c)) = self.equipment_hits.iter().find(|(_, i, _)| *i == n) else { return };
