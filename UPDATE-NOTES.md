@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Graphics: Original
+
+- **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
+  Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
+  every graphics effect this client added.
+- **Low has not changed:** it turns everything off for speed, the game's grass included.
+
 ## 2026-12-30 · Trees and rocks keep their look in heavy rain, and smoother rings, corners and night skies
 
 - **Fixed, with Advanced Weather: in heavy rain, pines, boulders and the feet of trees turned grey**, as if snow lay on
@@ -30,13 +37,6 @@ is put on the page by `.github/workflows/notes.yml`.
   round their outline. The same goes for the shadows of torches and other fixed lights.
 - **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
   went dark when you saw it from behind. Now a blade looks the same from every side.
-
-## 2026-12-30 · Graphics: Original
-
-- **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
-  Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
-  every graphics effect this client added.
-- **Low has not changed:** it turns everything off for speed, the game's grass included.
 
 ## 2026-12-30 · VR: a spell ring in your hand
 
