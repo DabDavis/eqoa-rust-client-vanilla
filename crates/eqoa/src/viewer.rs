@@ -7615,6 +7615,32 @@ impl App {
     }
 }
 
+/// An instance of `backends` (None: wgpu's own choice), its surface on
+/// `window` and the adapter it gives for it; or why there is none, said.
+fn adapter_on(display: &winit::event_loop::OwnedDisplayHandle, window: &Arc<Window>, backends: Option<wgpu::Backends>, power_preference: wgpu::PowerPreference) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), String> {
+    let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone()));
+    if let Some(b) = backends {
+        desc.backends = b;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::gpustart::step(&format!("making the instance ({:?})", desc.backends));
+    let instance = wgpu::Instance::new(desc);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::gpustart::step("making the window's surface");
+    let surface = instance.create_surface(window.clone()).map_err(|e| {
+        crate::say(&format!("graphics: no surface on the window ({e})"));
+        format!("surface: {e}")
+    })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::gpustart::step("asking for an adapter");
+    let options = wgpu::RequestAdapterOptions { power_preference, compatible_surface: Some(&surface), ..Default::default() };
+    let adapter = pollster::block_on(instance.request_adapter(&options)).map_err(|e| {
+        crate::say(&format!("graphics: no adapter for the window ({e})"));
+        format!("adapter: {e}")
+    })?;
+    Ok((instance, surface, adapter))
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         // macOS: Settings… (⌘,) in the app menu winit made (`macos`), once
@@ -7661,11 +7687,11 @@ impl ApplicationHandler for App {
         // VR Headset, or `EQOA_VR=1`: the device made on the headset's card, outside the
         // choice of API below and its markers (`gpustart`); where it fails,
         // the start goes on as without it
-        let mut vr_device = None;
+        let mut device_made = None;
         let mut vr_start = None;
         if let Some(o) = crate::vr::headset::open(&self.display, if offscreen.is_none() { Some(&window) } else { None }) {
             self.headset = Some(o.headset);
-            vr_device = Some((o.device, o.queue));
+            device_made = Some((o.device, o.queue));
             vr_start = Some((o.instance, o.surface, o.adapter));
         }
         if let Some((w, h)) = offscreen {
@@ -7689,7 +7715,7 @@ impl ApplicationHandler for App {
             render::rt::set_wanted(crate::settings::client().ray_tracing);
             render::rt::set_gi(traced_gi());
             render::rt::set_reflect(traced_reflect());
-            let (device, queue) = vr_device.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
+            let (device, queue) = device_made.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
             let ps2_sums = render::fog16::supported(&adapter);
             self.instance = Some(instance);
             let config = wgpu::SurfaceConfiguration {
@@ -7726,32 +7752,11 @@ impl ApplicationHandler for App {
         };
         let mut got = vr_start.and_then(|(instance, surface, adapter)| Some((instance, surface?, adapter)));
         let mut why = String::new();
+        // the try `got` came from
+        let mut at = 0;
         for (k, &backends) in tries.iter().enumerate() {
-            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(self.display.clone()));
-            if let Some(b) = backends {
-                desc.backends = b;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::gpustart::step(&format!("making the instance ({:?})", desc.backends));
-            let instance = wgpu::Instance::new(desc);
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::gpustart::step("making the window's surface");
-            let surface = match instance.create_surface(window.clone()) {
-                Ok(s) => s,
-                Err(e) => {
-                    why = format!("surface: {e}");
-                    crate::say(&format!("graphics: no surface on the window ({e})"));
-                    continue;
-                }
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::gpustart::step("asking for an adapter");
-            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference,
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })) {
-                Ok(adapter) => {
+            match adapter_on(&self.display, &window, backends, power_preference) {
+                Ok(g) => {
                     // not the one chosen: that one gave none here
                     #[cfg(not(target_arch = "wasm32"))]
                     if k > 0
@@ -7759,14 +7764,43 @@ impl ApplicationHandler for App {
                     {
                         s.no_adapter(backends);
                     }
-                    #[cfg(target_arch = "wasm32")]
-                    let _ = k;
-                    got = Some((instance, surface, adapter));
+                    at = k;
+                    got = Some(g);
                     break;
                 }
-                Err(e) => {
-                    why = format!("adapter: {e}");
-                    crate::say(&format!("graphics: no adapter for the window ({e})"));
+                Err(e) => why = e,
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = at;
+        // an adapter that draws without the graphics card: OpenGL is asked
+        // for the card, up to its device, and what it cannot give, or dies
+        // of, leaves the start as it was (`gpustart::Start::wants_card`)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(s), Some(info)) = (start.as_mut(), got.as_ref().map(|g| g.2.get_info())) {
+            let soft = |i: &wgpu::AdapterInfo| crate::gpustart::software(&i.name, i.device_type == wgpu::DeviceType::Cpu);
+            if s.wants_card(soft(&info), at, &tries) {
+                crate::gpustart::step(&format!("{} draws without the graphics card: asking OpenGL for the card", info.name));
+                s.for_card();
+                let card = crate::logfile::caught(|| {
+                    let g = adapter_on(&self.display, &window, Some(wgpu::Backends::GL), power_preference)?;
+                    let info = g.2.get_info();
+                    if soft(&info) {
+                        return Err(format!("{} draws without it too", info.name));
+                    }
+                    let made = pollster::block_on(g.2.request_device(&render::packed::device_descriptor(&g.2))).map_err(|e| format!("{}: {e}", info.name))?;
+                    Ok((g, made))
+                });
+                match card.unwrap_or_else(Err) {
+                    Ok((g, made)) => {
+                        s.card();
+                        got = Some(g);
+                        device_made = Some(made);
+                    }
+                    Err(e) => {
+                        crate::gpustart::step(&format!("no card through OpenGL ({e})"));
+                        s.no_card();
+                    }
                 }
             }
         }
@@ -7794,7 +7828,7 @@ impl ApplicationHandler for App {
         render::rt::set_wanted(crate::settings::client().ray_tracing);
         render::rt::set_gi(traced_gi());
         render::rt::set_reflect(traced_reflect());
-        let (device, queue) = vr_device.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
+        let (device, queue) = device_made.unwrap_or_else(|| pollster::block_on(adapter.request_device(&render::packed::device_descriptor(&adapter))).expect("device"));
         let size = window.inner_size();
         // a surface not ready yet offers no configuration (an Android
         // emulator's): the GS's format, made again and configured by the
