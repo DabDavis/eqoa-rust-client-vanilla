@@ -3820,9 +3820,9 @@ pub(crate) const PRESET_LOW: i32 = 410;
 pub(crate) const PRESET_MEDIUM: i32 = 411;
 pub(crate) const PRESET_HIGH: i32 = 412;
 pub(crate) const PRESET_ULTRA: i32 = 413;
-/// The PS2 game's look (jibrish, 2026-12-29), the page's last row. 570, past
+/// The PS2 game's look (jibrish, 2026-12-29), the page's last row. 595, past
 /// the ones about it.
-pub(crate) const PRESET_ORIGINAL: i32 = 570;
+pub(crate) const PRESET_ORIGINAL: i32 = 595;
 /// The Preset page's rows, in `presets::Preset::ALL`'s order.
 const PRESET_ROWS: &[i32] = &[PRESET_LOW, PRESET_MEDIUM, PRESET_HIGH, PRESET_ULTRA, PRESET_ORIGINAL];
 /// The Preset page's name in the code (`ALL_CATEGORIES`, tests); a player
