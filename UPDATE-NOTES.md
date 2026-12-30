@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Older graphics cards on Windows
+
+- **Fixed: on Windows PCs with an older graphics card, the game ran without the card and was very slow.** Since the end
+  of November this hit cards too old for Vulkan and DirectX 12, such as the GeForce 400 and 500 series and Intel HD
+  Graphics up to the 4600. The game now uses such a card through OpenGL. If it's still slow on yours, press F3 and tell
+  us.
+- On Steam Deck and other handhelds, ending the game from Steam no longer sends a crash report.
+
 ## 2026-12-30 · Logging out no longer freezes the game, and cleaner puddles
 
 - **Fixed: on a computer short of memory, the game could stand still for a minute or more when you logged out or lost
