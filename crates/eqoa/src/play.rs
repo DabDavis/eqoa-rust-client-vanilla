@@ -14952,7 +14952,24 @@ impl Play {
                         self.hud_menus.hide_equipment();
                     }
                     (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+                    // every cell where the screen has it, for the d-pad: it
+                    // goes where the eye goes, wherever each bar was put
+                    {
+                        use crate::hudlayout::{Beyond, Piece, frame_point};
+                        let beyond = Beyond { side: r.ui.side(), top: r.ui.top() };
+                        self.hud_menus.note_nav(|kind, c| {
+                            let piece = match kind {
+                                0 => Piece::SpellBars,
+                                1 => Piece::EquipmentBar,
+                                _ => Piece::UtilityBars,
+                            };
+                            let a = frame_point(piece, [c[0] as f32, c[1] as f32], beyond);
+                            let z = frame_point(piece, [c[2] as f32, c[3] as f32], beyond);
+                            [a[0], a[1], z[0], z[1]]
+                        });
+                    }
                 } else {
+                    self.hud_menus.forget_nav();
                     self.hud_menus.hide_utility();
                     let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::QuickMenus);
                     self.hud_menus.draw(vui, &mut r, now as i64, &name);

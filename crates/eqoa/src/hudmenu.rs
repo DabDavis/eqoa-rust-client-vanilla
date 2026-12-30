@@ -838,6 +838,13 @@ pub struct HudMenus {
     /// mouse or finger: play's): the selection's name is drawn over them
     /// (`draw_name`).
     pub named: bool,
+    /// Every cell the d-pad can stand on while the bars are stacked, where the
+    /// screen has it (frame pixels, each bar's piece moved and sized as Move
+    /// HUD has it): the spell rows, the equipment, the item bars (`note_nav`).
+    nav: Vec<(usize, i32, [f32; 4])>,
+    /// The d-pad's selection on a PC row past the second: their cells are no
+    /// menu's (`pc_defs`).
+    pad_cell: Option<(usize, i32)>,
     /// Last mouse position resolved against the spell cells.
     hover: Option<(usize, i32)>,
     /// The abilities' recast timers as the server sent them (0x00CD), drawn
@@ -1019,6 +1026,8 @@ impl Default for HudMenus {
             equipment_hover: None,
             utility_hover: None,
             named: false,
+            nav: Vec::new(),
+            pad_cell: None,
             hover: None,
             cooldowns: Cooldowns::default(),
             macro_names: BTreeMap::new(),
@@ -1071,7 +1080,83 @@ impl HudMenus {
     /// The slot of the selection on the bar up, where ○ (E) puts a held macro
     /// gem (`macrogems`): an ability bar's five (bar n's 5n to 5n + 4), not
     /// the first bar's packed 252-255, the items or the sets.
+    /// The stacked bars' cells as the screen has them, for the d-pad
+    /// (`nav_step`): `f` takes a cell of the spell rows (0), the equipment (1)
+    /// or the item bars (2) from its piece's place to the frame. Call it after
+    /// the bars are drawn; `forget_nav` where they are not.
+    pub fn note_nav(&mut self, f: impl Fn(u8, [i32; 4]) -> [f32; 4]) {
+        self.nav.clear();
+        let lists: [(u8, &Vec<(usize, i32, [i32; 4])>); 3] = [(0, &self.stacked_hits), (1, &self.equipment_hits), (2, &self.utility_hits)];
+        for (kind, hits) in lists {
+            for &(m, n, c) in hits {
+                if !self.nav.iter().any(|h| h.0 == m && h.1 == n) {
+                    self.nav.push((m, n, f(kind, c)));
+                }
+            }
+        }
+    }
+
+    /// The bars not stacked (the carousel): the d-pad as the disc has it.
+    pub fn forget_nav(&mut self) {
+        self.nav.clear();
+        self.pad_cell = None;
+    }
+
+    /// The cell the d-pad stands on.
+    fn lit_cell(&self) -> (usize, i32) {
+        self.pad_cell.unwrap_or((self.up(), self.menus[self.up()].sel))
+    }
+
+    /// The cell `key` goes to from the one stood on, by where the cells are on
+    /// the screen: the nearest that way, one in line before one aside; past
+    /// the last, round to the first in line. None where the cells' places are
+    /// not known (the carousel, or before the bars are first drawn).
+    fn nav_step(&self, key: Key) -> Option<(usize, i32)> {
+        let (dx, dy): (f32, f32) = match key {
+            Key::Left => (-1.0, 0.0),
+            Key::Right => (1.0, 0.0),
+            Key::Up => (0.0, -1.0),
+            Key::Down => (0.0, 1.0),
+            Key::Use => return None,
+        };
+        let cur = self.lit_cell();
+        let mid = |c: [f32; 4]| [(c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0];
+        let c = self.nav.iter().find(|h| (h.0, h.1) == cur)?.2;
+        let (at, half) = (mid(c), [(c[2] - c[0]) / 2.0, (c[3] - c[1]) / 2.0]);
+        // how far along the way a cell is, and how far aside of it
+        let split = |h: &(usize, i32, [f32; 4])| {
+            let m = mid(h.2);
+            let d = [m[0] - at[0], m[1] - at[1]];
+            (d[0] * dx + d[1] * dy, (d[0] * dy.abs() + d[1] * dx.abs()).abs())
+        };
+        let others = || self.nav.iter().filter(|h| (h.0, h.1) != cur);
+        let cmp = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);
+        let ahead = others()
+            .filter(|h| {
+                let (along, aside) = split(h);
+                along > 1.0 && aside <= along * 2.0
+            })
+            .min_by(|a, b| {
+                let (a, b) = (split(a), split(b));
+                cmp(a.0 + a.1 * 4.0, b.0 + b.1 * 4.0)
+            });
+        let side = if dx != 0.0 { half[1] } else { half[0] };
+        ahead
+            .or_else(|| {
+                others()
+                    .filter(|h| {
+                        let (along, aside) = split(h);
+                        along < -1.0 && aside < side
+                    })
+                    .min_by(|a, b| cmp(split(a).0, split(b).0))
+            })
+            .map(|h| (h.0, h.1))
+    }
+
     pub fn selected_slot(&self) -> Option<i64> {
+        if let Some((m, n)) = self.pad_cell {
+            return (m >= MENUS && (0..10).contains(&n)).then(|| 20 + (m - MENUS) as i64 * 10 + i64::from(n));
+        }
         let k = self.up();
         let bar = BAR_MENUS.iter().position(|&m| m == k)?;
         let n = self.menus[k].sel;
@@ -1290,7 +1375,11 @@ impl HudMenus {
                     let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
                     draw_next_mark(r, rect);
                 }
-                if menu < MENUS && menu == up && n == self.menus[menu].sel {
+                let stood = match self.pad_cell {
+                    Some(cell) => cell == (menu, n),
+                    None => menu < MENUS && menu == up && n == self.menus[menu].sel,
+                };
+                if stood {
                     let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
                     outline(r, rect, slot_highlight());
                 }
@@ -1495,6 +1584,7 @@ impl HudMenus {
     pub fn point_equipment(&mut self, p: [f32; 2]) -> Option<Key> {
         let (x, y) = (p[0] as i32, p[1] as i32);
         let &(menu, n, _) = self.equipment_hits.iter().find(|(_, _, c)| (c[0]..c[2]).contains(&x) && (c[1]..c[3]).contains(&y))?;
+        self.pad_cell = None;
         self.sel = menu as i32;
         self.menus[menu].sel = n;
         Some(Key::Use)
@@ -1597,6 +1687,7 @@ impl HudMenus {
             return None;
         }
         let (menu, n) = self.utility_at(p)?;
+        self.pad_cell = None;
         self.sel = menu as i32;
         self.menus[menu].sel = n;
         Some(Key::Use)
@@ -1710,6 +1801,7 @@ impl HudMenus {
         if self.stacked {
             let (menu, n) = self.stacked_at(p)?;
             if menu >= MENUS { return None; }
+            self.pad_cell = None;
             self.sel = menu as i32;
             self.menus[menu].sel = n;
             return Some(Key::Use);
@@ -1771,6 +1863,33 @@ impl HudMenus {
     /// carousel's, and up and down go round the menus (up the one before, the
     /// bar above), or only light it, as left and right do the carousel's.
     pub fn key(&mut self, key: Key, now: i64, bars: Bars, switch: bool, cues: &mut Vec<crate::sound::Cue>) -> Option<(u32, i64)> {
+        // Stacked, with the cells' places known (`note_nav`): the d-pad goes
+        // to the cell that lies that way on the screen, wherever Move HUD put
+        // each bar, the PC interface's third and fourth rows too. Up and down
+        // (a bar to another) as `switch` has the carousel's left and right.
+        if self.stacked && key != Key::Use {
+            let along = matches!(key, Key::Left | Key::Right);
+            if let Some((m, n)) = self.nav_step(key).filter(|_| along || switch) {
+                cues.push(crate::sound::Cue::Ui(11));
+                if m < MENUS {
+                    self.pad_cell = None;
+                    self.sel = m as i32;
+                    self.menus[m].sel = n;
+                } else {
+                    self.pad_cell = Some((m, n));
+                }
+                self.relight(now);
+                self.menus[self.up()].alpha = 1.0;
+                return None;
+            }
+            self.pad_cell = None;
+        }
+        if key == Key::Use && let Some((m, n)) = self.pad_cell {
+            let e = self.pc_defs.get(m.wrapping_sub(MENUS)).and_then(|d| d.entries.get(n.max(0) as usize)).copied().unwrap_or_default();
+            let up = self.up();
+            (self.menus[up].lit, self.menus[up].time) = (1, now + 20000);
+            return (e.msg != 0 && e.id >= 0).then_some((e.msg, e.id));
+        }
         let key = if self.stacked { across(key) } else { key };
         let k = self.up();
         let def = self.defs[k].clone();
@@ -2809,6 +2928,45 @@ mod tests {
         h.hide_utility();
         assert!(said(&h).is_empty(), "hidden");
         crate::settings::testing::reset(false);
+    }
+
+    /// The stacked bars' d-pad by where the cells are on the screen.
+    #[test]
+    fn the_dpad_goes_where_the_cells_are_on_the_screen() {
+        let mut h = HudMenus::default();
+        h.stacked = true;
+        // the PC interface's rows: bars 1 and 2 in a line, a third row over
+        // them, and a column of items put left of them
+        let cell = |x: f32, y: f32| [x, y, x + 20.0, y + 20.0];
+        for n in 0..5 { h.nav.push((0, n, cell(100.0 + 20.0 * n as f32, 300.0))); }
+        for n in 0..5 { h.nav.push((1, n, cell(200.0 + 20.0 * n as f32, 300.0))); }
+        for n in 0..10 { h.nav.push((MENUS, n, cell(100.0 + 20.0 * n as f32, 260.0))); }
+        for n in 0..4 { h.nav.push((ITEMS, n, cell(60.0, 300.0 - 20.0 * n as f32))); }
+        h.sel = 0;
+        h.menus[0].sel = 2;
+        assert_eq!(h.nav_step(Key::Right), Some((0, 3)));
+        assert_eq!(h.nav_step(Key::Up), Some((MENUS, 2)), "the row over, the cell over");
+        h.menus[0].sel = 4;
+        assert_eq!(h.nav_step(Key::Right), Some((1, 0)), "on along the line into the next bar");
+        h.menus[0].sel = 0;
+        assert_eq!(h.nav_step(Key::Left), Some((ITEMS, 0)), "the items lie left");
+        // the keys themselves: up to the third row and a use of its gem, then
+        // back down; without `switch` (the manual camera) no bar to another
+        let bars = Bars { abilities: 2, second_item_bar: false, gear: false };
+        let mut cues = Vec::new();
+        h.menus[0].sel = 2;
+        h.pc_defs[0].entries[2] = Entry { msg: 0x8060000, id: 77, ..Default::default() };
+        assert_eq!(h.key(Key::Up, 0, bars, false, &mut cues), None);
+        assert_eq!(h.pad_cell, None, "no bar to another without the switch");
+        assert_eq!(h.key(Key::Up, 0, bars, true, &mut cues), None);
+        assert_eq!(h.pad_cell, Some((MENUS, 2)));
+        assert_eq!(h.selected_slot(), Some(22));
+        assert_eq!(h.key(Key::Use, 0, bars, true, &mut cues), Some((0x8060000, 77)));
+        assert_eq!(h.key(Key::Down, 0, bars, true, &mut cues), None);
+        assert_eq!((h.pad_cell, h.up(), h.menus[0].sel), (None, 0, 2));
+        // the places not known (the carousel): the keys as before
+        h.forget_nav();
+        assert_eq!(h.nav_step(Key::Right), None);
     }
 
     /// A pointer on the quick menu up: the title bar is the next menu, a
