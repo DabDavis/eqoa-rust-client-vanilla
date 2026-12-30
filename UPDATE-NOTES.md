@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · No more shadow trails behind running characters, and steady grass
+
+- **Fixed: with Traced Light on (Ultra has it), a running character left dark smears behind them**, on the ground and
+  round their outline. The same goes for the shadows of torches and other fixed lights.
+- **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
+  went dark when you saw it from behind. Now a blade looks the same from every side.
+
 ## 2026-12-30 · VR: a spell ring in your hand
 
 - **New in VR, with motion controllers: the Spell Ring.** Hold your pointing hand's grip and your first ability bar opens as
@@ -25,16 +32,14 @@ is put on the page by `.github/workflows/notes.yml`.
   place. They are only to look at and do no harm.
 - You see them with Advanced Weather on (Options > Extended > Graphics > Effects). Light and medium rain have none.
 
-## 2026-12-30 · Even snow, steady grass, and Auto Cast through point notices
+## 2026-12-30 · Even snow, and Auto Cast through point notices
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
   even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
 - **The regular Badi is golden again on the Live Server, and a Pet Groomer can dye her clothes.** She had been wearing the
-  Badi Elder's body. The groomers will know her after a later server update.
+  Badi Elder's body. The groomers know her after the next server update.
 - **Fixed: Auto Cast stopped while the "You have received a mastery point!" window was up.** That window and the training
   points' one no longer hold Auto Cast or Auto Target. Any other window still does.
-- **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
-  went dark when you saw it from behind. Now a blade looks the same from every side.
 
 ## 2026-12-30 · Cancel Cast is out again for now
 

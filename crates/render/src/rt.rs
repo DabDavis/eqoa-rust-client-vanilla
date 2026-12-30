@@ -737,6 +737,10 @@ pub(crate) fn own(view: &View, items: &[Draw]) -> ([f32; 4], [f32; 4]) {
     let (lo, hi) = (lo - view.eye, hi - view.eye);
     (cast.map_or([1.0, 0.0, 0.0, 0.0], |(feet, over, height)| [2.0, feet - view.eye.y, over, height]), [lo.x, lo.z, hi.x, hi.z])
 }
+/// Beside a mover's own of the above: Traced Light rechecks a shadow against
+/// just the models posed by their bones (`rtgi.wgsl`'s `POSED`). No other
+/// ray asks for this bit alone.
+const POSED: u8 = 128;
 
 /// An entry of the cutouts' table (`sunrt.wgsl`'s `RtGeo`): in the look
 /// test every geometry has one, for its colour at a bounce.
@@ -751,7 +755,7 @@ struct Geo {
     cut: f32,
     /// the look test's glow (RGB8, `Surface`)
     emissive: u32,
-    /// the look test's colour (linear), w unused
+    /// linear colour, w = 1 for geometry posed by bones (Traced Light)
     color: [f32; 4],
 }
 
@@ -1669,7 +1673,7 @@ impl Rt {
             // the movers, placed already
             for ((blas, start), mask) in movers.blas.iter().zip(starts).zip(MASKED) {
                 if let Some((blas, _)) = blas {
-                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask);
+                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask | POSED);
                 }
             }
             for k in n..kept.used {
@@ -1745,7 +1749,11 @@ impl Rt {
                     }
                 }
                 kept.push(b);
-                geos.push(geo.with(m.look.get(b).copied().unwrap_or(GREY)));
+                geo = geo.with(m.look.get(b).copied().unwrap_or(GREY));
+                if m.skinned || m.weighted {
+                    geo.color[3] = 1.0;
+                }
+                geos.push(geo);
             }
         }
         let batches = kept;
