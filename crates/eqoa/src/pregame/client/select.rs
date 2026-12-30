@@ -192,6 +192,17 @@ pub fn refigure(old: Option<&CharRecord>, new: Option<&CharRecord>) -> bool {
     old.map(shown_as) != new.map(shown_as)
 }
 
+/// Whether a character swings what is in its hand `i` (0 or 1) at select.
+fn armed(c: &CharRecord, i: usize) -> bool {
+    c.weapons[i] != 0 && c.attack[i] != 0
+}
+
+/// The hand a character swings again with every flourish (`m_attackSlot`): the
+/// last armed one, -1 with none.
+fn attack_slot(c: &CharRecord) -> i32 {
+    (0..2).rev().find(|&i| armed(c, i)).map_or(-1, |i| i as i32)
+}
+
 /// The child that has the keys over the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Child {
@@ -204,6 +215,9 @@ pub struct CharSelect {
     pub sel: i32,
     /// `m_showTime`: when the flourish is due
     show_time: i64,
+    /// the character shown is drawn otherwise now (`list_replaced`, `relook`):
+    /// dressed again where it stands at the next frame, its animation going on
+    redress: bool,
     deleting: bool,
     busy: bool,
     /// `m_p5EC`: a character being made is in the list
@@ -412,9 +426,9 @@ impl CharSelect {
     }
 
     /// The server's race looks changed (`raceopts`): the character shown is
-    /// made again in its own at the next frame.
+    /// dressed again in its own at the next frame.
     pub fn relook(&mut self) {
-        self.figure = None;
+        self.redress = true;
     }
 
     /// The server's list came again (`CharacterList`; the selection stays at
@@ -425,8 +439,15 @@ impl CharSelect {
     /// look follows it a moment later: a figure kept from the first drew the
     /// character that had been at the slot (the server owner's of 2026-11-14:
     /// Dust where Meshuggah was selected) until something else made it again.
+    /// The same character drawn otherwise is dressed again where it stands: made
+    /// anew, an armed one began its opening swing again with every list.
     pub fn list_replaced(&mut self, old: Option<&CharRecord>, new: Option<&CharRecord>) {
-        if refigure(old, new) {
+        if !refigure(old, new) {
+            return;
+        }
+        if old.zip(new).is_some_and(|(a, b)| a.server_id == b.server_id && a.server_id != -1) {
+            self.redress = true;
+        } else {
             self.figure = None;
         }
     }
@@ -610,6 +631,20 @@ impl CharSelect {
         let in_cust = self.child == Some(Child::Cust);
         // `ShowCharacter`, the flourish, `ApplyCamera`, and the scene into its viewport
         let mut stage = stage;
+        if self.redress
+            && let (Some(g), Some(lib)) = (cx.gpu.as_mut(), cx.lib)
+        {
+            self.redress = false;
+            if let (Some(f), Some(c)) = (self.figure.as_mut(), chars.get(self.sel as usize)) {
+                let (model, race_look) = c.preview(&c.options);
+                if f.redress(lib, g, model, look_of(c, true), race_look, c.weapons, cx.now) {
+                    self.attack_slot = attack_slot(c);
+                } else {
+                    // another body: shown anew
+                    self.figure = None;
+                }
+            }
+        }
         if self.figure.is_none()
             && self.sel < count
             && !in_cust
@@ -771,16 +806,17 @@ impl CharSelect {
             f.wear_cape(lib, g, c.cape);
         }
         self.show_time = now + 5000;
+        self.redress = false;
         self.attack_slot = -1;
         if let Some(f) = self.figure.as_mut() {
             for i in 0..2 {
-                if c.weapons[i] != 0 && c.attack[i] != 0 {
-                    if let Some(id) = attack_action(c.attack, i) {
-                        f.set_action(id);
-                    }
-                    self.attack_slot = i as i32;
+                if armed(c, i)
+                    && let Some(id) = attack_action(c.attack, i)
+                {
+                    f.set_action(id);
                 }
             }
+            self.attack_slot = attack_slot(c);
         }
         st.aim(at, hpr);
         if race != self.last_race {
@@ -1284,6 +1320,28 @@ mod tests {
         d.key(139, true, 0, &chars, 1, &mut cues, &mut reqs);
         d.key(134, true, 0, &chars, 1, &mut cues, &mut reqs);
         assert_eq!(d.pending().2, true, "the delete question for the fallen one");
+    }
+
+    /// The list again (`list_replaced`): the same character drawn otherwise is
+    /// dressed again where it stands; another at the slot, or none, is made
+    /// anew; the same list changes nothing. Its armed hands (`attack_slot`).
+    #[test]
+    fn a_list_in_another_look_dresses_the_same_character_again() {
+        let a = CharRecord { weapons: [5, 0, 0], attack: [1, 0, 0], ..rec("A", 1) };
+        let live = CharRecord { weapons: [5, 6, 0], attack: [1, 1, 0], ..a.clone() };
+        let after = |old: Option<&CharRecord>, new: Option<&CharRecord>| {
+            let mut s = CharSelect::default();
+            s.list_replaced(old, new);
+            s.redress
+        };
+        assert!(after(Some(&a), Some(&live)), "the same character, two weapons now");
+        assert!(!after(Some(&a), Some(&rec("B", 2))), "the control: another character");
+        assert!(!after(Some(&a), None) && !after(None, Some(&a)), "the control: a slot emptied or filled");
+        assert!(!after(Some(&a), Some(&a)), "the control: the same list");
+        assert_eq!([attack_slot(&rec("C", 3)), attack_slot(&a), attack_slot(&live)], [-1, 0, 1]);
+        let mut s = CharSelect::default();
+        s.relook();
+        assert!(s.redress, "the server's race looks changed");
     }
 
     /// `ShowCharacter`'s place: the race's, or the capped hall for the
