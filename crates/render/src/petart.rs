@@ -53,6 +53,10 @@ const DJINN_BANDS: TrimPart = rects(&[[0.42, 0.33, 0.5, 0.7], [0.86, 0.33, 1.0, 
 /// The Ghilan's purple robe and its gold, round the face's frame.
 const GHILAN_ROBE: TrimPart = rects(&[[0.0, 0.0, 0.2, 0.27], [0.68, 0.0, 1.0, 0.5], [0.68, 0.73, 1.0, 1.0], [0.0, 0.93, 0.2, 1.0]]);
 
+/// The Badi's leaves: green, gold and pink, the skin (hue 17 to 42) they end
+/// on in points left out.
+const BADI_LEAVES: TrimPart = TrimPart { hue: [50.0, 365.0], sat: ANY, val: ANY, rects: &[[0.68, 0.27, 1.0, 0.46]], speck: 0.004, close: true };
+
 /// Every pet texture with clothing in it, by DictID.
 pub const CLOTHES: &[(u32, Cloth)] = &[
     // Jarek's Creation (0x15764DA8), the constructs (0x9CF75E81) and the
@@ -100,7 +104,11 @@ pub const CLOTHES: &[(u32, Cloth)] = &[
     (0xEAE5_8B35, Cloth::Parts(&[GHILAN_ROBE])),
     (0x9DBB_ABF8, Cloth::Parts(&[rects(&[[0.0, 0.45, 1.0, 1.0]])])),
     (0xE6B0_82C1, Cloth::Parts(&[rects(&[[0.27, 0.0, 0.5, 0.18], [0.5, 0.0, 1.0, 1.0], [0.0, 0.82, 0.5, 1.0]])])),
-    // the Badi (0x1EB3AAEC): the curtain and the turban
+    // the Badi (0xD70BB417, the disc's Genie_Badi): the skirt's cloth and
+    // its fringe, the leaves of her top and its band
+    (0x1F87_72AF, Cloth::Parts(&[rects(&[[0.5, 0.03, 1.0, 0.31], [0.5, 0.75, 1.0, 1.0]])])),
+    (0x00E2_51FF, Cloth::Parts(&[BADI_LEAVES, rects(&[[0.68, 0.8, 1.0, 0.89]])])),
+    // the Badi Elder (0x1EB3AAEC, Genie_BadiLord): the curtain and her top
     (0x74B3_E243, Cloth::Parts(&[rects(&[[0.5, 0.0, 1.0, 0.15], [0.5, 0.85, 1.0, 1.0]])])),
     (0x969F_6ABB, Cloth::Parts(&[rects(&[[0.68, 0.28, 1.0, 0.47], [0.68, 0.75, 1.0, 0.88]])])),
     // the zombies (0x1BBB898C): their brown rags on the grey flesh

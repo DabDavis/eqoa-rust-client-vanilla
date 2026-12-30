@@ -205,6 +205,7 @@ pub fn compose(play: &[(&str, String)]) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     lines.push(pack_line(&crate::settings::client()));
     lines.extend(art_line(crate::era::current()));
+    lines.extend(crate::era::items().map(|e| format!("item art: {}", if e == esf::Era::Y2002 { "the 2002 disc's" } else { "Frontiers'" })));
     // the controllers and how each is read (its layout, where its d-pad
     // comes from): what a player's controller sends
     let pads = crate::input::note();

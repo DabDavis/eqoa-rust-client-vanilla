@@ -169,6 +169,12 @@ impl Host {
         self.pre.res.set_art(era);
     }
 
+    /// The disc the items are drawn off before the world (Item Art,
+    /// `era::items`), told every frame (`Res::set_items`).
+    pub fn items(&mut self, items: Option<esf::Era>) {
+        self.pre.res.set_items(items);
+    }
+
     /// The textures changed (a texture pack turned on or off, `texpack`):
     /// the 2D layer and what the stages keep made again in the art as it is
     /// (`Res::retexture`), as for an art swapped.

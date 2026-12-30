@@ -118,7 +118,7 @@ fn a_strip_is_covered_and_a_blade_dusted() {
 
 /// The drifts and the pools far off are still as the eye takes a small step:
 /// where a pixel spans many of their cells it took one by chance, and the hills
-/// danced with dark patches (Live petition 8269). Near by they keep their edges.
+/// danced with dark patches (Live petition 8269). Near by the sand and the pools keep their edges.
 #[test]
 fn far_drifts_and_pools_are_still() {
     let Some(mut s) = scene() else { return };
@@ -142,8 +142,39 @@ fn far_drifts_and_pools_are_still() {
         let near = over(70..110, &|i| (a[i] as f32 - a[i + 4] as f32).abs());
         println!("far change {change:.2}, near edges {near:.2}");
         assert!(change < 0.6, "far off it dances: {change}");
-        assert!(near > 0.3, "the control: near by there are edges: {near}");
+        // (snow lies evenly: `a_light_snow_lies_evenly`)
+        assert!(near > 0.3 || storm.snow_lying > 0.0, "the control: near by there are edges: {near}");
     }
+}
+
+/// A light and a moderate snow lie as one even cover that thickens, not in hard
+/// white blots with bare ground between. Sand keeps its drifts (the control).
+#[test]
+fn a_light_snow_lies_evenly() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    // the mean of the open ground's brightness, and how far its pixels are from it
+    let ground = |px: &[u8]| {
+        let of: Vec<f32> = (SIZE.1 as usize * 3 / 4..SIZE.1 as usize - 4).flat_map(|y| (0..SIZE.0 as usize / 4).map(move |x| (y * SIZE.0 as usize + x) * 4 + 1)).map(|i| px[i] as f32).collect();
+        let mean = of.iter().sum::<f32>() / of.len() as f32;
+        (mean, (of.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / of.len() as f32).sqrt())
+    };
+    let mut last = ground(&s.shot(None)).0;
+    // a storm's start, and what a light and a moderate one leave (`eqoa::tempest::Lying`)
+    for lying in [0.2, 0.43, 0.73] {
+        let (mean, apart) = ground(&s.shot(Some(Storm { snow_lying: lying, at: AT, ..Default::default() })));
+        println!("snow {lying}: {mean:.1}, apart {apart:.1}");
+        assert!(mean > last + 3.0, "it thickens: {last} to {mean} at {lying}");
+        assert!(apart < 4.0, "in blots at {lying}: {apart}");
+        last = mean;
+    }
+    let (mean, apart) = ground(&s.shot(Some(snow())));
+    println!("heavy: {mean:.1}, apart {apart:.1}");
+    // (a light one's is under 2; a heavy one's 6.0 on one graphics card and 5.98 on another)
+    assert!(mean > last - 3.0 && apart > 5.0, "a heavy one covers all, in drifts: {last} to {mean}, {apart}");
+    let (_, apart) = ground(&s.shot(Some(Storm { sand_lying: 0.45, at: AT, ..Default::default() })));
+    println!("sand: apart {apart:.1}");
+    assert!(apart > 8.0, "the control: sand lies in drifts: {apart}");
 }
 
 /// Snow country's ground, painted with a blue shade, is under the snow from the

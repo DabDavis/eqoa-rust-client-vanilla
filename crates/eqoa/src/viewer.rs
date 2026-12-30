@@ -1345,6 +1345,7 @@ pub fn shot_with(
             // are the shot's
             let e = walker.cam.walk.phys.position;
             weather.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), t);
+            weather.set_squares(play.as_ref().map(|p| p.rain_squares(e.x.0, e.z.0)), e.x.0, e.z.0, t);
             if let Some(p) = play.as_mut() {
                 p.weather_fog = crate::weather_zones::fog(&weather.regional, game_hour(Some(&*p), Instant::now())).map(|f| (f.near, f.far, f.look));
             }
@@ -2560,6 +2561,12 @@ struct VrHands {
     solid: Option<f32>,
     /// The trigger's press, whose it is until it is let go.
     pull: Option<Hold>,
+    /// The head's place from the seat, and the way it looks.
+    head: Option<(glam::Vec3, glam::Vec3)>,
+    /// The panel this frame.
+    board: Option<crate::vr::pointer::Board>,
+    /// The spell ring up: its page, the slot picked and its place from the seat.
+    ring: Option<(crate::vr::ring::Page, Option<usize>, glam::Vec3)>,
     /// `EQOA_VR_HANDS`
     script: Option<crate::vr::hands::Script>,
 }
@@ -2657,6 +2664,20 @@ fn vr_takes(shut: bool, pull: Option<Hold>, offer: bool, ui: bool) -> bool {
 /// `body` big: clearly nearer, and not its own body, which is solid too.
 fn vr_hidden(there: f32, body: f32, solid: Option<f32>) -> bool {
     solid.is_some_and(|s| s + body.max(2.0) < there)
+}
+
+/// The quads of the HUD in the circle `c`, and those of its `pieces` (x0, y0,
+/// x1, y1) that come into it, made nothing: a piece goes whole, not cut in
+/// two. They keep their places in the list, which others count by.
+fn clear_before(quads: &mut [render::ui::Quad], pieces: &[[f32; 4]], c: ([f32; 2], f32)) {
+    let gone: Vec<_> = pieces.iter().filter(|r| crate::vr::ring::meets(**r, c)).collect();
+    for q in quads {
+        let m = [0, 1].map(|k| q.pos.iter().map(|p| p[k]).sum::<f32>() / 4.0);
+        let within = |r: &&[f32; 4]| (r[0]..=r[2]).contains(&m[0]) && (r[1]..=r[3]).contains(&m[1]);
+        if (m[0] - c.0[0]).hypot(m[1] - c.0[1]) < c.1 || gone.iter().any(|r| within(r)) {
+            q.pos = [q.pos[0]; 4];
+        }
+    }
 }
 
 /// How often a creature is looked for along the beam: the search goes over
@@ -3571,6 +3592,12 @@ struct App {
     /// The art as last chosen (`settings::art`), against which the Extended
     /// page's row is seen to move.
     art_chosen: esf::Era,
+    /// Item Art as last chosen, the disc its items were last asked for off
+    /// (`era::items`), and whether the 2002 disc was asked for it (a page's
+    /// comes later: `era::take_asked`).
+    items_chosen: Option<esf::Era>,
+    items_wanted: Option<esf::Era>,
+    items_asked: bool,
     /// The textures last drawn with (`texpack::generation`), against which a
     /// texture pack turned on or off is seen (`poll_textures`).
     textures_drawn: u64,
@@ -3777,6 +3804,9 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         unfocused: false,
         art_drawn,
         art_chosen: crate::settings::art(),
+        items_chosen: crate::settings::client().item_art,
+        items_wanted: None,
+        items_asked: false,
         textures_drawn: crate::texpack::generation(),
         winplace: Default::default(),
         #[cfg(target_os = "android")]
@@ -3903,6 +3933,7 @@ impl App {
     /// page's), and nothing changes without one.
     fn toggle_era(&mut self) {
         let want = crate::era::other(crate::era::current());
+        self.items_asked = false;
         if want == esf::Era::Y2002 && !crate::era::available() && !self.ask_disc() {
             return;
         }
@@ -3971,8 +4002,15 @@ impl App {
         // a page's 2002 disc, handed over after F9 asked for it: the 2002 art
         // that F9 was pressed for
         if crate::era::take_asked() {
-            crate::era::set(esf::Era::Y2002);
-            self.art_chosen = esf::Era::Y2002;
+            if std::mem::take(&mut self.items_asked) {
+                let mut c = crate::settings::client();
+                c.item_art = Some(esf::Era::Y2002);
+                crate::settings::set_client(c);
+                self.items_chosen = c.item_art;
+            } else {
+                crate::era::set(esf::Era::Y2002);
+                self.art_chosen = esf::Era::Y2002;
+            }
         }
         // the Extended page's Art as it moves (Triangle puts it back): the
         // 2002 disc asked for the first time, the row back on Frontiers'
@@ -3980,11 +4018,24 @@ impl App {
         let chosen = crate::settings::art();
         if chosen != self.art_chosen {
             self.art_chosen = chosen;
+            self.items_asked = false;
             if chosen == esf::Era::Y2002 && !crate::era::available() && !self.ask_disc() {
                 let mut c = crate::settings::client();
                 c.art = esf::Era::Frontiers;
                 crate::settings::set_client(c);
                 self.art_chosen = esf::Era::Frontiers;
+            }
+        }
+        // Item Art as it moves, the disc asked for as Art's row asks
+        let chosen = crate::settings::client().item_art;
+        if chosen != self.items_chosen {
+            self.items_chosen = chosen;
+            self.items_asked = chosen == Some(esf::Era::Y2002) && !crate::era::available();
+            if self.items_asked && !self.ask_disc() {
+                let mut c = crate::settings::client();
+                c.item_art = None;
+                crate::settings::set_client(c);
+                self.items_chosen = None;
             }
         }
         // the art in effect (`era::current`), drawn
@@ -3993,6 +4044,7 @@ impl App {
             self.art_drawn = want;
             self.apply_era();
         }
+        self.apply_items();
         let Some(r) = self.era_loading.as_mut().and_then(|l| l.poll()) else { return };
         self.era_loading = None;
         match r {
@@ -4002,6 +4054,30 @@ impl App {
                 self.apply_era();
             }
             Err(e) => crate::say(&format!("art: the 2002 disc could not be read: {e}")),
+        }
+    }
+
+    /// The items drawn off the disc `era::items` names, every frame (nothing
+    /// done while nothing changed): before the world the pregame's; in it, the
+    /// 2002 disc's files read first the once when the library has none, then
+    /// what is drawn of them made again (`era::dress`): the creatures and the
+    /// HUD's icons as they are next applied, and a model viewer's scene.
+    fn apply_items(&mut self) {
+        let want = crate::era::items();
+        let moved = std::mem::replace(&mut self.items_wanted, want) != want;
+        if let Some(h) = self.host.as_mut() {
+            h.items(want);
+            return;
+        }
+        if moved && want == Some(esf::Era::Y2002) && !self.lib.has_2002() && self.era_loading.is_none() {
+            self.era_loading = Some(crate::era::load(crate::era::names_of(&self.lib)));
+        }
+        if crate::era::dress(&mut self.lib, want) {
+            match self.play.as_mut() {
+                Some(p) => p.items_changed(),
+                None if self.walker.is_none() => self.load(),
+                None => {}
+            }
         }
     }
 
@@ -4742,6 +4818,8 @@ impl App {
         let main = c.vr_hand;
         let place = self.vr_place();
         self.hands.controls.voice = c.vr_voice;
+        let pages = self.play.as_ref().filter(|p| c.vr_ring && !p.loading_up()).map(|p| p.ring_pages()).unwrap_or_default();
+        self.hands.controls.pages = pages.len();
         let out = self.hands.take(now, &hands, main, place);
         self.extras.hand = out.talk;
         if self.hands.live {
@@ -4758,12 +4836,50 @@ impl App {
                 self.pad_rows(el, &[(row, true), (row, false)]);
             }
         }
-        self.vr_point(el, board, out.pull == Some(Pull::Pulled));
+        self.hands.board = board;
+        self.vr_ring(out.ring, out.cast, &pages);
+        self.vr_point(el, board.filter(|_| self.hands.ring.is_none()), out.pull == Some(Pull::Pulled));
         match out.pull {
             Some(Pull::Pulled) => self.vr_pull(el),
             Some(Pull::LetGo) => self.vr_let_go(el),
             Some(Pull::Taken) => self.vr_taken(el),
             None => {}
+        }
+    }
+
+    /// The spell ring (`vr::ring`) as the controllers have it: where it opened
+    /// it stays, and a slot of it used is that slot's key pressed, once.
+    fn vr_ring(&mut self, ring: Option<crate::vr::ring::Open>, cast: Option<(usize, usize)>, pages: &[crate::vr::ring::Page]) {
+        let was = self.hands.ring.take();
+        let Some((open, &page)) = ring.and_then(|o| Some((o, pages.get(o.page)?))) else { return };
+        let at = was.map(|w| w.2).unwrap_or_else(|| {
+            let (head, ahead) = self.hands.head.unwrap_or((glam::Vec3::ZERO, glam::Vec3::NEG_Z));
+            let left = crate::settings::client().vr_hand == crate::vr::hands::Main::Left;
+            crate::vr::ring::place(self.hands.aim.map(|a| a.0), left, head, ahead)
+        });
+        self.hands.ring = Some((page, open.pick, at));
+        let used = cast.zip(self.play.as_mut()).is_some_and(|((_, slot), p)| {
+            // (a macro held for a slot goes on an empty one, `macrogems`)
+            let holds = p.ring_slot(&page, slot) || p.macro_gems.held.is_some();
+            if crate::input::trace() {
+                crate::say(&format!("[vr] ring: {} slot {} used{}", page.title, slot + 1, if holds { "" } else { ", empty" }));
+            }
+            if holds {
+                p.bar_slot_key(page.bar, page.first + slot);
+            }
+            holds
+        });
+        // a tick and the menus' sound as the pick or the page moves
+        let moved = was.is_some_and(|w| w.0 != page || (open.pick.is_some() && w.1 != open.pick));
+        if moved && let Some(p) = self.play.as_mut() {
+            p.cues.push(crate::sound::Cue::Ui(11));
+        }
+        if let Some(h) = &self.headset {
+            if used {
+                h.shake(0.4, 25);
+            } else if moved {
+                h.shake(0.15, 12);
+            }
         }
     }
 
@@ -4789,7 +4905,7 @@ impl App {
             p.pointer = None;
         }
         let ray = self.hands.aim.zip(self.hands.base).map(|((from, dir), base)| crate::vr::pointer::Ray::of(base, from, dir));
-        let playing = !shut && self.host.is_none() && self.play.as_mut().is_some_and(|p| p.in_the_world());
+        let playing = !shut && self.hands.ring.is_none() && self.host.is_none() && self.play.as_mut().is_some_and(|p| p.in_the_world());
         if let (Some(ray), Some(p), true) = (ray, self.play.as_ref(), playing) {
             if now || self.hands.looked.is_none_or(|t| t.elapsed().as_millis() >= VR_LOOK_MS) {
                 self.hands.looked = Some(Instant::now());
@@ -4985,7 +5101,7 @@ impl App {
             pad = [pad[2], pad[1], 0.0, pad[3]];
         }
         if let Some(w) = &self.walker {
-            pad[0] = crate::mouse::pad_turn(pad[0], crate::vr::on(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
+            pad[0] = crate::mouse::pad_turn(pad[0], crate::mouse::right_is_right(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
         }
         // Snap Turn, for two eyes: the stick's and the keys' push to the side
         // (Home's and End's too, the follow orbit's) taken here, and turned a
@@ -9455,6 +9571,9 @@ impl App {
                         // Sample the server's regional weather at the body during play and at the eye during a tour.
                         let e = world_at;
                         wx.set_regional(play.as_ref().map(|p| p.weather_sample(e.x.0, e.z.0)), now);
+                        if crate::tempest::on() {
+                            wx.set_squares(play.as_ref().map(|p| p.rain_squares(e.x.0, e.z.0)), e.x.0, e.z.0, now);
+                        }
                         if let Some(p) = play.as_mut() {
                             p.weather_fog = crate::weather_zones::fog(&wx.regional, game_hour(Some(&*p), clock)).map(|f| (f.near, f.far, f.look));
                         }
@@ -9475,6 +9594,10 @@ impl App {
                         rig = Some(r);
                     }
                     hands.base = rig.as_ref().map(|r| r.base);
+                    hands.head = rig.as_ref().map(|r| {
+                        let [a, b] = &r.eyes;
+                        ((a.offset + b.offset) * 0.5, a.turn.normalize().slerp(b.turn.normalize(), 0.5) * glam::Vec3::NEG_Z)
+                    });
                     // where the camera looks from, for Traced Light's eye
                     // (Freecam's camera is its own)
                     g.renderer.set_camera_focus(if w.freecam_drawn() { None } else { Some(w.head()) });
@@ -9725,6 +9848,10 @@ impl App {
                         self.hands.solid = crate::walker::solid_along(&mut w.scene, ray.from.as_vec3(), ray.dir.as_vec3(), VR_BEAM_FAR, w.cam.walk.parm64);
                     }
                 }
+                // the panel's pixels the spell ring is seen through
+                let before_ring = self.hands.ring.zip(self.hands.head).zip(self.hands.board).filter(|_| g.on_panel).and_then(|((ring, head), board)| {
+                    crate::vr::ring::covers(&board, ring.2, head.0, crate::vr::standing::Head::tangent(crate::vr::ring::OUT * crate::vr::ring::SCALE))
+                });
                 if let (Some(p), Some(w)) = (&mut self.play, &self.walker) {
                     // Hide UI (`hideui`): a window up shows it all again (the
                     // update's notice is drawn over it hidden or not); the
@@ -9747,6 +9874,14 @@ impl App {
                         // and dropped; the touch pad and the boxes below stay
                         if hide {
                             u.quads.clear();
+                        }
+                        // the headset lays the panel over the world, the
+                        // spell ring in it: the pieces before the ring go
+                        // until it closes
+                        if let Some((at, out)) = before_ring {
+                            let edge = render::ui::frame_from_window(hud, [at[0] + out, at[1]]);
+                            let at = render::ui::frame_from_window(hud, at);
+                            clear_before(&mut u.quads, &crate::hudlayout::drawn_all().iter().map(|d| d.1).collect::<Vec<_>>(), (at, edge[0] - at[0]));
                         }
                         p.draw_touch(u, &g.device, &g.queue, &mut self.touch, hud);
                         p.draw_dungeon_announcement(u, self.clock.elapsed().as_millis() as i64);
@@ -9790,7 +9925,7 @@ impl App {
                         standing.set_rings(p.ring_tris(w, view.view_proj, &self.lib, game_frame), view.eye);
                         // the pointing hand's beam: to the panel, or to what
                         // is solid along it; gold on a creature
-                        if let Some((r, (from, dir))) = rig.as_ref().zip(self.hands.aim).filter(|_| !self.hands.shut || self.hands.on_panel.is_some()) {
+                        if let Some((r, (from, dir))) = rig.as_ref().zip(self.hands.aim).filter(|_| self.hands.ring.is_none() && (!self.hands.shut || self.hands.on_panel.is_some())) {
                             let ray = crate::vr::pointer::Ray::of(r.base, from, dir);
                             let (reach, dot) = match self.hands.on_panel {
                                 Some((_, far)) => (far, false),
@@ -9809,6 +9944,10 @@ impl App {
                     }
                     // the map (`map.rs`): its build behind the game, and its view while up
                     p.map_frame(w, &self.lib, &g.device, &g.queue, g.config.format, hud, self.frame_s, self.console.sticks());
+                    // (the minimap is drawn apart from the HUD's quads)
+                    if let Some(c) = before_ring {
+                        p.map.mini_covered(c);
+                    }
                     // and the minimap's picture inside, when it is due: the
                     // zones in the game's renderer, before the frame's draw
                     if p.map.indoor.inside() {
@@ -9831,6 +9970,12 @@ impl App {
                             t.plates.clear();
                             if let Some(u) = g.renderer.ui.as_mut().filter(|_| !hide) {
                                 (t.standing, standing.quads) = p.standing(u, t, &plates, &pv, &crate::vr::standing::Head::of(r));
+                            }
+                            // the spell ring over all of it, Hide UI or not:
+                            // it is up only while it is held up
+                            if let (Some((page, pick, at)), Some(u)) = (self.hands.ring, g.renderer.ui.as_mut()) {
+                                let at = r.base.inverse().transform_point3(at.as_dvec3());
+                                standing.quads.push((crate::vr::standing::Head::of(r).stand_near(at), p.ring_quads(u, &page, pick)));
                             }
                         } else {
                             t.plates = crate::play::labels(&plates, &pv, view.world_to_clip(), t);
@@ -10544,6 +10689,16 @@ mod vr_hands_tests {
         }
         assert!(vr_takes(true, Some(Hold::Host), false, false));
         assert_eq!([None, Some(Hold::Done), Some(Hold::Hud)].map(|p| vr_takes(false, p, false, false)), [false, false, true], "the control");
+    }
+
+    /// Before the ring a piece of the HUD goes whole, and the rest stays.
+    #[test]
+    fn the_hud_makes_room_for_the_ring() {
+        let quad = |x: f32, y: f32| render::ui::Quad { tex: 0, blend: 3, pos: [[x, y], [x + 4.0, y], [x + 4.0, y + 4.0], [x, y + 4.0]], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        let mut q = [quad(100.0, 100.0), quad(180.0, 100.0), quad(300.0, 100.0), quad(100.0, 300.0)];
+        clear_before(&mut q, &[[90.0, 90.0, 200.0, 120.0], [290.0, 90.0, 320.0, 120.0]], ([100.0, 100.0], 30.0));
+        let there = q.map(|q| q.pos[0] != q.pos[2]);
+        assert_eq!(there, [false, false, true, true], "in the circle; its piece's far end; another piece; no piece");
     }
 
     /// A creature behind a wall is not lit up. The controls: one before it,

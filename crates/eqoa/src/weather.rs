@@ -252,6 +252,12 @@ impl Weather {
         self.regional = self.drawn.scaled(crate::settings::client().weather);
     }
 
+    /// The squares it rains on round (x, z), for Advanced Weather's
+    /// waterspouts: the server's, else `EQOA_WEATHER_PREVIEW`'s.
+    pub fn set_squares(&mut self, server: Option<Vec<crate::weather_zones::Square>>, x: f32, z: f32, now_ms: i64) {
+        self.tempest.squares = server.or_else(|| self.preview.map(|p| p.squares(x, z, crate::tempest::SPOUT_REACH, now_ms))).unwrap_or_default();
+    }
+
     pub fn wetness(&self) -> f32 {
         self.damp.map_or(0.0, |(_, w)| w) * (1.0 - self.roof_share.clamp(0.0, 1.0))
             * self.outdoors.intensity.0.clamp(0.0, 1.0)

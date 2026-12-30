@@ -897,6 +897,16 @@ fn leg_pieces(model: &esf::Model) -> (HashMap<usize, usize>, [[Vec3; 4]; 2]) {
     (out, lines)
 }
 
+/// What was made of the bodies and their armour let go, to be made again as
+/// asked for: the items' art changed (`era::dress`), which the keys (the
+/// view's) do not tell.
+pub fn forget() {
+    REFS.with(|c| c.borrow_mut().clear());
+    SHELLS.with(|c| c.borrow_mut().clear());
+    NAMED.with(|c| c.borrow_mut().clear());
+    TEXELS.with(|c| c.borrow_mut().clear());
+}
+
 /// The human fitted to (`Reference`), made once per art and sex.
 fn reference(lib: &Library, female: bool) -> Option<Rc<Reference>> {
     let era = lib.view();

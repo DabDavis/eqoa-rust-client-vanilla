@@ -10,11 +10,15 @@
 //!   drain after; snow and sand gather and go.
 //! - The lightning's strikes (`Strike`): the atmosphere's flash (its own
 //!   time and strength) given a place, a bolt, and the way its light comes.
+//! - The waterspouts (`Spouts`): in heavy rain only, over open, deep water
+//!   only. Each square's come from its storm's own seed and clock, which the
+//!   server sends every player near it the same: all see one in one place.
 //!
 //! The weather itself is the game's and the server's, as `weather` has it.
 
 use glam::Vec3;
-use render::tempest::{BOLT_JOINTS, LIQUID, SHELTER_CELL, SHELTER_CELLS, SHELTER_UNKNOWN, Storm};
+use crate::weather_zones::{SQUARE, Square};
+use render::tempest::{BOLT_JOINTS, LIQUID, SHELTER_CELL, SHELTER_CELLS, SHELTER_UNKNOWN, SPOUTS, Spout, Storm};
 use vi::coll::{CollRay, EnvRay};
 use vi::fpu::{Ee, F};
 use vi::scene::{Filter, FilterKind};
@@ -191,8 +195,13 @@ impl Shelter {
 /// The highest thing at (x, z) in `world`, from `OVER` over `y` down: what
 /// collides, or a liquid's surface over it (its height and `LIQUID`).
 fn highest(world: &mut World<Ee>, x: f32, y: f32, z: f32) -> f32 {
-    let top = Vect3::of(x, y + OVER, z);
-    let mut end = Vect3::of(x, y - UNDER, z);
+    highest_in(world, x, y + OVER, y - UNDER, z)
+}
+
+/// The same from `top` down to `low`.
+fn highest_in(world: &mut World<Ee>, x: f32, top: f32, low: f32, z: f32) -> f32 {
+    let top = Vect3::of(x, top, z);
+    let mut end = Vect3::of(x, low, z);
     let mut r = CollRay::default();
     r.init(top, end);
     let mut f = Filter::new(FilterKind::Scene, -1);
@@ -313,6 +322,176 @@ fn jagged(a: Vec3, b: Vec3, levels: u32, rough: f32, s: &mut u32) -> Vec<Vec3> {
     line
 }
 
+/// How far from the player a waterspout may stand (heavy rain's fog ends at
+/// 400).
+pub const SPOUT_REACH: f32 = 360.0;
+/// The least rain there is one in, and that brings all of it: heavy rain is 1,
+/// moderate 0.5.
+const SPOUT_RAIN: (f32, f32) = (0.75, 0.95);
+/// The places in a square one may come at, each on its own; how long after
+/// one's start the next may start there; and how many of them do.
+const SPOUT_PLACES: u32 = 4;
+const SPOUT_EVERY: f64 = 150.0;
+const SPOUT_CHANCE: f32 = 0.35;
+/// Seconds for it to come down, and to go.
+const SPOUT_COMES: f32 = 14.0;
+const SPOUT_GOES: f32 = 12.0;
+/// Units a second it goes with the wind.
+const SPOUT_PACE: f32 = 0.8;
+/// Open water all round it this far out, and this deep.
+const SPOUT_ROOM: f32 = 20.0;
+const SPOUT_DEEP: f32 = 3.0;
+/// Milliseconds before the world is asked again where there was no water: the
+/// zones stream in.
+const SPOUT_AGAIN: i64 = 3000;
+
+/// One a storm's clock has now, wherever it is: over water or not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Due {
+    key: (i32, i32, u32, i64),
+    /// where it is now, and where it begins and ends
+    at: [f32; 2],
+    path: [[f32; 2]; 2],
+    down: f32,
+    thick: f32,
+    lean: [f32; 2],
+    age: f32,
+    size: f32,
+}
+
+/// Those of square `q` now.
+fn due(q: &Square) -> Vec<Due> {
+    let hard = ((q.rain - SPOUT_RAIN.0) / (SPOUT_RAIN.1 - SPOUT_RAIN.0)).clamp(0.0, 1.0);
+    if hard <= 0.0 {
+        return Vec::new();
+    }
+    let seeded = |n: u32| {
+        let mut s = q.seed ^ (q.sx as u32).wrapping_mul(0x9E37_79B9) ^ (q.sz as u32).wrapping_mul(0x85EB_CA6B) ^ n.wrapping_mul(0xC2B2_AE35);
+        s = (s ^ (s >> 15)).wrapping_mul(0x2C1B_3C6D) | 1;
+        for _ in 0..6 {
+            next(&mut s);
+        }
+        s
+    };
+    (0..SPOUT_PLACES)
+        .filter_map(|place| {
+            let clock = q.time_s + next(&mut seeded(place)) as f64 * SPOUT_EVERY;
+            let turn = (clock / SPOUT_EVERY).floor();
+            let mut s = seeded(place + SPOUT_PLACES * (1 + turn as i64 as u32));
+            let r: [f32; 8] = std::array::from_fn(|_| next(&mut s));
+            let age = (clock - turn * SPOUT_EVERY) as f32;
+            let life = 80.0 + 50.0 * r[0];
+            if (r[1] >= SPOUT_CHANCE && !q.preview) || age >= life {
+                return None;
+            }
+            let wind = Vec3::new(q.wind[0], 0.0, q.wind[1]).normalize_or(Vec3::new((r[2] * std::f32::consts::TAU).cos(), 0.0, (r[2] * std::f32::consts::TAU).sin()));
+            let middle = [(q.sx as f32 + r[3]) * SQUARE, (q.sz as f32 + r[4]) * SQUARE];
+            let along = |t: f32| [middle[0] + wind.x * SPOUT_PACE * (t - life * 0.5), middle[1] + wind.z * SPOUT_PACE * (t - life * 0.5)];
+            let ease = |v: f32| v.clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * v.clamp(0.0, 1.0));
+            Some(Due {
+                key: (q.sx, q.sz, place, turn as i64),
+                at: along(age),
+                path: [along(0.0), along(life)],
+                down: ease(age / SPOUT_COMES),
+                thick: ease((life - age) / SPOUT_GOES) * hard,
+                lean: [wind.x * (22.0 + 26.0 * r[5]) + 16.0 * (r[6] - 0.5), wind.z * (22.0 + 26.0 * r[5]) + 16.0 * (r[6] - 0.5)],
+                age,
+                size: 0.75 + 0.6 * r[7],
+            })
+        })
+        .collect()
+}
+
+/// The height of the water a spout may go along `path` over: open to the sky,
+/// deep, level and with room round it all the way. None where any of it is
+/// land, a pier, a pond, a liquid that is not water, or not in yet.
+fn open_water(world: &mut World<Ee>, path: [[f32; 2]; 2], y: f32) -> Option<f32> {
+    let mut level: Option<f32> = None;
+    for step in 0..=4 {
+        let t = step as f32 / 4.0;
+        let c = [0, 1].map(|i| path[0][i] + (path[1][i] - path[0][i]) * t);
+        for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (x, z) = (c[0] + dx * SPOUT_ROOM, c[1] + dz * SPOUT_ROOM);
+            let h = highest_in(world, x, y + 250.0, y - 400.0, z);
+            if h <= LIQUID * 0.5 {
+                return None;
+            }
+            let h = h - LIQUID;
+            let water = |world: &World<Ee>, under: f32| world.env_flags(&Vect3::of(x, h - under, z)) == 1;
+            if !water(world, 0.25) || !water(world, SPOUT_DEEP) || level.is_some_and(|l| (l - h).abs() > 0.5) {
+                return None;
+            }
+            // the bed, or a rock short of the top
+            let mut r = CollRay::default();
+            r.init(Vect3::of(x, h, z), Vect3::of(x, h - SPOUT_DEEP, z));
+            if world.collide_ray(&mut r, &mut Filter::new(FilterKind::Scene, -1)) {
+                return None;
+            }
+            level = level.or(Some(h));
+        }
+    }
+    level
+}
+
+/// What is known of a spout's place, and how much of it is drawn.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    water: Option<f32>,
+    asked: i64,
+    shown: f32,
+    /// as last drawn: what is left of it goes on from there once its storm is
+    /// another
+    last: Option<Spout>,
+}
+
+/// The waterspouts near the player.
+#[derive(Default)]
+struct Spouts {
+    known: std::collections::HashMap<(i32, i32, u32, i64), Known>,
+}
+
+impl Spouts {
+    /// Those to draw, the player at `at` in `rain` this hard: one place a
+    /// frame is asked of the world.
+    fn step(&mut self, world: &mut World<Ee>, squares: &[Square], at: Vec3, rain: f32, time: i64, dt: f32) -> Vec<Spout> {
+        let near = |d: &Due| (d.at[0] - at.x).hypot(d.at[1] - at.z);
+        let mut due: Vec<Due> = squares.iter().flat_map(due).filter(|d| near(d) < SPOUT_REACH).collect();
+        due.sort_by(|a, b| near(a).total_cmp(&near(b)));
+        self.known.retain(|k, v| v.shown > 0.0 || due.iter().any(|d| d.key == *k));
+        let stale = |k: Option<&Known>| k.is_none_or(|k| k.water.is_none() && !(0..SPOUT_AGAIN).contains(&(time - k.asked)));
+        if let Some(d) = due.iter().find(|d| stale(self.known.get(&d.key))) {
+            let water = open_water(world, d.path, at.y);
+            self.known.insert(d.key, Known { water, asked: time, shown: 0.0, last: None });
+        }
+        // none seen from where it hardly rains
+        let here = ((rain - 0.4) / 0.35).clamp(0.0, 1.0);
+        let mut out = Vec::new();
+        for k in self.known.iter_mut().filter(|(key, _)| !due.iter().any(|d| d.key == **key)).map(|(_, k)| k) {
+            k.shown = (k.shown - dt / 4.0).max(0.0);
+            out.extend(k.last.map(|l| Spout { thick: k.shown * here, age: l.age + dt, ..l }).filter(|l| l.thick > 0.0));
+            k.last = k.last.map(|l| Spout { age: l.age + dt, ..l });
+        }
+        for d in &due {
+            let Some(k) = self.known.get_mut(&d.key) else { continue };
+            let Some(y) = k.water else { continue };
+            if out.len() >= SPOUTS {
+                break;
+            }
+            // one come upon, and one whose storm is called off, over seconds
+            let edge = ((SPOUT_REACH - near(d)) / 40.0).clamp(0.0, 1.0);
+            k.shown += (d.thick * edge - k.shown).clamp(-dt / 4.0, dt / 4.0);
+            let spout = Spout { at: Vec3::new(d.at[0], y, d.at[1]), down: d.down, thick: k.shown * here, lean: d.lean, age: d.age, size: d.size };
+            k.last = Some(spout);
+            if spout.thick > 0.0 {
+                out.push(spout);
+            }
+        }
+        // the farthest first, to be drawn over by the nearer
+        out.sort_by(|a, b| b.at.distance_squared(at).total_cmp(&a.at.distance_squared(at)));
+        out
+    }
+}
+
 /// What `weather::Weather` keeps for it.
 #[derive(Default)]
 pub struct Tempest {
@@ -320,6 +499,9 @@ pub struct Tempest {
     lying: Option<Lying>,
     stepped: Option<i64>,
     strike: Option<Strike>,
+    /// the squares it rains on round the player (`Weather::set_squares`)
+    pub squares: Vec<Square>,
+    spouts: Spouts,
     /// the camera is in a liquid: no storm is drawn
     pub under: bool,
     /// the loading screen is up: the zones are not in, nothing is known
@@ -352,6 +534,7 @@ impl Tempest {
     pub fn forget(&mut self) {
         self.shelter.forget();
         (self.lying, self.stepped, self.strike) = (None, None, None);
+        self.spouts = Spouts::default();
     }
 
     /// One frame at scene time `time` (ms), the player's feet at `at`.
@@ -397,6 +580,7 @@ impl Tempest {
         };
         if self.storm.any() {
             self.shelter.step(at, dt, |x, z| highest(world, x, at.y, z));
+            self.storm.spouts = self.spouts.step(world, &self.squares, at, self.storm.rain, time, dt);
         }
     }
 
@@ -447,7 +631,7 @@ impl Tempest {
     pub fn describe(&self) -> String {
         let s = &self.storm;
         let known = self.shelter.of.iter().filter(|o| o.is_some()).count();
-        format!("advanced weather: on {}, rain {:.2} snow {:.2} sand {:.2} whiteout {:.2}, wet {:.2} pools {:.2} snow lying {:.2} sand {:.2}, roof {:.2}, shelter {known} cells, flash {:.2} ({} joints)", on(), s.rain, s.snow, s.sand, s.whiteout, s.wet, s.pools, s.snow_lying, s.sand_lying, s.roof, s.flash, s.bolt.len())
+        format!("advanced weather: on {}, rain {:.2} snow {:.2} sand {:.2} whiteout {:.2}, wet {:.2} pools {:.2} snow lying {:.2} sand {:.2}, roof {:.2}, shelter {known} cells, waterspouts {:?}, flash {:.2} ({} joints)", on(), s.rain, s.snow, s.sand, s.whiteout, s.wet, s.pools, s.snow_lying, s.sand_lying, s.roof, s.spouts.iter().map(|p| (p.at.to_array().map(|v| v.round()), p.down, p.thick)).collect::<Vec<_>>(), s.flash, s.bolt.len())
     }
 }
 
@@ -635,6 +819,110 @@ pub(crate) mod tests {
 
     fn storm_of(f: Falling) -> Falling {
         Falling { outdoors: 1.0, wind: [4.0, 1.0], ..f }
+    }
+
+    fn raining(rain: f32, seed: u32, time_s: f64) -> Vec<Square> {
+        (30..33).flat_map(|sz| (49..52).map(move |sx| Square { sx, sz, rain, wind: [4.0, 1.0], seed, time_s, preview: false })).collect()
+    }
+
+    /// Waterspouts come in heavy rain and in no less, some of the time, and
+    /// each player's client has the same ones in the same places whenever it
+    /// was sent the storm.
+    #[test]
+    fn waterspouts_are_heavy_rains_and_everybodys() {
+        let count = |rain: f32| (0..400).map(|k| raining(rain, 7 + k, k as f64 * 3.7).iter().flat_map(due).count()).sum::<usize>() as f32 / 3600.0;
+        assert_eq!((count(0.0), count(0.15), count(0.5), count(0.75)), (0.0, 0.0, 0.0, 0.0), "none in light and moderate rain");
+        let heavy = count(1.0);
+        assert!((0.5..1.5).contains(&heavy), "about one a square of open sea in heavy rain: {heavy}");
+        let of = |seed, t| raining(1.0, seed, t).iter().flat_map(due).collect::<Vec<_>>();
+        assert_eq!(of(9, 200.0), of(9, 200.0));
+        assert_ne!(of(9, 200.0), of(10, 200.0), "the control: another storm has others");
+        // and none jumps from one frame to the next
+        for k in 0..30_000 {
+            let (a, b) = (of(9, k as f64 / 30.0), of(9, (k + 1) as f64 / 30.0));
+            for d in &b {
+                match a.iter().find(|p| p.key == d.key) {
+                    Some(p) => assert!((p.at[0] - d.at[0]).hypot(p.at[1] - d.at[1]) < 0.1 && (p.thick - d.thick).abs() < 0.01 && (p.down - d.down).abs() < 0.01, "{p:?} {d:?}"),
+                    None => assert!(d.down < 0.01, "begins up in the clouds: {d:?}"),
+                }
+            }
+            for p in a.iter().filter(|p| !b.iter().any(|d| d.key == p.key)) {
+                assert!(p.thick < 0.01, "and is gone before its end: {p:?}");
+            }
+        }
+    }
+
+    /// Over deep, open water alone: not on land, in lava, over a shallow, in a
+    /// pond or where no zone is in.
+    #[test]
+    fn waterspouts_keep_to_open_water() {
+        let path = [[25_300.0, 15_700.0], [25_350.0, 15_740.0]];
+        let y = open_water(&mut world(Some(50.0)), path, 60.0).expect("the open sea");
+        assert!((y - 50.0).abs() < 0.1, "{y}");
+        assert_eq!(open_water(&mut world(None), path, 60.0), None, "land");
+        let mut lava = world(Some(50.0));
+        lava.zones[0].leaves[1].1 = 2;
+        assert_eq!(open_water(&mut lava, path, 60.0), None, "another liquid");
+        let mut none = world(Some(50.0));
+        none.zones[0] = Default::default();
+        assert_eq!(open_water(&mut none, path, 60.0), None, "nothing in yet");
+        // the sea with its shore across the path: water where x is under `shore`
+        let shore = |x: f32| {
+            let mut w = world(Some(50.0));
+            w.zones[0].nodes[0].back = 1;
+            w.zones[0].nodes.push(vi::world::Node { plane: vi::geom::Plane { n: Vect3::of(1.0, 0.0, 0.0), d: F::new(-x) }, front: 0x4000_0000, back: 0x4000_0001 });
+            w
+        };
+        assert!(open_water(&mut shore(25_400.0), path, 60.0).is_some(), "the control: the shore well off");
+        for x in [25_360.0, 25_330.0, 25_290.0] {
+            assert_eq!(open_water(&mut shore(x), path, 60.0), None, "a shore at {x}");
+        }
+    }
+
+    /// A storm's frames: one over the sea in heavy rain, at the water's
+    /// height; none in moderate rain or snow or over land; and one whose storm
+    /// is called off fades, never gone in a frame.
+    #[test]
+    fn a_storm_brings_waterspouts_and_takes_them() {
+        let _o = Options::set(1, 100);
+        let most = |sea: Option<f32>, square: f32, f: Falling| {
+            let (mut w, mut t) = (world(sea), Tempest::default());
+            let mut most = 0;
+            for k in 0..900i64 {
+                t.squares = raining(square, 3, k as f64 / 5.0);
+                t.frame(&mut w, AT, storm_of(f), k * 200);
+                let s = t.storm(&view()).unwrap();
+                assert!(s.spouts.len() <= SPOUTS && s.spouts.iter().all(|p| (p.at.y - 50.0).abs() < 0.1 && (p.at.x - AT.x).hypot(p.at.z - AT.z) < SPOUT_REACH));
+                most = most.max(s.spouts.len());
+            }
+            (most, w, t)
+        };
+        let rain = |rain| Falling { rain, ..Default::default() };
+        assert_eq!(most(Some(50.0), 0.5, rain(0.5)).0, 0, "moderate rain");
+        assert_eq!(most(None, 1.0, rain(1.0)).0, 0, "land");
+        assert_eq!(most(Some(50.0), 1.0, Falling { snow: 1.0, ..Default::default() }).0, 0, "snow where the player is");
+        assert!(most(Some(50.0), 1.0, rain(1.0)).0 > 0, "heavy rain over the sea");
+        let (mut w, mut t) = (world(Some(50.0)), Tempest::default());
+        let mut now = 0;
+        while !t.storm.spouts.iter().any(|p| p.thick > 0.9) {
+            t.squares = raining(1.0, 3, now as f64 / 1000.0);
+            t.frame(&mut w, AT, storm_of(rain(1.0)), now);
+            now += 33;
+            assert!(now < 900_000);
+        }
+        t.squares.clear();
+        let mut before = t.storm.spouts.iter().map(|p| p.thick).fold(0.0, f32::max);
+        let mut frames = 0;
+        while before > 0.0 {
+            t.frame(&mut w, AT, storm_of(rain(1.0)), now);
+            now += 33;
+            frames += 1;
+            let left = t.storm.spouts.iter().map(|p| p.thick).fold(0.0, f32::max);
+            assert!(before - left < 0.02, "{before} to {left}");
+            before = left;
+        }
+        assert!((90..140).contains(&frames), "{frames} frames");
+        assert!(t.spouts.known.is_empty() || t.spouts.known.values().all(|k| k.shown == 0.0));
     }
 
     /// Under the loading screen nothing is asked of the world and nothing

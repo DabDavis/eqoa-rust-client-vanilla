@@ -113,6 +113,13 @@ pub struct Library {
     extras: HashMap<(usize, usize), (usize, Vec<crate::zone::Actor>)>,
     /// The dictionary lookups answer from.
     view: Cell<Era>,
+    /// The disc the items' art answers from whatever the view (`set_items`),
+    /// None as the view has it; the ids that are items'; what they were
+    /// gathered from (the setter's); and how often any of it has changed.
+    items: Option<Era>,
+    item_ids: std::collections::HashSet<i32>,
+    items_of: Vec<Option<Ref>>,
+    items_drawn: u64,
     /// Each file's stamp: a number no other file of this library has had,
     /// given anew when a file's container is put in place of another's.
     stamps: Vec<u64>,
@@ -290,6 +297,39 @@ impl Library {
         let r = f();
         self.view.set(was);
         r
+    }
+
+    /// `ids` (the items' art: worn textures, helms and their parts, icons)
+    /// answer from `era`'s dictionary from now on, whatever the view; with
+    /// None, from the view's as every other id. `of`: what the ids were
+    /// gathered from, for the setter to know when to gather them again
+    /// (`items_from`). A lookup that names its dictionary (`lookup_in`) is
+    /// answered from that one still.
+    pub fn set_items(&mut self, era: Option<Era>, ids: std::collections::HashSet<i32>, of: Vec<Option<Ref>>) {
+        (self.items, self.item_ids, self.items_of) = (era, ids, of);
+        self.items_drawn += 1;
+    }
+
+    /// The disc the items' art is off (`set_items`), None as the view.
+    pub fn items(&self) -> Option<Era> {
+        self.items
+    }
+
+    /// What the items' ids were gathered from (`set_items`).
+    pub fn items_from(&self) -> &[Option<Ref>] {
+        &self.items_of
+    }
+
+    /// How often the items' art has changed (`set_items`): what was made with
+    /// another count is made again.
+    pub fn items_drawn(&self) -> u64 {
+        self.items_drawn
+    }
+
+    /// The dictionary a lookup of `dict_id` answers from now: the items' for
+    /// an item's, else the view's.
+    fn view_of(&self, dict_id: i32) -> Era {
+        self.items.filter(|_| self.item_ids.contains(&dict_id)).unwrap_or(self.view())
     }
 
     /// The view a model whose root is `dict_id` is built in: 2002's while the
@@ -540,7 +580,7 @@ impl Library {
     }
 
     pub fn lookup(&self, dict_id: i32) -> Option<Ref> {
-        self.lookup_in(self.view(), dict_id)
+        self.lookup_in(self.view_of(dict_id), dict_id)
     }
 
     /// `lookup` in `era`'s dictionary, whatever the view.

@@ -86,6 +86,33 @@ const EVEN: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The most drops, flakes and grains, and Ultra's.
 const DROPS: [[u32; 3]; 2] = [[14_000, 9_000, 7_000], [34_000, 22_000, 15_000]];
 
+/// The most waterspouts drawn at once, and the corners of each one's strip.
+pub const SPOUTS: usize = 3;
+const SPOUT_CORNERS: u32 = 2 * (24 + 1);
+
+/// A waterspout: a funnel out of the clouds, down to open water.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spout {
+    /// its foot, on the water
+    pub at: Vec3,
+    /// how far down it has come, 0 to 1
+    pub down: f32,
+    /// how much of it there is to see, 0 to 1
+    pub thick: f32,
+    /// how far aside its top stands, x and z
+    pub lean: [f32; 2],
+    /// its age in seconds, which it turns by
+    pub age: f32,
+    /// how wide it is, about 1
+    pub size: f32,
+}
+
+impl Spout {
+    fn drawn(&self) -> bool {
+        self.at.is_finite() && [self.down, self.thick, self.lean[0], self.lean[1], self.age, self.size].iter().all(|v| v.is_finite()) && self.down > 0.0 && self.thick > 0.0
+    }
+}
+
 /// A frame's storm, as the game has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Storm {
@@ -120,6 +147,8 @@ pub struct Storm {
     pub flash: f32,
     pub bolt_at: Vec3,
     pub bolt: Vec<(Vec3, f32)>,
+    /// the waterspouts, farthest first
+    pub spouts: Vec<Spout>,
     /// more steps, more drops, longer rays
     pub ultra: bool,
 }
@@ -146,6 +175,7 @@ impl Default for Storm {
             flash: 0.0,
             bolt_at: Vec3::ZERO,
             bolt: Vec::new(),
+            spouts: Vec::new(),
             ultra: false,
         }
     }
@@ -178,6 +208,8 @@ impl Storm {
             *w = if w.is_finite() { w.clamp(-60.0, 60.0) } else { 0.0 };
         }
         self.bolt.truncate(BOLT_JOINTS);
+        self.spouts.retain(Spout::drawn);
+        self.spouts.truncate(SPOUTS);
         self
     }
 }
@@ -209,6 +241,7 @@ struct Uniforms {
     lamps: [[f32; 4]; lit::MAX_LIGHTS * 2],
     bolt: [[f32; 4]; BOLT_JOINTS],
     bolt_wide: [[f32; 4]; BOLT_JOINTS / 4],
+    spouts: [[f32; 4]; SPOUTS * 3],
 }
 
 /// Which light the storm's is.
@@ -304,6 +337,7 @@ struct Gpu {
     maps: Option<(wgpu::BindGroupLayout, Passes)>,
     rays: Option<(wgpu::BindGroupLayout, Passes)>,
     lay: wgpu::RenderPipeline,
+    spout: wgpu::RenderPipeline,
     drops: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     drops_bg: wgpu::BindGroup,
@@ -584,7 +618,7 @@ impl Tempest {
     /// called for; nothing if it was not.
     pub(crate) fn air(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, sun: Option<&sunshadow::Sun>) {
         let Some(light) = self.frame.get() else { return };
-        let (Some(g), Some(_)) = (&self.gpu, &self.storm) else { return };
+        let (Some(g), Some(s)) = (&self.gpu, &self.storm) else { return };
         let Some(t) = g.targets.as_ref().filter(|t| t.depth == *depth) else { return };
         // (every pixel of both is drawn)
         let clear = wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
@@ -595,6 +629,10 @@ impl Tempest {
             pass.set_pipeline(&g.lay);
             pass.set_bind_group(0, &t.reads_air, &[]);
             pass.draw(0..3, 0..1);
+            if !s.spouts.is_empty() {
+                pass.set_pipeline(&g.spout);
+                pass.draw(0..SPOUT_CORNERS, 0..s.spouts.len() as u32);
+            }
         }
     }
 
@@ -659,7 +697,13 @@ impl Tempest {
             lamps: [[0.0; 4]; lit::MAX_LIGHTS * 2],
             bolt: [[0.0; 4]; BOLT_JOINTS],
             bolt_wide: [[0.0; 4]; BOLT_JOINTS / 4],
+            spouts: [[0.0; 4]; SPOUTS * 3],
         };
+        for (k, p) in s.spouts.iter().take(SPOUTS).enumerate() {
+            u.spouts[k * 3] = (p.at.as_dvec3() - eye).as_vec3().extend(p.down).to_array();
+            u.spouts[k * 3 + 1] = [p.lean[0], p.lean[1], p.thick, p.age];
+            u.spouts[k * 3 + 2] = [p.size, 0.0, 0.0, 0.0];
+        }
         let lamps = lit::listed(view.point, &view.lights.unwrap_or_default());
         // only those that reach what the frame shows, so no pixel asks after
         // the rest (traced, a puddle shows what is behind the eye too)
@@ -885,6 +929,7 @@ impl Gpu {
         };
         let lay = pipeline(device, &module, &[&layout], ("vs_main", if air_format == wgpu::TextureFormat::Rgba8Unorm { "fs_lay" } else { "fs_lay_even" }), format, Some(over(wgpu::BlendFactor::One)), false);
         let drops = pipeline(device, &module, &[&drops_layout], ("vs_drop", "fs_drop"), format, Some(over(wgpu::BlendFactor::SrcAlpha)), true);
+        let spout = pipeline(device, &module, &[&layout], ("vs_spout", "fs_spout"), format, Some(over(wgpu::BlendFactor::SrcAlpha)), false);
         let plain = passes(device, &module, &[&layout], format, air_format);
         let rings = pipeline(device, &module, &[&drops_layout], ("vs_main", "fs_rings"), wgpu::TextureFormat::Rg8Unorm, None, false);
         Gpu {
@@ -896,6 +941,7 @@ impl Gpu {
             maps: None,
             rays: None,
             lay,
+            spout,
             drops,
             uniforms,
             drops_bg,
@@ -961,8 +1007,8 @@ fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: &[&wgpu
         label: Some(fs),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
-        // (a drop's four corners)
-        primitive: wgpu::PrimitiveState { cull_mode: None, topology: if vs == "vs_drop" { wgpu::PrimitiveTopology::TriangleStrip } else { Default::default() }, ..Default::default() },
+        // (a drop's four corners, a waterspout's strip)
+        primitive: wgpu::PrimitiveState { cull_mode: None, topology: if vs != "vs_main" { wgpu::PrimitiveTopology::TriangleStrip } else { Default::default() }, ..Default::default() },
         depth_stencil: depth.then(|| wgpu::DepthStencilState { format: crate::DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &targets }),
@@ -1105,6 +1151,9 @@ mod tests {
         let s = Storm { rain: f32::NAN, snow: 7.0, wind: [f32::INFINITY, -900.0], bolt: vec![(Vec3::ZERO, 1.0); 99], ..Default::default() }.bounded();
         assert_eq!((s.rain, s.snow, s.wind, s.bolt.len()), (0.0, 1.0, [0.0, -60.0], BOLT_JOINTS));
         assert!(s.any());
+        let good = Spout { at: Vec3::ONE, down: 1.0, thick: 1.0, size: 1.0, ..Default::default() };
+        let s = Storm { rain: 1.0, spouts: vec![Spout { age: f32::NAN, ..good }, Spout { thick: 0.0, ..good }, good, good, good, good], ..Default::default() }.bounded();
+        assert_eq!(s.spouts, [good; SPOUTS], "no bad one, none unseen, no more than there is room for");
     }
 
     /// The drops go as far in a second at 30 frames as at 165, and a turn of

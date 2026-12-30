@@ -215,7 +215,7 @@ or a browser (each described where it lives below):
   Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
   screen is used, `touch::used`), **Accessibility** (One-Handed, Color Vision and five Custom pages)
   and **System** (Updates & Loading, Saving & Sharing with
-  Settings Transfer's rows, Multi-boxing, VR (Early Alpha) on Windows); Master Volume, Playback Device and Sound in Background on the game's
+  Settings Transfer's rows, Multi-boxing, VR (Early Alpha) and VR Controls on Windows); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
 - **VR Headset** (Extended > System > VR (Early Alpha), Windows only, Off by default, a warning on its page and a second press to turn it on; `vr/`): the game in a PC headset through OpenXR
@@ -223,8 +223,9 @@ or a browser (each described where it lives below):
   only one that traces rays), DirectX 12 where that fails. The world is drawn once an eye from one frame's game
   (`draw_eyes`), the 2D layer on a panel before the seat (`vr/panel.rs`), names, numbers, marks and rings where they
   stand (`vr/standing.rs`). Traced Light, Traced Reflections, Ambient Occlusion, Glow, Edge Smoothing, Improved
-  Water and Character Reflections keep one view's history or size and are off in it. Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
-  only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). The game moves by the times
+  Water and Character Reflections keep one view's history or size and are off in it. Extended > System > VR Controls: Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
+  only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). Turn Direction: Right Is Right (the default) or
+  As in the Game, whose push to the right swings the orbits' view to the left (`mouse::right_is_right`). The game moves by the times
   the headset shows its frames at, not by when each began (`vr/pace.rs`). Fill Window (On by default):
   the desktop window filled with the left eye's picture, what does not fit past its edges; Off, all of it between black bars. One window has the headset, the first
   (`multibox`). Scripted: `EQOA_VR=1|0` over the row, `EQOA_VR_API=vulkan|dx12`, `EQOA_STEREO=<eyes apart in m>[,<fov>]`
@@ -233,6 +234,10 @@ or a browser (each described where it lives below):
   nothing, the camera's tilt is drawn, the layers are given in OpenXR's VIEW space; `,` or the camera's button held lets it go.
   **Voice Commands** (Off; `vr::voice`, `vr::listen`): `;` held (the walking stick held in, on motion controllers) opens the
   microphone for one phrase of a fixed list, heard by Windows' own recogniser (SAPI) on this PC; one hold is one key's press at most.
+  **Spell Ring** (On; `vr/ring.rs`): the main grip held in play is a ring of a bar's five slots at the hand (`HudMenus::draw_ring`):
+  the stick picks, the trigger presses that slot's key once (`Play::bar_slot_key`), A and B turn the pages (the bars, the
+  items, the weapon sets), both grips are the second bar; the HUD's pieces before it go until it closes. Off, the grip is
+  the quick menu's d-pad.
   With the main grip held, the main stick pressed in is Hide UI. `vr/fake.rs` is a runtime for the tests.
 - **One-Handed Mode** (Extended > Accessibility > One-Handed, `onehand.rs`, `onehandplay.rs`; jibrish, 2026-12-26: "support
   players with 1 hand with a new control scheme just for them"). Off by default, and off nothing of it runs. Nothing
@@ -505,7 +510,9 @@ or a browser (each described where it lives below):
   sixth and an eighth past 1,440 lines), laid over it by four reads where what stands there is even, the rings are drawn once a frame into a tile the ground reads, and the
   opaque half of the frame is drawn into the storm's own texture, which the ground's pass draws the frame from. A storm
   that ends thins over 8 seconds, and what it left on the ground goes in its own time. In a VR headset the game's own
-  weather is drawn: its passes are for one view. When and where it storms, its strength and its sound are
+  weather is drawn: its passes are for one view. In heavy rain (0.75 of the server's 1 and up, never moderate) waterspouts
+  come down over open, deep water, three at most, and do nothing but show; each square's come from its storm's seed and clock
+  (`tempest::due`), so every player near one sees the same. When and where it storms, its strength and its sound are
   the game's and the server's as before.
 - **Wet Surfaces** (Graphics > World, `wet_surfaces=on`) darkens upward
   facing world surfaces and adds a sky sheen in rain. The effect follows
@@ -2179,6 +2186,12 @@ model; ITEM.ESF, the arena, Arial and the sounds are the same on both discs.
   the rings, the gears, the spell effects and the sky.
 - **Textures are cached by record**: the renderer keys a texture by its DictID and
   whether its record is off the 2002 disc (`Library::texture_key`).
+- **Item Art (ALPHA)** (Graphics > World; `era::dress`, `Library::set_items`): the armour's and robes'
+  textures, the helms with every record they are built of, and ITEMICON.ESF's icons answer from
+  the disc it names whatever the view, so either disc's gear goes on either disc's bodies. The
+  garments' textures are one set for every race on both discs. ITEM.ESF being the same on both,
+  what is in hand does not change. Kept as `item_art=2002` or `item_art=frontiers`; Match World,
+  the default, writes nothing.
 - **The HUD atlas stays Frontiers'** (`era::kept`): SUPPORT's table cuts its rects
   out of UI.CSF's `sheet1`, and the 2002 sheet is laid out otherwise where
   Frontiers added art; the windows' tiles, the icons and the font come over

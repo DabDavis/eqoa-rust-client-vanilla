@@ -274,13 +274,20 @@ pub fn rightward(mode: i32, inverted: bool) -> f32 {
     if matches!(mode, 1 | 3) && !inverted { -1.0 } else { 1.0 }
 }
 
-/// The pad's camera stick, `x` to the side, as the camera takes it: in a
-/// `headset` right is right in every camera (`rightward`; Jibrish, December
-/// 26, 2026), a gamepad's and the motion controllers' alike. On a screen it is
-/// the game's, and so is the look of the manual camera and Freecam (`looks`),
+/// Whether the pad's camera stick turns the view to its own side in every
+/// camera (`pad_turn`): in a headset, unless Turn Direction (Extended >
+/// System > VR Controls) says As in the Game (Live petition 8348).
+pub fn right_is_right() -> bool {
+    crate::vr::on() && !crate::settings::client().vr_turn_game
+}
+
+/// The pad's camera stick, `x` to the side, as the camera takes it: `right`
+/// (`right_is_right`), right is right in every camera (`rightward`; Jibrish,
+/// December 26, 2026), a gamepad's and the motion controllers' alike. Else it
+/// is the game's, as on a screen, and so is the look of the manual camera and Freecam (`looks`),
 /// which goes to the right already.
-pub fn pad_turn(x: f32, headset: bool, looks: bool, mode: i32, inverted: bool) -> f32 {
-    if headset && !looks { x * rightward(mode, inverted) } else { x }
+pub fn pad_turn(x: f32, right: bool, looks: bool, mode: i32, inverted: bool) -> f32 {
+    if right && !looks { x * rightward(mode, inverted) } else { x }
 }
 
 /// A turn to the right by `angle` at once, for a step of the headset's Snap

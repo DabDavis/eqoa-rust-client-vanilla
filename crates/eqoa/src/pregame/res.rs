@@ -43,6 +43,8 @@ pub struct Res {
     /// The art drawn (`era`, F9): Frontiers', or the 2002 disc's, whose
     /// copies of the art files are read beside the disc's (`set_art`).
     art: Era,
+    /// The disc the items are off (`set_items`), None as the art's.
+    items: Option<Era>,
     /// The 2002 disc's copies: each path asked of it, each answered (read,
     /// not on that disc, or its read failed), the reads under way, its
     /// containers waiting for their namesake, its other files (the loading
@@ -156,9 +158,7 @@ impl Res {
         let new: Vec<&str> = paths.iter().copied().filter(|p| self.asked.insert(p.to_string())).collect();
         if !new.is_empty() {
             self.pending.push(files::read(&new));
-            if self.art == Era::Y2002 {
-                self.want_2002(&new);
-            }
+            self.want_2002(&new);
         }
     }
 
@@ -168,10 +168,11 @@ impl Res {
         paths.iter().all(|p| self.read.contains(*p)) && (!self.reads_2002() || paths.iter().filter(|p| is_art(p)).all(|p| self.read_2002.contains(*p)))
     }
 
-    /// Whether the 2002 disc's copies are read: in its art, with a 2002 disc
-    /// at hand (none: its art is Frontiers', there is nothing to stand in).
+    /// Whether the 2002 disc's copies are read: in its art or with its items,
+    /// with a 2002 disc at hand (none: its art is Frontiers', there is nothing
+    /// to stand in).
     fn reads_2002(&self) -> bool {
-        self.art == Era::Y2002 && crate::era::available()
+        (self.art == Era::Y2002 || self.items == Some(Era::Y2002)) && crate::era::available()
     }
 
     /// The 2002 disc's copies of the art among `paths`, those not asked of
@@ -202,13 +203,30 @@ impl Res {
         }
         self.art = era;
         self.lib.set_view(era);
-        if era == Era::Y2002 {
-            let all: Vec<String> = self.asked.iter().cloned().collect();
-            self.want_2002(&all.iter().map(String::as_str).collect::<Vec<_>>());
-            self.want_bodies_2002();
-        }
+        self.want_all_2002();
         self.art_due = true;
         self.relayer = true;
+    }
+
+    /// The 2002 disc's copies of every art file asked for so far, where they
+    /// are read (`reads_2002`).
+    fn want_all_2002(&mut self) {
+        let all: Vec<String> = self.asked.iter().cloned().collect();
+        self.want_2002(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        self.want_bodies_2002();
+    }
+
+    /// The items drawn off the disc `items` names (Item Art, `era::dress`),
+    /// told every frame: the 2002 disc's copies asked for when it is that one,
+    /// and what is drawn of them made again when they change or come in.
+    pub fn set_items(&mut self, items: Option<Era>) {
+        if items != self.items {
+            self.items = items;
+            self.want_all_2002();
+        }
+        if crate::era::dress(&mut self.lib, items) {
+            self.retexture();
+        }
     }
 
     /// The textures changed (a texture pack turned on or off, `texpack`):

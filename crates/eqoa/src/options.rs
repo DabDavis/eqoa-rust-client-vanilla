@@ -69,7 +69,9 @@
 //!   `render::fog16`; Exact: at eight bits a channel, a brighter cloud) and
 //!   Art (Frontiers' or the 2002 disc's, `era`,
 //!   as F9 swaps it: drawn as it moves, the 2002 disc asked for the first
-//!   time) and Improved Water (2026-12-07, the owner's: Off, the game's
+//!   time), Item Art (Match World, Frontiers or Pre-Frontiers: armour, robes,
+//!   helms and item icons off either disc whatever Art draws, `era::dress`;
+//!   what is held in hand is the same on both discs) and Improved Water (2026-12-07, the owner's: Off, the game's
 //!   water; On, its surfaces rippled, glinting in the sun, reflecting the
 //!   sky and what stands by them and fading at the shore, `render::water`,
 //!   `water_surfaces`; the zones in built again with their water, one at a
@@ -183,11 +185,15 @@
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
 //! - VR (Early Alpha), on Windows, a warning always under its rows:
 //!   VR Headset (Off by default; On, at a second press: the game in a VR
-//!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
-//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Motion
+//!   headset from its next start, `vr`), View Lock, Voice Commands and Fill
+//!   Window (On by default: the desktop window filled with the left eye's
+//!   picture; Off: all of it, between black bars);
+//! - VR Controls, on Windows: Snap Turn (Smooth, 30 Degrees by
+//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Turn
+//!   Direction (Right Is Right by default, As in the Game: which way the
+//!   camera's stick turns in it, `mouse::right_is_right`) and Motion
 //!   Controllers (Right Hand by default, Left Hand, Off: the hand that
-//!   points, `vr::hands`) and Fill Window (On by default: the desktop window
-//!   filled with the left eye's picture; Off: all of it, between black bars);
+//!   points, `vr::hands`) and Spell Ring (On by default, `vr::ring`);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -1293,6 +1299,12 @@ impl WndOptions {
                     // Art (`era`): drawn as it moves, the window's (`viewer`
                     // turns the library's view when the setting does)
                     25 => c.art = crate::era::other(c.art),
+                    // Item Art (`era::dress`): Match World, Frontiers, Pre-Frontiers
+                    ITEM_ART => {
+                        const ALL: [Option<esf::Era>; 3] = [None, Some(esf::Era::Frontiers), Some(esf::Era::Y2002)];
+                        let at = ALL.iter().position(|&v| v == c.item_art).unwrap_or(0) as i32;
+                        c.item_art = ALL[(at + d.signum()).rem_euclid(3) as usize];
+                    }
                     26 if cfg!(target_arch = "wasm32") => cues.push(9),
                     26 => c.vsync = !c.vsync,
                     SHOW_FPS => c.show_fps = !c.show_fps,
@@ -1591,6 +1603,8 @@ impl WndOptions {
                         let at = all.iter().position(|&v| v == c.snap_turn).unwrap_or(0) as i32;
                         c.snap_turn = all[(at + d.signum()).rem_euclid(all.len() as i32) as usize];
                     }
+                    // Turn Direction: from the next push (`mouse::right_is_right`)
+                    VR_TURN => c.vr_turn_game = !c.vr_turn_game,
                     // Motion Controllers: from the next frame (`viewer::App::vr_hands`)
                     VR_HAND => {
                         use crate::vr::hands::Main;
@@ -1598,6 +1612,8 @@ impl WndOptions {
                         let at = all.iter().position(|&v| v == c.vr_hand).unwrap_or(0) as i32;
                         c.vr_hand = all[(at + d.signum()).rem_euclid(3) as usize];
                     }
+                    // Spell Ring: from the next frame (`vr::ring`)
+                    VR_RING => c.vr_ring = !c.vr_ring,
                     // View Lock: off at once, on at a second press, as it can
                     // make one sick; from the next frame (`vr::lock`)
                     VR_LOCK => {
@@ -2780,7 +2796,7 @@ impl WndOptions {
             }
         }
         if cat.note == Note::Vr {
-            let at = cat.items.len() as i32 + 2;
+            let at = cat.items.len() as i32 + 1;
             self.window2.text_box(vui, r, &wide(VR_WARNING_HEAD), 40, at, width - 80, 1, VR_WARNING_COLOR, 8);
             self.window2.text_box(vui, r, &wide(VR_WARNING), 40, at + 1, width - 80, VR_WARNING_ROWS, UI_COLORS[0], 0);
         }
@@ -2823,9 +2839,11 @@ impl WndOptions {
             .to_string());
         }
         match CATEGORIES[c].note {
-            Note::Vr => Some(match self.item {
+            Note::Vr | Note::VrControls => Some(match self.item {
                 VR_HEADSET => "Takes effect at next start",
+                VR_TURN => "Which way the stick turns",
                 VR_HAND => "The hand that points",
+                VR_RING => "Hold the pointing hand's grip",
                 VR_LOCK => "Moving your head moves nothing",
                 VR_VOICE => "Say \"voice help\" for the list",
                 VR_FILL => "No black bars on the PC screen",
@@ -2924,7 +2942,11 @@ impl WndOptions {
             Note::OneHand => Some("Controls page changes its keys".to_string()),
             Note::None => None,
             Note::Language => Some(crate::language::note(crate::settings::language())),
-            Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
+            Note::World => match self.item {
+                CHARACTER_REFLECTIONS => Some(mirror_note(&crate::settings::client())),
+                ITEM_ART => Some("Armor, robes, helms, icons".to_string()),
+                _ => None,
+            },
         }
     }
 }
@@ -3457,6 +3479,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (IMPROVED_WATER, "Improved Water"),
     (CHARACTER_REFLECTIONS, "Character Reflections"),
     (IMPROVED_SKY, "Improved Sky"),
+    (ITEM_ART, "Item Art (ALPHA)"),
     (PRESET_LOW, "Low"),
     (PRESET_MEDIUM, "Medium"),
     (PRESET_HIGH, "High"),
@@ -3480,7 +3503,11 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     #[cfg(windows)]
     (SNAP_TURN, "Snap Turn"),
     #[cfg(windows)]
+    (VR_TURN, "Turn Direction"),
+    #[cfg(windows)]
     (VR_HAND, "Motion Controllers"),
+    #[cfg(windows)]
+    (VR_RING, "Spell Ring"),
     #[cfg(windows)]
     (VR_LOCK, "View Lock"),
     #[cfg(windows)]
@@ -3652,6 +3679,9 @@ pub(crate) const EDGE_SMOOTHING: i32 = 398;
 pub(crate) const GLOW: i32 = 399;
 pub(crate) const HDR_LIGHTING: i32 = 402;
 const MATERIAL_DETAIL: i32 = 489;
+/// Item Art (Graphics > World, under Art; `ClientOptions::item_art`): armour,
+/// robes, helms and item icons off either disc, whatever Art draws.
+const ITEM_ART: i32 = 570;
 const TERRAIN_BLENDING: i32 = 490;
 const PROCEDURAL_GRASS: i32 = 491;
 const WET_SURFACES: i32 = 492;
@@ -3686,6 +3716,10 @@ const VR_FILL: i32 = 533;
 /// near other open branches'.)
 const VR_LOCK: i32 = 550;
 const VR_VOICE: i32 = 551;
+/// The spell ring round the pointing hand (`vr::ring`).
+const VR_RING: i32 = 552;
+/// Which way the camera's stick turns in the headset (`mouse::right_is_right`).
+const VR_TURN: i32 = 553;
 /// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
 /// need to CLEARLY say this is an early alpha"): its heading, and its words in
 /// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
@@ -3962,8 +3996,11 @@ enum Note {
     ColorVision,
     CustomColors,
     None,
-    /// that VR Headset waits for the next start, and where Snap Turn is
+    /// what a row of the VR Headset page does (that VR Headset waits for the
+    /// next start), and the warning under the rows
     Vr,
+    /// what a row of VR Controls does
+    VrControls,
     Movement,
     /// what Character Reflections needs, or does, while it is chosen
     /// (`mirror_note`)
@@ -4054,7 +4091,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 51] = [
+const ALL_CATEGORIES: [Category; 52] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -4080,7 +4117,7 @@ const ALL_CATEGORIES: [Category; 51] = [
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
-    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, ITEM_ART, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS, PROCEDURAL_GRASS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES, FOOTPRINTS, WERE_FORM_ARMOR], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
@@ -4142,6 +4179,8 @@ const ALL_CATEGORIES: [Category; 51] = [
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
     Category { name: "VR (Early Alpha)", items: VR, note: Note::Vr, folder: F_SYSTEM },
+    // its turning and its hands, on a page of their own: the warning takes half of the first
+    Category { name: "VR Controls", items: VR_CONTROLS, note: Note::VrControls, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
     Category { name: "One-Handed", items: crate::onehand::ITEMS, note: Note::OneHand, folder: F_ACCESS },
@@ -4353,12 +4392,16 @@ const DISPLAY: &[i32] = &[33, 14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_V
 #[cfg(target_arch = "wasm32")]
 const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 
-/// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
-/// else.
+/// VR Headset's rows, where there is VR (`vr`), and VR Controls'; the pages are
+/// listed nowhere else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
+const VR: &[i32] = &[VR_HEADSET, VR_LOCK, VR_VOICE, VR_FILL];
+#[cfg(windows)]
+const VR_CONTROLS: &[i32] = &[SNAP_TURN, VR_TURN, VR_HAND, VR_RING];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
+#[cfg(not(windows))]
+const VR_CONTROLS: &[i32] = &[];
 
 /// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
 /// show fps or not is under options > extended > system", then "add it to
@@ -4500,9 +4543,10 @@ const fn page_lead(cat: Category) -> i32 {
 }
 
 /// The rows a category's page is sized for: its items, what is over them
-/// (`page_lead`), and on VR Headset's the warning under them, a row clear.
+/// (`page_lead`), and on VR Headset's the warning right under them, its
+/// heading and its rows (the page is as tall as one can be).
 const fn page_entries(cat: Category) -> usize {
-    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
+    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 1 + VR_WARNING_ROWS as usize } else { 0 }
 }
 
 /// A standard page fits six items and its legend over the category menu.
@@ -4565,6 +4609,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         25 => wide(match c.art {
             esf::Era::Frontiers => "Frontiers",
             esf::Era::Y2002 => "2002",
+        }),
+        ITEM_ART => wide(match c.item_art {
+            None => "Match World",
+            Some(esf::Era::Frontiers) => "Frontiers",
+            Some(esf::Era::Y2002) => "Pre-Frontiers",
         }),
         26 => on_off(crate::settings::vsync()),
         SHOW_FPS => on_off(c.show_fps),
@@ -4661,6 +4710,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         RAY_TRACING => on_off(c.ray_tracing),
         TRACED_REFLECTIONS => on_off(c.traced_reflections),
         VR_HEADSET => on_off(c.vr_headset),
+        VR_RING => on_off(c.vr_ring),
         VR_LOCK => on_off(c.vr_lock),
         VR_VOICE => on_off(c.vr_voice),
         VR_FILL => on_off(c.vr_fill),
@@ -4669,6 +4719,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             crate::vr::hands::Main::Left => "Left Hand",
             crate::vr::hands::Main::Off => "Off",
         }),
+        VR_TURN => wide(if c.vr_turn_game { "As in the Game" } else { "Right Is Right" }),
         SNAP_TURN => wide(&match c.snap_turn {
             0 => "Smooth".to_string(),
             d => format!("{d} Degrees"),
@@ -6079,6 +6130,15 @@ mod tests {
         assert_eq!((settings::art(), cues.last()), (esf::Era::Y2002, Some(&11)), "the 2002 disc's");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(settings::art(), esf::Era::Frontiers, "and back: two values");
+        goto!(ITEM_ART);
+        assert_eq!((w.item, settings::client().item_art), (ITEM_ART, None), "Item Art, as Art unless chosen");
+        for (want, name) in [(Some(esf::Era::Frontiers), "Frontiers"), (Some(esf::Era::Y2002), "Pre-Frontiers"), (None, "Match World")] {
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            assert_eq!((settings::client().item_art, value_text(&vui, ITEM_ART), settings::art()), (want, Some(wide(name)), esf::Era::Frontiers));
+        }
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().item_art, Some(esf::Era::Y2002), "and round the other way");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
         // Lighting: Dynamic Lighting, Off (the PS2's), then On
         goto!(52);
         assert_eq!(w.item, 52, "Lighting, Dynamic Lighting");
@@ -7567,7 +7627,7 @@ mod tests {
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather"]),
-                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
+                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Item Art (ALPHA)", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints", "Were Form Armor"]),
                     ("Texture Packs", textures.clone()),
@@ -7658,7 +7718,9 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "View Lock", "Voice Commands", "Fill Window"]),
+                    #[cfg(windows)]
+                    ("VR Controls", vec!["Snap Turn", "Turn Direction", "Motion Controllers", "Spell Ring"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7703,20 +7765,6 @@ mod tests {
         assert!(!client().vr_headset, "left and come back to: asked again");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert_eq!((client().vr_headset, value_text(&vui, VR_HEADSET)), (true, Some(wide(vui.words.get(551, vui.language)))));
-        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
-        let mut turn = |k: i32| {
-            w.key(&vui, &mut r, &mut o, if k > 0 { key::RIGHT } else { key::LEFT }, 0, &mut cues, &mut ups);
-            (client().snap_turn, String::from_utf16(&value_text(&vui, SNAP_TURN).unwrap()).unwrap())
-        };
-        assert_eq!([1, 1, 1].map(&mut turn), [(45, "45 Degrees".into()), (0, "Smooth".into()), (30, "30 Degrees".into())]);
-        assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
-        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
-        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
-        let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
-        assert_eq!(hand(), "Right Hand");
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert_eq!(hand(), "Left Hand");
-        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
         // View Lock asks too, and is off again at once; Voice Commands turns
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
         w.draw(&vui, &mut r, &o, &mut ups);
@@ -7737,10 +7785,38 @@ mod tests {
         assert_eq!((w.item, w.page_note(page).unwrap().as_str(), client().vr_fill), (VR_FILL, "No black bars on the PC screen", true));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(!client().vr_fill);
+        // the other page: turning and the hands
+        go(&mut w, &vui, &mut o, "VR Controls");
+        let page = w.cat.unwrap();
+        let mut turn = |k: i32| {
+            w.key(&vui, &mut r, &mut o, if k > 0 { key::RIGHT } else { key::LEFT }, 0, &mut cues, &mut ups);
+            (client().snap_turn, String::from_utf16(&value_text(&vui, SNAP_TURN).unwrap()).unwrap())
+        };
+        assert_eq!([1, 1, 1].map(&mut turn), [(45, "45 Degrees".into()), (0, "Smooth".into()), (30, "30 Degrees".into())]);
+        assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        let way = || String::from_utf16(&value_text(&vui, VR_TURN).unwrap()).unwrap();
+        assert_eq!((w.item, way().as_str(), w.page_note(page).unwrap().as_str()), (VR_TURN, "Right Is Right", "Which way the stick turns"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_turn_game, way().as_str()), (true, "As in the Game"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
+        assert_eq!(hand(), "Right Hand");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!(hand(), "Left Hand");
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_ring, w.page_note(page).unwrap().as_str()), (VR_RING, true, "Hold the pointing hand's grip"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_ring);
         let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
         assert!(!kept().contains("vr_headset"), "the control");
         save(&o);
-        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_fill=off\n"), "{}", kept());
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_turn=game\n") && kept().contains("vr_ring=off\n") && kept().contains("vr_fill=off\n"), "{}", kept());
         testing::reset(false);
     }
 
@@ -7765,7 +7841,7 @@ mod tests {
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         go(&mut w, &vui, &mut o, "VR (Early Alpha)");
-        assert_eq!(w.window2.rows, menu_rows(VR.len() + 2 + VR_WARNING_ROWS as usize), "room for it");
+        assert_eq!(w.window2.rows, menu_rows(VR.len() + 1 + VR_WARNING_ROWS as usize), "room for it");
         set_client(crate::settings::ClientOptions { vr_headset: true, ..client() });
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(!client().vr_headset, "off at once");
@@ -8339,13 +8415,14 @@ mod tests {
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
             ("VR (Early Alpha)", Note::Vr),
+            ("VR Controls", Note::VrControls),
         ] {
             match CATEGORIES.iter().position(|c| c.name == page) {
                 Some(c) => assert_eq!(CATEGORIES[c].note, kind, "{page}"),
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 31 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 32 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

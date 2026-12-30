@@ -186,7 +186,7 @@ impl Play {
         // creature fighting the player itself; never the player's own self
         // (Heirloom petition 4357: a cleric targeting herself to heal was
         // swapped back to her duel opponent, who got the heal)
-        if crate::settings::auto_target() && !dead && !self.window_up() && !self.targeting_fallen_group_member() {
+        if crate::settings::auto_target() && !dead && !self.window_holds() && !self.targeting_fallen_group_member() {
             let gone = self.target == u32::MAX || !self.auto_alive(self.target);
             let friend = !gone && crate::settings::auto_target_swap() && Some(self.target) != me && self.entities.slots.iter().flatten().find(|e| e.id == self.target).is_some_and(|e| !self.auto_hostile(e));
             let friends = self.auto_friends();
@@ -273,7 +273,7 @@ impl Play {
             ms,
             dead,
             casting: casting(self.cast_window, timer) || (self.cast_window.1 > 0 && timer < self.cast_window.1 + BUSY_TICKS),
-            window: self.window_up(),
+            window: self.window_holds(),
             invisible,
             hp: self.stats.stat[7],
             hp_max: self.stats.stat[8],
@@ -770,6 +770,41 @@ pub(super) mod tests {
         p.pet_id = u32::MAX;
         p.auto_frame_at(glam::Vec3::ZERO);
         assert_eq!(uses(&mut p, &sent), [(1, 0x100)], "no pet: summoned");
+    }
+
+    /// Live petition 8350: a training or mastery point's notice, which comes by
+    /// itself, holds no Auto Cast. The controls: any other dialog's text in the
+    /// same window does, a point's before it or not, and so does a window the
+    /// player opened.
+    #[test]
+    fn a_point_notice_holds_no_auto_cast() {
+        crate::settings::set_client(crate::settings::ClientOptions::default());
+        let casts = |up: &dyn Fn(&mut Play)| {
+            let (mut p, sent) = rig(&[ability(3, 0, "Deft Hands", 0)]);
+            p.autocast.set(3, Some(Kind::Buff));
+            up(&mut p);
+            p.auto_frame_at(glam::Vec3::ZERO);
+            let cast = uses(&mut p, &sent).len();
+            // (the character's slots are kept: the next case's first frame
+            // would cast it)
+            p.autocast.set(3, None);
+            (p.mode, cast)
+        };
+        let point = |p: &mut Play| p.point_notice("You have received a mastery point!".into());
+        let text = |p: &mut Play| p.show_dialog_b(&vi::ui::wide("A letter."), true);
+        assert_eq!(casts(&|_| {}), (0, 1), "in play");
+        assert_eq!(casts(&point), (9, 1), "the notice up, and cast");
+        assert_eq!(casts(&text), (9, 0), "another dialog: held");
+        assert_eq!(
+            casts(&|p| {
+                point(p);
+                p.close_dialog();
+                text(p);
+            }),
+            (9, 0),
+            "another after a closed notice: held"
+        );
+        assert_eq!(casts(&|p| p.mode = 12), (12, 0), "the trainer's window: held");
     }
 
     /// Petition 1616: a buff on the pet (scope 3), its effect never on the

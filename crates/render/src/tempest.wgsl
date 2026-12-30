@@ -9,6 +9,7 @@
 //               (its banks blown by the wind, the sun's shafts cut by its
 //               shadows, a glow round each lamp, the lightning's light) and
 //               the clouds over it; fs_lay puts it over the frame
+//   vs_spout    a waterspout over open water, on a strip that faces the eye
 //   vs_drop     the rain, snow and sand in the air, no vertex buffer: each
 //               drop's place from its number, kept in a box round the eye
 //
@@ -50,6 +51,8 @@ struct Tempest {
     lamps: array<vec4<f32>, 32>, // a lamp's place less the eye and reach; its colour, and how open its sky
     bolt: array<vec4<f32>, 40>,  // the bolt's pieces on the frame, in pixels, one end to the other
     bolt_wide: array<vec4<f32>, 10>, // their widths, four a row; the first 0 or less: none
+    spouts: array<vec4<f32>, 9>, // a waterspout's foot less the eye, how far down it is; its top's lean (x, z),
+                                 // how much of it is seen, its age; its size
 };
 @group(0) @binding(0) var depth: texture_2d<f32>;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -500,13 +503,33 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // snow and sand lying
     let lie = select(max(u.ground.z, u.ground.w), 0.0, mover);
     if (lie > 0.0) {
-        let ragged = 0.5 + seen2(w, 0.25, 41, wide) * 0.45 + seen2(w, 1.0, 42, wide) * 0.35 + seen2(w, 4.0, 43, wide) * 0.2;
         let snowy = u.ground.z / (u.ground.z + u.ground.w);
+        // sand gathers in drifts with bare ground between
+        var ragged = 0.5;
+        var drifts = 0.0;
+        if (snowy < 1.0) {
+            ragged += seen2(w, 0.25, 41, wide) * 0.45 + seen2(w, 1.0, 42, wide) * 0.35 + seen2(w, 4.0, 43, wide) * 0.2;
+            drifts = smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35);
+        }
+        // Snow falls on all of it alike: a thin even cover that thickens, a
+        // little more here than there and by wide soft swells alone. Cut out of
+        // the noise as the sand is, a light or a moderate snow lay in hard
+        // white blots. A light one hides a little over half the ground, a
+        // moderate one four fifths, a heavy one all of it
+        // (`eqoa::tempest::Lying`)
+        let even = pow(lie, 0.71);
+        let broad = at.xz + u.air_eye.xz;
+        var swell = 0.0;
+        if (snowy > 0.0 && even < 1.0) {
+            swell = (seen2(broad, 0.125, 45, wide) * 0.6 + seen2(w, 0.5, 46, wide) * 0.4) * (1.0 - even);
+        }
+        let cover = clamp(even + swell * 2.0 * even, 0.0, 1.0);
+        ragged = mix(ragged, 0.5 + swell, snowy);
         // snow country's ground is painted with a blue shade that the sun
         // makes white: with no sun it stood out between the drifts as violet
         // patches, so the snow lies there first
         let blue = clamp((was.b - max(was.r, was.g)) / max(was.b, 0.02) * 2.0, 0.0, 1.0);
-        let deep = max(smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35), blue * snowy * smoothstep(0.0, 0.3, lie)) * up * open * lying;
+        let deep = max(mix(drifts, cover, snowy), blue * snowy * smoothstep(0.0, 0.3, lie)) * up * open * lying;
         if (deep > 0.0) {
             // small drifts lean its light
             let e = 0.35;
@@ -528,6 +551,14 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let snow = vec3<f32>(0.90, 0.94, 1.0);
             let sand = vec3<f32>(0.72, 0.57, 0.36);
             var laid = mix(sand, snow, snowy) * light * (0.9 + 0.1 * ragged);
+            // a heavy snow is deep: wide drifts, one side of each the darker
+            // under the clouds too, where no sun shows them
+            let heaped = smoothstep(0.75, 1.0, lie) * snowy;
+            if (heaped > 0.0) {
+                let a = vec2<f32>(1.2, 0.8);
+                let rise = seen2(broad + a, 0.125, 47, wide) - seen2(broad - a, 0.125, 47, wide);
+                laid *= 1.0 + heaped * clamp(rise * 0.6, -0.14, 0.1);
+            }
             // the odd crystal turned to the light
             if (snowy > 0.5 && far < 26.0) {
                 let f = toss(floor(w * 24.0) - floor(w * 24.0 / 8192.0) * 8192.0).x;
@@ -837,6 +868,111 @@ fn laid(pos: vec4<f32>, d: f32, mine: f32, there: vec4<f32>) -> vec4<f32> {
     let top = max(a.r, max(a.g, a.b));
     let soft = a.rgb * select(1.0, (0.9 + 0.1 * (1.0 - exp(-(top - 0.9) * 10.0))) / max(top, 0.01), top > 0.9);
     return vec4<f32>(soft + grain, clamp(a.a + grain, 0.0, 1.0));
+}
+
+// --- the waterspouts -------------------------------------------------------
+
+struct Spout {
+    @builtin(position) clip: vec4<f32>,
+    // how far aside of the funnel's middle, how far over the water, and how
+    // far before the camera
+    @location(0) at: vec3<f32>,
+    @location(1) rel: vec3<f32>,
+    @location(2) @interpolate(flat) which: u32,
+};
+
+// How high the clouds are that it hangs from (`eqoa::tempest`'s CLOUDS).
+const SPOUT_HIGH: f32 = 170.0;
+
+// How wide the funnel is at `k` of its height, to its middle.
+fn spout_wide(k: f32, size: f32) -> f32 {
+    let k2 = k * k;
+    return size * (2.0 + 4.5 * k + 34.0 * k2 * k2 * k);
+}
+
+@vertex
+fn vs_spout(@builtin(vertex_index) corner: u32, @builtin(instance_index) which: u32) -> Spout {
+    let foot = u.spouts[which * 3u];
+    let more = u.spouts[which * 3u + 1u];
+    let size = u.spouts[which * 3u + 2u].x;
+    // (its first piece lies before the foot, for the foam on the water)
+    let k = max(f32(corner >> 1u) - 1.0, 0.0) / 23.0;
+    let high = select(k * SPOUT_HIGH, -5.0, corner < 2u);
+    // it leans with the wind, and sways the more the higher
+    let sway = vec2<f32>(sin(k * 5.0 - more.w * 0.55), cos(k * 4.1 - more.w * 0.43)) * 5.0 * k * (1.0 - k * 0.5);
+    let aside = more.xy * k * k + sway;
+    let axis = foot.xyz + vec3<f32>(aside.x, high, aside.y);
+    let flat = foot.xz * inverseSqrt(max(dot(foot.xz, foot.xz), 1e-4));
+    // the spray round its foot is wider than it is
+    let wide = max(spout_wide(k, size) * 1.7, 26.0 * size * (1.0 - smoothstep(0.0, 0.17, k)));
+    let x = select(-wide, wide, (corner & 1u) == 1u);
+    let rel = axis + vec3<f32>(-flat.y, 0.0, flat.x) * x;
+    var o: Spout;
+    o.clip = u.view_proj * vec4<f32>(rel, 1.0);
+    o.at = vec3<f32>(x, high, o.clip.w);
+    // it stands farther off than the last of the ground is drawn: `fs_spout`
+    // asks what hides it
+    o.clip.z = o.clip.w * 0.5;
+    o.rel = rel;
+    o.which = which;
+    return o;
+}
+
+@fragment
+fn fs_spout(i: Spout) -> @location(0) vec4<f32> {
+    let foot = u.spouts[i.which * 3u];
+    let more = u.spouts[i.which * 3u + 1u];
+    let size = u.spouts[i.which * 3u + 2u].x;
+    let age = more.w;
+    let high = i.at.y;
+    let k = max(high, 0.0) / SPOUT_HIGH;
+    // hidden by what stands before it, softly where it meets it
+    // (the water before its foot is under the foam)
+    let d = depth_at(vec2<i32>(i.clip.xy));
+    let there = select(before_camera(d), 1e6, d >= 1.0);
+    let clear = clamp((there - i.at.z) / 2.0 + mix(12.0, 1.0, smoothstep(-1.0, 4.0, high)), 0.0, 1.0) * smoothstep(5.0, 16.0, i.at.z);
+    if (clear <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    // its tip comes down out of the clouds to a point
+    let tip = SPOUT_HIGH * (1.0 - foot.w);
+    let come = select(smoothstep(tip, tip + 34.0, high), 1.0, foot.w >= 1.0);
+    let ragged = soft2(vec2<f32>(i.at.x * 0.35 - age * 3.0, high * 0.5 - age * 4.0), 0.25, 210) * 0.6
+        + soft2(vec2<f32>(i.at.x * 0.9 + age * 5.0, high * 0.8 - age * 6.0), 0.5, 215) * 0.4 - 0.5;
+    let wide = max(spout_wide(k, size) * come * (1.12 + 0.6 * ragged), 0.01);
+    let q = i.at.x / wide;
+    let inside = sqrt(max(1.0 - q * q, 0.0));
+    // streaks winding up round it, as they turn past the side that is seen
+    let turn = asin(clamp(q, -1.0, 1.0)) + age * 2.6;
+    let bands = soft2(vec2<f32>(turn * 6.0 + high * 0.22, high * 0.16 - age * 1.8), 0.5, 211) * 0.65
+        + soft2(vec2<f32>(turn * 14.0 + high * 0.5, high * 0.4 - age * 4.5), 0.5, 212) * 0.35;
+    // a hollow thing: its sides are looked along, so they are the thicker
+    let wall = inside * (0.75 + 0.55 * smoothstep(0.35, 0.9, abs(q)));
+    var a = (1.0 - exp(-wall * (1.5 + 2.2 * bands))) * smoothstep(0.0, 0.62, inside) * step(0.001, come) * step(0.0, high) * (1.0 - smoothstep(0.7, 0.98, k));
+    // the sea thrown up round its foot, once it is there
+    let bent = soft2(vec2<f32>(i.at.x * 0.7 - age * 5.0, high - age * 4.0), 0.5, 216) * 3.0;
+    let blown = soft2(vec2<f32>(i.at.x + age * 9.0 + bent, high * 1.3 - age * 6.0), 0.25, 213) * 0.4
+        + soft2(vec2<f32>(i.at.x - age * 12.0 + bent, high * 1.6 - age * 9.0), 0.5, 214) * 0.3
+        + soft2(vec2<f32>(i.at.x + age * 7.0 - bent, high * 1.7 - age * 13.0), 1.0, 217) * 0.18
+        + soft2(vec2<f32>(i.at.x - age * 5.0 + bent, high * 1.7 - age * 15.0), 2.0, 218) * 0.12;
+    let out = i.at.x / (11.0 * size);
+    // up from the water, and a flat ring of foam round it
+    let rise = select(high / (6.0 * size), high * high * 0.16, high < 0.0);
+    let spray = clamp((1.5 * exp(-out * out - rise) - 0.1) * (0.25 + 1.5 * smoothstep(0.25, 0.75, blown)), 0.0, 0.9) * smoothstep(0.88, 1.0, foot.w);
+    // lit as the air round it is
+    let side = normalize(vec2<f32>(-foot.z, foot.x) + 1e-5);
+    let sunward = dot(side, -u.sun_dir.xz) * q * 0.5 + 0.5;
+    let base = select(u.clear.rgb, u.fog_color.rgb, u.fog.z > 0.5);
+    let light = u.sun.rgb * (0.12 + 0.22 * sunward) + vec3<f32>(0.6, 0.68, 0.9) * u.bolt_at.w * 0.55;
+    let body = base * (0.36 + 0.5 * bands) + light * (0.35 + bands);
+    let foam = base * (0.95 + 0.4 * blown) + light;
+    let all = a + spray * (1.0 - a);
+    let rgb = mix(body, foam, spray / max(all, 1e-3));
+    // and lost in the storm with the distance
+    let far = length(i.rel);
+    // (less than the ground is: a shape in the haze where the sea has gone)
+    let left = mix(1.0, exp(-far * 0.0032), clamp(u.fog_color.w, 0.0, 1.0));
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(all * clear * more.z * left, 0.0, 1.0));
 }
 
 // --- the drops -------------------------------------------------------------

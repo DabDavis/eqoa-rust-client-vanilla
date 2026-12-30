@@ -5,12 +5,58 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · No more shadow trails behind running characters, and steady grass
+
+- **Fixed: with Traced Light on (Ultra has it), a running character left dark smears behind them**, on the ground and
+  round their outline. The same goes for the shadows of torches and other fixed lights.
+- **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
+  went dark when you saw it from behind. Now a blade looks the same from every side.
+
 ## 2026-12-30 · Graphics: Original
 
 - **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
   Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
   every graphics effect this client added.
 - **Low has not changed:** it turns everything off for speed, the game's grass included.
+
+## 2026-12-30 · VR: a spell ring in your hand
+
+- **New in VR, with motion controllers: the Spell Ring.** Hold your pointing hand's grip and your first ability bar opens as
+  a ring of five at your hand. Tilt that hand's stick toward an ability to pick it, pull the trigger to use it, and let
+  go of the grip to close the ring. You can keep walking with the other stick.
+- **Your other bars are there too.** Hold both grips for bar 2, or press A and B with the ring open to go through your
+  bars, items and weapon sets.
+- **Options > Extended > System > VR Controls > Spell Ring** turns it off, which gives the grip back its old use.
+- **New: Turn Direction**, on the same page. *Right Is Right* is how it was: push the stick right and you turn right in
+  every camera. *As in the Game* turns the way the game does on a screen.
+- **VR Controls is a page of its own now**, with Snap Turn and Motion Controllers. The headset itself, View Lock, Voice
+  Commands and Fill Window are still on VR (Early Alpha).
+
+## 2026-12-30 · Waterspouts
+
+- **New: waterspouts.** In a heavy rainstorm, look out over the sea or a big lake: a funnel may come down out of the
+  clouds, throw up spray and wander with the wind for a minute or two. Everyone nearby sees the same one in the same
+  place. They are only to look at and do no harm.
+- You see them with Advanced Weather on (Options > Extended > Graphics > Effects). Light and medium rain have none.
+
+## 2026-12-30 · Item Art (ALPHA)
+
+- **New, and still in ALPHA: choose which game your gear looks like.** If you have added your pre-Frontiers (2002) disc,
+  **Item Art (ALPHA)** in Options > Extended > Graphics > World draws armor, robes, helms and item icons from either disc,
+  whatever World Art is set to: **Match World** (as before), **Frontiers** or **Pre-Frontiers**.
+- **We have only looked at it in pictures so far**: all eight armor sets with their helms, off a real 2002 disc, on every
+  race. If something doesn't sit right on you, press F3 and tell us your race, your sex and what you were wearing.
+  Match World puts everything back.
+- Weapons and shields should not change: they have the same models on both discs. Items only Frontiers has keep their look.
+
+## 2026-12-30 · Even snow, and Auto Cast through point notices
+
+- **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
+  even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
+- **The regular Badi is golden again on the Live Server, and a Pet Groomer can dye her clothes.** She had been wearing the
+  Badi Elder's body. The groomers know her after the next server update.
+- **Fixed: Auto Cast stopped while the "You have received a mastery point!" window was up.** That window and the training
+  points' one no longer hold Auto Cast or Auto Target. Any other window still does.
 
 ## 2026-12-30 · Cancel Cast is out again for now
 

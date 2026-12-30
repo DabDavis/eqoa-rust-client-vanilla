@@ -864,9 +864,9 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 54] = [
+    pub const GRAPHICS_KEYS: [&str; 55] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
-        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
+        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "item_art", "improved_water", "character_reflections", "improved_sky", "weather",
         "terrain_blending", "procedural_grass", "wet_surfaces", "advanced_weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
@@ -879,7 +879,7 @@ pub mod transfer {
     /// as the graphics are: Output Device (Other > Sound), a sound device by
     /// its name, which another computer does not have, and the VR Headset
     /// page's.
-    pub const DEVICE_KEYS: [&str; 7] = ["output", "vr_headset", "snap_turn", "vr_hand", "vr_lock", "vr_voice", "vr_fill"];
+    pub const DEVICE_KEYS: [&str; 9] = ["output", "vr_headset", "snap_turn", "vr_turn", "vr_hand", "vr_ring", "vr_lock", "vr_voice", "vr_fill"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -900,7 +900,7 @@ pub mod transfer {
             ClientOptions {
                 lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
-                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
+                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, item_art: d.item_art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
                 terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces, advanced_weather: d.advanced_weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
@@ -915,7 +915,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_turn_game: d.vr_turn_game, vr_hand: d.vr_hand, vr_ring: d.vr_ring, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
         }
     }
 
@@ -1653,9 +1653,18 @@ pub struct ClientOptions {
     /// at once in the headset, `SNAP_TURNS`' degrees (`vr::snap`); 0 Smooth,
     /// as on the screen.
     pub snap_turn: u8,
+    /// Turn Direction, on here As in the Game: in the headset the camera's
+    /// stick swings the orbits the way it does on a screen, a push to the right
+    /// the view to the left. Off, Right Is Right in every camera
+    /// (`mouse::right_is_right`).
+    pub vr_turn_game: bool,
     /// Motion Controllers: the hand that points in the headset, or none
     /// (`vr::hands`).
     pub vr_hand: crate::vr::hands::Main,
+    /// Spell Ring: the pointing hand's grip held is a ring of a bar's five
+    /// slots (`vr::ring`); off, the quick menu's keys. On by default: only
+    /// motion controllers in the headset have it.
+    pub vr_ring: bool,
     /// View Lock: the headset's picture held to the head, whose moves then
     /// turn nothing (`vr::lock`). Off by default.
     pub vr_lock: bool,
@@ -2263,6 +2272,10 @@ pub struct ClientOptions {
     /// Art: Frontiers' (the disc the game runs off), or the 2002 disc's
     /// (`era`, F9)
     pub art: esf::Era,
+    /// Item Art: the disc armour, robes, helms and item icons are off
+    /// (`era::dress`), None (the default) as Art has everything; kept as
+    /// `item_art=frontiers` or `item_art=2002`
+    pub item_art: Option<esf::Era>,
     /// VSync, natively (F3 20261024-065802: tearing): on, a frame is shown
     /// only at the display's refresh (`wgpu::PresentMode::Fifo`), so none
     /// tears; off, at once (`Immediate` where the surface has it, else
@@ -2908,6 +2921,7 @@ impl Default for ClientOptions {
             quest_filter: crate::map::quests::Filter::All,
             quest_tracker: true,
             art: esf::Era::Frontiers,
+            item_art: None,
             vsync: true,
             shouts: true,
             guild_chat: true,
@@ -2952,7 +2966,9 @@ impl Default for ClientOptions {
             traced_reflections: false,
             vr_headset: false,
             snap_turn: SNAP_TURN_DEFAULT,
+            vr_turn_game: false,
             vr_hand: Default::default(),
+            vr_ring: true,
             vr_lock: false,
             vr_voice: false,
             vr_fill: true,
@@ -3414,6 +3430,9 @@ impl ClientOptions {
         if self.art == esf::Era::Y2002 {
             s.push_str("art=2002\n");
         }
+        if let Some(e) = self.item_art {
+            s.push_str(if e == esf::Era::Y2002 { "item_art=2002\n" } else { "item_art=frontiers\n" });
+        }
         if !self.vsync {
             s.push_str("vsync=off\n");
         }
@@ -3575,10 +3594,17 @@ impl ClientOptions {
             0 => s.push_str("snap_turn=smooth\n"),
             d => s.push_str(&format!("snap_turn={d}\n")),
         }
+        // Turn Direction only when As in the Game
+        if self.vr_turn_game {
+            s.push_str("vr_turn=game\n");
+        }
         match self.vr_hand {
             crate::vr::hands::Main::Right => {}
             crate::vr::hands::Main::Left => s.push_str("vr_hand=left\n"),
             crate::vr::hands::Main::Off => s.push_str("vr_hand=off\n"),
+        }
+        if !self.vr_ring {
+            s.push_str("vr_ring=off\n");
         }
         if self.vr_lock {
             s.push_str("vr_lock=on\n");
@@ -3742,8 +3768,11 @@ impl ClientOptions {
                 ("ad_keys", "strafe") => c.ad_turn = false,
                 ("vr_headset", "on") => c.vr_headset = true,
                 ("vr_headset", "off") => c.vr_headset = false,
+                ("vr_turn", "game") => c.vr_turn_game = true,
+                ("vr_turn", "right") => c.vr_turn_game = false,
                 ("vr_hand", "left") => c.vr_hand = crate::vr::hands::Main::Left,
                 ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
+                ("vr_ring", "off") => c.vr_ring = false,
                 ("vr_lock", "on") => c.vr_lock = true,
                 ("vr_voice", "on") => c.vr_voice = true,
                 ("vr_fill", "on") => c.vr_fill = true,
@@ -3761,6 +3790,9 @@ impl ClientOptions {
                 ("capture_controller", "off") => c.capture = false,
                 ("art", "2002") => c.art = esf::Era::Y2002,
                 ("art", "frontiers") => c.art = esf::Era::Frontiers,
+                ("item_art", "2002") => c.item_art = Some(esf::Era::Y2002),
+                ("item_art", "frontiers") => c.item_art = Some(esf::Era::Frontiers),
+                ("item_art", "match") => c.item_art = None,
                 ("background_sound", "on") => c.background_sound = true,
                 ("background_sound", "off") => c.background_sound = false,
                 ("vsync", "on") => c.vsync = true,
@@ -6406,6 +6438,8 @@ mod tests {
             ClientOptions { entity_view: 450, ..Default::default() },
             ClientOptions { entity_view: ENTITY_VIEW_MAX, ..Default::default() },
             ClientOptions { art: esf::Era::Y2002, ..Default::default() },
+            ClientOptions { item_art: Some(esf::Era::Y2002), ..Default::default() },
+            ClientOptions { item_art: Some(esf::Era::Frontiers), ..Default::default() },
             ClientOptions { text: render::ui::TextFilter::Smooth, ..Default::default() },
             ClientOptions { output: Some(DeviceName::new("Speakers (Realtek(R) Audio)")), ..Default::default() },
             ClientOptions { output: Some(DeviceName::new("Kopfhörer (2- Arctis 7 Game) = Ü")), ..Default::default() },
@@ -8090,10 +8124,17 @@ mod tests {
             assert_eq!(ClientOptions::from_text(&c.to_text()), c);
             assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         }
+        let c = ClientOptions { vr_ring: false, ..d };
+        assert!(d.vr_ring && c.to_text().contains("vr_ring=off\n") && !transfer::without_graphics(&c.to_text()).contains("vr_"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        let c = ClientOptions { vr_turn_game: true, ..d };
+        assert!(!d.vr_turn_game && c.to_text().contains("vr_turn=game\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         let c = ClientOptions { vr_fill: false, ..d };
         assert!(c.to_text().contains("vr_fill=off\n"));
         assert_eq!(ClientOptions::from_text(&c.to_text()), c);
-        for bad in ["vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+        for bad in ["vr_turn=", "vr_turn=left", "vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_ring=no", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
         }
     }
@@ -9360,7 +9401,7 @@ mod tests {
         let g = ClientOptions {
             lod: !d.lod, brightness: 2, max_brightness: 80, saturation: 120, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
-            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
+            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, item_art: Some(esf::Era::Frontiers), improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
             terrain_blending: true, procedural_grass: true, wet_surfaces: true, advanced_weather: 2,
@@ -9446,6 +9487,7 @@ mod tests {
         (c.brightness, c.fov) = (2, FOV_GAME + 20);
         c.controller[0] = Focus::Off;
         c.output = Some(DeviceName::new("B's TV"));
+        (c.vr_ring, c.vr_turn_game) = (false, true);
         set_client(c);
         assert!(save(&b_game));
         testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
@@ -9475,6 +9517,7 @@ mod tests {
         assert_eq!((c.brightness, c.fov, c.dynamic_lighting, c.shadow_distance), (2, FOV_GAME + 20, false, SHADOW_DISTANCE_GAME), "this device's graphics");
         assert_eq!((c.capture, c.controller[0]), (false, Focus::Off), "this window's lines");
         assert_eq!(c.output, Some(DeviceName::new("B's TV")), "this computer's Output Device");
+        assert_eq!((c.vr_ring, c.vr_turn_game), (false, true), "its headset's rows");
         assert_eq!(saved_login().0, "jib", "the login");
         assert_eq!(home_shard().as_deref(), Some("Castle"), "the home shard");
         assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");
