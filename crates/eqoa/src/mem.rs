@@ -239,6 +239,19 @@ fn lock() -> std::sync::MutexGuard<'static, Watch> {
     WATCH.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The memory of this moment, for the report of a program that ends
+/// (`lastwords`): the process's and the machine's now, the graphics' as last
+/// taken. Waits for no lock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_line() -> String {
+    let last = WATCH.try_lock().ok().and_then(|w| w.last.clone());
+    let at = RUN_START.get().map_or(Duration::ZERO, |s| s.elapsed());
+    let taken = last.as_ref().map(|l| at.saturating_sub(l.at));
+    let s = Sample { at, process: process(), machine: machine(), graphics: last.and_then(|l| l.graphics), page: None };
+    let of = taken.filter(|_| s.graphics.is_some()).map_or(String::new(), |t| format!(" (the graphics' {} s before)", t.as_secs()));
+    format!("{}{of}", s.line())
+}
+
 /// How often the log's line comes (never more often than the figures are
 /// taken).
 fn log_every() -> Duration {
@@ -307,10 +320,12 @@ pub fn tick(device: Option<&render::wgpu::Device>) {
     }
 }
 
-// ---- a page's allocator ------------------------------------------------------
+// ---- the allocator -----------------------------------------------------------
 
-/// A page's allocator: the system's (dlmalloc on the wasm heap), with an
-/// allocation it refuses remembered (`refused`): wasm has no stderr, so
+/// The system's allocator, with an allocation it refuses remembered. On
+/// Windows `stackof::refused` is told: Rust ends the program over it with
+/// nothing the system would ask about (`lastwords`). A page's (dlmalloc on the
+/// wasm heap) keeps it itself (`refused`): wasm has no stderr, so
 /// Rust's "memory allocation of N bytes failed" is never seen and the page
 /// only hears `RuntimeError: unreachable` (`handle_alloc_error`'s abort).
 /// The crash report then says how much was asked with the heap at what
@@ -318,7 +333,7 @@ pub fn tick(device: Option<&render::wgpu::Device>) {
 /// under it, the browser or the machine refusing more (petition 5666: three
 /// pages on one 8 GB machine stopped in the same second, each in another
 /// small allocation, their heaps at 420 MB half a minute before).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", windows))]
 pub struct Watched;
 
 /// The last allocation refused: its size and the heap's then (0, 0: none).
@@ -342,23 +357,30 @@ pub fn refused() -> Option<(u64, u64)> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn wasm_heap() -> u64 {
-    core::arch::wasm32::memory_size::<0>() as u64 * 65536
+#[cold]
+fn was_refused(bytes: usize) {
+    note_refused(bytes, core::arch::wasm32::memory_size::<0>() as u64 * 65536);
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(windows)]
+#[cold]
+fn was_refused(bytes: usize) {
+    stackof::refused(bytes);
+}
+
+#[cfg(any(target_arch = "wasm32", windows))]
 unsafe impl std::alloc::GlobalAlloc for Watched {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
         let p = unsafe { std::alloc::System.alloc(l) };
         if p.is_null() {
-            note_refused(l.size(), wasm_heap());
+            was_refused(l.size());
         }
         p
     }
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
         let p = unsafe { std::alloc::System.alloc_zeroed(l) };
         if p.is_null() {
-            note_refused(l.size(), wasm_heap());
+            was_refused(l.size());
         }
         p
     }
@@ -368,7 +390,7 @@ unsafe impl std::alloc::GlobalAlloc for Watched {
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
         let q = unsafe { std::alloc::System.realloc(p, l, new) };
         if q.is_null() {
-            note_refused(new, wasm_heap());
+            was_refused(new);
         }
         q
     }

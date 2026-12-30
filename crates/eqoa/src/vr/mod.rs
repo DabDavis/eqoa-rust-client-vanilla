@@ -6,6 +6,7 @@
 mod blit;
 pub mod eyes;
 pub mod hands;
+pub mod pace;
 // (what these tests do not use of the lab's own)
 #[cfg(all(test, windows))]
 #[allow(dead_code)]

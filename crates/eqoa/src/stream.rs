@@ -657,6 +657,9 @@ impl Streamer {
                 refreshed = true;
             }
         }
+        // the pack's textures the zones are bound to, as near as each is
+        crate::freeze::doing("the zones' pictures from the texture pack");
+        g.renderer.tend_detail(g.device, g.queue, self.zones.values_mut().map(|l| &mut l.group), at, &render::library_textures(lib));
         let changed = !release.is_empty() || n > 0 || refreshed;
         let c = crate::settings::client();
         let grass = c.procedural_grass && c.flora > 0;

@@ -502,7 +502,7 @@ mod restart {
         let Some(exe) = START.lock().ok().and_then(|s| s.as_ref().map(|(_, e)| e.clone())) else { return false };
         crate::multibox::leave();
         let mut c = std::process::Command::new(&exe);
-        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST").env_remove("EQOA_FREEZE_TEST");
+        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST").env_remove("EQOA_FREEZE_TEST").env_remove("EQOA_END_TEST");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

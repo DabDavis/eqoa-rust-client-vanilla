@@ -135,6 +135,10 @@ pub fn lit(
             // replaces (none, with the Extended page's Fog off: a fog as far
             // as the sky's) to the storm's, never farther than that one
             let (n0, f0, c0) = v.fog.unwrap_or((crate::fog::SKY_FAR, crate::fog::SKY_FAR, wc));
+            // none of the clear night's violet in it, nor in the sun's light
+            let veiled = |c: Vec3| Vec3::from(crate::weather_zones::veiled(c.into(), f.color, f.look));
+            let c0 = veiled(c0);
+            v.sun = veiled(v.sun);
             let (n1, f1) = (n0.min(near), f0.min(far));
             v.fog = Some((n0 + (n1 - n0) * f.look, f0 + (f1 - f0) * f.look, c0.lerp(wc, f.intensity)));
             // the far plane in to the storm's fog (`fog::set_storm_far`)
@@ -155,8 +159,9 @@ pub fn lit(
         // the sky (the dome's colour and the clear) toward the storm's by its
         // sand and whiteout
         if let Some((f, _)) = storm {
+            let own = crate::weather_zones::veiled(c.map(|v| v as f32), f.color, f.look);
             for i in 0..3 {
-                c[i] = (c[i] as f32 + (f.color[i] * 255.0 - c[i] as f32) * f.sky).round().clamp(0.0, 255.0) as u8;
+                c[i] = (own[i] + (f.color[i] * 255.0 - own[i]) * f.sky).round().clamp(0.0, 255.0) as u8;
             }
         }
         v.clear = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 255.0;
@@ -3503,6 +3508,8 @@ struct App {
     /// drag pushes the stick for a time, not a frame (`mouse::look`).
     drawn_at: Option<Instant>,
     frame_s: f32,
+    /// The time of a headset's frames (`vr::pace`).
+    pace: crate::vr::pace::Pace,
     /// The game before the world (`pregame`): the loading screens, the
     /// title, Station's login, the server list and character select; gone
     /// once the world is entered.
@@ -3721,6 +3728,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         frames: crate::frames::Frames::default(),
         drawn_at: None,
         frame_s: 1.0 / 60.0,
+        pace: Default::default(),
         host,
         booted: None,
         shots: crate::pregame::host::shot_script(),
@@ -7770,6 +7778,8 @@ impl ApplicationHandler for App {
     /// teardown of the graphics, the sound and the controllers, so a
     /// program stuck in that holds no other window's controller.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::lastwords::closing();
         self.winplace.flush(true);
         // a try of Vulkan looked at but not made: no death to keep
         #[cfg(not(target_arch = "wasm32"))]
@@ -8830,6 +8840,13 @@ impl App {
                 self.vr_frame(el);
                 let vr = self.headset.as_ref().is_some_and(|h| h.begun());
                 let seen = self.headset.as_ref().and_then(|h| h.eyes());
+                // a headset's frame goes by when it is shown, not by when
+                // its begin woke (`vr::pace`): its time, and the last one's
+                let paced = self.headset.as_ref().and_then(|h| h.shown_at()).map(|shown| {
+                    let last = self.pace.at();
+                    let now = self.pace.frame(self.clock.elapsed().as_secs_f64() * 1000.0, Some(shown));
+                    (now, last.unwrap_or(now))
+                });
                 // the 2002 disc's files, read since (`era`)
                 self.poll_era();
                 // Include texture polling in the frame's timing. The game
@@ -8860,10 +8877,10 @@ impl App {
                 // display's rate: what the game counts in frames (the HUD and
                 // its windows, the rings, the death camera, the shake) steps
                 // only on these (`frames.rs`)
-                let game_frame = self.frames.due(self.clock.elapsed().as_secs_f64() * 1000.0);
+                let game_frame = self.frames.due(paced.map_or_else(|| self.clock.elapsed().as_secs_f64() * 1000.0, |p| p.0));
                 self.macro_frame = game_frame;
                 if let Some(at) = self.drawn_at.replace(frame_start) {
-                    self.frame_s = frame_start.duration_since(at).as_secs_f32().min(0.1);
+                    self.frame_s = paced.map_or(frame_start.duration_since(at).as_secs_f32(), |(now, last)| ((now - last) / 1000.0) as f32).min(0.1);
                 }
                 // before the world: the pregame's frame
                 if self.host.is_some() {
@@ -9009,7 +9026,10 @@ impl App {
                 if self.snapping {
                     game_keys[6..].fill(0.0);
                 }
-                let now = self.clock.elapsed().as_millis() as i64;
+                let now = match paced {
+                    Some((now, _)) => now as i64,
+                    None => self.pace.frame(self.clock.elapsed().as_secs_f64() * 1000.0, None) as i64,
+                };
                 // where the player stands, for Dark Places' zones
                 // (`darkzones`): the server's world, else the walk's file's
                 let dark_world = self.play.as_ref().map(|p| p.world_id()).or_else(|| self.lib.files.first().and_then(|f| crate::darkzones::world_of_file(&f.0)));
@@ -9068,6 +9088,9 @@ impl App {
                     let mut play_times = None;
                     if let Some(p) = play.as_mut() {
                         client = follow_catch_up(w, p, sticks, now, client);
+                    }
+                    if let Some((at, _)) = paced {
+                        w.frame_past(at - now as f64);
                     }
                     let changed = w.frame_with(sticks, now, &client, game_frame);
                     if let Some(p) = play.as_mut() {
@@ -9708,7 +9731,8 @@ impl App {
                     // loading screen is never hidden
                     let hide = crate::hideui::frame(p.wants_ui()) && !p.loading_up();
                     if let Some(u) = g.renderer.ui.as_mut() {
-                        let now = self.clock.elapsed().as_millis() as i64;
+                        // (a headset's frame may be a little ahead of the clock)
+                        let now = now.max(self.clock.elapsed().as_millis() as i64);
                         p.cutscene.finale.upload(u, &g.device, &g.queue, now);
                         p.hud(u, w, now, view.view_proj, hud, game_frame);
                         // what was placed over the world through one camera

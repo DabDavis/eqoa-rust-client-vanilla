@@ -116,6 +116,60 @@ fn a_strip_is_covered_and_a_blade_dusted() {
     assert!(s.light(&white, BODY) > s.light(&bare, BODY) + 20.0, "a blade: {} {}", s.light(&bare, BODY), s.light(&white, BODY));
 }
 
+/// The drifts and the pools far off are still as the eye takes a small step:
+/// where a pixel spans many of their cells it took one by chance, and the hills
+/// danced with dark patches (Live petition 8269). Near by they keep their edges.
+#[test]
+fn far_drifts_and_pools_are_still() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    let proj = glam::camera::rh::proj::directx::perspective(50f32.to_radians(), SIZE.0 as f32 / SIZE.1 as f32, 0.3, 6000.0);
+    for storm in [Storm { snow_lying: 0.45, at: AT, ..Default::default() }, Storm { sand_lying: 0.45, at: AT, ..Default::default() }, Storm { wet: 1.0, pools: 0.7, at: AT, ..Default::default() }] {
+        let mut seen = |step: f32| {
+            let eye = AT + Vec3::new(-20.0 + step, 6.0, 55.0);
+            s.view.view_proj = proj * glam::camera::rh::view::look_at_mat4(eye, eye - Vec3::Z, Vec3::Y);
+            s.view.eye = eye;
+            s.shot(Some(storm.clone()))
+        };
+        let (a, b) = (seen(0.0), seen(0.1));
+        // a pixel's change from one picture to the other, and how much a row's
+        // pixels differ from each other, over the rows `below` the horizon
+        let over = |below: std::ops::Range<usize>, f: &dyn Fn(usize) -> f32| {
+            let n = below.len() * (SIZE.0 as usize - 1);
+            below.flat_map(|y| (0..SIZE.0 as usize - 1).map(move |x| ((SIZE.1 as usize / 2 + y) * SIZE.0 as usize + x) * 4 + 1)).map(f).sum::<f32>() / n as f32
+        };
+        let change = over(16..27, &|i| (a[i] as f32 - b[i] as f32).abs());
+        let near = over(70..110, &|i| (a[i] as f32 - a[i + 4] as f32).abs());
+        println!("far change {change:.2}, near edges {near:.2}");
+        assert!(change < 0.6, "far off it dances: {change}");
+        assert!(near > 0.3, "the control: near by there are edges: {near}");
+    }
+}
+
+/// Snow country's ground, painted with a blue shade, is under the snow from the
+/// storm's start: between the first drifts it stood out as violet patches.
+#[test]
+fn snow_lies_on_the_blue_shade_first() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    let mut shade = flat(AT, 60.0, 0.0, 0);
+    for c in &mut shade.color {
+        *c = [0.0, 0.0, 0.35, 1.0];
+    }
+    s.view.ambient = Vec3::splat(0.2);
+    let part = [GroupPart { model: &shade, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }];
+    s.group = s.r.upload_group(&s.device, &s.queue, &part, &|_: i32| None);
+    // how many in a hundred of the lower half's pixels are blue
+    let blue = |px: &[u8]| {
+        let low = &px[px.len() / 2..];
+        low.chunks_exact(4).filter(|p| p[2] as i32 - p[0] as i32 > 40).count() * 100 / (low.len() / 4)
+    };
+    let bare = s.shot(None);
+    assert!(blue(&bare) > 90, "the control: blue with no storm: {}%", blue(&bare));
+    let light = s.shot(Some(Storm { snow_lying: 0.3, at: AT, ..Default::default() }));
+    assert!(blue(&light) < 2, "under a light snow: {}%", blue(&light));
+}
+
 /// Ground gone into the fog stays the fog's colour, wet or white.
 #[test]
 fn far_ground_stays_in_the_fog() {

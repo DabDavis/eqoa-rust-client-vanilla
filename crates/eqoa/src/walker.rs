@@ -148,6 +148,8 @@ pub struct Walker {
     fly_tilt: Option<(i32, F<Ee>)>,
     /// This frame's length (s), as the camera's `Process` is told it.
     frame_s: f32,
+    /// How far past its whole millisecond the next frame is drawn (`frame_past`).
+    past_ms: f64,
     /// A jump asked (`ask_jump`): when, on the walk's clock, and its arc (the
     /// jumper's race's: `JumpArc::of`).
     jump_asked: Option<i64>,
@@ -517,7 +519,7 @@ impl Walker {
         cam.set_orbit_distance(dist);
         cam.set_orbit_angle_behind();
         let eye = cam.process(&mut scene);
-        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), treads: false, freecam: None }
+        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, past_ms: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), treads: false, freecam: None }
     }
 
     /// `Respawn`'s placing: the character stood at `pos` (on the ground
@@ -928,6 +930,14 @@ impl Walker {
         w.phys
     }
 
+    /// The next frame's time is `ms` past the whole millisecond it is given:
+    /// the walk is drawn there (`draw_between`), and nothing else goes by it.
+    /// A run goes 8.6 mm a millisecond, which a headset shows as a shake of
+    /// whatever is near (2026-12-29); a screen's frames give none.
+    pub fn frame_past(&mut self, ms: f64) {
+        self.past_ms = ms.clamp(0.0, 1.0);
+    }
+
     /// The walk drawn: the console frame kept on its way to the next
     /// (`ahead`), as far along as `now` is between them, its place, height
     /// offset, heading (the short way round) and pitch in doubles and
@@ -935,9 +945,10 @@ impl Walker {
     /// at `now` (so the camera's `Process` steps it no further). The next
     /// frame drawn puts the kept frame back.
     fn draw_between(&mut self, ahead: &WalkPhysics<Ee>, now: i64) {
+        let past = std::mem::take(&mut self.past_ms);
         let Some(k) = &self.kept else { return };
         let (t0, t1) = (k.time(k.frames), k.time(k.frames + 1));
-        let a = ((now - t0) as f64 / (t1 - t0) as f64).clamp(0.0, 1.0);
+        let a = (((now - t0) as f64 + past) / (t1 - t0) as f64).clamp(0.0, 1.0);
         let (from, to) = (&k.at.0, ahead);
         let on = |u: F<Ee>, v: F<Ee>| F::new((u.0 as f64 + (v.0 as f64 - u.0 as f64) * a) as f32);
         let mut p = *from;
@@ -2357,6 +2368,43 @@ pub(crate) mod tests {
         let fast = speed(&path);
         eprintln!("the control at 165 Hz: {fast:.4} m/s");
         assert!(fast > console_speed * 1.03, "the control: once a frame drawn at 165 runs {fast}, the console {console_speed}");
+    }
+
+    /// A run in a headset at 80 a second and at half that, each frame begun
+    /// up to 6 ms late: drawn by the headset's times (`vr::pace`) the eye goes
+    /// as far each frame as the time it is shown for; by the clock, the
+    /// control, it is milliseconds out, the world's shake (2026-12-27).
+    #[test]
+    fn a_run_in_a_headset_goes_in_even_steps() {
+        let go = Controls { fwd: 1.0, ..Default::default() };
+        for every in [1, 2] {
+            let out = |by_shown: bool| {
+                let mut w = open_ground()?;
+                let (t0, period) = (w.scene.time as f64, 12.5 * every as f64);
+                let mut pace = crate::vr::pace::Pace::default();
+                let mut eyes = Vec::new();
+                for k in 1..=(6000.0 / period) as u64 {
+                    let shown = k as f64 * period;
+                    let late = ((k.wrapping_mul(2654435761) >> 7) % 31) as f64 / 5.0;
+                    let paced = pace.frame(t0 + shown + late, Some((shown * 1e6) as i64));
+                    if by_shown {
+                        w.frame_past(paced.fract());
+                    }
+                    w.frame(go, if by_shown { paced } else { t0 + shown + late } as i64);
+                    eyes.push(w.eye_position());
+                }
+                // the last half, at a full run: each step as ms of it
+                let steps: Vec<f32> = eyes[eyes.len() / 2..].windows(2).map(|e| (e[1] - e[0]).length()).collect();
+                let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+                assert!(mean > 0.0, "it runs");
+                Some(steps.iter().map(|s| (s / mean - 1.0).abs() * period as f32).fold(0.0, f32::max))
+            };
+            let (Some(clock), Some(shown)) = (out(false), out(true)) else { return };
+            eprintln!("{} a second: steps up to {clock:.1} ms out by the clock, {shown:.1} by the headset", 80 / every);
+            assert!(clock > 4.0, "the control: by the clock {clock} ms out");
+            // (what is left is the walk's own: its frames are 32 or 34 ms)
+            assert!(shown < if every == 1 { 0.9 } else { 1.5 }, "by the headset's times {shown} ms out");
+        }
     }
 
     /// The game clock's step into each console frame is VITimer's: 32 or

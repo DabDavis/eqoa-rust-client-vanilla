@@ -214,7 +214,28 @@ impl Budget {
     /// (`eqoa`'s `texpack`) leaves its old ones to be let go at once, not
     /// only as room is wanted.
     pub fn stale(&self, generation: u64) -> Vec<u64> {
-        self.entries.iter().filter(|(k, e)| (*k >> 40) & 0xFF_FFFF != generation && self.free(e)).map(|(k, _)| *k).collect()
+        // a recolour's key is a hash with no generation in it (`recolor::key_of`):
+        // let go a while after its last use, not made again each time whoever
+        // wears it comes back into sight
+        self.entries
+            .iter()
+            .filter(|(k, e)| {
+                let lapse = if **k >> 63 == 1 { crate::detail::IDLE } else { 0 };
+                (**k >> 40) & 0xFF_FFFF != generation && self.free(e) && e.stamp.load(Ordering::Relaxed) + lapse <= self.frame.get()
+            })
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
+    /// Those nothing holds and nothing drew for `frames` frames.
+    pub fn unused(&self, frames: u64) -> Vec<u64> {
+        self.entries.iter().filter(|(_, e)| self.free(e) && e.stamp.load(Ordering::Relaxed) + frames <= self.frame.get()).map(|(k, _)| *k).collect()
+    }
+
+    /// Whether the stand-in under `key`, held or not, was made smaller for
+    /// want of room and would fit in `budget` at its size as things are.
+    pub fn short_of(&self, key: u64, budget: u64) -> bool {
+        self.entries.get(&key).is_some_and(|e| e.reduced() && self.used + e.want <= budget)
     }
 
     /// The memory as the Textures page says it.

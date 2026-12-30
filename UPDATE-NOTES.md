@@ -5,12 +5,61 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-29 · Graphics: Original
+## 2026-12-30 · Graphics: Original
 
 - **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
   Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
   every graphics effect this client added.
 - **Low has not changed:** it turns everything off for speed, the game's grass included.
+
+## 2026-12-30 · Cancel Cast is out again for now
+
+- **Cancel Cast has been taken out**: the Y key, its place in the Action Menu and `/cancel` do nothing now. We had
+  reports of trouble with cancelling on Android and want to find the cause first. If a cast of yours is still cut off
+  after this update, please tell us with F3 what you were pressing at the time.
+
+## 2026-12-30 · Crash reports for graphics driver crashes, and steadier movement in VR
+
+- **On Windows, the game now keeps a crash report when the graphics driver crashes** or the computer runs out of memory.
+  Until now the window just disappeared and nobody could tell why. The report goes to the GMs by itself at your next
+  login, like the others.
+- **VR: walls, trees and other things close to you should shake less as you move.** Your character now moves by the time
+  the headset shows each picture, not by when the game began drawing it.
+
+## 2026-12-30 · Cancel Cast
+
+- **New: press Y to stop the spell you are casting**, when you picked the wrong one or something more urgent comes up.
+  Typing `/cancel` does the same. It works on servers that have it: the Live Server gets it with its update at 3:00 am
+  Central.
+- What the cast cost stays spent: its power, its reagents and its recast. You can start another spell at once. When the
+  cast time is over the spell is on its way, and it is too late to stop it.
+- Auto Cast waits three seconds after you stop a cast, so your next spell goes first.
+- The key is on the Controls page as **Cancel Cast**, where you can also give it a controller button. If you already use Y
+  for something else, that stays, and Cancel Cast has no key until you give it one.
+
+## 2026-12-30 · No more purple storms
+
+- **Fixed: a sandstorm at night turned everything purple.** The game's clear night sky is violet, and the storm's haze
+  took that color up close. A storm's air now has the storm's own color, as dark or as bright as before.
+- **Fixed: violet patches on the ground between the drifts of snow.** Snow now covers those spots first.
+- **Fixed: dark patches flickering on distant hills in snow, sand and rain** as you moved.
+
+## 2026-12-29 · Two ranger buffs on Auto Cast, and the mouse wheel in menus
+
+- **Fixed: a click can now put Tracker's Instinct and Tracker's Wisdom on Auto Cast.** The game took these two ranger
+  buffs for tracking and refused them.
+- **Fixed: turning the mouse wheel over an open menu could also change the chat tab lying under it.**
+
+## 2026-12-29 · HD texture packs: far less graphics memory, fewer freezes
+
+- **HD texture packs take much less graphics memory, and look exactly the same.** The game no longer keeps the sharpest
+  version of textures too far away for you to see it. In Freeport, a pack eight times the game's size went from 715 MB to
+  about 130 MB compressed, and from 900 MB to about 500 MB uncompressed.
+- **Fixed: a freeze of up to two seconds as you entered the world with a pack on.** The HUD's HD pictures now come in over
+  the next moments, so you may see the game's own icons first.
+- **Fixed: players in dyed or tinted armor coming into view could freeze the game** for up to half a second for each piece.
+- **On a card with little memory, a pack stays sharp where it used to be made blurrier to fit.**
+- On Windows, reading a pack no longer competes with the game for the processor.
 
 ## 2026-12-29 · Thick, far foliage without the slowdown
 

@@ -29,6 +29,9 @@
 
 use std::time::Duration;
 
+mod end;
+pub use end::{End, Teller, What, on_end, refused};
+
 /// How much of the stack is read, from its innermost end: all of it as a
 /// rule (the client's main thread has 8 MB, its frames hold their state by
 /// value), and [`LESS`] where there is no memory for that.
@@ -98,6 +101,14 @@ pub struct Seen {
 /// A thread, by the system's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thread(pub u32);
+
+impl Thread {
+    /// The name its program or driver gave it, where the system keeps one
+    /// (Rust's own threads have the name they were made with).
+    pub fn name(self) -> Option<String> {
+        os::name(self).filter(|n| !n.is_empty())
+    }
+}
 
 /// The calling thread; none where a thread cannot be looked at.
 pub fn this() -> Option<Thread> {
@@ -367,10 +378,18 @@ fn unwound(mut r: Registers, stack: &[u8], modules: &[Module], read: Read) -> (V
     };
     let mut tables: std::collections::HashMap<u64, Vec<[u32; 3]>> = Default::default();
     let mut calls: Vec<Call> = place(r.pc, None, modules).into_iter().collect();
+    // called to where there is no code: nothing but the call itself lies on
+    // the stack yet
+    let nowhere = calls.is_empty();
+    if nowhere {
+        let Some(c) = word(bottom).and_then(|back| Some((back, place(back, Some(0), modules)?))) else { return (calls, Some(0)) };
+        calls.push(c.1);
+        (r.pc, r.all[SP]) = (c.0, bottom + 8);
+    }
     for _ in 0..DEEP {
         let Some(m) = modules.iter().find(|m| r.pc >= m.base && r.pc < m.end) else { break };
         let table = tables.entry(m.base).or_insert_with(|| functions(m.base, m.end, read));
-        let innermost = calls.len() == 1;
+        let innermost = calls.len() == 1 && !nowhere;
         let Some(to) = step_out(&r, innermost, m.base, table, &word, read).filter(|to| to.all[SP] > r.all[SP]) else { break };
         // the first function of a thread was called from nowhere
         if to.pc == 0 {
@@ -426,14 +445,35 @@ fn nearest(names: &[(u32, String)], offset: u64) -> Option<(String, u64)> {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod os {
     use super::*;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE, LocalFree};
     use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext, ReadProcessMemory, RtlCaptureStackBackTrace};
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetModuleBaseNameW, K32GetModuleInformation, MODULEINFO};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetThreadTimes, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetThreadDescription, GetThreadTimes, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME};
 
     pub fn this() -> Option<Thread> {
         Some(Thread(unsafe { GetCurrentThreadId() }))
+    }
+
+    pub fn name(t: Thread) -> Option<String> {
+        let mut at = std::ptr::null_mut();
+        // SAFETY: a handle of its own, and the system's copy of the name,
+        // ended by a zero and let go here
+        unsafe {
+            let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, t.0);
+            if h.is_null() {
+                return None;
+            }
+            let ok = GetThreadDescription(h, &mut at) >= 0 && !at.is_null();
+            CloseHandle(h);
+            if !ok {
+                return None;
+            }
+            let long = (0..256).take_while(|&k| *at.add(k) != 0).count();
+            let name = String::from_utf16_lossy(std::slice::from_raw_parts(at, long));
+            LocalFree(at.cast());
+            Some(name)
+        }
     }
 
     /// Reads this program's own memory the way another's is read: what is not
@@ -491,15 +531,41 @@ mod os {
         }
         // what was read of it is there
         unsafe { stack.set_len(got.min(room)) };
+        Some(Seen { calls: followed(&regs.0, &stack), cpu, state: None })
+    }
+
+    /// The calls of a thread at `c`, its stack's bytes from the pointer on in
+    /// `stack`.
+    fn followed(c: &CONTEXT, stack: &[u8]) -> Vec<Call> {
         let modules = modules();
-        let c = &regs.0;
         let all = [c.Rax, c.Rcx, c.Rdx, c.Rbx, c.Rsp, c.Rbp, c.Rsi, c.Rdi, c.R8, c.R9, c.R10, c.R11, c.R12, c.R13, c.R14, c.R15];
-        let (mut calls, rest) = unwound(Registers { pc: c.Rip, all }, &stack, &modules, &mut read);
+        let (mut calls, rest) = unwound(Registers { pc: c.Rip, all }, stack, &modules, &mut read);
         if let Some(up) = rest {
-            calls.extend(calls_in(&stack, up, &modules, &mut read));
+            calls.extend(calls_in(stack, up, &modules, &mut read));
         }
         named(&mut calls, &modules);
-        Some(Seen { calls, cpu, state: None })
+        calls
+    }
+
+    /// The calls a thread was in as its registers were `c`'s: one that stands
+    /// where it cannot touch what lay on its stack then (`end`).
+    pub fn calls_at(c: &CONTEXT) -> Vec<Call> {
+        let mut stack: Vec<u8> = Vec::new();
+        if stack.try_reserve_exact(MOST).is_err() && stack.try_reserve_exact(LESS).is_err() {
+            return followed(c, &[]);
+        }
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        let mut got = 0usize;
+        unsafe {
+            if VirtualQuery(c.Rsp as *const _, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) != 0 {
+                let end = region.BaseAddress as u64 + region.RegionSize as u64;
+                let long = (end.saturating_sub(c.Rsp) as usize).min(stack.capacity());
+                ReadProcessMemory(GetCurrentProcess(), c.Rsp as *const _, stack.as_mut_ptr().cast(), long, &mut got);
+            }
+            // what was read of it is there
+            stack.set_len(got.min(stack.capacity()));
+        }
+        followed(c, &stack)
     }
 
     /// The processor's time the thread has had.
@@ -571,6 +637,10 @@ mod os {
         Some(Thread(unsafe { libc::gettid() } as u32))
     }
 
+    pub fn name(t: Thread) -> Option<String> {
+        Some(std::fs::read_to_string(format!("/proc/self/task/{}/comm", t.0)).ok()?.trim_end().to_string())
+    }
+
     pub fn look(t: Thread) -> Option<Seen> {
         let of = |what: &str| std::fs::read_to_string(format!("/proc/self/task/{}/{what}", t.0)).ok();
         // "running", or the system call it is in, its arguments, and last the
@@ -629,6 +699,10 @@ mod os {
     use super::*;
 
     pub fn this() -> Option<Thread> {
+        None
+    }
+
+    pub fn name(_: Thread) -> Option<String> {
         None
     }
 

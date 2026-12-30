@@ -373,6 +373,20 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
     Some(Fog { near: near * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
 }
 
+/// `c`, a colour of the game's clear night, as a storm's air shows it. From
+/// 19:00 to 5:00 the clear sun, sky and fog are violet (`vi::tod`), and only
+/// rain and snow have the game's grey overcast ones (their retail byte): a
+/// sandstorm brought that violet fog up close and everything went lilac (Live
+/// petition 8252). So as far as `c` is violet (its blue over its green) and
+/// the storm's look is drawn it becomes the storm's own colour, as bright as
+/// `c`; a day's or an overcast's colour stays as it is.
+pub fn veiled(c: [f32; 3], storm: [f32; 3], look: f32) -> [f32; 3] {
+    let bright = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let violet = if c[2] > 0.0 { ((c[2] - c[1]) / c[2] * 1.3).clamp(0.0, 1.0) } else { 0.0 };
+    let (k, by) = (violet * look.clamp(0.0, 1.0), bright(c) / bright(storm).max(1e-4));
+    [0, 1, 2].map(|i| c[i] + (storm[i] * by - c[i]) * k)
+}
+
 /// How much of a storm's fog colour its sky takes overhead (`Fog::sky`,
 /// `render::storm_sky_share`): sand, whiteout and snow by their strengths, all
 /// of it at heavy (no stars, sun or moon through it); rain none (its retail
@@ -468,6 +482,25 @@ mod tests {
                 Phase { at_ms: 9000, kind, strength: 255 },
                 Phase { at_ms: 10_000, kind: wx::CLEAR, strength: 0 },
             ],
+        }
+    }
+
+    /// A storm's air takes none of the clear night's violet: at midnight it is
+    /// the sand's colour and as bright; a storm hardly begun leaves it, and a
+    /// day's colour is left as it is whatever the storm (Live petition 8252).
+    #[test]
+    fn a_storm_is_never_violet() {
+        let sand = fog(&Sample { sand: 0.15, ..Default::default() }, 0.0).unwrap();
+        let bright = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        for violet in [[70.0, 0.0, 190.0], [90.0, 0.0, 255.0], [120.0, 55.0, 240.0], [170.0, 55.0, 240.0]] {
+            let v = violet.map(|c: f32| c / 255.0);
+            let c = veiled(v, sand.color, sand.look);
+            assert!(c[0] >= c[1] && c[1] >= c[2], "the sand's: {c:?} of {v:?}");
+            assert!((bright(c) - bright(v)).abs() < 0.01, "as bright: {c:?} of {v:?}");
+            assert_eq!(veiled(v, sand.color, 0.0), v, "no storm, no change");
+        }
+        for day in [[1.0, 0.98, 0.94], [1.0, 0.686, 0.216], [0.2, 0.2, 0.2]] {
+            assert_eq!(veiled(day, sand.color, 1.0), day);
         }
     }
 
