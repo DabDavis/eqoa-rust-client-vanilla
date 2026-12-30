@@ -62,6 +62,28 @@ impl Sample {
     }
 }
 
+/// A square's rain, for the waterspouts (`tempest`): what every player near it
+/// is sent the same of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Square {
+    pub sx: i32,
+    pub sz: i32,
+    pub rain: f32,
+    pub wind: [f32; 2],
+    pub seed: u32,
+    /// seconds since its timeline began
+    pub time_s: f64,
+    /// a preview's: as many waterspouts as there is room for
+    pub preview: bool,
+}
+
+/// The squares within `reach` of (x, z), along each axis.
+fn squares_near(x: f32, z: f32, reach: f32) -> impl Iterator<Item = (i32, i32)> {
+    let of = |v: f32| (v / SQUARE).floor() as i32;
+    let (from, to) = (of(x - reach), of(x + reach));
+    (of(z - reach)..=of(z + reach)).flat_map(move |sz| (from..=to).map(move |sx| (sx, sz)))
+}
+
 /// `/weatherpreview`'s: a kind at a strength, the wind (4, 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preview {
@@ -109,6 +131,14 @@ impl Preview {
             wx::WHITEOUT => Some(6),
             _ => None,
         }
+    }
+
+    /// The squares it rains on within `reach` of (x, z): all of them, or none.
+    pub fn squares(&self, x: f32, z: f32, reach: f32, now_ms: i64) -> Vec<Square> {
+        if self.kind != wx::RAIN {
+            return Vec::new();
+        }
+        squares_near(x, z, reach).map(|(sx, sz)| Square { sx, sz, rain: self.strength, wind: [4.0, 1.0], seed: 0, time_s: now_ms as f64 / 1000.0, preview: true }).collect()
     }
 
     pub fn sample(&self, now_ms: i64) -> Sample {
@@ -191,6 +221,22 @@ impl Zones {
         let tl = z.timelines.iter().find(|t| t.squares & bit != 0)?;
         let t = now_ms - at;
         Some((timeline_weights(tl, t), tl, t))
+    }
+
+    /// The squares it rains on within `reach` of (x, z) in `world` at `now_ms`
+    /// (the preview's, when there is one).
+    pub fn squares(&self, world: i32, x: f32, z: f32, reach: f32, now_ms: i64) -> Vec<Square> {
+        if let Some(p) = self.preview {
+            return p.squares(x, z, reach, now_ms);
+        }
+        let Ok(world) = u8::try_from(world) else { return Vec::new() };
+        squares_near(x, z, reach)
+            .filter_map(|(sx, sz)| {
+                let (q, tl, t) = self.square(world, sx, sz, now_ms)?;
+                let from = tl.phases.first()?.at_ms as i64;
+                (q.rain > 0.0).then_some(Square { sx, sz, rain: q.rain, wind: tl.wind, seed: tl.seed, time_s: (t - from) as f64 / 1000.0, preview: false })
+            })
+            .collect()
     }
 
     /// The weather at (x, z) in `world` at `now_ms`: the four squares'

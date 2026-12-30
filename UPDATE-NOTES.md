@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Waterspouts
+
+- **New: waterspouts.** In a heavy rainstorm, look out over the sea or a big lake: a funnel may come down out of the
+  clouds, throw up spray and wander with the wind for a minute or two. Everyone nearby sees the same one in the same
+  place. They are only to look at and do no harm.
+- You see them with Advanced Weather on (Options > Extended > Graphics > Effects). Light and medium rain have none.
+
 ## 2026-12-30 · Even snow
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
