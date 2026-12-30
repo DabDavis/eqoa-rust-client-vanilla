@@ -330,7 +330,8 @@ or a browser (each described where it lives below):
   Focus, Capture Controller, and the touch screen's pad: Touch Stick Size and Touch Button Size,
   50 to 200% of the pad as it was, larger only as far as the screen has room; Touch Opacity, 10
   to 200%; Touch Edge, 0 to 10% of the screen in from its sides; since 2026-11-14 all of them Touch
-  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad), Camera (Distance, 3rd Person Turn Speed, 1st Person Turn Speed,
+  Controls', with Move Touch Pad, Button Layout and Reset Touch Pad; since 2026-12-30 the sizes, the edge and the
+  places are kept apart for an upright window and a sideways one, `touch::tall`, each row and Reset of the one it is held in), Camera (Distance, 3rd Person Turn Speed, 1st Person Turn Speed,
   Screen Shake, First Person Body),
   Characters (Level of Detail, NPC/PC Display and Distance, Name Distance,
   Overlapping Names, Shadows, Feet on Slopes, Footprints), Sound (Master Volume, Sound in Background, Output Device: the system's

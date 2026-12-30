@@ -606,7 +606,7 @@ pub fn shot_with(
                 p.map.show();
             }
             touch.window = play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
-            touch.opts = crate::settings::touch_options();
+            touch.opts = crate::settings::touch_options((w, h));
             touch.set_edit(crate::touch::editing() && play.is_some() && !touch.window);
             for (_, id, phase, at) in touch_script.iter().filter(|e| e.0 == t) {
                 if play.as_mut().is_some_and(|p| p.map.touch_button(*id, *phase, *at, (w, h))) {
@@ -5392,7 +5392,7 @@ impl App {
             Finger::Pad => {
                 // as the options have it now (the Extended page's touch rows),
                 // edited by the fingers while Move Touch Pad is on in play
-                self.touch.opts = crate::settings::touch_options();
+                self.touch.opts = crate::settings::touch_options(size);
                 self.touch.touch(id, phase, at, Instant::now(), size);
                 self.touch.save_if_requested(crate::settings::keep_touch_options);
                 if let Some(p) = self.play.as_mut() {
@@ -5440,6 +5440,15 @@ impl App {
 
     /// Whether the touch pad is edited now (Move Touch Pad, `touch::editing`):
     /// on, in play with nothing over the world.
+    /// The window the touch screen's pad is laid out in, whose shape says
+    /// which of its two layouts.
+    fn touch_window(&self) -> (u32, u32) {
+        self.gfx.as_ref().map_or((0, 0), |g| {
+            let s = g.window.inner_size();
+            (s.width, s.height)
+        })
+    }
+
     fn touch_edit(&self) -> bool {
         crate::touch::editing() && !crate::settings::qol::off(crate::settings::qol::NO_TOUCH)
             && self.play.as_ref().is_some_and(|p| !(p.window_up() || p.map.open))
@@ -6113,7 +6122,7 @@ impl App {
         // mouse's); its drags scroll the screen's list (character select's,
         // `Host::scroll`), in the frame's pixels
         self.touch.window = true;
-        self.touch.opts = crate::settings::touch_options();
+        self.touch.opts = crate::settings::touch_options(self.touch_window());
         self.touch.set_edit(false);
         let taps = self.touch.take_clicks();
         let (_, look_y, _) = self.touch.take_look();
@@ -9167,7 +9176,7 @@ impl App {
                 }
                 self.touch.holds = self.play.as_ref().is_some_and(|p| p.map.open || p.wants_holds());
                 self.touch.window = self.play.as_ref().is_some_and(|p| p.window_up() || p.map.open);
-                self.touch.opts = crate::settings::touch_options();
+                self.touch.opts = crate::settings::touch_options(self.touch_window());
                 self.touch.set_edit(self.touch_edit());
                 mark(&mut self.perf, 17);
                 self.grab_pointer(true);
