@@ -317,6 +317,11 @@ impl UiAssets {
     pub fn add_surfaces_of(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, lib: &esf::Library, f: usize) {
         let c = lib.file(f);
         if lib.stands_for(f).is_none() {
+            // the icons off the 2002 disc's copy while the rest is Frontiers'
+            // (Item Art, `era::dress`): the copy is not in that view's order
+            if let Some(s) = lib.stand_in_of(f) {
+                self.add_surfaces_of(ui, device, queue, lib, s);
+            }
             return self.add_surfaces(ui, device, queue, c, lib.era_of(f));
         }
         for s in &c.surfaces {

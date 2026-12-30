@@ -730,7 +730,7 @@ fn run(args: &[String]) -> Result<()> {
         // in a look, standing, from four sides (`dressview`)
         #[cfg(not(target_arch = "wasm32"))]
         Some("dress") => {
-            let usage = "usage: eqoa dress <body DictID> <out.png> [set=N armor=a,b,c,d,e tint=T robe=R rtint=T dye=RRGGBB hair=c,l,s face=F helm=N helmfit=0 main=ID off=ID shield=ID race=1 action=N at=ms size=WxH cape=N capecolor=RRGGBB maincolor=RRGGBB offcolor=RRGGBB shieldcolor=RRGGBB trim=RRGGBB night=1 era=2002 npctint=RRGGBBAA npcglow=RRGGBBAA petdye=RRGGBBAA,RRGGBBAA petmask=0,2 petareas=1 aura=default|none|shell|particles|both aurasrc=DictID auranodes=N pieceaura=slot:RRGGBBAA[:kind[:DictID[:nodes]]]]";
+            let usage = "usage: eqoa dress <body DictID> <out.png> [set=N armor=a,b,c,d,e tint=T robe=R rtint=T dye=RRGGBB hair=c,l,s face=F helm=N helmfit=0 main=ID off=ID shield=ID race=1 action=N at=ms size=WxH cape=N capecolor=RRGGBB maincolor=RRGGBB offcolor=RRGGBB shieldcolor=RRGGBB trim=RRGGBB night=1 era=2002 items=2002|frontiers npctint=RRGGBBAA npcglow=RRGGBBAA petdye=RRGGBBAA,RRGGBBAA petmask=0,2 petareas=1 aura=default|none|shell|particles|both aurasrc=DictID auranodes=N pieceaura=slot:RRGGBBAA[:kind[:DictID[:nodes]]]]";
             let model = args.get(1).and_then(|m| fxview::parse_visual(m)).ok_or(usage)? as i32;
             let out = args.get(2).filter(|o| o.ends_with(".png")).ok_or(usage)?;
             let words = dressview::parse(&args[3..])?;
@@ -742,7 +742,7 @@ fn run(args: &[String]) -> Result<()> {
             // set 9's art (go-eqoa-server's armour, the reference server's S2)
             s2::get().register_art(&mut lib);
             // the 2002 disc's copies standing in, as the world has them with F9
-            if words.y2002 {
+            if words.y2002 || words.item_art == Some(esf::Era::Y2002) {
                 let path = era::disc().ok_or("era=2002 needs the 2002 disc (EQOA_2002_ISO)")?;
                 let mut d = iso::Iso::open(&path).map_err(|e| format!("{path}: {e}"))?;
                 let mut art = Vec::new();
@@ -750,7 +750,11 @@ fn run(args: &[String]) -> Result<()> {
                     art.push((f.to_string(), esf::Container::open(d.read(f)?)?));
                 }
                 era::install(&mut lib, art);
+                for (f, name) in dressview::FILES.iter().enumerate() {
+                    println!("{name}: {}", if lib.stand_in_of(f).is_some() { "the 2002 disc's is other art" } else { "the same on both discs" });
+                }
             }
+            era::dress(&mut lib, words.item_art);
             dressview::shot(&lib, model, &words, out)?;
         }
         // `eqoa petclothes`: every body of CHAR.ESF that wears clothing by the
@@ -988,11 +992,12 @@ pub fn world_library(player: &net::session::Player) -> Result<(esf::Library, vie
     // the 2002 disc's art while it is the art drawn (`era`, F9): its files in
     // place of their namesakes, read with the world's
     #[cfg(not(target_arch = "wasm32"))]
-    if era::current() == esf::Era::Y2002 && era::available() {
+    if era::reads_2002() && era::available() {
         match era::read_now(&era::names_of(&lib)) {
             Ok(art) => {
                 let n = era::install(&mut lib, art);
-                lib.set_view(esf::Era::Y2002);
+                lib.set_view(era::current());
+                era::dress(&mut lib, era::items());
                 say(&format!("art: {n} of the 2002 disc's files stand in for Frontiers'"));
             }
             Err(e) => say(&format!("art: the 2002 disc could not be read: {e}")),

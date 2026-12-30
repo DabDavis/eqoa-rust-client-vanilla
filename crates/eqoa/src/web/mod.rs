@@ -1623,7 +1623,7 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                 crate::discart::add(&mut lib, &art);
                 // the 2002 disc's art while it is the art drawn (`era`, F9):
                 // its files in place of their namesakes, read with the world's
-                if crate::era::current() == esf::Era::Y2002
+                if crate::era::reads_2002()
                     && let Some(d2) = disc_2002_copy()
                 {
                     status("reading the 2002 disc's art");
@@ -1634,7 +1634,8 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                         .map(|(n, b)| esf::Container::open(b).map(|c| (n.clone(), c)).map_err(|e| format!("{n}: {e}")))
                         .collect::<Result<_, _>>()?;
                     let k = crate::era::install(&mut lib, art);
-                    lib.set_view(esf::Era::Y2002);
+                    lib.set_view(crate::era::current());
+                    crate::era::dress(&mut lib, crate::era::items());
                     log(&format!("art: {k} of the 2002 disc's files stand in for Frontiers'"));
                 }
                 // the 2002 disc's Tunaria with Frontiers' as its twin, for its

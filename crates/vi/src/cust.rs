@@ -60,6 +60,16 @@ pub fn is_garment(id: u32) -> bool {
     id != 0 && (ARMOR.iter().flatten().any(|&t| t == id) || ROBE.iter().flatten().any(|&t| t == id) || ORNATE.contains(&id))
 }
 
+/// Every id `is_garment` holds for.
+pub fn garments() -> impl Iterator<Item = u32> {
+    ARMOR.iter().flatten().chain(ROBE.iter().flatten()).chain(&ORNATE).copied().filter(|&t| t != 0)
+}
+
+/// Every helm sprite (`$Helm`).
+pub fn helms() -> impl Iterator<Item = u32> {
+    HELM.iter().copied().filter(|&h| h != 0)
+}
+
 /// `Helm[set]`: the helm sprites.
 const HELM: [u32; 9] = [0, 0x0C6F2FDA, 0x330D43A7, 0x079EAC92, 0x03B8E453, 0x5A51ACC1, 0x7184EC3D, 0x91E411BB, 0x1E25A25F];
 

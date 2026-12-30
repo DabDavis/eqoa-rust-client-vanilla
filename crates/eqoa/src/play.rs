@@ -171,6 +171,8 @@ struct Puppet {
     /// The art it was built in (`esf::Library::view_for` its model): a model
     /// the 2002 disc has is built whole as that disc has it, F9 rebuilds it.
     era: esf::Era,
+    /// The items' art it was dressed in (`Library::items_drawn`).
+    items: u64,
     /// The textures it was built with (`texpack::generation`): a texture
     /// pack turned on or off rebuilds it.
     textures: u64,
@@ -597,7 +599,7 @@ pub struct Play {
     ui_assets: Option<crate::ui::UiAssets>,
     /// The art the HUD's layer was made in, and the textures
     /// (`texpack::generation`) it was made with (`attach_ui`).
-    ui_art: Option<(esf::Era, u64)>,
+    ui_art: Option<(esf::Era, u64, u64)>,
     /// CLIENT's and SUPPORT's images taken up (`take_modules`).
     modules_taken: [bool; 2],
     /// The HUD, once the viewer has a device (`attach_ui`): `VIUI`, the
@@ -2225,7 +2227,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, boxed: false, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, boxed: false, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, items: lib.items_drawn(), textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
                     p.set_casts();
                     Some(p)
                 })
@@ -2549,7 +2551,7 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
     // Spread rebuilds that only change the texture pack across frames.
     let r = match p.as_ref() {
         Some(p) if p.fp_body_requested != body_wanted => Redo::Build,
-        Some(p) if p.era != lib.view_for(e.drawn_model as i32) => Redo::Build,
+        Some(p) if p.era != lib.view_for(e.drawn_model as i32) || p.items != lib.items_drawn() => Redo::Build,
         // built on a device since lost: at once, never one a frame (Live crash report 5821)
         Some(p) if p.device != crate::gpulost::device() => Redo::Build,
         Some(p) if r != Redo::Build && p.textures != crate::texpack::generation() && g.renderer.take_model_pack_refresh() => Redo::Build,
@@ -9448,6 +9450,13 @@ impl Play {
         crate::bugnote::compose(&lines)
     }
 
+    /// The items' art changed (Item Art, `era::dress`): the player's own body
+    /// made again, as every creature is when next applied (`Puppet::items`)
+    /// and the HUD's icons at the next `attach_ui`.
+    pub fn items_changed(&mut self) {
+        self.self_model = None;
+    }
+
     /// The art swapped (F9, `era`): each creature is made anew in it as it is
     /// next applied (`Puppet::era`), the player's own body with them (its
     /// model told the window again), the hands' projectiles, the spell
@@ -14087,8 +14096,8 @@ impl Play {
         // the art swapped since the layer was made (F9, `era`), or a texture
         // pack turned on or off (`texpack`): the layer and its surfaces made
         // again in the art and the textures now, the HUD's windows kept
-        if self.ui_art.is_some_and(|a| a != (lib.view(), crate::texpack::generation())) {
-            self.ui_art = Some((lib.view(), crate::texpack::generation()));
+        if self.ui_art.is_some_and(|a| a != (lib.view(), crate::texpack::generation(), lib.items_drawn())) {
+            self.ui_art = Some((lib.view(), crate::texpack::generation(), lib.items_drawn()));
             if let Some(hud) = self.hud.as_mut() {
                 let (ui, mut assets) = ui_layer(device, queue, format, lib);
                 assets.glyphs = Some(crate::pointer::GlyphTable::new(&hud.0));
@@ -14102,7 +14111,7 @@ impl Play {
             let (ui, assets) = ui_layer(device, queue, format, lib);
             renderer.ui = Some(ui);
             self.ui_assets = Some(assets);
-            self.ui_art = Some((lib.view(), crate::texpack::generation()));
+            self.ui_art = Some((lib.view(), crate::texpack::generation(), lib.items_drawn()));
         }
         if self.hud.is_none()
             && self.ui_data.is_some()

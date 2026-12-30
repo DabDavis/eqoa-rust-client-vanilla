@@ -69,7 +69,9 @@
 //!   `render::fog16`; Exact: at eight bits a channel, a brighter cloud) and
 //!   Art (Frontiers' or the 2002 disc's, `era`,
 //!   as F9 swaps it: drawn as it moves, the 2002 disc asked for the first
-//!   time) and Improved Water (2026-12-07, the owner's: Off, the game's
+//!   time), Item Art (Match World, Frontiers or Pre-Frontiers: armour, robes,
+//!   helms and item icons off either disc whatever Art draws, `era::dress`;
+//!   what is held in hand is the same on both discs) and Improved Water (2026-12-07, the owner's: Off, the game's
 //!   water; On, its surfaces rippled, glinting in the sun, reflecting the
 //!   sky and what stands by them and fading at the shore, `render::water`,
 //!   `water_surfaces`; the zones in built again with their water, one at a
@@ -1297,6 +1299,12 @@ impl WndOptions {
                     // Art (`era`): drawn as it moves, the window's (`viewer`
                     // turns the library's view when the setting does)
                     25 => c.art = crate::era::other(c.art),
+                    // Item Art (`era::dress`): Match World, Frontiers, Pre-Frontiers
+                    ITEM_ART => {
+                        const ALL: [Option<esf::Era>; 3] = [None, Some(esf::Era::Frontiers), Some(esf::Era::Y2002)];
+                        let at = ALL.iter().position(|&v| v == c.item_art).unwrap_or(0) as i32;
+                        c.item_art = ALL[(at + d.signum()).rem_euclid(3) as usize];
+                    }
                     26 if cfg!(target_arch = "wasm32") => cues.push(9),
                     26 => c.vsync = !c.vsync,
                     SHOW_FPS => c.show_fps = !c.show_fps,
@@ -2934,7 +2942,11 @@ impl WndOptions {
             Note::OneHand => Some("Controls page changes its keys".to_string()),
             Note::None => None,
             Note::Language => Some(crate::language::note(crate::settings::language())),
-            Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
+            Note::World => match self.item {
+                CHARACTER_REFLECTIONS => Some(mirror_note(&crate::settings::client())),
+                ITEM_ART => Some("Armor, robes, helms, icons".to_string()),
+                _ => None,
+            },
         }
     }
 }
@@ -3467,6 +3479,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (IMPROVED_WATER, "Improved Water"),
     (CHARACTER_REFLECTIONS, "Character Reflections"),
     (IMPROVED_SKY, "Improved Sky"),
+    (ITEM_ART, "Item Art (ALPHA)"),
     (PRESET_LOW, "Low"),
     (PRESET_MEDIUM, "Medium"),
     (PRESET_HIGH, "High"),
@@ -3665,6 +3678,9 @@ pub(crate) const EDGE_SMOOTHING: i32 = 398;
 pub(crate) const GLOW: i32 = 399;
 pub(crate) const HDR_LIGHTING: i32 = 402;
 const MATERIAL_DETAIL: i32 = 489;
+/// Item Art (Graphics > World, under Art; `ClientOptions::item_art`): armour,
+/// robes, helms and item icons off either disc, whatever Art draws.
+const ITEM_ART: i32 = 570;
 const TERRAIN_BLENDING: i32 = 490;
 const PROCEDURAL_GRASS: i32 = 491;
 const WET_SURFACES: i32 = 492;
@@ -4097,7 +4113,7 @@ const ALL_CATEGORIES: [Category; 52] = [
     Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
-    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
+    Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, ITEM_ART, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS, PROCEDURAL_GRASS], note: Note::None, folder: F_GRAPHICS },
     Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES, FOOTPRINTS, WERE_FORM_ARMOR], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
@@ -4589,6 +4605,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         25 => wide(match c.art {
             esf::Era::Frontiers => "Frontiers",
             esf::Era::Y2002 => "2002",
+        }),
+        ITEM_ART => wide(match c.item_art {
+            None => "Match World",
+            Some(esf::Era::Frontiers) => "Frontiers",
+            Some(esf::Era::Y2002) => "Pre-Frontiers",
         }),
         26 => on_off(crate::settings::vsync()),
         SHOW_FPS => on_off(c.show_fps),
@@ -6098,6 +6119,15 @@ mod tests {
         assert_eq!((settings::art(), cues.last()), (esf::Era::Y2002, Some(&11)), "the 2002 disc's");
         press(&mut w, &mut o, key::LEFT, &mut cues);
         assert_eq!(settings::art(), esf::Era::Frontiers, "and back: two values");
+        goto!(ITEM_ART);
+        assert_eq!((w.item, settings::client().item_art), (ITEM_ART, None), "Item Art, as Art unless chosen");
+        for (want, name) in [(Some(esf::Era::Frontiers), "Frontiers"), (Some(esf::Era::Y2002), "Pre-Frontiers"), (None, "Match World")] {
+            press(&mut w, &mut o, key::RIGHT, &mut cues);
+            assert_eq!((settings::client().item_art, value_text(&vui, ITEM_ART), settings::art()), (want, Some(wide(name)), esf::Era::Frontiers));
+        }
+        press(&mut w, &mut o, key::LEFT, &mut cues);
+        assert_eq!(settings::client().item_art, Some(esf::Era::Y2002), "and round the other way");
+        press(&mut w, &mut o, key::RIGHT, &mut cues);
         // Lighting: Dynamic Lighting, Off (the PS2's), then On
         goto!(52);
         assert_eq!(w.item, 52, "Lighting, Dynamic Lighting");
@@ -7586,7 +7616,7 @@ mod tests {
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
                     ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather"]),
-                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
+                    ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Item Art (ALPHA)", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints", "Were Form Armor"]),
                     ("Texture Packs", textures.clone()),
