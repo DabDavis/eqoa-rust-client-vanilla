@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Item Art (ALPHA)
+
+- **New, and still in ALPHA: choose which game your gear looks like.** If you have added your pre-Frontiers (2002) disc,
+  **Item Art (ALPHA)** in Options > Extended > Graphics > World draws armor, robes, helms and item icons from either disc,
+  whatever World Art is set to: **Match World** (as before), **Frontiers** or **Pre-Frontiers**.
+- **It has not been tried with a real 2002 disc yet**, so some armor or helms may not sit right on the body. If you see
+  that, press F3 and tell us your race, your sex and what you were wearing. Match World puts everything back.
+- Weapons and shields should not change: they have the same models on both discs. Items only Frontiers has keep their look.
+
 ## 2026-12-30 · Cancel Cast is out again for now
 
 - **Cancel Cast has been taken out**: the Y key, its place in the Action Menu and `/cancel` do nothing now. We had

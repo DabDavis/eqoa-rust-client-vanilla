@@ -3571,6 +3571,12 @@ struct App {
     /// The art as last chosen (`settings::art`), against which the Extended
     /// page's row is seen to move.
     art_chosen: esf::Era,
+    /// Item Art as last chosen, the disc its items were last asked for off
+    /// (`era::items`), and whether the 2002 disc was asked for it (a page's
+    /// comes later: `era::take_asked`).
+    items_chosen: Option<esf::Era>,
+    items_wanted: Option<esf::Era>,
+    items_asked: bool,
     /// The textures last drawn with (`texpack::generation`), against which a
     /// texture pack turned on or off is seen (`poll_textures`).
     textures_drawn: u64,
@@ -3777,6 +3783,9 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         unfocused: false,
         art_drawn,
         art_chosen: crate::settings::art(),
+        items_chosen: crate::settings::client().item_art,
+        items_wanted: None,
+        items_asked: false,
         textures_drawn: crate::texpack::generation(),
         winplace: Default::default(),
         #[cfg(target_os = "android")]
@@ -3903,6 +3912,7 @@ impl App {
     /// page's), and nothing changes without one.
     fn toggle_era(&mut self) {
         let want = crate::era::other(crate::era::current());
+        self.items_asked = false;
         if want == esf::Era::Y2002 && !crate::era::available() && !self.ask_disc() {
             return;
         }
@@ -3971,8 +3981,15 @@ impl App {
         // a page's 2002 disc, handed over after F9 asked for it: the 2002 art
         // that F9 was pressed for
         if crate::era::take_asked() {
-            crate::era::set(esf::Era::Y2002);
-            self.art_chosen = esf::Era::Y2002;
+            if std::mem::take(&mut self.items_asked) {
+                let mut c = crate::settings::client();
+                c.item_art = Some(esf::Era::Y2002);
+                crate::settings::set_client(c);
+                self.items_chosen = c.item_art;
+            } else {
+                crate::era::set(esf::Era::Y2002);
+                self.art_chosen = esf::Era::Y2002;
+            }
         }
         // the Extended page's Art as it moves (Triangle puts it back): the
         // 2002 disc asked for the first time, the row back on Frontiers'
@@ -3980,11 +3997,24 @@ impl App {
         let chosen = crate::settings::art();
         if chosen != self.art_chosen {
             self.art_chosen = chosen;
+            self.items_asked = false;
             if chosen == esf::Era::Y2002 && !crate::era::available() && !self.ask_disc() {
                 let mut c = crate::settings::client();
                 c.art = esf::Era::Frontiers;
                 crate::settings::set_client(c);
                 self.art_chosen = esf::Era::Frontiers;
+            }
+        }
+        // Item Art as it moves, the disc asked for as Art's row asks
+        let chosen = crate::settings::client().item_art;
+        if chosen != self.items_chosen {
+            self.items_chosen = chosen;
+            self.items_asked = chosen == Some(esf::Era::Y2002) && !crate::era::available();
+            if self.items_asked && !self.ask_disc() {
+                let mut c = crate::settings::client();
+                c.item_art = None;
+                crate::settings::set_client(c);
+                self.items_chosen = None;
             }
         }
         // the art in effect (`era::current`), drawn
@@ -3993,6 +4023,7 @@ impl App {
             self.art_drawn = want;
             self.apply_era();
         }
+        self.apply_items();
         let Some(r) = self.era_loading.as_mut().and_then(|l| l.poll()) else { return };
         self.era_loading = None;
         match r {
@@ -4002,6 +4033,30 @@ impl App {
                 self.apply_era();
             }
             Err(e) => crate::say(&format!("art: the 2002 disc could not be read: {e}")),
+        }
+    }
+
+    /// The items drawn off the disc `era::items` names, every frame (nothing
+    /// done while nothing changed): before the world the pregame's; in it, the
+    /// 2002 disc's files read first the once when the library has none, then
+    /// what is drawn of them made again (`era::dress`): the creatures and the
+    /// HUD's icons as they are next applied, and a model viewer's scene.
+    fn apply_items(&mut self) {
+        let want = crate::era::items();
+        let moved = std::mem::replace(&mut self.items_wanted, want) != want;
+        if let Some(h) = self.host.as_mut() {
+            h.items(want);
+            return;
+        }
+        if moved && want == Some(esf::Era::Y2002) && !self.lib.has_2002() && self.era_loading.is_none() {
+            self.era_loading = Some(crate::era::load(crate::era::names_of(&self.lib)));
+        }
+        if crate::era::dress(&mut self.lib, want) {
+            match self.play.as_mut() {
+                Some(p) => p.items_changed(),
+                None if self.walker.is_none() => self.load(),
+                None => {}
+            }
         }
     }
 

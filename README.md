@@ -2177,6 +2177,12 @@ model; ITEM.ESF, the arena, Arial and the sounds are the same on both discs.
   the rings, the gears, the spell effects and the sky.
 - **Textures are cached by record**: the renderer keys a texture by its DictID and
   whether its record is off the 2002 disc (`Library::texture_key`).
+- **Item Art (ALPHA)** (Graphics > World; `era::dress`, `Library::set_items`): the armour's and robes'
+  textures, the helms with every record they are built of, and ITEMICON.ESF's icons answer from
+  the disc it names whatever the view, so either disc's gear goes on either disc's bodies. The
+  garments' textures are one set for every race on both discs. ITEM.ESF being the same on both,
+  what is in hand does not change. Kept as `item_art=2002` or `item_art=frontiers`; Match World,
+  the default, writes nothing.
 - **The HUD atlas stays Frontiers'** (`era::kept`): SUPPORT's table cuts its rects
   out of UI.CSF's `sheet1`, and the 2002 sheet is laid out otherwise where
   Frontiers added art; the windows' tiles, the icons and the font come over
