@@ -7,9 +7,9 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2026-12-30 · Android: more room for the game
 
-- **On Android the game now has the same working space (its stack) as on a PC, four times what it had.** Entering the
-  world filled nearly all of the old one, so the app could close by itself when you opened a menu or a ticket. If yours
-  still closes after this update, please tell us what you had just opened.
+- On Android the game now has the same working space (its stack) as on a PC, four times what it had.
+- **This doesn't stop the Android app from closing by itself.** These notes first said that it might. The cause has been
+  found since, and a fix is being tested. Until that is out, the app can still close.
 - Nothing else changes in this update, on any system.
 
 ## 2026-12-30 · No more shadow trails behind running characters, and steady grass
