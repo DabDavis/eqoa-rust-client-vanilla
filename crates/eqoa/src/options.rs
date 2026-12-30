@@ -7755,11 +7755,13 @@ mod tests {
         assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
         assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
         let way = || String::from_utf16(&value_text(&vui, VR_TURN).unwrap()).unwrap();
         assert_eq!((w.item, way().as_str(), w.page_note(page).unwrap().as_str()), (VR_TURN, "Right Is Right", "Which way the stick turns"));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert_eq!((client().vr_turn_game, way().as_str()), (true, "As in the Game"));
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
         let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
         assert_eq!(hand(), "Right Hand");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
