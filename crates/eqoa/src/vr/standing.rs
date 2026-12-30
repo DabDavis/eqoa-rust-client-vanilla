@@ -46,7 +46,18 @@ impl Head {
 
     /// Where something at `at` is laid out.
     pub fn stand(&self, at: Vec3) -> Stand {
+        self.stand_near(at.as_dvec3())
+    }
+
+    /// The same of something at arm's length, whose place singles would step
+    /// 2 mm at a time.
+    pub fn stand_near(&self, at: DVec3) -> Stand {
         Stand::before(at, self.at, self.side, PIXEL)
+    }
+
+    /// `px` of a thing's pixels as a tangent from the head.
+    pub fn tangent(px: f32) -> f32 {
+        px * PIXEL as f32
     }
 
     /// The one camera the game's rules for the names go by (which are kept,

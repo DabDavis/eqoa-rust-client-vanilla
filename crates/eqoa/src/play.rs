@@ -2983,6 +2983,29 @@ fn standing_plates<'a>(plates: &'a [Plate], view: &PlateView, rules: glam::DMat4
 
 /// Quads laid out round the middle of the frame (`STAND_FRAME`), as pixels
 /// right and down from it.
+/// The name of what a bar's entry holds, by its message and id: an
+/// ability's, an item's, a weapon set's, a macro gem's.
+fn bar_names<'a>(
+    abilities: &'a std::collections::BTreeMap<i64, net::dump::Ability>,
+    inventory: &'a [net::dump::NetItem],
+    gear: &'a crate::gear::Gear,
+    macro_gems: &'a crate::macrogems::MacroGems,
+    second_items: [Option<usize>; crate::itemquickbar::SLOTS],
+    vui: &'a vi::ui::Vui,
+) -> impl Fn(u32, i64) -> Vec<u16> + 'a {
+    move |msg, id| match msg {
+        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&lang::server(&a.name))).unwrap_or_default(),
+        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&lang::server(&it.item.name))).unwrap_or_default(),
+        crate::itemquickbar::USE => second_items.get(id as usize).copied().flatten()
+            .and_then(|i| inventory.get(i))
+            .map(|it| crate::ui::wide(&lang::server(&it.item.name)))
+            .unwrap_or_default(),
+        crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
+        crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 fn from_middle(mut quads: Vec<render::ui::Quad>) -> Vec<render::ui::Quad> {
     for p in quads.iter_mut().flat_map(|q| &mut q.pos) {
         *p = [p[0] - 0.5 * render::ui::SCREEN_W, p[1] - 0.5 * render::ui::SCREEN_H];
@@ -7168,6 +7191,65 @@ impl Play {
         icons.extend(self.rime_standing(ui).into_iter().map(|(at, q)| (head.stand(at), q)));
         icons.extend(self.reticle_standing(ui).map(|(at, q)| (head.stand(at), q)));
         (names, icons)
+    }
+
+    /// The headset's spell ring's pages (`vr::ring`): the ability bars, the
+    /// first two always, so the second is the second whatever is on it; of the
+    /// others, a computer's further rows, the item slots and the weapon sets
+    /// those with something on them.
+    pub(crate) fn ring_pages(&self) -> Vec<crate::vr::ring::Page> {
+        use crate::hudmenu::{ITEMS_BAR, PC_ACTION_BAR, SECOND_ITEMS_BAR, SETS_BAR};
+        const BARS: [&str; 8] = ["Bar 1", "Bar 2", "Bar 3", "Bar 4", "Bar 5", "Bar 6", "Bar 7", "Bar 8"];
+        let page = |bar, first, title| crate::vr::ring::Page { bar, first, title };
+        let bars = self.ability_bars().max(1) as usize;
+        let mut all: Vec<_> = (0..bars.min(4)).map(|b| page(b, 0, BARS[b])).collect();
+        let rows = self.pc_slot_capacity().map_or(0, |n| (n as usize).saturating_sub(20) / 5);
+        all.extend((0..rows.min(4)).map(|k| page(PC_ACTION_BAR + k / 2, k % 2 * 5, BARS[4 + k])));
+        // the first bar's packed 252-255, which a computer's bars have apart
+        // and no key reaches there
+        if self.pc_slot_capacity().is_none() {
+            all.push(page(0, 5, "Bar 1 More"));
+        }
+        all.push(page(ITEMS_BAR, 0, "Items"));
+        if self.second_item_bar_shown() {
+            all.push(page(SECOND_ITEMS_BAR, 0, "Items 2"));
+        }
+        if self.gear.on {
+            all.push(page(SETS_BAR, 0, "Weapons"));
+        }
+        // a macro held for a slot: every bar, to put it on
+        let placing = self.macro_gems.held.is_some();
+        let holds = |p: &crate::vr::ring::Page| (placing && p.bar < 4 && p.first == 0 || placing && p.bar >= PC_ACTION_BAR && p.bar < SECOND_ITEMS_BAR) || (0..crate::vr::ring::SLOTS).any(|n| self.ring_slot(p, n));
+        all.into_iter().enumerate().filter(|(k, p)| *k < bars.min(2) || holds(p)).map(|(_, p)| p).collect()
+    }
+
+    /// Whether slot `n` of the ring's page holds something to use.
+    pub(crate) fn ring_slot(&self, page: &crate::vr::ring::Page, n: usize) -> bool {
+        self.hud_menus.bar_entry(page.bar, page.first + n).is_some_and(|e| e.usable())
+    }
+
+    /// The ring's quads round its middle, in the pixels of what stands in the
+    /// world (`vr::standing`).
+    pub(crate) fn ring_quads(&self, ui: &mut render::ui::Ui, page: &crate::vr::ring::Page, pick: Option<usize>) -> Vec<render::ui::Quad> {
+        let Some((vui, assets, _)) = self.hud.as_ref() else { return Vec::new() };
+        let second = self.second_item_slots().unwrap_or_default();
+        let name = bar_names(&self.abilities, &self.dump.inventory.items, &self.gear, &self.macro_gems, second, vui);
+        let from = ui.quads.len();
+        let (anchor, vertical) = (ui.anchor, ui.vertical);
+        (ui.anchor, ui.vertical) = (render::ui::Anchor::Middle, render::ui::Vertical::Middle);
+        let mid = [render::ui::SCREEN_W as i32 / 2, render::ui::SCREEN_H as i32 / 2];
+        self.hud_menus.draw_ring(vui, &mut assets.raster(ui), mid, page, pick, &name);
+        (ui.anchor, ui.vertical) = (anchor, vertical);
+        let mut quads = from_middle(ui.quads.split_off(from));
+        for q in &mut quads {
+            q.pos = q.pos.map(|p| p.map(|v| v * crate::vr::ring::SCALE));
+            // a fill is drawn whole or not at all (`fill_fan`, tested at a
+            // half): here the world shows through the disc
+            if q.blend == 0 {
+                q.blend = 3;
+            }
+        }
+        quads
     }
 
     /// The icons over creatures' heads for this frame's kept plates
@@ -14702,23 +14784,7 @@ impl Play {
                 self.macro_gems.character(self.player.server_id, &self.dump.player.name);
                 self.hud_menus.place_macros(&self.macro_gems.on);
                 let held_text = self.macro_held_text();
-                let abilities = &self.abilities;
-                let inventory = &self.dump.inventory.items;
-                let gear = &self.gear;
-                let macro_gems = &self.macro_gems;
-                let name = |msg: u32, id: i64| -> Vec<u16> {
-                    match msg {
-                        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&lang::server(&a.name))).unwrap_or_default(),
-                        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&lang::server(&it.item.name))).unwrap_or_default(),
-                        crate::itemquickbar::USE => second_item_slots.get(id as usize).copied().flatten()
-                            .and_then(|i| inventory.get(i))
-                            .map(|it| crate::ui::wide(&lang::server(&it.item.name)))
-                            .unwrap_or_default(),
-                        crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
-                        crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
-                        _ => Vec::new(),
-                    }
-                };
+                let name = bar_names(&self.abilities, &self.dump.inventory.items, &self.gear, &self.macro_gems, second_item_slots, vui);
                 // Stacked Spell Bars (ticket 1913): every bar shown in rows
                 // above the chat box, stacked or in two columns (Spell Bar
                 // Layout, 2026-11-18), no name bar; a piece of their own to

@@ -530,6 +530,46 @@ mod tests {
         assert!(play.spell_gem_release(at, SIZE, now, Some(glam::Mat4::IDENTITY)));
     }
 
+    fn titles(play: &Play) -> Vec<&'static str> {
+        play.ring_pages().iter().map(|p| p.title).collect()
+    }
+
+    /// The headset's ring has every bar with something on it and the first two
+    /// always, and each of its slots is the very slot its bar's key uses, on a
+    /// computer's rows and a controller's bars.
+    #[test]
+    fn the_rings_pages_are_the_bars() {
+        let mut play = fixture();
+        assert_eq!(titles(&play), ["Bar 1", "Bar 2", "Bar 8"], "slots 0 and 39");
+        play.hold_macro(crate::ui::wide("Sit"), crate::ui::wide("/sit"));
+        assert_eq!(titles(&play), ["Bar 1", "Bar 2", "Bar 3", "Bar 4", "Bar 5", "Bar 6", "Bar 7", "Bar 8"], "a macro to put on one");
+        play.macro_gems.held = None;
+        packets(&mut play);
+        let last = play.ring_pages()[2];
+        assert!(play.ring_slot(&last, 4) && !play.ring_slot(&last, 3));
+        play.bar_slot_key(last.bar, last.first + 4);
+        assert!(packets(&mut play).iter().any(|p| p.starts_with(&[0x32, 0])), "slot 39 cast");
+        // a controller's: its own bars, the first's packed ones, the items
+        crate::settings::set_client(crate::settings::ClientOptions { pc_mode: false, ..crate::settings::client() });
+        play.abilities.insert(30, Ability { id: 30, display_index: 5, slot: 252, scope: 1, valid: 1, ..Default::default() });
+        play.dump.inventory.items.push(net::dump::NetItem { quick_slot: 2, equip_slot: -1, item: net::dump::Item { p4c: 2, ..Default::default() }, ..Default::default() });
+        let bars = play.hud_bars();
+        play.hud_menus.build(&play.abilities, &play.dump.inventory, &play.gear, bars);
+        assert_eq!(titles(&play), ["Bar 1", "Bar 2", "Bar 1 More", "Items"]);
+        let more = play.ring_pages()[2];
+        assert_eq!((0..5).map(|n| play.ring_slot(&more, n)).collect::<Vec<_>>(), [true, false, false, false, false]);
+        packets(&mut play);
+        play.bar_slot_key(more.bar, more.first);
+        assert!(packets(&mut play).iter().any(|p| p.starts_with(&[0x32, 0])), "slot 252 cast");
+        // every page draws, whatever its slots hold and whichever is picked
+        let vui = crate::pointer::testing::vui();
+        for page in play.ring_pages() {
+            for pick in [None, Some(0), Some(4)] {
+                play.hud_menus.draw_ring(&vui, &mut crate::pointer::testing::NullRaster, [320, 224], &page, pick, &|_, _| crate::ui::wide("A name far too long for its place"));
+            }
+        }
+    }
+
     /// The Controller interface's quick menus and stacked bars describe their
     /// spells too; a pad's button puts it away until the mouse moves.
     #[test]

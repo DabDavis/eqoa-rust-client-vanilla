@@ -879,7 +879,7 @@ pub mod transfer {
     /// as the graphics are: Output Device (Other > Sound), a sound device by
     /// its name, which another computer does not have, and the VR Headset
     /// page's.
-    pub const DEVICE_KEYS: [&str; 8] = ["output", "vr_headset", "snap_turn", "vr_turn", "vr_hand", "vr_lock", "vr_voice", "vr_fill"];
+    pub const DEVICE_KEYS: [&str; 9] = ["output", "vr_headset", "snap_turn", "vr_turn", "vr_hand", "vr_ring", "vr_lock", "vr_voice", "vr_fill"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -915,7 +915,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_turn_game: d.vr_turn_game, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_turn_game: d.vr_turn_game, vr_hand: d.vr_hand, vr_ring: d.vr_ring, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
         }
     }
 
@@ -1661,6 +1661,10 @@ pub struct ClientOptions {
     /// Motion Controllers: the hand that points in the headset, or none
     /// (`vr::hands`).
     pub vr_hand: crate::vr::hands::Main,
+    /// Spell Ring: the pointing hand's grip held is a ring of a bar's five
+    /// slots (`vr::ring`); off, the quick menu's keys. On by default: only
+    /// motion controllers in the headset have it.
+    pub vr_ring: bool,
     /// View Lock: the headset's picture held to the head, whose moves then
     /// turn nothing (`vr::lock`). Off by default.
     pub vr_lock: bool,
@@ -2959,6 +2963,7 @@ impl Default for ClientOptions {
             snap_turn: SNAP_TURN_DEFAULT,
             vr_turn_game: false,
             vr_hand: Default::default(),
+            vr_ring: true,
             vr_lock: false,
             vr_voice: false,
             vr_fill: true,
@@ -3590,6 +3595,9 @@ impl ClientOptions {
             crate::vr::hands::Main::Left => s.push_str("vr_hand=left\n"),
             crate::vr::hands::Main::Off => s.push_str("vr_hand=off\n"),
         }
+        if !self.vr_ring {
+            s.push_str("vr_ring=off\n");
+        }
         if self.vr_lock {
             s.push_str("vr_lock=on\n");
         }
@@ -3756,6 +3764,7 @@ impl ClientOptions {
                 ("vr_turn", "right") => c.vr_turn_game = false,
                 ("vr_hand", "left") => c.vr_hand = crate::vr::hands::Main::Left,
                 ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
+                ("vr_ring", "off") => c.vr_ring = false,
                 ("vr_lock", "on") => c.vr_lock = true,
                 ("vr_voice", "on") => c.vr_voice = true,
                 ("vr_fill", "on") => c.vr_fill = true,
@@ -8102,6 +8111,9 @@ mod tests {
             assert_eq!(ClientOptions::from_text(&c.to_text()), c);
             assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         }
+        let c = ClientOptions { vr_ring: false, ..d };
+        assert!(d.vr_ring && c.to_text().contains("vr_ring=off\n") && !transfer::without_graphics(&c.to_text()).contains("vr_"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
         let c = ClientOptions { vr_turn_game: true, ..d };
         assert!(!d.vr_turn_game && c.to_text().contains("vr_turn=game\n"));
         assert_eq!(ClientOptions::from_text(&c.to_text()), c);
@@ -8109,7 +8121,7 @@ mod tests {
         let c = ClientOptions { vr_fill: false, ..d };
         assert!(c.to_text().contains("vr_fill=off\n"));
         assert_eq!(ClientOptions::from_text(&c.to_text()), c);
-        for bad in ["vr_turn=", "vr_turn=left", "vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+        for bad in ["vr_turn=", "vr_turn=left", "vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_ring=no", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
         }
     }
@@ -9462,6 +9474,7 @@ mod tests {
         (c.brightness, c.fov) = (2, FOV_GAME + 20);
         c.controller[0] = Focus::Off;
         c.output = Some(DeviceName::new("B's TV"));
+        (c.vr_ring, c.vr_turn_game) = (false, true);
         set_client(c);
         assert!(save(&b_game));
         testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
@@ -9491,6 +9504,7 @@ mod tests {
         assert_eq!((c.brightness, c.fov, c.dynamic_lighting, c.shadow_distance), (2, FOV_GAME + 20, false, SHADOW_DISTANCE_GAME), "this device's graphics");
         assert_eq!((c.capture, c.controller[0]), (false, Focus::Off), "this window's lines");
         assert_eq!(c.output, Some(DeviceName::new("B's TV")), "this computer's Output Device");
+        assert_eq!((c.vr_ring, c.vr_turn_game), (false, true), "its headset's rows");
         assert_eq!(saved_login().0, "jib", "the login");
         assert_eq!(home_shard().as_deref(), Some("Castle"), "the home shard");
         assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");

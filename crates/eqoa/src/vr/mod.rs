@@ -19,6 +19,7 @@ pub mod lock;
 pub mod pair;
 pub mod panel;
 pub mod pointer;
+pub mod ring;
 pub mod snap;
 pub mod standing;
 pub mod voice;

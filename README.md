@@ -234,6 +234,10 @@ or a browser (each described where it lives below):
   nothing, the camera's tilt is drawn, the layers are given in OpenXR's VIEW space; `,` or the camera's button held lets it go.
   **Voice Commands** (Off; `vr::voice`, `vr::listen`): `;` held (the walking stick held in, on motion controllers) opens the
   microphone for one phrase of a fixed list, heard by Windows' own recogniser (SAPI) on this PC; one hold is one key's press at most.
+  **Spell Ring** (On; `vr/ring.rs`): the main grip held in play is a ring of a bar's five slots at the hand (`HudMenus::draw_ring`):
+  the stick picks, the trigger presses that slot's key once (`Play::bar_slot_key`), A and B turn the pages (the bars, the
+  items, the weapon sets), both grips are the second bar; the HUD's pieces before it go until it closes. Off, the grip is
+  the quick menu's d-pad.
   With the main grip held, the main stick pressed in is Hide UI. `vr/fake.rs` is a runtime for the tests.
 - **One-Handed Mode** (Extended > Accessibility > One-Handed, `onehand.rs`, `onehandplay.rs`; jibrish, 2026-12-26: "support
   players with 1 hand with a new control scheme just for them"). Off by default, and off nothing of it runs. Nothing

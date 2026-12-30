@@ -16,6 +16,11 @@
 //!   - A attack, and Select in a window; B the next target (held: the
 //!     target's target), and Back in a window.
 //!
+//! With the Spell Ring on, the main grip held in play is the ring instead of
+//! the quick menu (`vr::ring`): the stick picks a slot, the trigger uses it,
+//! A and B turn its pages, the other grip pressed is the second page as long
+//! as it is held. Let go, it closes and nothing is used.
+//!
 //! The main stick pressed and held is View Lock's (`vr::lock`); pressed with
 //! the grip held it is Hide UI's.
 //!
@@ -25,6 +30,7 @@
 //! talks, Y is the map (held: the start menu). Its menu button is the start
 //! menu (held: recentre).
 
+use super::ring::{self, Open};
 use crate::input::{Report, bit};
 use glam::{Quat, Vec3};
 
@@ -90,6 +96,10 @@ pub struct Out {
     pub recentre: bool,
     /// The voice button is held.
     pub talk: bool,
+    /// The spell ring, while it is up.
+    pub ring: Option<Open>,
+    /// A slot of it used: the page and the slot.
+    pub cast: Option<(usize, usize)>,
 }
 
 /// What came of the pointer's trigger.
@@ -113,6 +123,10 @@ const LONG: i64 = 450;
 /// How long a tapped pad button is held, in ms: a few frames, and well under
 /// the 300 at which a held L1 or R1 is the manual camera.
 const TAP: i64 = 70;
+/// With the ring, the other grip is the quick chat only after this, in ms:
+/// both grips pressed at once are the ring's second page, whichever came down
+/// first.
+const BOTH: i64 = 150;
 
 /// The physical inputs, by hand: main, other.
 const INPUTS: usize = 12;
@@ -138,6 +152,13 @@ enum Does {
     /// the voice button; let go early, this pad button's tap (0 none)
     Talk(u16),
     Point,
+    /// held `BOTH`, a pad button from then; let go before it, its tap
+    Soon(u16),
+    /// the ring's: its grip, a slot used, a page turned, the second page
+    Ring,
+    Cast,
+    Page(i32),
+    Second,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +176,7 @@ enum Stick {
     Turn,
     Dpad,
     Map,
+    Ring,
 }
 
 #[derive(Default)]
@@ -176,6 +198,9 @@ pub struct Controls {
     main: Option<usize>,
     /// Voice Commands is on: the other stick's press is the voice button.
     pub voice: bool,
+    /// The spell ring's pages; none, and the grip is the quick menu's.
+    pub pages: usize,
+    ring: Option<Open>,
 }
 
 impl Controls {
@@ -193,12 +218,15 @@ impl Controls {
             if self.held.iter().flatten().any(|h| h.0 == Does::Point) {
                 out.pull = Some(Pull::Taken);
             }
-            *self = Controls { wait: true, stale: [true; INPUTS], voice: self.voice, ..Default::default() };
+            *self = Controls { wait: true, stale: [true; INPUTS], voice: self.voice, pages: self.pages, ..Default::default() };
             return out;
         }
         self.main = Some(at);
         let pair = [hands.hand[at], hands.hand[1 - at]];
         let grip = self.down(&pair, index(0, GRIP)) && !self.stale[index(0, GRIP)] && place == Place::Play;
+        self.ring_frame(now, grip, pair[0].stick);
+        let ring = self.ring.is_some();
+        let over = ring && pair[0].stick[0].hypot(pair[0].stick[1]) > RESTED;
         for i in 0..INPUTS {
             let down = self.down(&pair, i);
             self.stale[i] &= down;
@@ -207,11 +235,14 @@ impl Controls {
             }
             match (down, self.held[i]) {
                 (true, None) => {
-                    let does = does(i, place, grip, self.voice);
+                    let does = if ring { rings(i) } else { None }.unwrap_or_else(|| self.chats(does(i, place, grip, self.voice, over), i, place));
                     match does {
                         Does::Once(b) => self.taps.push((b, now + TAP)),
                         Does::Point => out.pull = Some(Pull::Pulled),
                         Does::Row(r) => out.rows.push(r),
+                        Does::Cast => out.cast = self.ring.and_then(|r| Some((r.page, r.pick?))),
+                        Does::Page(d) => self.turn(|p, n| (p + n).saturating_add_signed(d as isize) % n),
+                        Does::Second => self.turn(|_, n| 1.min(n - 1)),
                         _ => {}
                     }
                     self.held[i] = Some((does, now));
@@ -220,8 +251,13 @@ impl Controls {
                     self.act(long, now, &mut out);
                     self.held[i] = Some((Does::Nothing, since));
                 }
+                // (not into a window that came up meanwhile)
+                (true, Some((Does::Soon(_), since))) if place != Place::Play => self.held[i] = Some((Does::Nothing, since)),
+                (true, Some((Does::Soon(b), since))) if now - since >= BOTH => self.held[i] = Some((Does::Hold(b), since)),
                 (false, Some((does, since))) => {
                     match does {
+                        Does::Soon(b) if place == Place::Play => self.act(Act::Pad(b), now, &mut out),
+                        Does::Second => self.turn(|_, _| 0),
                         Does::Talk(b) if now - since < LONG => self.act(Act::Pad(b), now, &mut out),
                         Does::Tap(short, _) => self.act(short, now, &mut out),
                         Does::Point => out.pull = Some(Pull::LetGo),
@@ -232,6 +268,7 @@ impl Controls {
                 _ => {}
             }
         }
+        out.ring = self.ring;
         out.talk = self.held.iter().flatten().any(|h| matches!(h.0, Does::Talk(_)));
         let [hand, other] = pair;
         out.report.sticks[2..].copy_from_slice(&[other.stick[0], -other.stick[1]]);
@@ -242,10 +279,53 @@ impl Controls {
         out
     }
 
+    /// The ring opened by the main grip pressed in play, picked from by the
+    /// stick, closed as the grip or the play goes. (A grip held since a
+    /// window is the window's.)
+    fn ring_frame(&mut self, now: i64, grip: bool, stick: [f32; 2]) {
+        let g = self.held[index(0, GRIP)];
+        if self.pages == 0 || !grip || g.is_some_and(|h| h.0 != Does::Ring) {
+            self.ring = None;
+            return;
+        }
+        let mut open = self.ring.unwrap_or_else(|| {
+            let other = &mut self.held[index(1, GRIP)];
+            let both = matches!(other, Some((Does::Soon(_) | Does::Second, _)));
+            if both {
+                *other = Some((Does::Second, now));
+            }
+            Open { page: both as usize, pick: None }
+        });
+        open.page = open.page.min(self.pages - 1);
+        open.pick = ring::pick(stick, open.pick);
+        self.ring = Some(open);
+    }
+
+    /// The ring's page made `to` of its own and how many there are; the pick
+    /// was the old page's.
+    fn turn(&mut self, to: impl FnOnce(usize, usize) -> usize) {
+        if let Some(r) = self.ring.as_mut() {
+            let page = to(r.page, self.pages);
+            if page != r.page {
+                *r = Open { page, pick: None };
+            }
+        }
+    }
+
+    /// The other grip's quick chat waits for the main one, with the ring.
+    fn chats(&self, does: Does, i: usize, place: Place) -> Does {
+        match does {
+            Does::Hold(b) if self.pages > 0 && i == index(1, GRIP) && place == Place::Play => Does::Soon(b),
+            d => d,
+        }
+    }
+
     /// Whether input `i` is down, a pull by where it was.
     fn down(&self, pair: &[Hand; 2], i: usize) -> bool {
         let (hand, input) = (&pair[i / 6], i % 6);
-        let past = |v: f32| v > if self.held[i].is_some() { LET_GO } else { PULLED };
+        // (one held since before the controllers came back too: a tremor is no
+        // let-go and no new pull)
+        let past = |v: f32| v > if self.held[i].is_some() || self.stale[i] { LET_GO } else { PULLED };
         match input {
             TRIGGER => past(hand.trigger),
             GRIP => past(hand.squeeze),
@@ -264,6 +344,7 @@ impl Controls {
 
     fn main_stick(&mut self, now: i64, [x, y]: [f32; 2], place: Place, grip: bool, out: &mut Out) {
         let is = match place {
+            _ if self.ring.is_some() => Stick::Ring,
             Place::Map => Stick::Map,
             Place::Play if !grip => Stick::Turn,
             _ => Stick::Dpad,
@@ -272,6 +353,10 @@ impl Controls {
         if is != self.stick {
             (self.stick, self.way) = (is, None);
             self.wait = far > RESTED;
+        }
+        // (`ring_frame` has read it)
+        if is == Stick::Ring {
+            return;
         }
         if self.wait {
             self.wait = far > RESTED;
@@ -308,9 +393,21 @@ impl Controls {
     }
 }
 
+/// What input `i` does pressed with the ring up, where that is the ring's.
+fn rings(i: usize) -> Option<Does> {
+    Some(match (i / 6, i % 6) {
+        (0, TRIGGER) => Does::Cast,
+        (0, GRIP) => Does::Ring,
+        (0, k) if k < 4 && 1 << k == button::LOWER => Does::Page(1),
+        (0, k) if k < 4 && 1 << k == button::UPPER => Does::Page(-1),
+        (1, GRIP) => Does::Second,
+        _ => return None,
+    })
+}
+
 /// What input `i` does pressed in `place`, `grip` the main hand's held,
-/// `voice` with Voice Commands on.
-fn does(i: usize, place: Place, grip: bool, voice: bool) -> Does {
+/// `voice` with Voice Commands on, `over` with the main stick pushed.
+fn does(i: usize, place: Place, grip: bool, voice: bool, over: bool) -> Does {
     use Place::*;
     let input = i % 6;
     let button = if input < 4 { 1u8 << input } else { 0 };
@@ -331,7 +428,9 @@ fn does(i: usize, place: Place, grip: bool, voice: bool) -> Does {
             (button::LOWER, _) => Does::Hold(bit::CROSS),
             (button::UPPER, Play) => Does::Tap(Act::Pad(bit::R1), Act::Row("target_target")),
             (button::UPPER, _) => Does::Hold(bit::TRIANGLE),
-            (button::STICK, Play) if grip => Does::Row("hide_ui"),
+            // (not with the stick over: a thumb that picks from the ring
+            // presses it in by the way)
+            (button::STICK, Play) if grip => if over { Does::Nothing } else { Does::Row("hide_ui") },
             // (as long as it is held: `vr::lock::Held` tells a tap by it)
             (button::STICK, Play) => Does::Hold(bit::SELECT),
             _ => Does::Nothing,
@@ -492,6 +591,204 @@ mod tests {
         assert_eq!(run(&mut c, 50, Place::Play, |_, r| r.stick = [0.9, 0.0]).report.sticks[0], 0.9);
     }
 
+    fn ringed() -> Controls {
+        Controls { pages: 4, ..Default::default() }
+    }
+    fn open(page: usize, pick: Option<usize>) -> Option<Open> {
+        Some(Open { page, pick })
+    }
+
+    /// The grip held is the ring: a push picks, and presses nothing; the
+    /// trigger uses what is picked, once a pull; let go, nothing is used, and
+    /// the stick turns nothing until it has been back.
+    #[test]
+    fn the_ring_picks_with_the_stick_and_casts_with_the_trigger() {
+        let mut c = ringed();
+        let o = run(&mut c, 0, Place::Play, |_, r| r.squeeze = 1.0);
+        assert_eq!(o, Out { ring: open(0, None), ..Default::default() });
+        let o = run(&mut c, 10, Place::Play, |_, r| (r.squeeze, r.trigger) = (1.0, 1.0));
+        assert_eq!(o, Out { ring: open(0, None), ..Default::default() }, "nothing picked, nothing used or pointed at");
+        run(&mut c, 20, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 30, Place::Play, |_, r| (r.squeeze, r.stick) = (1.0, [0.0, 1.0]));
+        assert_eq!(o, Out { ring: open(0, Some(0)), ..Default::default() }, "up jumps nothing");
+        let o = run(&mut c, 40, Place::Play, |_, r| (r.squeeze, r.stick, r.trigger) = (1.0, [1.0, 0.0], 1.0));
+        assert_eq!((o.cast, o.pull), (Some((0, 1)), None), "the push and the pull of one frame");
+        for now in [50, 1000, 5000] {
+            assert_eq!(run(&mut c, now, Place::Play, |_, r| (r.squeeze, r.trigger) = (1.0, 1.0)).cast, None, "held: once");
+        }
+        run(&mut c, 5010, Place::Play, |_, r| r.squeeze = 1.0);
+        assert_eq!(run(&mut c, 5020, Place::Play, |_, r| (r.squeeze, r.trigger) = (1.0, 1.0)).cast, Some((0, 1)), "pulled again");
+        run(&mut c, 5030, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 5040, Place::Play, |_, r| r.stick = [1.0, 0.0]);
+        assert_eq!(o, Out::default(), "let go: closed, nothing used, and no turn");
+        run(&mut c, 5050, Place::Play, |_, _| {});
+        assert_eq!(run(&mut c, 5060, Place::Play, |_, r| r.stick = [0.9, 0.0]).report.sticks[0], 0.9);
+        assert_eq!(run(&mut c, 5070, Place::Play, |_, r| r.squeeze = 1.0).ring, open(0, None), "opened anew");
+    }
+
+    /// One walks with the ring up, and the other trigger still targets.
+    #[test]
+    fn the_other_hand_walks_and_targets_with_the_ring_up() {
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 10, Place::Play, |l, r| (l.stick, l.trigger, r.squeeze) = ([0.0, 1.0], 1.0, 1.0));
+        assert_eq!((o.report.sticks, o.report.buttons, o.ring.is_some()), ([0.0, 0.0, 0.0, -1.0], bit::L1, true));
+    }
+
+    #[test]
+    fn a_and_b_turn_the_rings_pages_and_press_nothing_else() {
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |_, r| (r.squeeze, r.stick) = (1.0, [0.0, 1.0]));
+        let mut now = 0;
+        let mut press = |b: u8| {
+            now += 1000;
+            run(&mut c, now, Place::Play, |_, r| r.squeeze = 1.0);
+            run(&mut c, now + 10, Place::Play, |_, r| (r.squeeze, r.buttons) = (1.0, b))
+        };
+        for want in [1, 2, 3, 0] {
+            assert_eq!(press(button::LOWER), Out { ring: open(want, None), ..Default::default() });
+        }
+        for want in [3, 2] {
+            assert_eq!(press(button::UPPER), Out { ring: open(want, None), ..Default::default() });
+        }
+        // fewer pages than the one up: the last there is
+        c.pages = 2;
+        assert_eq!(run(&mut c, 9000, Place::Play, |_, r| r.squeeze = 1.0).ring, open(1, None));
+    }
+
+    /// Both grips are the second page, whichever came down first, and never
+    /// the quick chat; the other alone is the quick chat, a moment late.
+    #[test]
+    fn both_grips_are_the_second_page() {
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 10, Place::Play, |l, r| (l.squeeze, r.squeeze) = (1.0, 1.0));
+        assert_eq!((o.ring, o.report.buttons), (open(1, None), 0));
+        assert_eq!(run(&mut c, 900, Place::Play, |l, r| (l.squeeze, r.squeeze) = (1.0, 1.0)).report.buttons, 0);
+        assert_eq!(run(&mut c, 910, Place::Play, |_, r| r.squeeze = 1.0), Out { ring: open(0, None), ..Default::default() }, "let go: the first again");
+        // the other one first
+        let mut c = ringed();
+        assert_eq!(run(&mut c, 0, Place::Play, |l, _| l.squeeze = 1.0), Out::default());
+        let o = run(&mut c, 100, Place::Play, |l, r| (l.squeeze, r.squeeze) = (1.0, 1.0));
+        assert_eq!((o.ring, o.report.buttons), (open(1, None), 0));
+        // the control: alone
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |l, _| l.squeeze = 1.0);
+        run(&mut c, BOTH, Place::Play, |l, _| l.squeeze = 1.0);
+        assert_eq!(run(&mut c, BOTH + 10, Place::Play, |l, _| l.squeeze = 1.0).report.buttons, bit::L2);
+        assert_eq!(run(&mut c, BOTH + 20, Place::Play, |_, _| {}), Out::default());
+        // and with no ring at once, as it was
+        let mut c = Controls::default();
+        assert_eq!(run(&mut c, 0, Place::Play, |l, _| l.squeeze = 1.0).report.buttons, bit::L2);
+    }
+
+    /// The ring closed and opened again with the other grip still held is on
+    /// the second page still; that grip opens no quick chat of a window's.
+    #[test]
+    fn the_other_grip_held_on_stays_the_rings() {
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |_, r| r.squeeze = 1.0);
+        run(&mut c, 10, Place::Play, |l, r| (l.squeeze, r.squeeze) = (1.0, 1.0));
+        assert_eq!(run(&mut c, 1000, Place::Play, |l, _| l.squeeze = 1.0), Out::default(), "closed, and no quick chat");
+        assert_eq!(run(&mut c, 1100, Place::Play, |l, r| (l.squeeze, r.squeeze) = (1.0, 1.0)).ring, open(1, None));
+        // a window up before the grip was the quick chat's: nothing in it
+        for held in [true, false] {
+            let mut c = ringed();
+            run(&mut c, 0, Place::Play, |l, _| l.squeeze = 1.0);
+            let grip = |l: &mut Hand, _: &mut Hand| l.squeeze = if held { 1.0 } else { 0.0 };
+            assert_eq!(run(&mut c, 50, Place::Window, grip), Out::default());
+            assert_eq!(run(&mut c, 500, Place::Window, grip), Out::default());
+        }
+    }
+
+    /// The stick pressed in as it picks hides nothing. The control: at rest
+    /// it is Hide UI's.
+    #[test]
+    fn a_pick_with_the_stick_pressed_in_does_not_hide_the_ui() {
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, |_, r| r.squeeze = 1.0);
+        let o = run(&mut c, 10, Place::Play, |_, r| (r.squeeze, r.stick, r.buttons) = (1.0, [1.0, 0.0], button::STICK));
+        assert_eq!(o, Out { ring: open(0, Some(1)), ..Default::default() });
+        assert!(run(&mut c, 20, Place::Play, |_, r| (r.squeeze, r.buttons) = (1.0, button::STICK)).rows.is_empty(), "nor as it comes back");
+        run(&mut c, 30, Place::Play, |_, r| r.squeeze = 1.0);
+        assert_eq!(run(&mut c, 40, Place::Play, |_, r| (r.squeeze, r.buttons) = (1.0, button::STICK)).rows, ["hide_ui"], "the control");
+    }
+
+    /// Hands at random, a hundred thousand frames: a slot is used only from an
+    /// open ring by a fresh pull with something picked, the ring has a page
+    /// there is, it presses no key of the main hand's, and once all is let go
+    /// nothing is left held.
+    #[test]
+    fn hands_at_random_never_cast_by_themselves() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut roll = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut c = ringed();
+        let (mut h, mut main, mut place) = (Hands { live: true, ..Default::default() }, Main::Right, Place::Play);
+        let (mut now, mut casts, mut was_pulled, mut was_main) = (0, 0, false, main);
+        for _ in 0..100_000 {
+            now += roll(60) as i64;
+            let hand = &mut h.hand[roll(2) as usize];
+            match roll(9) {
+                0 | 1 => hand.squeeze = roll(5) as f32 / 4.0,
+                2 | 3 => hand.trigger = roll(5) as f32 / 4.0,
+                4 | 5 => hand.stick = [roll(5) as f32 / 2.0 - 1.0, roll(5) as f32 / 2.0 - 1.0],
+                6 => hand.buttons ^= 1 << roll(4),
+                7 if roll(6) == 0 => place = [Place::Play, Place::Window, Place::Quick, Place::Map][roll(4) as usize],
+                8 if roll(20) == 0 => h.live = !h.live,
+                8 if roll(20) == 0 => main = if main == Main::Right { Main::Left } else { Main::Right },
+                8 if roll(20) == 0 => c.pages = roll(6) as usize,
+                _ => place = if roll(3) == 0 { Place::Play } else { place },
+            }
+            let o = c.frame(now, &h, main, place);
+            let pulled = h.hand[(main == Main::Right) as usize].trigger;
+            if let Some(r) = o.ring {
+                assert!(r.page < c.pages && place == Place::Play && h.live);
+                assert!(o.pull != Some(Pull::Pulled), "nothing pointed at with the ring up");
+                assert_eq!(o.report.buttons & (bit::UP | bit::DOWN | bit::LEFT | bit::RIGHT), 0);
+            }
+            if let Some((page, slot)) = o.cast {
+                casts += 1;
+                assert!(o.ring.is_some() && page < c.pages && slot < ring::SLOTS);
+                assert!(pulled > PULLED && !was_pulled, "a fresh pull");
+            }
+            // (taken away or the other hand's, it must be let go of first)
+            let anew = !h.live || was_main != main;
+            was_pulled = pulled > PULLED || ((was_pulled || anew) && pulled > LET_GO);
+            was_main = main;
+        }
+        assert!(casts > 100, "the control: {casts}");
+        h = Hands { live: true, ..Default::default() };
+        c.frame(now + 1000, &h, main, Place::Play);
+        c.frame(now + 2000, &h, main, Place::Play);
+        assert_eq!(c.frame(now + 3000, &h, main, Place::Play), Out::default());
+    }
+
+    /// The ring goes with the play, the controllers, and its option; a grip
+    /// held since a window opens none.
+    #[test]
+    fn the_ring_closes_with_what_it_is_for() {
+        let held = |_: &mut Hand, r: &mut Hand| (r.squeeze, r.stick) = (1.0, [0.0, 1.0]);
+        let mut c = ringed();
+        assert!(run(&mut c, 0, Place::Play, held).ring.is_some());
+        assert_eq!(run(&mut c, 10, Place::Window, held).ring, None);
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, held);
+        assert_eq!(c.frame(10, &Hands::default(), Main::Right, Place::Play), Out::default());
+        assert_eq!((c.pages, run(&mut c, 20, Place::Play, held)), (4, Out::default()), "still held: no press");
+        let mut c = ringed();
+        run(&mut c, 0, Place::Window, |_, r| r.squeeze = 1.0);
+        assert_eq!(run(&mut c, 10, Place::Play, |_, r| r.squeeze = 1.0).ring, None);
+        let mut c = ringed();
+        run(&mut c, 0, Place::Play, held);
+        c.pages = 0;
+        assert_eq!(run(&mut c, 10, Place::Play, held).ring, None);
+    }
+
     #[test]
     fn the_trigger_points_with_a_dead_band() {
         let mut c = Controls::default();
@@ -553,6 +850,17 @@ mod tests {
         run(&mut c, 20, Place::Play, |_, _| {});
         let o = run(&mut c, 30, Place::Play, |_, r| (r.buttons, r.trigger) = (button::LOWER, 1.0));
         assert_eq!((o.report.buttons, o.pull), (bit::CROSS, Some(Pull::Pulled)));
+    }
+
+    /// A trigger held through the headset's menu and trembling about where a
+    /// pull counts is no pull. The control: let go of, the next is.
+    #[test]
+    fn a_tremor_after_the_headsets_menu_is_no_pull() {
+        let mut c = Controls::default();
+        c.frame(0, &Hands::default(), Main::Right, Place::Play);
+        let mut at = |now, v| run(&mut c, now, Place::Play, |_, r| r.trigger = v).pull;
+        assert_eq!([(10, 0.7), (20, 0.55), (30, 0.7), (40, 0.5), (50, 0.9)].map(|(n, v)| at(n, v)), [None; 5]);
+        assert_eq!((at(60, 0.1), at(70, 0.7)), (None, Some(Pull::Pulled)), "the control");
     }
 
     /// Main Hand changed with both hands held: all of it is taken away, and
