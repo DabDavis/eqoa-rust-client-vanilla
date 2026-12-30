@@ -147,6 +147,54 @@ fn far_drifts_and_pools_are_still() {
     }
 }
 
+/// What is steep keeps its own look in the rain, and what goes by the slope
+/// goes over a crease with no line at it: the pines were as grey as under snow,
+/// a tree's foot was a grey skirt, and the pools stopped short at the ground's
+/// triangles (Live petitions 8084, 8384).
+#[test]
+fn the_rain_shows_no_triangles() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    let rain = Storm { wet: 1.0, pools: 0.7, at: AT, ..Default::default() };
+    let proj = glam::camera::rh::proj::directx::perspective(50f32.to_radians(), SIZE.0 as f32 / SIZE.1 as f32, 0.3, 6000.0);
+    let eye = AT + Vec3::new(0.0, 4.0, 30.0);
+    s.vp = proj * glam::camera::rh::view::look_at_mat4(eye, eye - Vec3::Z, Vec3::Y);
+    // (the ground darker than the sky it mirrors)
+    (s.view.view_proj, s.view.eye, s.view.ambient) = (s.vp, eye, Vec3::splat(0.1));
+    let quad = |c: [Vec3; 4]| {
+        let mut m = flat(AT, 1.0, 0.1, 0);
+        m.pos = c.map(|p| (AT + p).to_array()).to_vec();
+        m
+    };
+    let mut lay = |s: &mut Scene, parts: &[esf::Model]| {
+        let parts: Vec<GroupPart> = parts.iter().map(|model| GroupPart { model, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }).collect();
+        s.group = s.r.upload_group(&s.device, &s.queue, &parts, &|_: i32| None);
+        s.body = s.r.upload(&s.device, &s.queue, &flat(AT - Vec3::Y * 50.0, 0.1, 0.2, 0), &[render::IDENTITY], &|_: i32| None);
+        (s.shot(None), s.shot(Some(rain.clone())))
+    };
+
+    // a side of a pine, 45 degrees steep, over the ground
+    let (low, high) = (Vec3::new(0.0, 0.0, 6.0), Vec3::new(0.0, 6.0, 0.0));
+    let x = Vec3::X * 5.0;
+    let (bare, wet) = lay(&mut s, &[flat(AT, 60.0, 0.1, 0), quad([low - x, low + x, high + x, high - x])]);
+    let (side, ground) = ((low + high) * 0.5, Vec3::new(-9.0, 0.0, 0.0));
+    println!("the pine {} to {}, the ground {} to {}", s.light(&bare, side), s.light(&wet, side), s.light(&bare, ground), s.light(&wet, ground));
+    assert!(s.light(&wet, ground) > s.light(&bare, ground) + 25.0, "the control: the ground shines");
+    assert!(s.light(&wet, side) < s.light(&bare, side), "a pine is darker for being wet, not grey as the ground");
+
+    // level ground on the left, and from the middle on a slope of 20 degrees
+    let up = |x: f32, z: f32| Vec3::new(x, x.max(0.0) * 20f32.to_radians().tan(), z);
+    let (bare, wet) = lay(&mut s, &[quad([up(-60.0, -60.0), up(0.0, -60.0), up(0.0, 40.0), up(-60.0, 40.0)]), quad([up(0.0, -60.0), up(60.0, -60.0), up(60.0, 40.0), up(0.0, 40.0)])]);
+    // how light a column is, over the ground before the eye
+    let column = |px: &[u8], x: usize| (150..230).map(|y| px[(y * SIZE.0 as usize + x) * 4 + 1] as f32).sum::<f32>() / 80.0;
+    let middle = SIZE.0 as usize / 2;
+    let step = |px: &[u8]| (middle - 4..middle + 4).map(|x| (column(px, x + 1) - column(px, x)).abs()).fold(0.0, f32::max);
+    let apart = (column(&wet, middle - 40) - column(&wet, middle + 40)).abs();
+    println!("at the crease a step of {} ({} with no rain), {apart} from side to side", step(&wet), step(&bare));
+    assert!(step(&bare) < 0.5 && apart > 5.0, "the control: no line in the ground's own light, and the slope is drier");
+    assert!(step(&wet) < 0.5, "a line at the crease: {}", step(&wet));
+}
+
 /// A light and a moderate snow lie as one even cover that thickens, not in hard
 /// white blots with bare ground between. Sand keeps its drifts (the control).
 #[test]
@@ -428,4 +476,71 @@ fn far_down_is_not_roofed() {
     let (nothing, end) = (more(-50_000.0), more(AT.y + 120.0));
     assert!(nothing > 20.0, "the sky over it: {nothing}");
     assert!(end.abs() < 3.0, "the control: {end}");
+}
+
+/// What the rain's wet ground costs on the GPU (`-- --ignored --nocapture`):
+/// `draw` over hills that fill the frame, timed by the GPU's own timestamps,
+/// with no storm and with the ground wet and in pools, no rain in the air.
+#[test]
+#[ignore]
+fn the_wet_grounds_cost() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+    let want = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    if !adapter.features().contains(want) {
+        eprintln!("SKIP: no timestamps inside encoders on {:?}", adapter.get_info().name);
+        return;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: want, ..Default::default() })).unwrap();
+    let period = queue.get_timestamp_period() as f64;
+    // hills of triangles 8 units wide
+    let mut hills = flat(AT, 1.0, 0.2, 0);
+    let n = 40u32;
+    let at = |k: u32| (k as f32 - n as f32 / 2.0) * 8.0;
+    let height = |x: f32, z: f32| 2.5 * (x * 0.11).sin() + 2.0 * (z * 0.07).cos();
+    let corners: Vec<[f32; 3]> = (0..=n).flat_map(|j| (0..=n).map(move |i| (AT + Vec3::new(at(i), height(at(i), at(j)), at(j) - 120.0)).to_array())).collect();
+    hills.batches[0].indices = (0..n).flat_map(|j| (0..n).flat_map(move |i| { let a = j * (n + 1) + i; [a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2] })).collect();
+    (hills.uv, hills.normal, hills.color) = (vec![[0.5; 2]; corners.len()], vec![[0.0, 1.0, 0.0]; corners.len()], vec![[0.1, 0.1, 0.1, 1.0]; corners.len()]);
+    hills.pos = corners;
+    let eye = AT + Vec3::new(0.0, 14.0, 30.0);
+    for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+        let vp = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), w as f32 / h as f32, 0.3, 6000.0) * glam::camera::rh::view::look_at_mat4(eye, AT - Vec3::Z * 20.0, Vec3::Y);
+        let view = View { eye, sun: Vec3::ZERO, ambient: Vec3::splat(0.1), fog: Some((500.0, 900.0, Vec3::splat(0.7))), ..View::daylight(vp) };
+        let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+        let parts = [GroupPart { model: &hills, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }];
+        let group = r.upload_group(&device, &queue, &parts, &|_: i32| None);
+        r.tempest.set_shelter(&vec![AT.y - 20.0; SHELTER_CELLS * SHELTER_CELLS]);
+        let mut time = |storm: Option<Storm>| {
+            r.tempest.set(storm);
+            // (made by the first)
+            let shown = render::capture(&device, &queue, &mut r, w, h, &view, &[Draw::Group(&group)], None);
+            let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: render::TARGET_FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
+            let (tv, depth) = (target.create_view(&Default::default()), render::depth_view(&device, w, h));
+            let frames = 40u32;
+            let queries = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * 2 });
+            let resolve = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: frames as u64 * 16, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: frames as u64 * 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let mut enc = device.create_command_encoder(&Default::default());
+            for f in 0..frames {
+                let t = r.scale.targets(&device, &tv, &depth, (w, h));
+                r.note_frame(&t);
+                r.prepare_tempest(&device, &queue, &t, &t.color);
+                enc.write_timestamp(&queries, f * 2);
+                r.draw(&queue, &mut enc, &t.color, &t.depth, &view, &[Draw::Group(&group)]);
+                enc.write_timestamp(&queries, f * 2 + 1);
+                r.scale.resolve(&mut enc, &tv);
+            }
+            enc.resolve_query_set(&queries, 0..frames * 2, &resolve, 0);
+            enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, frames as u64 * 16);
+            queue.submit([enc.finish()]);
+            read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let ticks: Vec<u64> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().expect("mapped")).to_vec();
+            let mut ms: Vec<f64> = ticks.chunks(2).skip(10).map(|t| (t[1] - t[0]) as f64 * period / 1e6).collect();
+            ms.sort_by(f64::total_cmp);
+            (ms[ms.len() / 2], shown.iter().map(|b| *b as u64).sum::<u64>() / shown.len() as u64)
+        };
+        let ((dry, a), (wet, b)) = (time(None), time(Some(Storm { wet: 1.0, pools: 0.7, at: AT, ..Default::default() })));
+        eprintln!("{w}x{h}: {dry:.3} ms dry, {wet:.3} ms wet: +{:.3} ms (mean byte {a}, {b})", wet - dry);
+    }
 }

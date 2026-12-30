@@ -203,6 +203,38 @@ fn facing(p: vec2<i32>, at: vec3<f32>, way: vec3<f32>, d: f32) -> vec3<f32> {
     return select(q, -q, dot(q, at) > 0.0);
 }
 
+// The facing over a stride round the place, not the one triangle's: how far
+// over or under the surface's own plane the frame has it `STRIDE` off each
+// way. What goes by the slope went in steps from triangle to triangle: the
+// pools stopped short at their edges, and a tree's foot was a grey skirt
+// (Live petitions 8084, 8384).
+const STRIDE: f32 = 3.0;
+
+fn broadly(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let across = length(n.xy);
+    let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(n.y, -n.x, 0.0) / max(across, 1e-3), across > 1e-3);
+    let b = cross(n, a);
+    let here = u.view_proj * vec4<f32>(at, 1.0);
+    let by_a = u.view_proj * vec4<f32>(a * STRIDE, 0.0);
+    let by_b = u.view_proj * vec4<f32>(b * STRIDE, 0.0);
+    let flat_to = dot(at, n);
+    let rise_a = over_plane(here + by_a, n, flat_to) - over_plane(here - by_a, n, flat_to);
+    let rise_b = over_plane(here + by_b, n, flat_to) - over_plane(here - by_b, n, flat_to);
+    return normalize(n - (a * rise_a + b * rise_b) / (2.0 * STRIDE));
+}
+
+// How far over a plane (`dot(p, n) == flat_to`) the frame's surface is at a
+// place in clip space; 0 where it is another thing's, or off the frame.
+fn over_plane(c: vec4<f32>, n: vec3<f32>, flat_to: f32) -> f32 {
+    let q = on_frame(c);
+    if (q.z <= 0.0 || any(q.xy <= vec2<f32>(0.0)) || any(q.xy >= vec2<f32>(1.0))) {
+        return 0.0;
+    }
+    let p = vec2<i32>(q.xy * u.size.xy);
+    let h = dot(place(ray(vec2<f32>(p) + 0.5), depth_at(p)), n) - flat_to;
+    return h * (1.0 - smoothstep(0.4 * STRIDE, 0.9 * STRIDE, abs(h)));
+}
+
 // How much of the game's fog there is not, at `rel`: by the view's depth, a
 // storm's by the distance, as the world's own is mixed (`storm_fog`,
 // shader.wgsl).
@@ -402,7 +434,16 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (clear_of_fog <= 0.0 || far > 400.0) {
         return as_it_was;
     }
-    let n = facing(p, at, way, d);
+    // a body, or a thing of its own (`Tempest::mask`): it gets wet, and is no
+    // ground for a pool or for snow to lie on
+    let mover = scene_there.a < 0.5;
+    var n = facing(p, at, way, d);
+    if (n.y <= 0.0) {
+        return as_it_was;
+    }
+    if (!mover) {
+        n = broadly(at, n);
+    }
     let up = smoothstep(0.35, 0.85, n.y);
     if (up <= 0.0) {
         return as_it_was;
@@ -416,9 +457,6 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let rag = (grains(w, 1.0, 61) - 0.5) * cells_seen(1.0, wide);
     let sky = open_sky(at + vec3<f32>(rag.x, 0.05, rag.y));
     let open = smoothstep(0.05, 0.6, sky.x) * (1.0 - smoothstep(300.0, 400.0, far));
-    // a body, or a thing of its own (`Tempest::mask`): it gets wet, and is no
-    // ground for a pool or for snow to lie on
-    let mover = scene_there.a < 0.5;
     if (open <= 0.01) {
         return as_it_was;
     }
@@ -427,9 +465,9 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var rgb = was;
 
     // the rain: the ground darkened, the hollows filled
-    // (by the slope more softly than snow: the ground is triangles, and a
-    // sheen that turned with each would show their edges)
-    let wet = u.ground.x * open * smoothstep(0.1, 0.75, n.y) * select(lying, 0.45, mover);
+    // (a body by the slope more softly: it is small triangles, and a sheen
+    // that turned with each would show their edges)
+    let wet = u.ground.x * open * select(up * lying, smoothstep(0.1, 0.75, n.y) * 0.45, mover);
     if (wet > 0.004) {
         let broad = 0.5 + seen2(at.xz + u.air_eye.xz, 0.125, 5, wide) * 0.6 + seen2(w, 0.5, 6, wide) * 0.28 + seen2(w, 2.0, 7, wide) * 0.12;
         let level = 1.0 - u.ground.y * 0.55;
@@ -448,7 +486,10 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         // the wind on the pools, and the ground's own grain off them
         lean += (grains(w + u.wind.xy * 2.0, 4.0, 31) - 0.5) * (0.03 + 0.1 * (1.0 - pool)) * cells_seen(4.0, wide);
-        let m = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), max(pool, 0.85)) + vec3<f32>(lean.x, 0.0, lean.y) * mix(0.35, 0.17, pool));
+        // (level ground shines as one, a steep thing by its own facing: with
+        // the ground's the pines were as grey as under snow)
+        let level_as = select(max(pool, 0.85 * smoothstep(0.8, 0.97, n.y)), 0.85, mover);
+        let m = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), level_as) + vec3<f32>(lean.x, 0.0, lean.y) * mix(0.35, 0.17, pool));
         let c = clamp(dot(m, v), 0.0, 1.0);
         let k = (1.0 - c) * (1.0 - c);
         let share = mix(0.05, 0.13, pool) + 0.85 * k * mix(k, 1.0 - c, pool);

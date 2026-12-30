@@ -5,6 +5,18 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Trees and rocks keep their look in heavy rain, and smoother rings, corners and night skies
+
+- **Fixed, with Advanced Weather: in heavy rain, pines, boulders and the feet of trees turned grey**, as if snow lay on
+  them, and the wet ground showed its triangles. Steep things now keep their own look in the rain, and the wet shine
+  goes smoothly over hills.
+- **Smoother on fast displays:** the ring under your target, the camera above you after a death, and long names and
+  effect rows that scroll by now move on every picture your display shows. They used to move 30 times a second.
+- **Fixed, with Ambient Occlusion: rows of dark dots crawled along the corners of rooms** as you walked.
+- **Fixed, with Improved Sky: the band of far stars had hard edges and was too strong.** It is finer and fainter now.
+- **Fixed: the first character on your character list swung their weapon three times** when the list came up. Once is
+  enough.
+
 ## 2026-12-30 · Android: more room for the game
 
 - On Android the game now has the same working space (its stack) as on a PC, four times what it had.
