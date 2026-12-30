@@ -12,6 +12,7 @@
 //!   across it, not speckled, as a still box beside it is.
 //! - Bounce Light on a plant (the radial flora, no normal): the sun on it
 //!   alike above the eye's height and below it.
+//! - Bounce Light on a blade of the grown grass: one light from every side.
 //! - Bounce Light as the camera turns: what a quick turn brings into view
 //!   (outside the frame before, nothing traced for it yet) lit as the rest of
 //!   the frame has it, by night in the open and in a closed room.
@@ -226,6 +227,50 @@ fn bounce_light_lights_a_plant_alike_above_and_below_the_eyes_height() {
     for c in 0..3 {
         assert!(px[above + c].abs_diff(px[below + c]) <= 8, "the plant alike above and below the eye: {:?} against {:?}", &px[above..above + 3], &px[below..below + 3]);
     }
+}
+
+/// Live petition 8214: a blade of the grown grass under Bounce Light has one
+/// light, seen from its front, its back or its side; its normal turned toward the
+/// eye went dark from behind, and the grass flickered as the camera went round.
+/// The control: the same leaf as an ordinary model is another brightness from
+/// behind.
+#[test]
+fn bounce_light_lights_a_blade_alike_from_every_side() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    // 3 wide and 3 tall, leaning along z as `ground.rs` has a blade's normal
+    let n = Vec3::new(0.0, 1.0, 0.43).normalize().to_array();
+    let blade = esf::Model {
+        pos: vec![[-1.5, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 3.0, 0.0], [-1.5, 3.0, 0.0]],
+        uv: vec![[0.5, 0.34]; 4],
+        normal: vec![n; 4],
+        color: vec![[0.2, 0.2, 0.2, 1.0]; 4],
+        batches: vec![esf::Batch { material: 0, layers: vec![layer([255; 4])], indices: vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0], lod: None }],
+        ..Default::default()
+    };
+    let from = |grown: bool, at: Vec3| -> Option<[i32; 3]> {
+        let (d, q, mut r) = setup(Some(Gi::with(GiMode::Bounce)))?;
+        let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+        let b = if grown { r.upload_ground(&d, &q, &blade, &none, true) } else { r.upload(&d, &q, &blade, &[Mat4::IDENTITY.to_cols_array_2d()], &none) };
+        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.3, 800.0);
+        let look = glam::camera::rh::view::look_at_mat4(at, Vec3::new(0.0, 1.5, 0.0), Vec3::Y);
+        let v = View { view_proj: proj * look, eye: at, sun_dir: Vec3::new(0.3, -1.0, -0.4).normalize(), ..view(Vec3::splat(0.5), 0.15) };
+        let px = frames(&d, &q, &mut r, &v, &[Draw::Model(&f), Draw::Model(&b)], 24);
+        let k = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        Some([0, 1, 2].map(|c| px[k + c] as i32))
+    };
+    let eyes = [Vec3::new(0.0, 2.6, 4.0), Vec3::new(0.0, 2.6, -4.0), Vec3::new(3.0, 2.6, 2.6), Vec3::new(3.0, 2.6, -2.6)];
+    let Some(front) = from(true, eyes[0]) else { return };
+    let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).max().unwrap();
+    assert!(front[1] > 40, "lit: {front:?}");
+    for at in &eyes[1..] {
+        let seen = from(true, *at).unwrap();
+        eprintln!("a blade from {at}: {seen:?}, from its front {front:?}");
+        assert!(apart(front, seen) <= 10, "alike from {at}: {seen:?} against {front:?}");
+    }
+    let (a, b) = (from(false, eyes[0]).unwrap(), from(false, eyes[1]).unwrap());
+    eprintln!("the control: {a:?}, from behind {b:?}");
+    assert!(apart(a, b) > 25, "the control: {a:?} against {b:?}");
 }
 
 /// One frame's change from the last, of a scene's bounce light alone: the

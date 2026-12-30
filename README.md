@@ -215,7 +215,7 @@ or a browser (each described where it lives below):
   Loot & Inventory), **Touch Screen** (Size & Opacity, Touch Layout; listed once a touch
   screen is used, `touch::used`), **Accessibility** (One-Handed, Color Vision and five Custom pages)
   and **System** (Updates & Loading, Saving & Sharing with
-  Settings Transfer's rows, Multi-boxing, VR (Early Alpha) on Windows); Master Volume, Playback Device and Sound in Background on the game's
+  Settings Transfer's rows, Multi-boxing, VR (Early Alpha) and VR Controls on Windows); Master Volume, Playback Device and Sound in Background on the game's
   Sound page. `options::path_of` names a row's place for help and chat lines. The
   entries below name a row's place as it was when the row came, and its name then.
 - **VR Headset** (Extended > System > VR (Early Alpha), Windows only, Off by default, a warning on its page and a second press to turn it on; `vr/`): the game in a PC headset through OpenXR
@@ -223,7 +223,7 @@ or a browser (each described where it lives below):
   only one that traces rays), DirectX 12 where that fails. The world is drawn once an eye from one frame's game
   (`draw_eyes`), the 2D layer on a panel before the seat (`vr/panel.rs`), names, numbers, marks and rings where they
   stand (`vr/standing.rs`). Traced Light, Traced Reflections, Ambient Occlusion, Glow, Edge Smoothing, Improved
-  Water and Character Reflections keep one view's history or size and are off in it. Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
+  Water and Character Reflections keep one view's history or size and are off in it. Extended > System > VR Controls: Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
   only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). Turn Direction: Right Is Right (the default) or
   As in the Game, whose push to the right swings the orbits' view to the left (`mouse::right_is_right`). The game moves by the times
   the headset shows its frames at, not by when each began (`vr/pace.rs`). Fill Window (On by default):

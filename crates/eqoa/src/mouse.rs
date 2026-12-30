@@ -276,7 +276,7 @@ pub fn rightward(mode: i32, inverted: bool) -> f32 {
 
 /// Whether the pad's camera stick turns the view to its own side in every
 /// camera (`pad_turn`): in a headset, unless Turn Direction (Extended >
-/// System > VR) says As in the Game (Live petition 8348).
+/// System > VR Controls) says As in the Game (Live petition 8348).
 pub fn right_is_right() -> bool {
     crate::vr::on() && !crate::settings::client().vr_turn_game
 }

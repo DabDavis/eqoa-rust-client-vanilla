@@ -183,13 +183,15 @@
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
 //! - VR (Early Alpha), on Windows, a warning always under its rows:
 //!   VR Headset (Off by default; On, at a second press: the game in a VR
-//!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
+//!   headset from its next start, `vr`), View Lock, Voice Commands and Fill
+//!   Window (On by default: the desktop window filled with the left eye's
+//!   picture; Off: all of it, between black bars);
+//! - VR Controls, on Windows: Snap Turn (Smooth, 30 Degrees by
 //!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Turn
 //!   Direction (Right Is Right by default, As in the Game: which way the
 //!   camera's stick turns in it, `mouse::right_is_right`) and Motion
 //!   Controllers (Right Hand by default, Left Hand, Off: the hand that
-//!   points, `vr::hands`) and Fill Window (On by default: the desktop window
-//!   filled with the left eye's picture; Off: all of it, between black bars);
+//!   points, `vr::hands`) and Spell Ring (On by default, `vr::ring`);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -2829,7 +2831,7 @@ impl WndOptions {
             .to_string());
         }
         match CATEGORIES[c].note {
-            Note::Vr => Some(match self.item {
+            Note::Vr | Note::VrControls => Some(match self.item {
                 VR_HEADSET => "Takes effect at next start",
                 VR_TURN => "Which way the stick turns",
                 VR_HAND => "The hand that points",
@@ -3974,8 +3976,11 @@ enum Note {
     ColorVision,
     CustomColors,
     None,
-    /// that VR Headset waits for the next start, and where Snap Turn is
+    /// what a row of the VR Headset page does (that VR Headset waits for the
+    /// next start), and the warning under the rows
     Vr,
+    /// what a row of VR Controls does
+    VrControls,
     Movement,
     /// what Character Reflections needs, or does, while it is chosen
     /// (`mirror_note`)
@@ -4066,7 +4071,7 @@ const F_ACCESS: &[&str] = &["Accessibility"];
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 51] = [
+const ALL_CATEGORIES: [Category; 52] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -4154,6 +4159,8 @@ const ALL_CATEGORIES: [Category; 51] = [
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
     Category { name: "VR (Early Alpha)", items: VR, note: Note::Vr, folder: F_SYSTEM },
+    // its turning and its hands, on a page of their own: the warning takes half of the first
+    Category { name: "VR Controls", items: VR_CONTROLS, note: Note::VrControls, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
     Category { name: "One-Handed", items: crate::onehand::ITEMS, note: Note::OneHand, folder: F_ACCESS },
@@ -4365,12 +4372,16 @@ const DISPLAY: &[i32] = &[33, 14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_V
 #[cfg(target_arch = "wasm32")]
 const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 
-/// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
-/// else.
+/// VR Headset's rows, where there is VR (`vr`), and VR Controls'; the pages are
+/// listed nowhere else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_TURN, VR_HAND, VR_RING, VR_LOCK, VR_VOICE, VR_FILL];
+const VR: &[i32] = &[VR_HEADSET, VR_LOCK, VR_VOICE, VR_FILL];
+#[cfg(windows)]
+const VR_CONTROLS: &[i32] = &[SNAP_TURN, VR_TURN, VR_HAND, VR_RING];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
+#[cfg(not(windows))]
+const VR_CONTROLS: &[i32] = &[];
 
 /// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
 /// show fps or not is under options > extended > system", then "add it to
@@ -7666,7 +7677,9 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Turn Direction", "Motion Controllers", "Spell Ring", "View Lock", "Voice Commands", "Fill Window"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "View Lock", "Voice Commands", "Fill Window"]),
+                    #[cfg(windows)]
+                    ("VR Controls", vec!["Snap Turn", "Turn Direction", "Motion Controllers", "Spell Ring"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7711,7 +7724,29 @@ mod tests {
         assert!(!client().vr_headset, "left and come back to: asked again");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert_eq!((client().vr_headset, value_text(&vui, VR_HEADSET)), (true, Some(wide(vui.words.get(551, vui.language)))));
+        // View Lock asks too, and is off again at once; Voice Commands turns
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_lock, w.page_note(page).unwrap().as_str()), (VR_LOCK, false, "Moving your head moves nothing"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_lock, w.page_note(page).unwrap().as_str()), (false, "Can cause nausea: press again"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_lock);
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_lock, "off at once");
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_voice, w.page_note(page).unwrap().as_str()), (VR_VOICE, false, "Say \"voice help\" for the list"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_voice);
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str(), client().vr_fill), (VR_FILL, "No black bars on the PC screen", true));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_fill);
+        // the other page: turning and the hands
+        go(&mut w, &vui, &mut o, "VR Controls");
+        let page = w.cat.unwrap();
         let mut turn = |k: i32| {
             w.key(&vui, &mut r, &mut o, if k > 0 { key::RIGHT } else { key::LEFT }, 0, &mut cues, &mut ups);
             (client().snap_turn, String::from_utf16(&value_text(&vui, SNAP_TURN).unwrap()).unwrap())
@@ -7735,30 +7770,10 @@ mod tests {
         assert_eq!((w.item, client().vr_ring, w.page_note(page).unwrap().as_str()), (VR_RING, true, "Hold the pointing hand's grip"));
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
         assert!(!client().vr_ring);
-        // View Lock asks too, and is off again at once; Voice Commands turns
-        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
-        w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!((w.item, client().vr_lock, w.page_note(page).unwrap().as_str()), (VR_LOCK, false, "Moving your head moves nothing"));
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert_eq!((client().vr_lock, w.page_note(page).unwrap().as_str()), (false, "Can cause nausea: press again"));
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(client().vr_lock);
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(!client().vr_lock, "off at once");
-        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
-        w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!((w.item, client().vr_voice, w.page_note(page).unwrap().as_str()), (VR_VOICE, false, "Say \"voice help\" for the list"));
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(client().vr_voice);
-        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
-        w.draw(&vui, &mut r, &o, &mut ups);
-        assert_eq!((w.item, w.page_note(page).unwrap().as_str(), client().vr_fill), (VR_FILL, "No black bars on the PC screen", true));
-        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
-        assert!(!client().vr_fill);
         let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
         assert!(!kept().contains("vr_headset"), "the control");
         save(&o);
-        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_turn=game\n") && kept().contains("vr_fill=off\n"), "{}", kept());
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_turn=game\n") && kept().contains("vr_ring=off\n") && kept().contains("vr_fill=off\n"), "{}", kept());
         testing::reset(false);
     }
 
@@ -8357,13 +8372,14 @@ mod tests {
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
             ("VR (Early Alpha)", Note::Vr),
+            ("VR Controls", Note::VrControls),
         ] {
             match CATEGORIES.iter().position(|c| c.name == page) {
                 Some(c) => assert_eq!(CATEGORIES[c].note, kind, "{page}"),
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 31 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 32 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {

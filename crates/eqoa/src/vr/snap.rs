@@ -1,4 +1,4 @@
-//! Snap Turn (Extended > System > VR (Early Alpha)): in the headset a push to the
+//! Snap Turn (Extended > System > VR Controls): in the headset a push to the
 //! side of the camera's stick, or a turning key, turns by a step at once
 //! (`mouse::turn_right`), easier on the stomach than the view sliding round.
 //! Held, the steps come no faster than the game's own quarter turn a second.

@@ -12,9 +12,13 @@ is put on the page by `.github/workflows/notes.yml`.
   go of the grip to close the ring. You can keep walking with the other stick.
 - **Your other bars are there too.** Hold both grips for bar 2, or press A and B with the ring open to go through your
   bars, items and weapon sets.
-- **Extended > System > VR (Early Alpha) > Spell Ring** turns it off, which gives the grip back its old use.
+- **Options > Extended > System > VR Controls > Spell Ring** turns it off, which gives the grip back its old use.
+- **New: Turn Direction**, on the same page. *Right Is Right* is how it was: push the stick right and you turn right in
+  every camera. *As in the Game* turns the way the game does on a screen.
+- **VR Controls is a page of its own now**, with Snap Turn and Motion Controllers. The headset itself, View Lock, Voice
+  Commands and Fill Window are still on VR (Early Alpha).
 
-## 2026-12-30 · Even snow, and Auto Cast through point notices
+## 2026-12-30 · Even snow, steady grass, and Auto Cast through point notices
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
   even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
@@ -22,8 +26,8 @@ is put on the page by `.github/workflows/notes.yml`.
   Badi Elder's body. The groomers will know her after a later server update.
 - **Fixed: Auto Cast stopped while the "You have received a mastery point!" window was up.** That window and the training
   points' one no longer hold Auto Cast or Auto Target. Any other window still does.
-- **New in VR: Turn Direction**, on Options > Extended > System > VR (Early Alpha). *Right Is Right* is how it was: push the
-  stick right and you turn right in every camera. *As in the Game* turns the way the game does on a screen.
+- **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
+  went dark when you saw it from behind. Now a blade looks the same from every side.
 
 ## 2026-12-30 · Cancel Cast is out again for now
 

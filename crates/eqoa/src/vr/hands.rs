@@ -66,7 +66,7 @@ pub struct Hands {
     pub hand: [Hand; 2],
 }
 
-/// Motion Controllers (Extended > System > VR (Early Alpha)): the hand that points.
+/// Motion Controllers (Extended > System > VR Controls): the hand that points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Main {
     #[default]
