@@ -228,7 +228,8 @@ pub fn keep_stop(kind: &str, what: &str, more: &[(&'static str, String)], stack:
 /// log is written only when it is free, and never through the pipe.
 pub fn say_stop(kind: &str, what: &str, more: &[(&'static str, String)], stack: &str) {
     if let Ok(mut l) = LOG.try_lock() {
-        push_line(&mut l, &format!("[eqoa] {kind}: {what} ({})", more.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ")));
+        let facts = more.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
+        push_line(&mut l, &if facts.is_empty() { format!("[eqoa] {kind}: {what}") } else { format!("[eqoa] {kind}: {what} ({facts})") });
         for line in stack.lines() {
             push_line(&mut l, line);
         }
