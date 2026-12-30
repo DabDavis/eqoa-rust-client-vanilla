@@ -9,6 +9,8 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
   even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
+- **The regular Badi is golden again on the Live Server, and a Pet Groomer can dye her clothes.** She had been wearing the
+  Badi Elder's body. The groomers know her after the server's next update.
 
 ## 2026-12-30 · Cancel Cast is out again for now
 
