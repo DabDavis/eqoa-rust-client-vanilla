@@ -322,6 +322,15 @@ pub fn is_unload_panic(text: &str) -> bool {
     text.contains("platform_impl/web/event_loop/runner.rs") && text.contains("already borrowed")
 }
 
+/// Whether a panic's text is winit's at an X display that is gone: the system
+/// took the game's display away to close it (Exit Game in Steam on a handheld:
+/// five reports since 2026-11-24, Live petitions 8299 and 8417 among them), and
+/// winit asks the window's size of a connection that has ended. No crash of the
+/// client's: it is never kept.
+pub fn is_display_gone(text: &str) -> bool {
+    text.contains("platform_impl/linux/x11/") && text.contains("Connection(IoError(")
+}
+
 /// A report made of a page's kept line (`bugnote::last_crash`): all it says.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn from_last_crash(line: &str) -> String {
@@ -411,6 +420,19 @@ mod tests {
     fn an_older_pages_line_is_a_report() {
         let r = from_last_crash("2026-11-11T04:52:13Z, page 54bb79225fde: The client stopped: panicked at crates/eqoa/src/play.rs:1:2: boom");
         assert_eq!(r, "EQOA client crash report\nkept by: an older page (its one line)\npanic: 2026-11-11T04:52:13Z, page 54bb79225fde: The client stopped: panicked at crates/eqoa/src/play.rs:1:2: boom\n");
+    }
+
+    /// The display gone is known in the panic all five reports had. The
+    /// controls: another of winit's X calls refused, the same words from
+    /// elsewhere, and a panic of the game's own, are crashes.
+    #[test]
+    fn a_display_that_is_gone_is_no_crash() {
+        let at = "panicked at src/index.crates.io-1949cf8c6b5b557f/winit-0.30.13/src/platform_impl/linux/x11/window.rs:1248:14:\n";
+        let gone = "called `Result::unwrap()` on an `Err` value: Connection(IoError(Custom { kind: Other, error: UnknownError }))";
+        assert!(is_display_gone(&format!("{at}{gone}")));
+        assert!(!is_display_gone(&format!("{at}called `Result::unwrap()` on an `Err` value: X11Error(BadWindow)")));
+        assert!(!is_display_gone(&format!("panicked at crates/eqoa/src/viewer.rs:1:1:\n{gone}")));
+        assert!(!is_display_gone("panicked at crates/render/src/ui.rs:1516:35:\nindex out of bounds"));
     }
 
     /// winit's unload panic (petitions 1618, 1664, 5003, 5004) is known in a

@@ -106,6 +106,12 @@ pub fn start() {
             return;
         }
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        // the system closed the game by taking its display away: its end, no
+        // crash to keep (`crashfile::is_display_gone`)
+        if crate::crashfile::is_display_gone(&info.to_string()) {
+            last_lines(&["the window's display is gone: the system closed the game".into()]);
+            return;
+        }
         // after the graphics device was lost (an upload in the frame that
         // lost it): the game starts again in this one's place (`gpulost`)
         if crate::gpulost::lost() && crate::gpulost::settled() {
