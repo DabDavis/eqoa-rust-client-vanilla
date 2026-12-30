@@ -187,7 +187,7 @@ struct Puppet {
     lights: Option<crate::toys::Lights>,
     /// A server's race's look its body took (`raceopts`: a player's, by its
     /// name): another, or one gone, rebuilds it.
-    race_look: Option<std::rc::Rc<net::raceopts::Look>>,
+    race_look: Option<std::sync::Arc<net::raceopts::Look>>,
     /// The tint the server names for its body (`npctint`: an NPC's, by its
     /// name): another, or one gone, rebuilds it.
     tint: Option<crate::npctint::Tint>,
@@ -349,6 +349,15 @@ const MARK_SCALE: (f32, f32) = (0.7, 1.4);
 /// A quest mark's size at clip depth `w` (the distance from the camera).
 fn mark_size(w: f32) -> f32 {
     MARK_SIZE * (MARK_NEAR / w.max(1e-3)).clamp(MARK_SCALE.0, MARK_SCALE.1)
+}
+
+/// What play holds most of, taken out of it (`Play::heavy`).
+pub struct Heavy {
+    _bodies: Vec<Option<Puppet>>,
+    _own: Option<Puppet>,
+    _spells: Option<crate::spells::Spells>,
+    _hud: Option<(crate::ui::Vui, crate::ui::UiAssets, crate::hud::Hud)>,
+    _map: crate::map::Heavy,
 }
 
 /// Out of the world, nothing the server turned off stays off
@@ -1894,7 +1903,7 @@ fn dressed_as_player(e: &net::entity::Entity, mercs: Option<&net::session::Mercs
 /// the creature is dressed as a player's character (`dressed_as_player`: a
 /// player's, or a server's merc, whose look the server sends by its name too:
 /// a Wisp merc's wisp, Heirloom petition 3567).
-fn race_look_of(e: &net::entity::Entity, dressed: bool) -> Option<std::rc::Rc<net::raceopts::Look>> {
+fn race_look_of(e: &net::entity::Entity, dressed: bool) -> Option<std::sync::Arc<net::raceopts::Look>> {
     e.creature.as_ref().filter(|_| dressed).and_then(|c| crate::raceopts::look_of(&c.name))
 }
 
@@ -4661,7 +4670,7 @@ mod held {
         let r = lib.lookup(HUMAN as i32).unwrap();
         let cs = load_csprite(&lib, r, &mut AnimScene::default(), &mut AnimCache::new(), &mut Rand(1)).unwrap();
         let look = net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] };
-        crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), std::rc::Rc::new(look))]));
+        crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), std::sync::Arc::new(look))]));
         let named = |name: &str| net::entity::Creature { name: name.into(), ..Default::default() };
         let (node, m) = wisp_of(&lib, &cs, &named("Glim"), HUMAN, true).expect("a Wisp's wisp");
         assert_eq!(node, crate::wisp::node(&cs));
@@ -4705,7 +4714,7 @@ mod held {
         for f in crate::dressview::FILES {
             lib.add(*f, esf::Container::open(iso.read(f).unwrap()).unwrap());
         }
-        let wisp_look = || std::rc::Rc::new(net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] });
+        let wisp_look = || std::sync::Arc::new(net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] });
         crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), wisp_look()), ("Wil".to_string(), wisp_look())]));
         let entity = |id: u32, name: &str, hand: u32| net::entity::Entity {
             id,
@@ -15796,7 +15805,19 @@ impl Play {
     pub fn let_go_sounds(&mut self, s: &mut crate::sound::Sound) {
         for p in &mut self.puppets {
             let_go(s, p);
-            *p = None;
+        }
+    }
+
+    /// What it holds most of, taken out as the session ends: the creatures'
+    /// bodies and the player's own, the spells' effects, the HUD's art and the
+    /// map's, to be let go off the window's thread (`letgo`).
+    pub fn heavy(&mut self) -> Heavy {
+        Heavy {
+            _bodies: std::mem::take(&mut self.puppets),
+            _own: self.self_puppet.take(),
+            _spells: self.spells.take(),
+            _hud: self.hud.take(),
+            _map: self.map.heavy(),
         }
     }
 

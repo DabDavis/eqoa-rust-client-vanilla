@@ -275,6 +275,13 @@ struct World {
     view: Option<View>,
 }
 
+/// What a map holds most of, taken out of it (`Map::heavy`).
+pub struct Heavy {
+    _layers: Option<Layers>,
+    _worlds: [Option<build::Heavy>; 2],
+    _shown: Option<esf::Library>,
+}
+
 /// A world shown that is not the player's (`places`): its index, its file,
 /// the map's own library holding that file (opened deferred, as the game
 /// opens a world: none until its read is in), the read under way, and the
@@ -437,6 +444,17 @@ pub const KEY_LEVEL: i32 = 0x7E31_0004;
 pub const LEVEL_MAX: u8 = 75;
 
 impl Map {
+    /// Its pictures on the card, the renderers its worlds are drawn by and the
+    /// library of a world shown, the map done with: to be let go off the
+    /// window's thread (`letgo`).
+    pub fn heavy(&mut self) -> Heavy {
+        Heavy {
+            _layers: self.layers.take(),
+            _worlds: [&mut self.world, &mut self.home].map(|w| w.as_mut().map(|w| w.builder.heavy())),
+            _shown: self.shown.as_mut().and_then(|s| s.lib.take()),
+        }
+    }
+
     /// Opens the map on the player's area (the view it was last left at, or
     /// the opening one, centred on the player). The mouse points at nothing
     /// until it moves over the map, and no waypoint is this time's yet

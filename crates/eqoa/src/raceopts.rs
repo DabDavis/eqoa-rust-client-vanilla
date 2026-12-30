@@ -29,9 +29,10 @@ use net::raceopts::{Kind, Look, Options, Part, Row};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 thread_local! {
-    static LOOKS: RefCell<HashMap<String, Rc<Look>>> = RefCell::default();
+    static LOOKS: RefCell<HashMap<String, Arc<Look>>> = RefCell::default();
     static OPTIONS: RefCell<Option<Rc<Options>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
 }
@@ -50,13 +51,13 @@ fn bump() {
 /// the last one standing. One that does not read leaves the one before.
 pub fn take_looks(data: &[u8]) {
     match net::raceopts::read_looks(data) {
-        Some(list) => set_looks(list.into_iter().map(|(n, l)| (n, Rc::new(l))).collect()),
+        Some(list) => set_looks(list.into_iter().map(|(n, l)| (n, Arc::new(l))).collect()),
         None => eprintln!("race looks: a list of {} bytes not read: the last kept", data.len()),
     }
 }
 
 /// `looks` the list.
-pub fn set_looks(looks: HashMap<String, Rc<Look>>) {
+pub fn set_looks(looks: HashMap<String, Arc<Look>>) {
     let changed = LOOKS.with_borrow(|l| *l != looks);
     if changed {
         LOOKS.with_borrow_mut(|l| *l = looks);
@@ -65,7 +66,7 @@ pub fn set_looks(looks: HashMap<String, Rc<Look>>) {
 }
 
 /// The look the character of this name chose, if it chose one.
-pub fn look_of(name: &str) -> Option<Rc<Look>> {
+pub fn look_of(name: &str) -> Option<Arc<Look>> {
     LOOKS.with_borrow(|l| l.get(name).cloned())
 }
 
@@ -74,7 +75,7 @@ pub fn look_of(name: &str) -> Option<Rc<Look>> {
 pub fn set_look_of(name: &str, look: Option<Look>) {
     let changed = LOOKS.with_borrow_mut(|l| match look {
         Some(look) if l.get(name).map(|o| **o != look).unwrap_or(true) => {
-            l.insert(name.to_string(), Rc::new(look));
+            l.insert(name.to_string(), Arc::new(look));
             true
         }
         None => l.remove(name).is_some(),

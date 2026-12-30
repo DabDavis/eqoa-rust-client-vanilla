@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Logging out no longer freezes the game, and cleaner puddles
+
+- **Fixed: on a computer short of memory, the game could stand still for a minute or more when you logged out or lost
+  the connection.** On Windows it then closed and started again. The game now clears the world away in the background,
+  so the server list comes up at once. Closing the window makes it disappear at once, too.
+- On Windows, the game starts itself again only when it is truly stuck, not when it is just slow for a while.
+- **Fixed, with Advanced Weather: what you see mirrored in a puddle had jagged edges**, worst in far puddles under a tree
+  or a wall.
+
 ## 2026-12-30 · Graphics: Original
 
 - **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >

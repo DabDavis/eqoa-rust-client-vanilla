@@ -130,6 +130,7 @@ mod language;
 mod late;
 // text a system's input method puts together, and letters drawn as they are met
 mod ime;
+mod letgo;
 mod letters;
 mod langpack;
 mod livewords;

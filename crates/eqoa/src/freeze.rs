@@ -19,8 +19,8 @@
 //! says how long it stood: the stall's line says the rest.
 //!
 //! [`GONE`] looks in, on Windows, a game that stands for good
-//! ([`Stands::for_good`]: its thread in the graphics driver, or waiting in the
-//! same calls all the while, at the same thing) is started again in its place
+//! ([`Stands::for_good`]: its thread in the graphics driver at every look, or
+//! waiting in the same calls all the while, at the same thing) is started again in its place
 //! (`gpulost::relaunch`), this thread ending the program: a graphics driver
 //! that stops answers no call, the one that makes the graphics again after a
 //! loss among them, and both windows a player had open stood dead until they
@@ -412,8 +412,8 @@ struct Stands {
     /// its calls, a line each
     stack: String,
     calls: Vec<stackof::Call>,
-    /// it will not come back: it stands in the graphics driver, or waits in
-    /// the calls it was in at the report before
+    /// it will not come back: it stands in the graphics driver, at both looks
+    /// and at the report before, or waits in the calls it was in then
     for_good: bool,
 }
 
@@ -458,7 +458,12 @@ fn stands(first: stackof::Seen, now: stackof::Seen, before: Option<&[stackof::Ca
     if !now.calls.is_empty() {
         let same = first.calls == now.calls;
         let runs = matches!((first.cpu, now.cpu), (Some(a), Some(b)) if b.saturating_sub(a) * 2 >= BETWEEN);
-        for_good = now.calls.iter().any(|c| c.sure && graphics(&c.module)) || (same && !runs && before == Some(&now.calls[..]));
+        // one that was elsewhere at any of them is working through something: a
+        // world being freed was in the driver at the last look alone, and was
+        // ended for it (Live petition 8415)
+        let driver = |calls: &[stackof::Call]| calls.iter().any(|c| c.sure && graphics(&c.module));
+        let all_along = driver(&first.calls) && driver(&now.calls) && before.is_none_or(|b| b.is_empty() || driver(b));
+        for_good = all_along || (same && !runs && before == Some(&now.calls[..]));
         line += if same { ", in the same calls both times" } else { ", in other calls the second time" };
         if let Some(b) = before.filter(|b| !b.is_empty()) {
             line += if b == now.calls { ", the first report's too" } else { ", not the first report's" };
@@ -753,12 +758,19 @@ mod tests {
         let again = stands(seen(950, &[1, 2]), seen(950, &[1, 2]), Some(&s.calls));
         assert_eq!(again.line, "waits, 0 ms on the processor in 500, in the same calls both times, the first report's too");
         // for good: waiting in the calls of the report before, or anywhere in
-        // the graphics driver; not at the first report, nor moving on, nor with
-        // the driver's name only left on the stack
+        // the graphics driver at every look; not at the first report, nor moving
+        // on, nor with the driver's name only left on the stack
         assert_eq!((s.for_good, r.for_good, again.for_good), (false, false, true));
         let driver = |sure| stackof::Seen { calls: vec![call(3), stackof::Call { module: "nvoglv64.dll".into(), sure, ..call(4) }], ..seen(0, &[]) };
         let busy = |sure| stands(driver(sure), stackof::Seen { cpu: Some(BETWEEN), ..driver(sure) }, None);
         assert_eq!((busy(true).for_good, busy(false).for_good), (true, false));
+        // nor in the driver at one look and elsewhere at another, the report
+        // before's among them (a report that could not look says nothing)
+        let moved = |first, now, before: Option<&[stackof::Call]>| stands(first, stackof::Seen { cpu: Some(BETWEEN), ..now }, before).for_good;
+        let (there, else_where) = (driver(true).calls, seen(0, &[1, 2]).calls);
+        assert!(!moved(seen(0, &[1, 2]), driver(true), None) && !moved(driver(true), seen(0, &[1, 2]), None));
+        assert!(!moved(driver(true), driver(true), Some(&else_where)));
+        assert!(moved(driver(true), driver(true), Some(&there)) && moved(driver(true), driver(true), Some(&[])));
         assert!(["NVOGLV64.DLL", "amdvlk64.dll", "igvk64.dll", "vulkan-1.dll", "D3D12Core.dll", "dxgi.dll"].iter().all(|m| graphics(m)));
         assert!(["ntdll.dll", "win32u.dll", "self", "igoproxy64.dll"].iter().all(|m| !graphics(m)));
         // of what is left on the stack, not sure to be under way, the first

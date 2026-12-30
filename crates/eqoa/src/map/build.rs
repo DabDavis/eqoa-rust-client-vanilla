@@ -211,7 +211,25 @@ pub struct Builder {
     peek: Option<usize>,
 }
 
+/// What a builder holds most of, taken out of it (`Builder::heavy`).
+pub struct Heavy {
+    _renderer: Option<Renderer>,
+    _shot: Option<TileShot>,
+    _making: Option<Box<Making>>,
+    _out: [Vec<(usize, Vec<u8>)>; 2],
+}
+
 impl Builder {
+    /// Its renderer, the zone it is at and the pictures it made, the builder
+    /// done with: to be let go off the window's thread (`letgo`).
+    pub fn heavy(&mut self) -> Heavy {
+        let making = match std::mem::replace(&mut self.job, Job::Idle) {
+            Job::Make(m) => Some(m),
+            _ => None,
+        };
+        Heavy { _renderer: self.renderer.take(), _shot: self.shot.take(), _making: making, _out: [std::mem::take(&mut self.cells_out), std::mem::take(&mut self.tiles_out)] }
+    }
+
     /// The builder for the world in file `world` of the library, its zones'
     /// bounds `bounds`, keeping its pictures in `store` (none: nothing kept,
     /// every zone drawn) and reading zones through `source`.

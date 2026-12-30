@@ -3824,18 +3824,23 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
     {
         let ran = event_loop.run_app(&mut app);
         if ran.is_ok() {
+            // the window out of sight first: what follows takes its time, the
+            // world's end with it where the computer has put it out on its disk
+            // (`letgo`), and a window left up says that it does not respond
+            if let Some(g) = app.gfx.as_ref() {
+                g.window.set_visible(false);
+            }
             // the dumps the writer still holds (`texpack`), written
             crate::texpack::flush();
-            // a driver still compiling for the world (`render::ahead`) waited
-            // for, the window out of sight meanwhile
+            // a driver still compiling for the world (`render::ahead`) waited for
             if render::ahead::at_work() {
-                if let Some(g) = app.gfx.as_ref() {
-                    g.window.set_visible(false);
-                }
                 render::ahead::finish();
             }
             // and the pipelines made since the cache was last written
             render::pipecache::flush();
+            // a world just let go: its thread is not left inside the graphics
+            // driver
+            crate::letgo::wait(std::time::Duration::from_secs(3));
         }
         app.let_go_at_exit();
         ran?;
@@ -6260,13 +6265,13 @@ impl App {
             wx.silence(self.sound.as_mut());
         }
         self.touch.cancel_edit();
+        // the world and all it drew go off this thread (`letgo`): freed here,
+        // the window stood still for over a minute where the computer had put
+        // them out on its disk (Live petition 8415)
+        let play = self.play.as_mut().map(crate::play::Play::heavy);
         self.play = None;
-        self.walker = None;
-        self.streamer = None;
-        self.particles = None;
-        self.held_fx = None;
-        self.fx = None;
-        self.flora = None;
+        let zones = self.streamer.take().map(stream::Streamer::into_zones);
+        let world = (self.walker.take(), self.particles.take(), self.held_fx.take(), self.fx.take(), self.flora.take());
         self.batches.clear();
         self.sky_batches.clear();
         self.entering = None;
@@ -6280,20 +6285,22 @@ impl App {
             s.release_sounds(&self.walker_sounds);
         }
         self.walker_sounds.clear();
+        let mut drawn = None;
         if let Some(g) = &mut self.gfx {
-            g.models.clear();
-            g.renderer.ui = None;
+            drawn = Some((std::mem::take(&mut g.models), std::mem::take(&mut g.renderer.strips), g.renderer.ui.take()));
             if let Some(t) = g.renderer.text.as_mut() {
                 t.labels.clear();
                 t.plates.clear();
                 t.standing.clear();
             }
-            g.renderer.strips.clear();
             g.renderer.set_decor(Default::default());
             g.renderer.set_overlay(&g.device, &g.queue, glam::Mat4::IDENTITY, &[], &|_| None);
             g.window.request_redraw();
         }
-        self.lib = Library::new();
+        let lib = std::mem::replace(&mut self.lib, Library::new());
+        // the graphics driver's first: done with, even at a slow disk, within
+        // the wait at the program's end (`letgo::wait`)
+        crate::letgo::let_go((drawn, play, zones, world, lib));
         // the pregame's own art, applied at the next frame (`poll_era`)
         self.art_drawn = self.lib.view();
         self.source = Source::Models { list: Vec::new(), index: 0, tint: None };

@@ -529,12 +529,24 @@ pub struct Gpu<'a> {
     pub queue: &'a wgpu::Queue,
 }
 
+/// The zones a streamer had in and the grass on them (`Streamer::into_zones`).
+pub struct Zones {
+    _in: BTreeMap<usize, Loaded>,
+    _ground: crate::ground::Ground,
+}
+
 impl Streamer {
     /// A streamer for the world in file `file`, reading its zones through
     /// `source` (`None`: read whole); `pending` are zones already asked of
     /// it (what [`fill`] left in flight).
     pub fn new(file: usize, source: Option<Box<dyn ZoneSource>>, pending: Vec<usize>) -> Self {
         Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect() }
+    }
+
+    /// Its zones, the world gone, to be let go off the window's thread
+    /// (`letgo`).
+    pub fn into_zones(self) -> Zones {
+        Zones { _in: self.zones, _ground: self.ground }
     }
 
     /// The world's file in the library.
