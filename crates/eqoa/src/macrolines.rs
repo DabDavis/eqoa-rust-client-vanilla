@@ -53,11 +53,11 @@ pub const MOST: usize = 127;
 pub const ROOM: usize = MOST - (LINES - 1) - 9;
 /// The words the server takes a tell to as a command (a console's way to
 /// type one: "/t merc attack", "/t target Bob"), not as someone's name.
-const TELL_COMMANDS: [&str; 46] = [
+const TELL_COMMANDS: [&str; 45] = [
     "raid", "raidaoe", "raidinvite", "raidleave", "raidkick", "raidleader", "raidhelper", "raidassist", "raidloot", "raidgroup", "raidswap",
     "rsay", "grouploot", "groupnbg", "readycheck", "ready", "notready", "invite", "target", "tar", "help", "need", "greed", "pass", "assign",
     "abandon", "merc", "pet", "familiar", "dungeon", "addinstance", "removeinstance", "home", "bank", "stuck", "pvp", "ctf", "siege", "duel",
-    "record", "relive", "marks", "surname", "grpsummon", "mastery", "cancel",
+    "record", "relive", "marks", "surname", "grpsummon", "mastery",
 ];
 
 /// The most `/cast` lines (and pet commands) a macro has.
@@ -74,12 +74,11 @@ pub const QUIET: i64 = 1000;
 pub const QUIET_TARGET: i64 = 3000;
 
 /// The commands a macro may hold besides `/cast` and `/wait`.
-const ALLOWED: [&str; 27] = [
+const ALLOWED: [&str; 26] = [
     "/target", "/tar", "/assist", "/raidassist", "/follow", // who
     "/say", "/g", "/gu", "/s", "/l", "/t", "/tell", "/r", "/reply", "/rsay", // chat
     "/invite", "/raid", "/raidaoe", "/raidinvite", "/readycheck", "/ready", "/notready", // the group
     "/roll", "/random", "/time", "/inspect",
-    "/cancel", // Cancel Cast: it ends a cast and begins none
 ];
 
 /// What one line does.
@@ -569,10 +568,10 @@ mod tests {
     /// commands do not, and the line is named.
     #[test]
     fn only_the_allowed_commands() {
-        for ok in ["/assist", "/assist Bob", "/target a rat", "/tar Bob", "/follow", "/g Pulling!", "/T Bob hi", "Hello %4", "|0", "/cancel"] {
+        for ok in ["/assist", "/assist Bob", "/target a rat", "/tar Bob", "/follow", "/g Pulling!", "/T Bob hi", "Hello %4", "|0"] {
             assert!(read(ok).is_ok(), "{ok}");
         }
-        for bad in ["/autocast on", "/ac on", "/at on", "/autotarget", "/macrogem", "/macro stop", "/goto 1", "/create x", "/hud", "/target", "/wait", "/wait 0", "/wait 31", "/wait nan", "/cast", "|99", "/t cancel"] {
+        for bad in ["/autocast on", "/ac on", "/at on", "/autotarget", "/macrogem", "/macro stop", "/goto 1", "/create x", "/hud", "/target", "/wait", "/wait 0", "/wait 31", "/wait nan", "/cast", "|99"] {
             assert!(read(bad).is_err(), "{bad}");
         }
         assert_eq!(read_all(&w("hi\n/autocast on")), Err("Line 2: /autocast can't be used in a macro".into()));

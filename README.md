@@ -707,14 +707,6 @@ or a browser (each described where it lives below):
   and the six resists as Character > Summary's Details shows them (CLIENT's `CurStat`). OFF and DEF MOD
   are not in the channel, so it does not show them. A server that turns the stat caps off
   (`settings::qol::STAT_CAPS`) turns it off too.
-- **Cancel Cast** (Heirloom petition 4188; `Play::cancel_cast`, `Play::cast_over`): Y, a Controls row
-  and a tile of the Action Menu, asks a server that offers it (go-eqoa-server's `world.cancel_cast`,
-  0x7E78) to call off the cast the player is at; `/cancel` goes as typed, and a line macro may hold it.
-  The server says whose cast is over, the player's or that of anyone in view: its effect, particles and
-  sounds end (`Spells::cast_off`), and the caster lets go of its pose over a blend's 250 ms
-  (`CSprite::end_action`; the game has none: a looping pose gives way only to an action as strong). The
-  player's own ends the cast window, so it runs again, and holds Auto Cast three seconds. A key a player
-  had put something on before stays that thing's (`Binds::from_text`).
 - **Focus Target** (Heirloom petition 3038; `focus.rs`): Set Focus (`[`, a Controls row, or `/focus`)
   keeps the target as a second creature, the focus; again on the same target, or with no target, lets it
   go (`/focus clear` too). Target Focus (`]`, `/focus target`) targets it with the game's 0x0010, as the

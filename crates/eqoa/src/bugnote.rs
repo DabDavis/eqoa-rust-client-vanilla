@@ -286,8 +286,8 @@ mod tests {
     fn the_controls_line_says_what_was_moved() {
         let mut b = crate::binds::Binds::default();
         assert_eq!(controls_line(&b), None, "the control");
-        b.bind_key_profile(crate::binds::row_named("autorun").unwrap(), "b", true);
-        assert_eq!(controls_line(&b).unwrap(), "controls moved: autorun on b in the PC interface");
+        b.bind_key_profile(crate::binds::row_named("autorun").unwrap(), "y", true);
+        assert_eq!(controls_line(&b).unwrap(), "controls moved: autorun on y in the PC interface");
         b = crate::binds::Binds::default();
         b.bind_row_button(crate::binds::row_named("hide_ui").unwrap(), 9);
         let line = controls_line(&b).unwrap();

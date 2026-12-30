@@ -462,39 +462,6 @@ impl<M: Model> CSprite<M> {
         self.cur[0].play != -1 && self.h.is_playback_stopped(self.cur[0].play)
     }
 
-    /// The client's own (a cast called off, `SpellSystem::call_off`): action
-    /// `i` ended where it is, if it is still the one the body is at. The game
-    /// has no such call: a looping action (the pose of a long cast) gives way
-    /// only to one as strong, and standing or walking never is. The layers
-    /// that show it go to standing as from an action played to its end, over
-    /// the blend's 250 ms; the legs of one who walks go on walking.
-    pub fn end_action(&mut self, i: i32, sc: &AnimScene<M>, rand: &mut Rand) {
-        if self.action != i {
-            return;
-        }
-        let shown = self.cur[0].anim;
-        for layer in 0..if self.skel_type == 1 { 2 } else { 1 } {
-            let play = self.cur[layer].play;
-            if self.cur[layer].anim != shown || play == -1 {
-                continue;
-            }
-            // still blending in: frozen as it stands, as a stronger action's
-            // `SetAnimation` freezes it
-            if self.prev[layer].play != -1 {
-                if !self.h.is_blend_complete(play, sc) {
-                    self.h.freeze_playback(play, sc);
-                }
-                self.h.erase_play(self.prev[layer].play);
-                self.prev[layer].play = -1;
-            }
-            self.h.stop_playback(play, sc);
-            self.cur[layer].sync = 1;
-            self.set_animation(0, layer, sc, rand);
-        }
-        self.action = self.action_seq;
-        self.action_seq += 1;
-    }
-
     fn prio(&self, id: i32, layer: usize) -> i32 {
         self.entries[id as usize].priority[layer]
     }

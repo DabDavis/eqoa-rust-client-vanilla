@@ -1482,16 +1482,6 @@ pub const OP_DIALOG_ROOM: u16 = 0x7E71;
 /// (`eqoa::dialog::PAGE`), told a server that offers more ([`OP_DIALOG_ROOM`]).
 pub const DIALOG_ROOM: u32 = 12;
 
-/// go-eqoa-server's own: Cancel Cast (its `world.cancel_cast`; the register is
-/// its `internal/protocol/opcodes.go`). Both ways, a u8 first. 0 is the
-/// server's offer, at each world entry and after a restart that kept its
-/// players in, a u8 with it the layout (1), and this client's answer at once,
-/// nothing with it. 1 is the client's ask that the cast its player is at be
-/// called off ([`Session::cancel_cast`]), nothing with it, and the server's
-/// word that a caster in view called one off, a u32 its id
-/// ([`Event::CastOver`]). CLIENT has no case for it: a PS2 ignores the offer.
-pub const OP_CANCEL_CAST: u16 = 0x7E78;
-
 /// go-eqoa-server's own: item links in chat (a GM's petition 1463,
 /// `crate::itemlink`). Both ways: the server's offer at every world entry (a
 /// u8, the layout, `itemlink::LAYOUT`), and the client's answer (a u8, 1 to be
@@ -1775,9 +1765,6 @@ pub enum Event {
     /// 0x007B (`Msg007B`): the answer to an assist (0x00CB, 0x007B), the
     /// id to target, -1 for none.
     Assist(u32),
-    /// The caster of this id called off the cast it last began
-    /// ([`OP_CANCEL_CAST`]).
-    CastOver(u32),
     /// 0x003B: an item into the inventory (`AddInvItem`).
     InvAdd(Box<crate::dump::NetItem>),
     /// 0x003C (`Msg003C`): `n` taken from slot `slot`; `sound` with a merchant.
@@ -2271,9 +2258,6 @@ pub struct Session {
     /// Whether the server offered Inspect ([`OP_INSPECT_OFFER`]) on this
     /// connection.
     pub inspect_offer: bool,
-    /// Whether the server offered Cancel Cast ([`OP_CANCEL_CAST`]) on this
-    /// connection.
-    pub cancel_cast_offer: bool,
     /// Whether the server offered to take the profanity filter's setting
     /// ([`OP_PROFANITY_CHOICE`]) on this connection, and what it was last told
     /// (none since the offer).
@@ -2541,7 +2525,6 @@ impl Session {
             item_links_offer: false,
             item_links_asked: None,
             inspect_offer: false,
-            cancel_cast_offer: false,
             profanity_offer: false,
             profanity_asked: None,
             con_level_offer: false,
@@ -3295,16 +3278,6 @@ impl Session {
         true
     }
 
-    /// Cancel Cast: the cast the player is at asked to be called off, only
-    /// where the server offered it ([`OP_CANCEL_CAST`]); false, and nothing
-    /// sent, elsewhere. Whether there is one to call off is the server's to say.
-    pub fn cancel_cast(&mut self) -> bool {
-        if self.cancel_cast_offer {
-            self.send_op_byte(OP_CANCEL_CAST, 1);
-        }
-        self.cancel_cast_offer
-    }
-
     /// Links are in force on this connection: the server offered them and was
     /// told this client takes them. Only then does a typed line carry links
     /// ([`say_linked`](Self::say_linked)) or a link open.
@@ -3729,7 +3702,6 @@ impl Session {
                 self.item_links_offer = false;
                 self.item_links_asked = None;
                 self.inspect_offer = false;
-                self.cancel_cast_offer = false;
                 self.profanity_offer = false;
                 self.profanity_asked = None;
                 self.con_level_offer = false;
@@ -4230,24 +4202,6 @@ impl Session {
                     self.send_op_int(OP_DIALOG_ROOM, DIALOG_ROOM);
                 }
             }
-            // Cancel Cast offered (again at every world entry): answered at
-            // once; or a caster in view called its cast off
-            OP_CANCEL_CAST => match r.u8() {
-                0 => {
-                    let layout = r.u8();
-                    if !r.error && layout == 1 {
-                        self.cancel_cast_offer = true;
-                        self.send_op_byte(OP_CANCEL_CAST, 0);
-                    }
-                }
-                1 => {
-                    let id = r.u32();
-                    if !r.error {
-                        ev.push(Event::CastOver(id));
-                    }
-                }
-                _ => {}
-            },
             // item links offered (again at every world entry), in the layout
             // this client reads: told afresh whether it takes them
             // (`agree_item_links`); another layout is left alone
@@ -5427,32 +5381,6 @@ mod tests {
         let sent = s.record.as_ref().unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].1, vec![0x71, 0x7E, DIALOG_ROOM as u8, 0, 0, 0]);
-    }
-
-    /// Cancel Cast (go-eqoa-server's 0x7E78, its TestCancelCastOfferAndKey's
-    /// bytes): the offer answered at once, a u8 0, and only then the key's ask
-    /// sent, a u8 1; a caster's cast called off is its event. The controls: no
-    /// offer, one cut short or in another layout sends nothing, and a new
-    /// connection forgets it.
-    #[test]
-    fn cancel_cast_is_asked_only_of_a_server_that_offered_it() {
-        let mut s = session();
-        s.record = Some(Vec::new());
-        for no in [&[][..], &[0], &[0, 2], &[2]] {
-            let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, [&[0x78, 0x7E], no].concat());
-            assert!(ev.is_empty() && !s.cancel_cast(), "{no:?} is no offer: {ev:?}");
-        }
-        assert_eq!(s.record.as_ref().unwrap().len(), 0, "no offer: nothing sent");
-        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x78, 0x7E, 0, 1]);
-        assert!(ev.is_empty(), "the offer is the session's: {ev:?}");
-        assert!(s.cancel_cast());
-        assert_eq!(s.record.as_ref().unwrap()[..], [(drdp::TYPE_GUARANTEED, vec![0x78, 0x7E, 0]), (drdp::TYPE_GUARANTEED, vec![0x78, 0x7E, 1])]);
-        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x78, 0x7E, 1, 5, 2, 0, 0]);
-        assert!(matches!(&ev[..], [Event::CastOver(0x205)]), "{ev:?}");
-        let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x78, 0x7E, 1, 5, 2]);
-        assert!(ev.is_empty(), "cut short: {ev:?}");
-        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
-        assert!(!s.cancel_cast(), "a new connection: not until it is offered again");
     }
 
     /// A creature's details (go-eqoa-server's `world.mob_details`): asked only

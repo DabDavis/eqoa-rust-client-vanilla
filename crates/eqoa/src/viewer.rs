@@ -7233,12 +7233,6 @@ impl App {
                     p.assist_target();
                     return;
                 }
-                // Y: Cancel Cast (the client's own, `Play::cancel_cast`; free
-                // in the game's keyboard table), in play and the manual camera
-                (None, Key::Character(c)) if (p.mode == 0 || p.mode == 38) && c.eq_ignore_ascii_case("y") && !event.repeat => {
-                    p.cancel_cast();
-                    return;
-                }
                 // [ and ]: Set Focus and Target Focus (the client's own,
                 // `focus`, Heirloom petition 3038; free in the game's
                 // keyboard table), in play and the manual camera

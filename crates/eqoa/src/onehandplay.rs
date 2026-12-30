@@ -486,8 +486,7 @@ impl Play {
                 hold("Camera Down", "k"),
                 hold("Camera Left", "j"),
                 hold("Camera Right", "l"),
-                // (here for its room: the other two are full)
-                key("Cancel Cast", "y").filter(|_| self.session.cancel_cast_offer),
+                None,
                 hold("Tilt Up", "pageup"),
                 hold("Tilt Down", "pagedown"),
                 hold("Step Back", "s"),

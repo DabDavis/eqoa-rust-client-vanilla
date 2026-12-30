@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Cancel Cast is out again for now
+
+- **Cancel Cast has been taken out**: the Y key, its place in the Action Menu and `/cancel` do nothing now. We had
+  reports of trouble with cancelling on Android and want to find the cause first. If a cast of yours is still cut off
+  after this update, please tell us with F3 what you were pressing at the time.
+
 ## 2026-12-30 · Crash reports for graphics driver crashes, and steadier movement in VR
 
 - **On Windows, the game now keeps a crash report when the graphics driver crashes** or the computer runs out of memory.

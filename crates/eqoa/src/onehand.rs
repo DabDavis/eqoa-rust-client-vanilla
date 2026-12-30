@@ -848,7 +848,7 @@ mod tests {
         let mut b = preset(Layout::NumberPad);
         b.bind_key(row_named("smart_button").unwrap(), "num1");
         b.macros[0].frequency = 7;
-        b.macros[0].triggers = vec![vec![Input::Key("b".into())], vec![Input::Key("num0".into())]];
+        b.macros[0].triggers = vec![vec![Input::Key("y".into())], vec![Input::Key("num0".into())]];
         let d = defaults(Layout::NumberPad, &b);
         assert_eq!(d.key(row_named("smart_button").unwrap()), Some("num0"));
         assert_eq!((d.macros[0].frequency, d.macros[0].triggers.len()), (7, 1));

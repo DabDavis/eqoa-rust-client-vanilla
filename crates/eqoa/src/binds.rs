@@ -240,7 +240,6 @@ pub const ROWS: &[Row] = &[
     row("target_5", "Target: group 5", &["5"], Pad::None, ""),
     row("target_pet", "Target: {418}", &["6"], Pad::None, ""),
     row("target_target", "Assist Target", &["f"], Pad::None, "The game's Assist Target: whom the target is targeting, as the server answers."),
-    row("cancel_cast", "Cancel Cast", &["y"], Pad::None, "Stops the spell you are casting, on a server that has it (its own, not the game's); /cancel does the same. What the cast cost stays spent. No controller button until you give it one."),
     row("focus_set", "Set Focus", &["["], Pad::None, "Makes your target your focus target, shown in its own window above the target box (its name in its con colour, its health, how far it is). Again on the same target, or with no target, lets the focus go; it goes by itself when the creature dies or leaves. /focus does the same. No controller button until you give it one."),
     row("focus_target", "Target Focus", &["]"], Pad::None, "Targets your focus target. /focus target does the same. No controller button until you give it one."),
     row("orbit_left", "Orbit left", &["home"], Pad::None, "The orbiting camera's. On the map: |x."),
@@ -1354,7 +1353,7 @@ impl Binds {
                     // a file from before these rows gives a key of theirs to
                     // another row: as then, nothing is given back for it
                     // (a macro's trigger may be on that row's old key)
-                    let new = ["vr_recentre", "vr_lock", "vr_talk", "cancel_cast"].map(|n| row_named(n).filter(|&o| !b.moved(o)));
+                    let new = ["vr_recentre", "vr_lock", "vr_talk"].map(|n| row_named(n).filter(|&o| !b.moved(o)));
                     if let Moved::Swapped(o) = b.bind_key(r, v)
                         && new.contains(&Some(o))
                     {
@@ -2285,28 +2284,12 @@ mod tests {
         let mut b = Binds::default();
         assert_eq!((b.key(set), b.key(tgt), b.alias("[")), (Some("["), Some("]"), Alias::Same));
         assert_eq!((b.row_button(set), b.row_button(tgt)), (None, None), "no button by default");
-        b.bind_key(set, "b");
+        b.bind_key(set, "y");
         let back = Binds::from_text(&b.to_text());
-        assert_eq!((back.alias("b"), back.alias("["), back.alias("]")), (Alias::To("["), Alias::Nothing, Alias::Same), "kept: {}", b.to_text());
+        assert_eq!((back.alias("y"), back.alias("["), back.alias("]")), (Alias::To("["), Alias::Nothing, Alias::Same), "kept: {}", b.to_text());
         b.bind_row_button(tgt, bit::L3.trailing_zeros() as u8);
         let back = Binds::from_text(&b.to_text());
         assert_eq!(back.row_of_button(bit::L3.trailing_zeros() as u8), Some(tgt));
-    }
-
-    /// Cancel Cast took Y, a key no row had: a player who had put a spell, a
-    /// row or a button macro there keeps it, and Cancel Cast has no key until
-    /// it is given one. The control: with Y left alone it is Cancel Cast's.
-    #[test]
-    fn y_stays_whose_it_was_before_cancel_cast() {
-        let (row, jump, slot) = (row_named("cancel_cast").unwrap(), row_named("jump").unwrap(), row_named("bar2_slot1").unwrap());
-        assert_eq!((Binds::default().key(row), Binds::default().alias("y")), (Some("y"), Alias::Same), "the control");
-        let b = Binds::from_text("key.jump=y\n");
-        assert_eq!((b.key(jump), b.key(row), b.alias("y")), (Some("y"), Some(""), Alias::To("space")), "a row's");
-        let b = Binds::from_text("macro.1.trigger=key:y\n");
-        assert_eq!((b.key(row), b.alias("y")), (Some(""), Alias::Macro), "a macro's");
-        let b = Binds::from_text("pc_key.bar2_slot1=y\n");
-        assert_eq!(b.profile_row_on("y", true), Some(slot), "a spell's, on the PC interface");
-        assert_eq!(b.profile_row_on("y", false), Some(row), "and Cancel Cast's on the game's own bars");
     }
 
     /// A file kept before the VR recentre row had `.`: a row moved there and
@@ -2323,7 +2306,7 @@ mod tests {
         assert!(matches!(b.bind_key(set, "."), Moved::Swapped(o) if o == vr));
         assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("[")), "the control");
         assert_eq!(Binds::from_text(&b.to_text()), b, "the control");
-        for (id, key) in [("vr_lock", ","), ("vr_talk", ";"), ("cancel_cast", "y")] {
+        for (id, key) in [("vr_lock", ","), ("vr_talk", ";")] {
             let row = row_named(id).unwrap();
             let b = Binds::from_text(&format!("key.focus_set={key}\nmacro.1.trigger=key:[\n"));
             assert_eq!((b.key(set), b.key(row), b.alias("[")), (Some(key), Some(""), Alias::Macro), "{id}");
@@ -2530,11 +2513,11 @@ mod tests {
         assert_eq!(t.bind_key(clear, "q"), Moved::Swapped(talk));
         assert_eq!((t.key(clear), t.key(talk)), (Some("q"), Some("")), "Talk left with no key");
         assert_eq!(t.alias("q"), Alias::Button(bit::TRIANGLE));
-        assert_eq!(t.bind_key(clear, "b"), Moved::Freed(Some("q".into())));
-        assert_eq!((t.alias("b"), t.alias("q")), (Alias::Button(bit::TRIANGLE), Alias::Nothing));
+        assert_eq!(t.bind_key(clear, "y"), Moved::Freed(Some("q".into())));
+        assert_eq!((t.alias("y"), t.alias("q")), (Alias::Button(bit::TRIANGLE), Alias::Nothing));
         // from a key, onto another row's: that row takes the key it left
         assert_eq!(t.bind_key(clear, "e"), Moved::Swapped(use_));
-        assert_eq!(t.key(use_), Some("b"));
+        assert_eq!(t.key(use_), Some("y"));
         // a stick's row has keys; no row without keys or a button exists to
         // refuse but the bars' slots, which take a key
         assert!(ROWS.iter().enumerate().all(|(k, r)| !r.keys.is_empty() || matches!(r.pad, Pad::Button(_)) || bar_slot(k).is_some() || menu_of(k).is_some()));
@@ -2985,10 +2968,10 @@ mod tests {
         let mut b = Binds::default();
         assert_eq!(b.to_text(), "");
         b.bind_key(row_named("use").unwrap(), "q");
-        b.bind_key(row_named("hide_ui").unwrap(), "b");
+        b.bind_key(row_named("hide_ui").unwrap(), "y");
         b.bind_button(bit_index(bit::CROSS).unwrap(), bit_index(bit::CIRCLE).unwrap());
         let t = b.to_text();
-        assert_eq!(t, "key.talk=e\nkey.use=q\nkey.hide_ui=b\npad.circle=cross\npad.cross=circle\n");
+        assert_eq!(t, "key.talk=e\nkey.use=q\nkey.hide_ui=y\npad.circle=cross\npad.cross=circle\n");
         assert_eq!(Binds::from_text(&t), b);
         let odd = Binds::from_text("key.nope=7\nkey.use=\u{7}\npad.cross=nope\nnoise\nkey.attack=q\nkey.use=q\n");
         assert_eq!(odd.key(row_named("use").unwrap()), Some("q"));
@@ -3062,14 +3045,14 @@ mod tests {
             assert!(r.is_default(), "every key back where it began");
         }
         let (l1, cross, l3) = (bit_index(bit::L1).unwrap(), bit_index(bit::CROSS).unwrap(), bit_index(bit::L3).unwrap());
-        let t = b.set_trigger(0, None, vec![key("b"), Input::Button(l1)]).unwrap();
+        let t = b.set_trigger(0, None, vec![key("y"), Input::Button(l1)]).unwrap();
         assert_eq!(t, Taken { fields: vec![(l1, l1)], ..Taken::default() });
-        assert_eq!((b.alias("b"), b.remap(bit::L1), b.button(l1)), (Alias::Macro, 0, NO_BUTTON), "L1 is the triggers' now");
+        assert_eq!((b.alias("y"), b.remap(bit::L1), b.button(l1)), (Alias::Macro, 0, NO_BUTTON), "L1 is the triggers' now");
         let f = PadEdge::default().frame(bit::L1 | bit::CROSS, false, false, &b);
         assert_eq!((f.fields, f.held), (bit::CROSS, bit::L1 | bit::CROSS));
         // a second macro: L1 and ✕ together, and Y alone as another trigger
         b.set_trigger(1, None, vec![Input::Button(l1), Input::Button(cross)]).unwrap();
-        b.set_trigger(1, None, vec![key("b")]).unwrap();
+        b.set_trigger(1, None, vec![key("y")]).unwrap();
         assert_eq!((b.macro_buttons(), b.remap(bit::CROSS)), (bit::L1 | bit::CROSS, 0));
         // a stick's way: the game's stick at rest that way, the other way its
         b.set_trigger(2, None, vec![Input::Stick(4)]).unwrap();
@@ -3081,24 +3064,24 @@ mod tests {
         b.macros[1].buttons = bit::R1;
         let t = b.to_text();
         assert!(
-            t.contains("macro.1.trigger=key:b & pad:l1\nmacro.1.buttons=circle+cross+lup\nmacro.1.toggle=1\nmacro.1.frequency=4\nmacro.1.pressure=50\nmacro.1.deadzone=25\nmacro.2.trigger=pad:l1 & pad:cross\nmacro.2.trigger=key:b\nmacro.2.buttons=r1\nmacro.3.trigger=stick:rup\n"),
+            t.contains("macro.1.trigger=key:y & pad:l1\nmacro.1.buttons=circle+cross+lup\nmacro.1.toggle=1\nmacro.1.frequency=4\nmacro.1.pressure=50\nmacro.1.deadzone=25\nmacro.2.trigger=pad:l1 & pad:cross\nmacro.2.trigger=key:y\nmacro.2.buttons=r1\nmacro.3.trigger=stick:rup\n"),
             "{t}"
         );
         assert_eq!(Binds::from_text(&t), b);
-        assert!(b.describe().contains("macro 1 on key:b&pad:l1 pressing circle+cross+lup (toggled, every 4 fields, pressure 50%, deadzone 25%)"), "{}", b.describe());
+        assert!(b.describe().contains("macro 1 on key:y&pad:l1 pressing circle+cross+lup (toggled, every 4 fields, pressure 50%, deadzone 25%)"), "{}", b.describe());
         everything_once(&b);
         // L1 back on its field: every trigger with it goes (both macros'),
         // and ✕, in no trigger now, is back on its own
         assert_eq!(b.bind_button(l1, l1), Moved::FromMacros(vec![0, 1]));
-        assert_eq!((b.macros[0].triggers.len(), b.macros[1].triggers.clone()), (0, vec![vec![key("b")]]));
+        assert_eq!((b.macros[0].triggers.len(), b.macros[1].triggers.clone()), (0, vec![vec![key("y")]]));
         assert_eq!((b.remap(bit::L1 | bit::CROSS), b.macro_buttons()), (bit::L1 | bit::CROSS, 0));
         everything_once(&b);
         // a row moved onto Y takes it, and the trigger with it
-        b.set_trigger(3, None, vec![key("b"), Input::Button(l3)]).unwrap();
+        b.set_trigger(3, None, vec![key("y"), Input::Button(l3)]).unwrap();
         assert_eq!(b.remap(bit::L3), 0);
-        b.bind_key(talk, "b");
+        b.bind_key(talk, "y");
         assert!(b.macros[1].triggers.is_empty() && b.macros[3].triggers.is_empty());
-        assert_eq!((b.alias("b"), b.remap(bit::L3)), (Alias::To("q"), bit::L3), "L3 back on its field");
+        assert_eq!((b.alias("y"), b.remap(bit::L3)), (Alias::To("q"), bit::L3), "L3 back on its field");
         everything_once(&b);
     }
 
@@ -3192,20 +3175,20 @@ mod tests {
         let (l3, cross) = (bit_index(bit::L3).unwrap(), bit_index(bit::CROSS).unwrap());
         b.bind_key(row_named("talk").unwrap(), "7");
         b.bind_button(cross, bit_index(bit::CIRCLE).unwrap());
-        b.set_trigger(0, None, vec![Input::Key("b".into())]).unwrap();
+        b.set_trigger(0, None, vec![Input::Key("y".into())]).unwrap();
         b.set_trigger(0, None, vec![Input::Button(l3)]).unwrap();
         b.set_trigger(1, None, vec![Input::Key("q".into()), Input::Stick(3)]).unwrap();
         b.set_trigger(2, None, vec![Input::Stick(5)]).unwrap();
         (b.macros[0].buttons, b.macros[0].frequency) = (bit::SQUARE, 6);
         let d = b.controls_defaults();
-        assert_eq!(d.macros[0].triggers, vec![vec![Input::Key("b".into())]]);
+        assert_eq!(d.macros[0].triggers, vec![vec![Input::Key("y".into())]]);
         assert_eq!((d.macros[0].buttons, d.macros[0].frequency), (bit::SQUARE, 6));
         assert!(d.macros[1].triggers.is_empty(), "Q is Talk's again");
         assert_eq!(d.macros[2].triggers, vec![vec![Input::Stick(5)]]);
         assert_eq!((d.remap(0xFFFF), d.alias("q")), (0xFFFF, Alias::Same));
         everything_once(&d);
         let mut kept = Binds::default();
-        kept.set_trigger(0, None, vec![Input::Key("b".into()), Input::Stick(0)]).unwrap();
+        kept.set_trigger(0, None, vec![Input::Key("y".into()), Input::Stick(0)]).unwrap();
         assert_eq!(kept.controls_defaults(), kept, "the control");
     }
 
