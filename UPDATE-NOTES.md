@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Even snow
+
+- **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
+  even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
+
 ## 2026-12-30 · Cancel Cast is out again for now
 
 - **Cancel Cast has been taken out**: the Y key, its place in the Action Menu and `/cancel` do nothing now. We had

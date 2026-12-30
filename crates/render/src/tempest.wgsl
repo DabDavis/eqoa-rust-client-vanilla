@@ -500,13 +500,33 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // snow and sand lying
     let lie = select(max(u.ground.z, u.ground.w), 0.0, mover);
     if (lie > 0.0) {
-        let ragged = 0.5 + seen2(w, 0.25, 41, wide) * 0.45 + seen2(w, 1.0, 42, wide) * 0.35 + seen2(w, 4.0, 43, wide) * 0.2;
         let snowy = u.ground.z / (u.ground.z + u.ground.w);
+        // sand gathers in drifts with bare ground between
+        var ragged = 0.5;
+        var drifts = 0.0;
+        if (snowy < 1.0) {
+            ragged += seen2(w, 0.25, 41, wide) * 0.45 + seen2(w, 1.0, 42, wide) * 0.35 + seen2(w, 4.0, 43, wide) * 0.2;
+            drifts = smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35);
+        }
+        // Snow falls on all of it alike: a thin even cover that thickens, a
+        // little more here than there and by wide soft swells alone. Cut out of
+        // the noise as the sand is, a light or a moderate snow lay in hard
+        // white blots. A light one hides a little over half the ground, a
+        // moderate one four fifths, a heavy one all of it
+        // (`eqoa::tempest::Lying`)
+        let even = pow(lie, 0.71);
+        let broad = at.xz + u.air_eye.xz;
+        var swell = 0.0;
+        if (snowy > 0.0 && even < 1.0) {
+            swell = (seen2(broad, 0.125, 45, wide) * 0.6 + seen2(w, 0.5, 46, wide) * 0.4) * (1.0 - even);
+        }
+        let cover = clamp(even + swell * 2.0 * even, 0.0, 1.0);
+        ragged = mix(ragged, 0.5 + swell, snowy);
         // snow country's ground is painted with a blue shade that the sun
         // makes white: with no sun it stood out between the drifts as violet
         // patches, so the snow lies there first
         let blue = clamp((was.b - max(was.r, was.g)) / max(was.b, 0.02) * 2.0, 0.0, 1.0);
-        let deep = max(smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35), blue * snowy * smoothstep(0.0, 0.3, lie)) * up * open * lying;
+        let deep = max(mix(drifts, cover, snowy), blue * snowy * smoothstep(0.0, 0.3, lie)) * up * open * lying;
         if (deep > 0.0) {
             // small drifts lean its light
             let e = 0.35;
@@ -528,6 +548,14 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let snow = vec3<f32>(0.90, 0.94, 1.0);
             let sand = vec3<f32>(0.72, 0.57, 0.36);
             var laid = mix(sand, snow, snowy) * light * (0.9 + 0.1 * ragged);
+            // a heavy snow is deep: wide drifts, one side of each the darker
+            // under the clouds too, where no sun shows them
+            let heaped = smoothstep(0.75, 1.0, lie) * snowy;
+            if (heaped > 0.0) {
+                let a = vec2<f32>(1.2, 0.8);
+                let rise = seen2(broad + a, 0.125, 47, wide) - seen2(broad - a, 0.125, 47, wide);
+                laid *= 1.0 + heaped * clamp(rise * 0.6, -0.14, 0.1);
+            }
             // the odd crystal turned to the light
             if (snowy > 0.5 && far < 26.0) {
                 let f = toss(floor(w * 24.0) - floor(w * 24.0 / 8192.0) * 8192.0).x;
