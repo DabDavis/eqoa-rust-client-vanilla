@@ -245,17 +245,20 @@ pub fn in_world() {
         IN_WORLD.store(true, Ordering::Relaxed);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    stand_test();
+    {
+        stand_test();
+        crate::lastwords::end_test();
+    }
 }
 
 /// When the watch began, and the first frame of the world.
 #[cfg(not(target_arch = "wasm32"))]
-mod since {
+pub mod since {
     use std::sync::OnceLock;
     use std::time::Instant;
 
-    pub static START: OnceLock<Instant> = OnceLock::new();
-    pub static WORLD: OnceLock<Instant> = OnceLock::new();
+    pub(super) static START: OnceLock<Instant> = OnceLock::new();
+    pub(super) static WORLD: OnceLock<Instant> = OnceLock::new();
 
     /// How long the game has run, and the world been up.
     pub fn line() -> String {
@@ -339,7 +342,12 @@ impl Looks {
 
 /// The report's words after "panic: ": what a player and a GM read first.
 fn words(p: &Place, looks: u32) -> String {
-    let mut s = format!("the game stood still {looks} s in {}", if p.call.is_empty() { "a call" } else { p.call });
+    format!("the game stood still {looks} s in {}", within_call(p))
+}
+
+/// The call the game's thread is in, the phase before and what it is at.
+fn within_call(p: &Place) -> String {
+    let mut s = if p.call.is_empty() { "a call" } else { p.call }.to_string();
     if !p.passed.is_empty() {
         s += &format!(", after its frame's {:?}", p.passed);
     }
@@ -347,6 +355,30 @@ fn words(p: &Place, looks: u32) -> String {
         s += &format!(", at {}{}", p.doing, p.of);
     }
     s
+}
+
+/// Where the game's thread is now, for the report of a program that ends
+/// (`lastwords`): "in a frame, after its frame's "flora"". None where it is
+/// being written this moment.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn place_now() -> Option<String> {
+    Some(place_words(&*PLACE.try_lock().ok()?, CALLS.load(Ordering::Relaxed) & 1 == 1))
+}
+
+/// `under_way`: whether the call `p` names is, or the next is waited for.
+#[cfg(not(target_arch = "wasm32"))]
+fn place_words(p: &Place, under_way: bool) -> String {
+    match (under_way, p.call) {
+        (true, _) => format!("in {}", within_call(p)),
+        (false, "") => "before the game's first call".to_string(),
+        (false, last) => format!("between two calls, the last {last}"),
+    }
+}
+
+/// Whether `t` is the game's thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_the_games(t: stackof::Thread) -> bool {
+    t.0 == THREAD.load(Ordering::Relaxed)
 }
 
 /// The sound's driver at a look: whether the game's thread waits for it, how
@@ -398,6 +430,13 @@ fn graphics(module: &str) -> bool {
     GRAPHICS.iter().any(|g| m.starts_with(g))
 }
 
+/// A thread's calls as a report lists them, a line each.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn calls_said(calls: &[stackof::Call]) -> String {
+    let said = calls.iter().enumerate().filter(|(k, c)| c.sure || *k < LEFT_SAID || c.module == stackof::SELF);
+    said.take(CALLS_SAID).map(|(k, c)| format!("{k:4}: {c}\n")).collect()
+}
+
 /// What two looks at the game's thread, [`BETWEEN`] apart, say of it, and
 /// `before`, its calls in the report before this one. One that runs in the
 /// same calls goes round in circles in them; one that waits waits for what
@@ -414,10 +453,6 @@ fn stands(first: stackof::Seen, now: stackof::Seen, before: Option<&[stackof::Ca
     if let Some(s) = &now.state {
         line += &format!(" (state {s})");
     }
-    let list = |calls: &[stackof::Call]| {
-        let said = calls.iter().enumerate().filter(|(k, c)| c.sure || *k < LEFT_SAID || c.module == stackof::SELF);
-        said.take(CALLS_SAID).map(|(k, c)| format!("{k:4}: {c}\n")).collect::<String>()
-    };
     let mut stack = String::new();
     let mut for_good = false;
     if !now.calls.is_empty() {
@@ -429,9 +464,9 @@ fn stands(first: stackof::Seen, now: stackof::Seen, before: Option<&[stackof::Ca
             line += if b == now.calls { ", the first report's too" } else { ", not the first report's" };
         }
         if !same {
-            stack += &format!("first:\n{}{} ms on:\n", list(&first.calls), BETWEEN.as_millis());
+            stack += &format!("first:\n{}{} ms on:\n", calls_said(&first.calls), BETWEEN.as_millis());
         }
-        stack += &list(&now.calls);
+        stack += &calls_said(&now.calls);
     }
     Stands { line, stack, calls: now.calls, for_good }
 }
@@ -448,7 +483,7 @@ fn look_at_the_game(before: Option<&[stackof::Call]>) -> Option<Stands> {
 /// What `f` finds on a thread of its own; None where it did not come back
 /// within `most`.
 #[cfg(not(target_arch = "wasm32"))]
-fn within<T: Send + 'static>(most: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub fn within<T: Send + 'static>(most: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (to, from) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("freeze look".into()).spawn(move || drop(to.send(f()))).ok()?;
     from.recv_timeout(most).ok()
@@ -524,7 +559,8 @@ fn watch() {
                 // the first is written before the game's thread is looked at:
                 // whatever comes of that, this much is kept
                 if file.is_none() {
-                    file = crate::logfile::keep_freeze(&said, &facts, "", None);
+                    file = crate::logfile::keep_stop("freeze", &said, &facts, "", None);
+                    crate::logfile::say_stop("freeze", &said, &facts, "");
                 }
                 // the settings are read behind locks of their own, so they
                 // are asked for where the game's thread is: not waited for
@@ -553,7 +589,8 @@ fn watch() {
                 if again {
                     facts.push(("after this", "the game started again by itself".into()));
                 }
-                file = crate::logfile::keep_freeze(&said, &facts, &stack, file.as_deref());
+                file = crate::logfile::keep_stop("freeze", &said, &facts, &stack, file.as_deref());
+                crate::logfile::say_stop("freeze", &said, &facts, &stack);
                 if again {
                     start_again(&said);
                 }
@@ -680,6 +717,10 @@ mod tests {
         let made = Place { call: "a frame", passed: "walk", doing: "a creature made, model", of: Of::Number(0x70D898C6) };
         assert_eq!(words(&made, 8), "the game stood still 8 s in a frame, after its frame's \"walk\", at a creature made, model 0x70d898c6");
         assert_eq!(words(&Place { call: "a key", ..Default::default() }, 30), "the game stood still 30 s in a key");
+        // and as a program that ends says it
+        assert_eq!(place_words(&p, true), "in a frame, after its frame's \"flora\", at the window's next picture");
+        assert_eq!(place_words(&p, false), "between two calls, the last a frame");
+        assert_eq!(place_words(&Place::default(), false), "before the game's first call");
     }
 
     /// A message is its opcode where it has one, else its name, with nothing

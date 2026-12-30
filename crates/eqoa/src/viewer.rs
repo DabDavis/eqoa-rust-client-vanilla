@@ -7784,6 +7784,8 @@ impl ApplicationHandler for App {
     /// teardown of the graphics, the sound and the controllers, so a
     /// program stuck in that holds no other window's controller.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::lastwords::closing();
         self.winplace.flush(true);
         // a try of Vulkan looked at but not made: no death to keep
         #[cfg(not(target_arch = "wasm32"))]

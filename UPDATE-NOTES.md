@@ -5,10 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-30 · Steadier movement in VR
+## 2026-12-30 · Crash reports for graphics driver crashes, and steadier movement in VR
 
-- **In a headset, walls, trees and other things close to you should shake less as you move.** Your character now moves by
-  the time the headset shows each picture, not by when the game began drawing it.
+- **On Windows, the game now keeps a crash report when the graphics driver crashes** or the computer runs out of memory.
+  Until now the window just disappeared and nobody could tell why. The report goes to the GMs by itself at your next
+  login, like the others.
+- **VR: walls, trees and other things close to you should shake less as you move.** Your character now moves by the time
+  the headset shows each picture, not by when the game began drawing it.
 
 ## 2026-12-30 · Cancel Cast
 

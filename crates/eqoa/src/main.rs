@@ -118,6 +118,9 @@ mod freecam;
 // the game's thread gone into a call and not come back, kept as a report
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod freeze;
+// a program that ends where no panic is, kept as a report
+#[cfg(not(target_arch = "wasm32"))]
+mod lastwords;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
 mod feet;
@@ -201,9 +204,9 @@ mod loot;
 mod map;
 // the memory the log carries (F3 crash 20261026-220031)
 mod mem;
-/// A page's allocator: the system's, an allocation it refuses remembered
-/// for the crash report (`mem::Watched`, petition 5666).
-#[cfg(target_arch = "wasm32")]
+/// The system's allocator, an allocation it refuses remembered for the crash
+/// report (`mem::Watched`): a page's (petition 5666), Windows' (`lastwords`).
+#[cfg(any(target_arch = "wasm32", windows))]
 #[global_allocator]
 static ALLOCATOR: mem::Watched = mem::Watched;
 mod merchant;
@@ -842,6 +845,7 @@ fn run(args: &[String]) -> Result<()> {
                 {
                     logfile::keep_crashes();
                     freeze::start();
+                    lastwords::start();
                 }
             }
             // the disc: `$EQOA_ISO`, the one picked last, `run/eqoa.iso`
@@ -898,8 +902,10 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
         logfile::start();
         // the crashes kept from earlier runs, to the report server
         crashfile::post_to_board();
-        // and a call the game does not come back from, kept as one
+        // and a call the game does not come back from, and an end with no
+        // panic before it, kept as one
         freeze::start();
+        lastwords::start();
         gpulost::begin();
         // a window in the back kept at its pace by the system too (multiboxing)
         nothrottle::keep_pace();
