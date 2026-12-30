@@ -5,12 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
-## 2026-12-30 · Even snow
+## 2026-12-30 · Even snow, and Auto Cast through point notices
 
 - **Fixed: light and medium snow lay on the ground in ugly white spots.** With Advanced Weather on, snow now lies as an
   even cover: light snow is a dusting, medium hides most of the ground, and heavy covers it all in soft drifts.
 - **The regular Badi is golden again on the Live Server, and a Pet Groomer can dye her clothes.** She had been wearing the
-  Badi Elder's body. The groomers know her after the server's next update.
+  Badi Elder's body. The groomers will know her after a later server update.
+- **Fixed: Auto Cast stopped while the "You have received a mastery point!" window was up.** That window and the training
+  points' one no longer hold Auto Cast or Auto Target. Any other window still does.
+- **New in VR: Turn Direction**, on Options > Extended > System > VR (Early Alpha). *Right Is Right* is how it was: push the
+  stick right and you turn right in every camera. *As in the Game* turns the way the game does on a screen.
 
 ## 2026-12-30 · Cancel Cast is out again for now
 

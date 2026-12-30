@@ -879,7 +879,7 @@ pub mod transfer {
     /// as the graphics are: Output Device (Other > Sound), a sound device by
     /// its name, which another computer does not have, and the VR Headset
     /// page's.
-    pub const DEVICE_KEYS: [&str; 7] = ["output", "vr_headset", "snap_turn", "vr_hand", "vr_lock", "vr_voice", "vr_fill"];
+    pub const DEVICE_KEYS: [&str; 8] = ["output", "vr_headset", "snap_turn", "vr_turn", "vr_hand", "vr_lock", "vr_voice", "vr_fill"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -915,7 +915,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_turn_game: d.vr_turn_game, vr_hand: d.vr_hand, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
         }
     }
 
@@ -1653,6 +1653,11 @@ pub struct ClientOptions {
     /// at once in the headset, `SNAP_TURNS`' degrees (`vr::snap`); 0 Smooth,
     /// as on the screen.
     pub snap_turn: u8,
+    /// Turn Direction, on here As in the Game: in the headset the camera's
+    /// stick swings the orbits the way it does on a screen, a push to the right
+    /// the view to the left. Off, Right Is Right in every camera
+    /// (`mouse::right_is_right`).
+    pub vr_turn_game: bool,
     /// Motion Controllers: the hand that points in the headset, or none
     /// (`vr::hands`).
     pub vr_hand: crate::vr::hands::Main,
@@ -2952,6 +2957,7 @@ impl Default for ClientOptions {
             traced_reflections: false,
             vr_headset: false,
             snap_turn: SNAP_TURN_DEFAULT,
+            vr_turn_game: false,
             vr_hand: Default::default(),
             vr_lock: false,
             vr_voice: false,
@@ -3575,6 +3581,10 @@ impl ClientOptions {
             0 => s.push_str("snap_turn=smooth\n"),
             d => s.push_str(&format!("snap_turn={d}\n")),
         }
+        // Turn Direction only when As in the Game
+        if self.vr_turn_game {
+            s.push_str("vr_turn=game\n");
+        }
         match self.vr_hand {
             crate::vr::hands::Main::Right => {}
             crate::vr::hands::Main::Left => s.push_str("vr_hand=left\n"),
@@ -3742,6 +3752,8 @@ impl ClientOptions {
                 ("ad_keys", "strafe") => c.ad_turn = false,
                 ("vr_headset", "on") => c.vr_headset = true,
                 ("vr_headset", "off") => c.vr_headset = false,
+                ("vr_turn", "game") => c.vr_turn_game = true,
+                ("vr_turn", "right") => c.vr_turn_game = false,
                 ("vr_hand", "left") => c.vr_hand = crate::vr::hands::Main::Left,
                 ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
                 ("vr_lock", "on") => c.vr_lock = true,
@@ -8090,10 +8102,14 @@ mod tests {
             assert_eq!(ClientOptions::from_text(&c.to_text()), c);
             assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         }
+        let c = ClientOptions { vr_turn_game: true, ..d };
+        assert!(!d.vr_turn_game && c.to_text().contains("vr_turn=game\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
         let c = ClientOptions { vr_fill: false, ..d };
         assert!(c.to_text().contains("vr_fill=off\n"));
         assert_eq!(ClientOptions::from_text(&c.to_text()), c);
-        for bad in ["vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+        for bad in ["vr_turn=", "vr_turn=left", "vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
             assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
         }
     }

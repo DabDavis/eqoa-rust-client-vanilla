@@ -224,7 +224,8 @@ or a browser (each described where it lives below):
   (`draw_eyes`), the 2D layer on a panel before the seat (`vr/panel.rs`), names, numbers, marks and rings where they
   stand (`vr/standing.rs`). Traced Light, Traced Reflections, Ambient Occlusion, Glow, Edge Smoothing, Improved
   Water and Character Reflections keep one view's history or size and are off in it. Motion Controllers (`vr/hands.rs`, `vr/pointer.rs`) press
-  only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). The game moves by the times
+  only what a pad, a key or the mouse could. Snap Turn (`vr/snap.rs`). Turn Direction: Right Is Right (the default) or
+  As in the Game, whose push to the right swings the orbits' view to the left (`mouse::right_is_right`). The game moves by the times
   the headset shows its frames at, not by when each began (`vr/pace.rs`). Fill Window (On by default):
   the desktop window filled with the left eye's picture, what does not fit past its edges; Off, all of it between black bars. One window has the headset, the first
   (`multibox`). Scripted: `EQOA_VR=1|0` over the row, `EQOA_VR_API=vulkan|dx12`, `EQOA_STEREO=<eyes apart in m>[,<fov>]`

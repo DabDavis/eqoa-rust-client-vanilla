@@ -184,7 +184,9 @@
 //! - VR (Early Alpha), on Windows, a warning always under its rows:
 //!   VR Headset (Off by default; On, at a second press: the game in a VR
 //!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
-//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Motion
+//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Turn
+//!   Direction (Right Is Right by default, As in the Game: which way the
+//!   camera's stick turns in it, `mouse::right_is_right`) and Motion
 //!   Controllers (Right Hand by default, Left Hand, Off: the hand that
 //!   points, `vr::hands`) and Fill Window (On by default: the desktop window
 //!   filled with the left eye's picture; Off: all of it, between black bars);
@@ -1591,6 +1593,8 @@ impl WndOptions {
                         let at = all.iter().position(|&v| v == c.snap_turn).unwrap_or(0) as i32;
                         c.snap_turn = all[(at + d.signum()).rem_euclid(all.len() as i32) as usize];
                     }
+                    // Turn Direction: from the next push (`mouse::right_is_right`)
+                    VR_TURN => c.vr_turn_game = !c.vr_turn_game,
                     // Motion Controllers: from the next frame (`viewer::App::vr_hands`)
                     VR_HAND => {
                         use crate::vr::hands::Main;
@@ -2825,6 +2829,7 @@ impl WndOptions {
         match CATEGORIES[c].note {
             Note::Vr => Some(match self.item {
                 VR_HEADSET => "Takes effect at next start",
+                VR_TURN => "Which way the stick turns",
                 VR_HAND => "The hand that points",
                 VR_LOCK => "Moving your head moves nothing",
                 VR_VOICE => "Say \"voice help\" for the list",
@@ -3479,6 +3484,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     #[cfg(windows)]
     (SNAP_TURN, "Snap Turn"),
     #[cfg(windows)]
+    (VR_TURN, "Turn Direction"),
+    #[cfg(windows)]
     (VR_HAND, "Motion Controllers"),
     #[cfg(windows)]
     (VR_LOCK, "View Lock"),
@@ -3685,6 +3692,9 @@ const VR_FILL: i32 = 533;
 /// near other open branches'.)
 const VR_LOCK: i32 = 550;
 const VR_VOICE: i32 = 551;
+/// Which way the camera's stick turns in the headset (`mouse::right_is_right`;
+/// 552 is an open branch's).
+const VR_TURN: i32 = 553;
 /// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
 /// need to CLEARLY say this is an early alpha"): its heading, and its words in
 /// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
@@ -4352,7 +4362,7 @@ const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW]
 /// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
 /// else.
 #[cfg(windows)]
-const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
 #[cfg(not(windows))]
 const VR: &[i32] = &[];
 
@@ -4665,6 +4675,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             crate::vr::hands::Main::Left => "Left Hand",
             crate::vr::hands::Main::Off => "Off",
         }),
+        VR_TURN => wide(if c.vr_turn_game { "As in the Game" } else { "Right Is Right" }),
         SNAP_TURN => wide(&match c.snap_turn {
             0 => "Smooth".to_string(),
             d => format!("{d} Degrees"),
@@ -7647,7 +7658,7 @@ mod tests {
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
                     #[cfg(windows)]
-                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Turn Direction", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
@@ -7701,6 +7712,11 @@ mod tests {
         assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
         assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
         w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        let way = || String::from_utf16(&value_text(&vui, VR_TURN).unwrap()).unwrap();
+        assert_eq!((w.item, way().as_str(), w.page_note(page).unwrap().as_str()), (VR_TURN, "Right Is Right", "Which way the stick turns"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_turn_game, way().as_str()), (true, "As in the Game"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
         let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
         assert_eq!(hand(), "Right Hand");
         w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
@@ -7729,7 +7745,7 @@ mod tests {
         let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
         assert!(!kept().contains("vr_headset"), "the control");
         save(&o);
-        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_fill=off\n"), "{}", kept());
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_turn=game\n") && kept().contains("vr_fill=off\n"), "{}", kept());
         testing::reset(false);
     }
 

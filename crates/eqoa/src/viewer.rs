@@ -4985,7 +4985,7 @@ impl App {
             pad = [pad[2], pad[1], 0.0, pad[3]];
         }
         if let Some(w) = &self.walker {
-            pad[0] = crate::mouse::pad_turn(pad[0], crate::vr::on(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
+            pad[0] = crate::mouse::pad_turn(pad[0], crate::mouse::right_is_right(), aim || crate::freecam::on(), w.cam.camera_mode, inverted);
         }
         // Snap Turn, for two eyes: the stick's and the keys' push to the side
         // (Home's and End's too, the follow orbit's) taken here, and turned a
